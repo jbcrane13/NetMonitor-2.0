@@ -238,8 +238,16 @@ final class MacOSInteractionFlowUITests: MacOSUITestCase {
 
         // The slider is disabled until notifications are on.
         let notifications = app.switches["settings_toggle_notificationsEnabled"]
+        var turnedNotificationsOn = false
         if notifications.waitForExistence(timeout: 3), stringValue(notifications) == "0" {
             notifications.click()
+            turnedNotificationsOn = true
+        }
+        // The switch is saved in app settings; put it back so later tests start as they expect.
+        defer {
+            if turnedNotificationsOn {
+                notifications.click()
+            }
         }
         let slider = requireExists(app.sliders["settings_slider_latencyThreshold"], timeout: 3,
                                    message: "Latency threshold slider should exist")

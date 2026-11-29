@@ -189,21 +189,21 @@ final class SidebarNavigationUITests: MacOSUITestCase {
         // Switch to tools — dashboard detail should disappear
         ui("sidebar_nav_tools").firstMatch.click()
         XCTAssertTrue(ui("contentView_nav_tools").firstMatch.waitForExistence(timeout: 3))
-        let dashboardGone = !ui("contentView_nav_network").firstMatch.exists
+        let dashboardGone = waitForDisappearance(ui("contentView_nav_network").firstMatch)
         XCTAssertTrue(dashboardGone,
                       "Dashboard detail should not be visible after switching to Tools")
 
         // Switch to settings — tools detail should disappear
         ui("sidebar_nav_settings").firstMatch.click()
         XCTAssertTrue(ui("contentView_nav_settings").firstMatch.waitForExistence(timeout: 3))
-        let toolsGone = !ui("contentView_nav_tools").firstMatch.exists
+        let toolsGone = waitForDisappearance(ui("contentView_nav_tools").firstMatch)
         XCTAssertTrue(toolsGone,
                       "Tools detail should not be visible after switching to Settings")
 
         // Switch back to dashboard — settings detail should disappear
         dashboard.click()
         XCTAssertTrue(ui("contentView_nav_network").firstMatch.waitForExistence(timeout: 3))
-        let settingsGone = !ui("contentView_nav_settings").firstMatch.exists
+        let settingsGone = waitForDisappearance(ui("contentView_nav_settings").firstMatch)
         XCTAssertTrue(settingsGone,
                       "Settings detail should not be visible after switching to Dashboard")
     }
