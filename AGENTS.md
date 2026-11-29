@@ -274,9 +274,13 @@ Each major view directory has its own `AGENTS.md` (purpose, layout, ViewModel st
 
 Use GitHub Issues for jbcrane13/NetMonitor-2.0. See `docs/agents/issue-tracker.md`.
 
+### Triage labels
+
+The five triage roles map to this repo's labels: `triage`, `status:needs-info`, `status:ready`, `needs:blake`, `wontfix`. See `docs/agents/triage-labels.md`.
+
 ### Domain docs
 
-Use a single shared context and the existing architecture records. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` at the root and the existing architecture records in `docs/ADR.md` and `docs/ADR-macOS.md`. See `docs/agents/domain.md`.
 
 ### Review and merge
 
