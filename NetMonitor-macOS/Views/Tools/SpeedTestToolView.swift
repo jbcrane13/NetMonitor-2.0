@@ -280,6 +280,8 @@ struct SpeedTestToolView: View {
             }
             .accessibilityIdentifier("speedTest_label_server")
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Speed Test Results")
         .accessibilityIdentifier("speedTest_section_results")
     }
 
