@@ -132,6 +132,7 @@ final class DeviceContextMenuUITests: MacOSUITestCase {
 
     // MARK: - Remove action removes the device from the list
 
+    // Fails until #639 is fixed: Remove Device deletes the row but DevicesView doesn't reload, so the card stays.
     func testRemoveActionDeletesDeviceCard() {
         XCTAssertTrue(card.exists, "Seeded card should exist before removal")
 
