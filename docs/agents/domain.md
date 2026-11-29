@@ -33,4 +33,4 @@ If the concept you need isn't in the glossary yet, that's a signal: either you'r
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-002 (Swift 6 strict concurrency from day one), but worth reopening because…_
+> _Contradicts ADR-002 in docs/ADR.md (Swift 6 strict concurrency from day one), but worth reopening because…_
