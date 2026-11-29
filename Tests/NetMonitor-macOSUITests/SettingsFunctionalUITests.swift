@@ -209,8 +209,10 @@ final class SettingsFunctionalUITests: MacOSUITestCase {
 
         // The slider is disabled until notifications are on.
         let notifications = app.switches["settings_toggle_notificationsEnabled"]
+        var turnedNotificationsOn = false
         if notifications.waitForExistence(timeout: 3), stringValue(notifications) == "0" {
             notifications.click()
+            turnedNotificationsOn = true
         }
         let slider = requireExists(app.sliders["settings_slider_latencyThreshold"], timeout: 3,
                                    message: "Latency threshold slider should exist")
@@ -219,8 +221,10 @@ final class SettingsFunctionalUITests: MacOSUITestCase {
         // Get value before adjustment
         let valueBefore = slider.normalizedSliderPosition
 
-        // Adjust slider
-        slider.adjust(toNormalizedSliderPosition: 0.7)
+        // The threshold persists across runs, so the start position varies. Move to a step on
+        // the other half of the 100...1000 ms range (step 50, 18 intervals): 300 ms or 800 ms.
+        let target: CGFloat = valueBefore > 0.5 ? 4.0 / 18.0 : 14.0 / 18.0
+        slider.adjust(toNormalizedSliderPosition: target)
 
         let valueAfterAdjust = slider.normalizedSliderPosition
         XCTAssertNotEqual(valueBefore, valueAfterAdjust, accuracy: 0.01,
@@ -235,14 +239,19 @@ final class SettingsFunctionalUITests: MacOSUITestCase {
                                               message: "Latency threshold slider should exist after returning")
 
         let persistedValue = sliderAfterReturn.normalizedSliderPosition
+        captureScreenshot(named: "MacSettings_SliderPersistence")
 
-        // The persisted value should be closer to 0.7 than to the original
+        // Put the saved preferences back before asserting: a failed assertion ends the test.
+        sliderAfterReturn.adjust(toNormalizedSliderPosition: valueBefore)
+        if turnedNotificationsOn {
+            notifications.click()
+        }
+
+        // The persisted value should be closer to the adjusted position than to the original
         let diffFromOriginal = abs(persistedValue - valueBefore)
         let diffFromAdjusted = abs(persistedValue - valueAfterAdjust)
         XCTAssertTrue(diffFromAdjusted < diffFromOriginal,
                       "Slider value should persist after tab switch (persisted: \(persistedValue), expected near: \(valueAfterAdjust))")
-
-        captureScreenshot(named: "MacSettings_SliderPersistence")
     }
 
     // MARK: - 3. Accent Color Selection Changes UI
