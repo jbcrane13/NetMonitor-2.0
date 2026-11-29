@@ -46,31 +46,6 @@ final class SidebarFunctionalUITests: MacOSUITestCase {
         captureScreenshot(named: "Sidebar_Dashboard")
     }
 
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testSidebarTargetsSectionUpdatesContent() {
-        let sidebar = app.descendants(matching: .any)["sidebar_targets"]
-        requireExists(sidebar, timeout: 5, message: "Targets sidebar item should exist")
-        sidebar.tap()
-
-        let detailPane = app.otherElements["detail_targets"]
-        requireExists(detailPane, timeout: 5,
-                      message: "Targets detail pane should appear after clicking sidebar")
-
-        // Verify targets has functional content
-        let hasContent = waitForEither([
-            app.buttons["targets_button_add"],
-            app.tables.firstMatch,
-            app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'Target'")
-            ).firstMatch
-        ], timeout: 5)
-
-        XCTAssertTrue(hasContent,
-                     "Targets pane should show add button, target list, or target label")
-
-        captureScreenshot(named: "Sidebar_Targets")
-    }
-
     func testSidebarDevicesSectionUpdatesContent() {
         let sidebar = ui("sidebar_nav_devices").firstMatch
         requireExists(sidebar, timeout: 5, message: "Devices sidebar item should exist")

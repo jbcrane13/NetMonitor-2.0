@@ -42,23 +42,6 @@ final class SidebarNavigationUITests: MacOSUITestCase {
                       "Dashboard detail pane should appear after tapping sidebar item")
     }
 
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testSidebarHasTargetsItem() {
-        let item = app.descendants(matching: .any)["sidebar_targets"]
-        XCTAssertTrue(item.waitForExistence(timeout: 5),
-                      "Targets sidebar item should exist")
-        // Tap and verify targets content actually loads
-        item.tap()
-        let detail = app.otherElements["detail_targets"]
-        XCTAssertTrue(detail.waitForExistence(timeout: 5),
-                      "Targets detail pane should appear after tapping sidebar item")
-        // Verify targets view has functional content
-        let hasContent = app.buttons["targets_button_add"].waitForExistence(timeout: 3)
-            || app.tables.firstMatch.waitForExistence(timeout: 3)
-        XCTAssertTrue(hasContent,
-                      "Targets pane should show add button or table after navigation")
-    }
-
     func testSidebarHasDevicesItem() {
         let item = ui("sidebar_nav_devices").firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5),
@@ -117,22 +100,6 @@ final class SidebarNavigationUITests: MacOSUITestCase {
             ).firstMatch.waitForExistence(timeout: 5)
         XCTAssertTrue(hasDashboardContent,
                       "Dashboard detail should have visible content after navigation")
-    }
-
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testSelectTargetsShowsDetailPane() {
-        let sidebar = app.descendants(matching: .any)["sidebar_targets"]
-        XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
-        sidebar.tap()
-        XCTAssertTrue(app.otherElements["detail_targets"].waitForExistence(timeout: 3))
-
-        // Verify targets content is populated
-        let hasTargetsContent = app.buttons["targets_button_add"].waitForExistence(timeout: 5)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'Target'")
-            ).firstMatch.waitForExistence(timeout: 5)
-        XCTAssertTrue(hasTargetsContent,
-                      "Targets detail should have functional content after navigation")
     }
 
     func testSelectDevicesShowsDetailPane() {

@@ -2,8 +2,8 @@ import XCTest
 
 /// Cross-screen interaction flow tests for the macOS app.
 ///
-/// Verifies that navigation transitions, settings mutations, target management,
-/// and device scan interactions produce the expected observable outcomes.
+/// Verifies that navigation transitions, settings mutations and device scan
+/// interactions produce the expected observable outcomes.
 /// Modelled after the iOS ``InteractionFlowUITests`` but adapted for the
 /// macOS sidebar/detail-pane layout and macOS-specific controls.
 @MainActor
@@ -44,83 +44,6 @@ final class MacOSInteractionFlowUITests: MacOSUITestCase {
         navigateToSidebar("tools")
         XCTAssertTrue(ui("contentView_nav_tools").firstMatch.exists,
                       "Tools should be reachable after cycling through all sections")
-    }
-
-    // MARK: - Target Management Flows
-
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testAddTargetSheetOpensFillsAndCancels() {
-        navigateToSidebar("targets")
-
-        let addButton = requireExists(
-            app.buttons["targets_button_add"],
-            message: "Add target button should exist"
-        )
-        addButton.tap()
-
-        // Verify sheet elements appear.
-        let nameField = requireExists(
-            app.textFields["addTarget_textfield_name"], timeout: 5,
-            message: "Name field should appear in add-target sheet"
-        )
-        let hostField = requireExists(
-            app.textFields["addTarget_textfield_host"],
-            message: "Host field should appear in add-target sheet"
-        )
-        requireExists(
-            app.popUpButtons["addTarget_picker_protocol"],
-            message: "Protocol picker should appear in add-target sheet"
-        )
-
-        // Fill fields.
-        clearAndTypeText("Test Server", into: nameField)
-        clearAndTypeText("8.8.8.8", into: hostField)
-
-        // Cancel — sheet should dismiss.
-        let cancelButton = requireExists(
-            app.buttons["addTarget_button_cancel"],
-            message: "Cancel button should exist in add-target sheet"
-        )
-        cancelButton.tap()
-
-        XCTAssertTrue(
-            waitForDisappearance(nameField, timeout: 3),
-            "Add-target sheet should dismiss after cancelling"
-        )
-    }
-
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testAddTargetSheetFieldsAndAddButton() {
-        navigateToSidebar("targets")
-        app.buttons["targets_button_add"].tap()
-
-        let addButton = requireExists(
-            app.buttons["addTarget_button_add"], timeout: 5,
-            message: "Add button should exist in add-target sheet"
-        )
-
-        // Fill required fields.
-        clearAndTypeText("My Server", into: app.textFields["addTarget_textfield_name"])
-        clearAndTypeText("1.1.1.1", into: app.textFields["addTarget_textfield_host"])
-
-        // The add button should be present (may or may not be enabled depending on
-        // additional validation). Just confirm it's tappable.
-        XCTAssertTrue(addButton.exists, "Add button should remain visible after filling fields")
-
-        // Clean up: cancel instead of adding to avoid polluting state.
-        app.buttons["addTarget_button_cancel"].tap()
-    }
-
-    // Blocked on #546: the Targets section was removed in c82f8b17.
-    func testDeleteButtonDisabledWithNoSelection() {
-        navigateToSidebar("targets")
-
-        let deleteButton = requireExists(
-            app.buttons["targets_button_delete"],
-            message: "Delete button should exist"
-        )
-        XCTAssertFalse(deleteButton.isEnabled,
-                       "Delete button should be disabled when no target is selected")
     }
 
     // MARK: - Device Scan Interactions
