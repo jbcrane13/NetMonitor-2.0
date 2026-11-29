@@ -207,37 +207,51 @@ final class SettingsFunctionalUITests: MacOSUITestCase {
     func testNotificationSliderPersistsValue() {
         app.staticTexts["settings_tab_Notifications"].click()
 
-        let slider = app.sliders["settings_slider_latencyThreshold"]
-        guard slider.waitForExistence(timeout: 3) else { return }
+        // The slider is disabled until notifications are on.
+        let notifications = app.switches["settings_toggle_notificationsEnabled"]
+        var turnedNotificationsOn = false
+        if notifications.waitForExistence(timeout: 3), stringValue(notifications) == "0" {
+            notifications.click()
+            turnedNotificationsOn = true
+        }
+        let slider = requireExists(app.sliders["settings_slider_latencyThreshold"], timeout: 3,
+                                   message: "Latency threshold slider should exist")
+        XCTAssertTrue(slider.isEnabled, "Latency threshold slider should be enabled")
 
         // Get value before adjustment
         let valueBefore = slider.normalizedSliderPosition
 
-        // Adjust slider
-        slider.adjust(toNormalizedSliderPosition: 0.7)
+        // The threshold persists across runs, so the start position varies. Move to a step on
+        // the other half of the 100...1000 ms range (step 50, 18 intervals): 300 ms or 800 ms.
+        let target: CGFloat = valueBefore > 0.5 ? 4.0 / 18.0 : 14.0 / 18.0
+        slider.adjust(toNormalizedSliderPosition: target)
 
         let valueAfterAdjust = slider.normalizedSliderPosition
+        XCTAssertNotEqual(valueBefore, valueAfterAdjust, accuracy: 0.01,
+                          "Slider position should change after adjustment")
 
         // Switch tabs and return
         app.staticTexts["settings_tab_General"].click()
         _ = app.switches["settings_toggle_launchAtLogin"].waitForExistence(timeout: 3)
 
         app.staticTexts["settings_tab_Notifications"].click()
-        let sliderAfterReturn = app.sliders["settings_slider_latencyThreshold"]
-        guard sliderAfterReturn.waitForExistence(timeout: 3) else { return }
+        let sliderAfterReturn = requireExists(app.sliders["settings_slider_latencyThreshold"], timeout: 3,
+                                              message: "Latency threshold slider should exist after returning")
 
         let persistedValue = sliderAfterReturn.normalizedSliderPosition
+        captureScreenshot(named: "MacSettings_SliderPersistence")
 
-        // The persisted value should be closer to 0.7 than to the original
-        if valueBefore != valueAfterAdjust {
-            let diffFromOriginal = abs(persistedValue - valueBefore)
-            let diffFromAdjusted = abs(persistedValue - valueAfterAdjust)
-
-            XCTAssertTrue(diffFromAdjusted <= diffFromOriginal + 0.1,
-                         "Slider value should persist after tab switch (persisted: \(persistedValue), expected near: \(valueAfterAdjust))")
+        // Put the saved preferences back before asserting: a failed assertion ends the test.
+        sliderAfterReturn.adjust(toNormalizedSliderPosition: valueBefore)
+        if turnedNotificationsOn {
+            notifications.click()
         }
 
-        captureScreenshot(named: "MacSettings_SliderPersistence")
+        // The persisted value should be closer to the adjusted position than to the original
+        let diffFromOriginal = abs(persistedValue - valueBefore)
+        let diffFromAdjusted = abs(persistedValue - valueAfterAdjust)
+        XCTAssertTrue(diffFromAdjusted < diffFromOriginal,
+                      "Slider value should persist after tab switch (persisted: \(persistedValue), expected near: \(valueAfterAdjust))")
     }
 
     // MARK: - 3. Accent Color Selection Changes UI
@@ -297,17 +311,17 @@ final class SettingsFunctionalUITests: MacOSUITestCase {
         XCTAssertTrue(appeared,
                      "Confirmation sheet/alert should appear after clicking Clear Data")
 
-        // Dismiss without clearing
-        let dismissCandidates = [
-            app.windows.buttons["Cancel"].firstMatch,
-            app.windows.buttons["cancel"].firstMatch,
-            app.buttons["Don't Clear"],
-            app.sheets.firstMatch.buttons.firstMatch
-        ]
-        for candidate in dismissCandidates where candidate.exists {
-            candidate.click()
-            break
+        // Dismiss without clearing (DataSettingsView's Cancel button; by label if the id isn't exposed)
+        let cancelByID = app.buttons["settings_button_cancelClearData"].firstMatch
+        let cancelByLabel = app.windows.buttons["Cancel"].firstMatch
+        XCTAssertTrue(waitForEither([cancelByID, cancelByLabel], timeout: 3),
+                      "Clear Data confirmation should offer a Cancel button")
+        (cancelByID.exists ? cancelByID : cancelByLabel).click()
+
+        for dialog in [app.sheets.firstMatch, app.dialogs.firstMatch, app.alerts.firstMatch] {
+            XCTAssertTrue(waitForDisappearance(dialog), "Confirmation should close after Cancel")
         }
+        XCTAssertTrue(clearButton.exists, "Clear data button should remain after cancelling")
 
         // Settings should still be visible
         requireExists(ui("contentView_nav_settings").firstMatch, timeout: 3,

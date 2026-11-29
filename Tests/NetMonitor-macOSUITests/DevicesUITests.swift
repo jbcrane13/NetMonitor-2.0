@@ -98,15 +98,12 @@ final class DevicesUITests: MacOSUITestCase {
         requireExists(toggle, timeout: 3, message: "Online-only toggle should exist")
 
         XCTAssertTrue(toggle.isEnabled, "Online-only toggle should be enabled")
-        let valueBefore = toggle.value as? String
+        let valueBefore = stringValue(toggle)
 
         toggle.click()
 
-        let valueAfter = toggle.value as? String
-        if let before = valueBefore, let after = valueAfter {
-            XCTAssertNotEqual(before, after,
-                              "Online-only toggle value should change after tapping")
-        }
+        XCTAssertNotEqual(valueBefore, stringValue(toggle),
+                          "Online-only toggle value should change after tapping")
 
         toggle.click()
     }
