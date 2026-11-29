@@ -67,8 +67,8 @@ final class TracerouteToolUITests: MacOSUITestCase {
         app.buttons["traceroute_button_run"].click()
 
         // Verify real hop rows appear. The list's `traceroute_section_hops` id replaces each
-        // row's `traceroute_row_<hopNumber>` in the tree, so find hop #1 (the first upstream
-        // gateway) by its hop number.
+        // row's `traceroute_row_<hopNumber>` in the tree (#640), so find hop #1 (the first
+        // upstream gateway) by its hop number.
         let firstHop = hopTexts.matching(NSPredicate(format: "value MATCHES %@", "\\s*1\\s*")).firstMatch
         XCTAssertTrue(
             firstHop.waitForExistence(timeout: 20),

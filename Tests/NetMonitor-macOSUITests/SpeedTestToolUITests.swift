@@ -108,8 +108,12 @@ final class SpeedTestToolUITests: MacOSUITestCase {
             message: "Server label should appear in speed test results"
         )
 
-        // If allowed to complete, the Reset button only renders when phase == .complete.
-        _ = app.buttons["speedTest_button_reset"].waitForExistence(timeout: 60)
+        // The Reset button only renders when phase == .complete.
+        requireExists(
+            app.buttons["speedTest_button_reset"],
+            timeout: 60,
+            message: "Reset button should appear once the speed test completes"
+        )
         captureScreenshot(named: "SpeedTest_Results")
     }
 }

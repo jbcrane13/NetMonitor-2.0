@@ -26,6 +26,16 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
         add(attachment)
     }
 
+    /// Relaunch on the seeded survey (#455): the heatmap opens with a floor plan loaded, on the
+    /// Analyze sidebar. The survey and toolbar viz controls render only with a floor plan.
+    private func relaunchOnSeededSurvey() {
+        app.terminate()
+        app.launchArguments += ["--seed-heatmap-survey"]
+        app.launch()
+        requireExists(ui("screen_heatmap").firstMatch, timeout: 10,
+                      message: "Heatmap screen should open on the seeded survey")
+    }
+
     // MARK: - Screen & Navigation
 
     func testHeatmapCardExistsInToolsGrid() {
@@ -102,9 +112,9 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
 
     // MARK: - Sidebar Controls
 
-    // Fails until #655: the survey buttons render only once a floor plan is loaded.
     func testSurveyControlExists() {
-        openHeatmap()
+        relaunchOnSeededSurvey()
+        requireExists(app.radioButtons["Survey"], message: "Sidebar mode picker should offer Survey").click()
         let startSurvey = ui("heatmap_button_startSurvey")
         let stopSurvey = ui("heatmap_button_stopSurvey")
         XCTAssertTrue(
@@ -143,13 +153,9 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
 
     // MARK: - Visualization Picker
 
-    // Passes without asserting until #655: the viz picker needs a loaded floor plan.
     func testVizPickerExists() {
-        openHeatmap()
-        let vizPicker = ui("heatmap_picker_viz")
-        if vizPicker.waitForExistence(timeout: 5) {
-            XCTAssertTrue(vizPicker.exists, "Viz picker should exist on toolbar")
-            captureHeatmapScreenshot(named: "Heatmap_VizPicker")
-        }
+        relaunchOnSeededSurvey()
+        requireExists(ui("heatmap_picker_viz").firstMatch, message: "Viz picker should exist on toolbar")
+        captureHeatmapScreenshot(named: "Heatmap_VizPicker")
     }
 }
