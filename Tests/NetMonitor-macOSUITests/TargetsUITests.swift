@@ -40,51 +40,51 @@ final class TargetsUITests: MacOSUITestCase {
                                       message: "Add target button should exist")
         addButton.click()
 
-        requireExists(app.textFields["add_target_field_name"], timeout: 3,
+        requireExists(app.textFields["addTarget_textfield_name"], timeout: 3,
                       message: "Name field should appear in add-target sheet")
-        XCTAssertTrue(app.textFields["add_target_field_host"].exists,
+        XCTAssertTrue(app.textFields["addTarget_textfield_host"].exists,
                       "Host field should appear in add-target sheet")
     }
 
     func testAddTargetSheetHasAllFields() {
         app.buttons["targets_button_add"].click()
 
-        requireExists(app.textFields["add_target_field_name"], timeout: 3,
+        requireExists(app.textFields["addTarget_textfield_name"], timeout: 3,
                       message: "Name field should exist in add-target sheet")
-        XCTAssertTrue(app.textFields["add_target_field_host"].exists,
+        XCTAssertTrue(app.textFields["addTarget_textfield_host"].exists,
                       "Host field should exist")
-        XCTAssertTrue(app.popUpButtons["add_target_picker_protocol"].exists,
+        XCTAssertTrue(app.radioGroups["addTarget_picker_protocol"].exists,
                       "Protocol picker should exist")
-        XCTAssertTrue(app.buttons["add_target_button_cancel"].exists,
+        XCTAssertTrue(app.buttons["addTarget_button_cancel"].exists,
                       "Cancel button should exist")
-        XCTAssertTrue(app.buttons["add_target_button_add"].exists,
+        XCTAssertTrue(app.buttons["addTarget_button_add"].exists,
                       "Add button should exist")
     }
 
     func testAddTargetSheetCancel() {
         app.buttons["targets_button_add"].click()
 
-        let cancelButton = requireExists(app.buttons["add_target_button_cancel"], timeout: 3,
+        let cancelButton = requireExists(app.buttons["addTarget_button_cancel"], timeout: 3,
                                          message: "Cancel button should exist in add-target sheet")
         cancelButton.click()
 
-        XCTAssertFalse(app.textFields["add_target_field_name"].waitForExistence(timeout: 2),
+        XCTAssertFalse(app.textFields["addTarget_textfield_name"].waitForExistence(timeout: 2),
                        "Add-target sheet should dismiss after cancelling")
     }
 
     func testAddTargetSheetFillFields() {
         app.buttons["targets_button_add"].click()
 
-        let nameField = requireExists(app.textFields["add_target_field_name"], timeout: 3,
+        let nameField = requireExists(app.textFields["addTarget_textfield_name"], timeout: 3,
                                       message: "Name field should exist")
         clearAndTypeText("Test Server", into: nameField)
 
-        let hostField = app.textFields["add_target_field_host"]
+        let hostField = app.textFields["addTarget_textfield_host"]
         if hostField.waitForExistence(timeout: 2) {
             clearAndTypeText("8.8.8.8", into: hostField)
         }
 
-        app.buttons["add_target_button_cancel"].click()
+        app.buttons["addTarget_button_cancel"].click()
     }
 
     // MARK: - Functional: Add Target Validation
@@ -93,34 +93,34 @@ final class TargetsUITests: MacOSUITestCase {
         app.buttons["targets_button_add"].click()
 
         let addButton = requireExists(
-            app.buttons["add_target_button_add"], timeout: 5,
+            app.buttons["addTarget_button_add"], timeout: 5,
             message: "Add button should exist in add-target sheet"
         )
 
         XCTAssertTrue(addButton.exists, "Add button should be present without filling fields")
 
-        app.buttons["add_target_button_cancel"].click()
+        app.buttons["addTarget_button_cancel"].click()
     }
 
     func testAddTargetWithValidFieldsShowsAddButton() {
         app.buttons["targets_button_add"].click()
 
-        let nameField = requireExists(app.textFields["add_target_field_name"], timeout: 5,
+        let nameField = requireExists(app.textFields["addTarget_textfield_name"], timeout: 5,
                                       message: "Name field should appear in add-target sheet")
         clearAndTypeText("My Server", into: nameField)
 
-        let hostField = app.textFields["add_target_field_host"]
+        let hostField = app.textFields["addTarget_textfield_host"]
         if hostField.waitForExistence(timeout: 2) {
             clearAndTypeText("1.1.1.1", into: hostField)
         }
 
         let addButton = requireExists(
-            app.buttons["add_target_button_add"], timeout: 3,
+            app.buttons["addTarget_button_add"], timeout: 3,
             message: "Add button should exist after filling fields"
         )
         XCTAssertTrue(addButton.exists, "Add button should remain visible after filling fields")
 
-        app.buttons["add_target_button_cancel"].click()
+        app.buttons["addTarget_button_cancel"].click()
     }
 
     // MARK: - Functional: Sort Menu
