@@ -173,6 +173,10 @@ struct ContentView: View {
             DevicesView()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("contentView_nav_devices")
+        case .targets:
+            TargetsView()
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("contentView_nav_targets")
         case .tools:
             ToolsView(selection: $selectedSection)
                 .accessibilityElement(children: .contain)

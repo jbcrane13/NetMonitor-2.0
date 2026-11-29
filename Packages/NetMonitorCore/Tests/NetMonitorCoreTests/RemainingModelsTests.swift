@@ -10,8 +10,9 @@ struct NavigationSectionTests {
     @Test("NavigationSection has all expected cases")
     func allCasesExist() {
         let cases = NavigationSection.allCases
-        #expect(cases.count == 3)
+        #expect(cases.count == 4)
         #expect(cases.contains(.devices))
+        #expect(cases.contains(.targets))
         #expect(cases.contains(.tools))
         #expect(cases.contains(.settings))
     }
@@ -19,8 +20,14 @@ struct NavigationSectionTests {
     @Test("NavigationSection rawValues match display names")
     func rawValues() {
         #expect(NavigationSection.devices.rawValue == "Devices")
+        #expect(NavigationSection.targets.rawValue == "Targets")
         #expect(NavigationSection.tools.rawValue == "Tools")
         #expect(NavigationSection.settings.rawValue == "Settings")
+    }
+
+    @Test("Targets section has the target icon (#546)")
+    func targetsIconName() {
+        #expect(NavigationSection.targets.iconName == "target")
     }
 
     @Test("NavigationSection id equals rawValue")

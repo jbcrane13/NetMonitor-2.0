@@ -158,11 +158,12 @@ struct LocalDeviceLatencyHistoryTests {
 
 struct NavigationSectionCompleteTests {
 
-    @Test("all cases includes devices, tools, settings")
+    @Test("all cases includes devices, targets, tools, settings")
     func allCasesComplete() {
         let cases = NavigationSection.allCases
-        #expect(cases.count == 3)
+        #expect(cases.count == 4)
         #expect(cases.contains(.devices))
+        #expect(cases.contains(.targets))
         #expect(cases.contains(.tools))
         #expect(cases.contains(.settings))
     }
