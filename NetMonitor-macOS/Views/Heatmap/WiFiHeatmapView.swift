@@ -135,6 +135,7 @@ struct WiFiHeatmapView: View {
         }
         .onDisappear { viewModel.onDisappear() }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel("Wi-Fi Heatmap")
         .accessibilityIdentifier("screen_heatmap")
     }
 

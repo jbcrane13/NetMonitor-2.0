@@ -17,6 +17,15 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
         requireExists(analyze, message: "Sidebar mode picker should offer Analyze").click()
     }
 
+    /// The heatmap screen opens with its sidebar showing this Mac's live Wi-Fi (SSID, BSSID,
+    /// nearby access points), so keep its screenshots only when a test fails, and never attach them to a PR.
+    private func captureHeatmapScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .deleteOnSuccess
+        add(attachment)
+    }
+
     // MARK: - Screen & Navigation
 
     func testHeatmapCardExistsInToolsGrid() {
@@ -29,7 +38,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
     func testHeatmapScreenOpens() {
         openHeatmap()
         requireExists(ui("screen_heatmap").firstMatch, message: "Heatmap screen should be visible")
-        captureScreenshot(named: "Heatmap_Screen")
+        captureHeatmapScreenshot(named: "Heatmap_Screen")
     }
 
     // MARK: - Import Controls
@@ -42,7 +51,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
             waitForEither([importButton, importBlueprint], timeout: 5),
             "Import button should exist on heatmap screen"
         )
-        captureScreenshot(named: "Heatmap_ImportControls")
+        captureHeatmapScreenshot(named: "Heatmap_ImportControls")
     }
 
     func testOpenButtonExists() {
@@ -73,7 +82,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
     func testSidebarToggleExists() {
         openHeatmap()
         requireExists(ui("heatmap_button_sidebar").firstMatch, message: "Sidebar toggle should exist")
-        captureScreenshot(named: "Heatmap_SidebarToggle")
+        captureHeatmapScreenshot(named: "Heatmap_SidebarToggle")
     }
 
     /// The sidebar is open when the heatmap opens; the toolbar toggle hides it and brings it back.
@@ -88,11 +97,12 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
 
         sidebarButton.click()
         requireExists(sidebar, message: "Heatmap sidebar should appear")
-        captureScreenshot(named: "Heatmap_Sidebar")
+        captureHeatmapScreenshot(named: "Heatmap_Sidebar")
     }
 
     // MARK: - Sidebar Controls
 
+    // Fails until #655: the survey buttons render only once a floor plan is loaded.
     func testSurveyControlExists() {
         openHeatmap()
         let startSurvey = ui("heatmap_button_startSurvey")
@@ -101,7 +111,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
             waitForEither([startSurvey, stopSurvey], timeout: 5),
             "Start or stop survey button should exist"
         )
-        captureScreenshot(named: "Heatmap_SurveyControls")
+        captureHeatmapScreenshot(named: "Heatmap_SurveyControls")
     }
 
     func testVisualizationPickerExists() {
@@ -121,7 +131,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
     func testLiveSignalCardExists() {
         openHeatmap()
         requireExists(ui("heatmap_card_liveSignal").firstMatch, message: "Live signal card should exist in sidebar")
-        captureScreenshot(named: "Heatmap_LiveSignal")
+        captureHeatmapScreenshot(named: "Heatmap_LiveSignal")
     }
 
     // MARK: - Calibration
@@ -133,12 +143,13 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
 
     // MARK: - Visualization Picker
 
+    // Passes without asserting until #655: the viz picker needs a loaded floor plan.
     func testVizPickerExists() {
         openHeatmap()
         let vizPicker = ui("heatmap_picker_viz")
         if vizPicker.waitForExistence(timeout: 5) {
             XCTAssertTrue(vizPicker.exists, "Viz picker should exist on toolbar")
-            captureScreenshot(named: "Heatmap_VizPicker")
+            captureHeatmapScreenshot(named: "Heatmap_VizPicker")
         }
     }
 }
