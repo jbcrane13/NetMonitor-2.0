@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreLocation
 import Foundation
 import NetworkScanKit
@@ -155,10 +156,47 @@ public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor var scanProgress: Double { get }
     @MainActor var scanPhase: ScanDisplayPhase { get }
     @MainActor var lastScanDate: Date? { get }
+    /// The devices of the last scan that ran to the end (the one `lastScanDate` names), with their
+    /// cached flags. Unlike `discoveredDevices`, never a running or stopped scan's partial list:
+    /// what is saved as presence and what confirms a device's address (#582, #589).
+    @MainActor var completedScanDevices: [DiscoveredDevice] { get }
+    /// The connected Mac's answers for that scan's network while its inventory was live (#585):
+    /// never part of the scan's devices; they refresh existing rows only (`ScanReconciler`).
+    @MainActor var completedScanMacSightings: [DiscoveredDevice] { get }
+    /// The token that scan started with (#628); nil for a conformer that doesn't stamp scans.
+    @MainActor var completedScanToken: JoinToken? { get }
+    /// The token `discoveredDevices` was observed under (#628); nil for a conformer that doesn't
+    /// stamp scans. A device-row write from the list checks it right before it writes.
+    @MainActor var discoveredDevicesToken: JoinToken? { get }
+    /// Scans dropped so far because their token went stale (#628): a caller compares it before and
+    /// after a scan so a dropped scan leaves no trace (no "last scanned", no count).
+    @MainActor var droppedScanCount: Int { get }
+    /// Whether the last completed scan's token is still current (#628); a caller stamps "last
+    /// scanned" or counts a scan only then.
+    @MainActor var lastScanIsCurrent: Bool { get }
+    /// Retracts a published scan whose token went stale before it was saved (#628); false when
+    /// nothing was retracted.
+    @MainActor func retractScan(_ token: JoinToken) -> Bool
     @MainActor func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice]
     func scanNetwork(subnet: String?) async
     func scanNetwork(profile: NetworkProfile?) async
     @MainActor func stopScan()
+}
+
+@MainActor
+public extension DeviceDiscoveryServiceProtocol {
+    /// For a conformer whose list only ever holds finished scans (test and UI-test doubles).
+    var completedScanDevices: [DiscoveredDevice] { discoveredDevices }
+    /// For a conformer without a Mac: none.
+    var completedScanMacSightings: [DiscoveredDevice] { [] }
+    /// For a conformer that doesn't stamp scans: none.
+    var completedScanToken: JoinToken? { nil }
+    /// For a conformer that doesn't stamp scans: none.
+    var discoveredDevicesToken: JoinToken? { nil }
+    /// For a conformer that never drops a scan: none.
+    var droppedScanCount: Int { 0 }
+    var lastScanIsCurrent: Bool { true }
+    func retractScan(_: JoinToken) -> Bool { false }
 }
 
 /// Protocol for default gateway detection.
@@ -227,7 +265,16 @@ public struct SubnetInfo: Sendable {
     public let usableHosts: Int
     public let prefixLength: Int
 
-    public init(cidr: String, networkAddress: String, broadcastAddress: String, subnetMask: String, firstHost: String, lastHost: String, usableHosts: Int, prefixLength: Int) {
+    public init(
+        cidr: String,
+        networkAddress: String,
+        broadcastAddress: String,
+        subnetMask: String,
+        firstHost: String,
+        lastHost: String,
+        usableHosts: Int,
+        prefixLength: Int
+    ) {
         self.cidr = cidr
         self.networkAddress = networkAddress
         self.broadcastAddress = broadcastAddress
@@ -281,7 +328,16 @@ public struct GeoLocation: Sendable {
     public let longitude: Double
     public let isp: String?
 
-    public init(ip: String, country: String, countryCode: String, region: String, city: String, latitude: Double, longitude: Double, isp: String? = nil) {
+    public init(
+        ip: String,
+        country: String,
+        countryCode: String,
+        region: String,
+        city: String,
+        latitude: Double,
+        longitude: Double,
+        isp: String? = nil
+    ) {
         self.ip = ip
         self.country = country
         self.countryCode = countryCode
@@ -324,7 +380,15 @@ public struct NetworkHealthScore: Sendable {
     public let uploadSpeed: Double?
     public let details: [String: String]
 
-    public init(score: Int, grade: String, latencyMs: Double? = nil, packetLoss: Double? = nil, downloadSpeed: Double? = nil, uploadSpeed: Double? = nil, details: [String: String] = [:]) {
+    public init(
+        score: Int,
+        grade: String,
+        latencyMs: Double? = nil,
+        packetLoss: Double? = nil,
+        downloadSpeed: Double? = nil,
+        uploadSpeed: Double? = nil,
+        details: [String: String] = [:]
+    ) {
         self.score = score
         self.grade = grade
         self.latencyMs = latencyMs
@@ -382,13 +446,28 @@ public protocol NetworkHealthScoreServiceProtocol: AnyObject, Sendable {
     func calculateScore() async -> NetworkHealthScore
 }
 
-/// Protocol for scheduling recurring scans and detecting changes.
+/// Where device events go (#603): the reconcile that applied a scan, and the user's grouping
+/// actions, deliver; Timeline, alerts and notifications subscribe. `DeviceEventDispatcher.shared`
+/// is the app's one; tests make their own.
+@MainActor
+public protocol DeviceEventDispatcherProtocol: AnyObject, Sendable {
+    /// Calls `handler` with every later batch until `unsubscribe` is called with the returned token.
+    @discardableResult
+    func subscribe(_ handler: @escaping DeviceEventDispatcher.Handler) -> UUID
+    /// Calls `handler` with every later batch while `owner` exists (or until `unsubscribe`): the
+    /// subscription ends with its owner, so the owner needs no deinit to end it.
+    @discardableResult
+    func subscribe(owner: AnyObject, _ handler: @escaping DeviceEventDispatcher.Handler) -> UUID
+    func unsubscribe(_ token: UUID)
+    func deliver(_ batch: DeviceEventBatch)
+}
+
+/// Protocol for scheduling recurring scans and reading the last scan's changes.
 @MainActor
 public protocol ScanSchedulerServiceProtocol: AnyObject, Sendable {
     func scheduleNextScan(interval: TimeInterval)
+    /// The last applied scan's diff, from its device events (#603); nil before any.
     func getLastScanDiff() -> ScanDiff?
-    /// Compare `current` devices against the stored baseline and return the diff.
-    func computeDiff(current: [DiscoveredDevice]) -> ScanDiff
 }
 
 // MARK: - Heatmap Service Protocol
@@ -488,6 +567,13 @@ public enum MacConnectionState: Sendable, Equatable {
 public protocol MacConnectionServiceProtocol: AnyObject {
     var connectionState: MacConnectionState { get }
     var lastDeviceList: DeviceListPayload? { get }
+    /// When `lastDeviceList` arrived over the current link; nil once that link drops, by any path
+    /// (#598). An older list is not evidence of presence now.
+    var lastDeviceListReceivedAt: Date? { get }
+    /// Whether the Mac on the current link advertised `inventory.v1` (#585); false once it drops.
+    var macOffersInventory: Bool { get }
+    /// The current link's path (#585): the Mac's address on it and the interface; nil without one.
+    var linkPath: CompanionLinkPath? { get }
     /// The name of the currently connected Mac (nil when not connected).
     var connectedMacName: String? { get }
     /// Whether the service is currently browsing for Macs.
@@ -497,18 +583,35 @@ public protocol MacConnectionServiceProtocol: AnyObject {
     func send(command: CommandPayload) async
 }
 
+public extension MacConnectionServiceProtocol {
+    /// For a conformer that doesn't track it: its list is never fresh.
+    var lastDeviceListReceivedAt: Date? { nil }
+    /// For a conformer that doesn't track it: an older Mac, without an inventory.
+    var macOffersInventory: Bool { false }
+    /// For a conformer that doesn't track it: unknown, so no inventory is live.
+    var linkPath: CompanionLinkPath? { nil }
+}
+
 /// Minimal representation of a discovered Mac peer on the LAN.
-public struct DiscoveredMac: Identifiable, Sendable, Equatable {
+public struct DiscoveredMac: Identifiable, Sendable, Hashable {
     public let id: String
     public let name: String
+    /// The Mac's ID from its Bonjour TXT record (`mac`), from protocol v2 on (#590).
+    public let macID: UUID?
+    /// The protocol version the Mac advertises (`pv`); nil from a Mac before v2. A hint for the
+    /// screen only: the link's security never depends on it.
+    public let protocolVersion: Int?
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, macID: UUID? = nil, protocolVersion: Int? = nil) {
         self.id = id
         self.name = name
+        self.macID = macID
+        self.protocolVersion = protocolVersion
     }
 
-    public static func == (lhs: DiscoveredMac, rhs: DiscoveredMac) -> Bool {
-        lhs.id == rhs.id && lhs.name == rhs.name
+    /// Whether the Mac speaks this build's protocol.
+    public var isCurrent: Bool {
+        protocolVersion == CompanionMessage.currentProtocolVersion
     }
 }
 
@@ -526,6 +629,9 @@ public enum InsightUpdate: Sendable, Equatable {
     case finished(String)
     /// The model refused, was interrupted, or stopped being available.
     case failed
+    /// The model couldn't be reached just now, such as a Mac that was busy, timed out or went
+    /// away (#457). Unlike `.failed` this says nothing about the request: ask again later.
+    case unreachable
 }
 
 /// Explains measured results in plain language with the on-device language model (#448).
@@ -539,4 +645,43 @@ public protocol InsightServiceProtocol: Sendable {
     /// Suggests a device's type, maker and model from `evidence` (#449), or nil when the
     /// model can't answer.
     func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion?
+}
+
+// MARK: - Label capture (#456)
+
+/// Reads the text in a photo (#456). The app uses ``VisionLabelTextRecognizer``.
+public protocol LabelTextRecognizerProtocol: Sendable {
+    /// Loads the recognizer so the first photo doesn't wait for it (about 27 s cold on macOS 27.2).
+    func prewarm() async
+    /// The lines of text in `image`, top to bottom; empty when there is none.
+    func recognizeText(in image: CGImage) async -> [String]
+}
+
+/// Fills ``LabelFields`` from a label's text with the on-device model (#456).
+public protocol LabelFieldExtractorProtocol: Sendable {
+    /// The fields the model read from `lines`, or nil when it can't answer.
+    func extractFields(from lines: [String]) async -> LabelFields?
+}
+
+// MARK: - Modem lights (#558)
+
+/// Reads each status light's label and colour from a photo with the on-device model (#558).
+/// The app uses ``ModemLightServices/extractor``.
+public protocol ModemLightExtractorProtocol: Sendable {
+    /// Whether this device's own model can look at images. Not a paired Mac: the photo never
+    /// leaves the device.
+    var isAvailable: Bool { get }
+    /// The lights the model read in `image`, or nil when it can't answer.
+    func readLights(in image: CGImage) async -> ModemPanelAnswer?
+}
+
+// MARK: - Companion secret storage (#590)
+
+/// Raw secret storage for the companion link, one item per account: the Keychain
+/// (`CompanionKeychain`) in the apps, memory (`InMemoryCompanionSecretStore`) in tests.
+public protocol CompanionSecretStoreProtocol: Sendable {
+    func read(account: String) throws -> Data?
+    func write(_ data: Data, account: String) throws
+    func delete(account: String) throws
+    func accounts() throws -> [String]
 }

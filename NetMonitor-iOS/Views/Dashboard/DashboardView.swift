@@ -1,15 +1,17 @@
 // swiftlint:disable file_length
 import SwiftUI
+import Charts
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
 
 struct DashboardView: View {
     @State private var viewModel: DashboardViewModel
-    @State private var healthViewModel = NetworkHealthScoreViewModel()
+    @State private var healthViewModel: NetworkHealthScoreViewModel
     @State private var lastHealthRefresh: Date?
     @State private var changeBrief = ChangeBriefViewModel.dashboard
-    @Query(Self.savedDevicesDescriptor) private var savedDevices: [LocalDevice]
+    @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
+    @Environment(\.modelContext) private var modelContext
     @Query(Self.recentSpeedTestsDescriptor) private var recentSpeedTests: [SpeedTestResult]
     // periphery:ignore
     @State private var isAddNetworkSheetPresented = false
@@ -23,6 +25,7 @@ struct DashboardView: View {
             macConnectionService: env.macConnection,
             reviewPrompt: RateAppService.reviewPrompt
         ))
+        _healthViewModel = State(initialValue: NetworkHealthScoreViewModel(currentNetworkProfileID: env.connectedNetworkProfileID))
     }
 
     var body: some View {
@@ -38,7 +41,9 @@ struct DashboardView: View {
                 .navigationDestination(for: DeviceListRoute.self) { _ in
                     DeviceListView(
                         discoveredDevices: viewModel.discoveredDevices,
-                        networkProfile: viewModel.activeNetwork
+                        networkProfile: viewModel.activeNetwork,
+                        networkID: viewModel.deviceNetworkID,
+                        isScanning: viewModel.isScanning
                     )
                 }
                 .themedBackground()
@@ -117,12 +122,6 @@ struct DashboardView: View {
 
     // MARK: - Since-yesterday brief (#453)
 
-    private static var savedDevicesDescriptor: FetchDescriptor<LocalDevice> {
-        var descriptor = FetchDescriptor<LocalDevice>()
-        descriptor.fetchLimit = 500
-        return descriptor
-    }
-
     /// The brief compares the latest test with the one before it.
     private static var recentSpeedTestsDescriptor: FetchDescriptor<SpeedTestResult> {
         var descriptor = FetchDescriptor<SpeedTestResult>(sortBy: [SortDescriptor(\SpeedTestResult.timestamp, order: .reverse)])
@@ -133,9 +132,11 @@ struct DashboardView: View {
     private func refreshChangeBrief() async {
         await changeBrief.refresh(
             scanned: viewModel.discoveredDevices,
-            saved: savedDevices,
+            // The network's most recent devices, each with every member, read when asked (#594).
+            saved: SavedDeviceList.recentRows(network: viewModel.activeNetwork?.id, in: modelContext),
             networkProfileID: viewModel.activeNetwork?.id,
             speedTests: recentSpeedTests,
+            presence: presenceModel?.snapshot ?? DevicePresenceModel.noScans,
             isScanning: viewModel.isScanning
         )
     }
@@ -417,9 +418,36 @@ struct RefinedNetworkHealthCard: View {
                             .lineSpacing(1)
                     }
                 }
+
+                if healthViewModel.showsHistoryChart {
+                    historySparkline(healthViewModel.history)
+                }
             }
         }
         .accessibilityIdentifier("dashboard_card_healthScore")
+    }
+
+    /// The current network's saved scores over the retention window (#491 D10).
+    private func historySparkline(_ samples: [HealthScoreSample]) -> some View {
+        HStack(spacing: 8) {
+            Text("TREND")
+                .font(.system(.caption2, weight: .heavy))
+                .foregroundStyle(Theme.Colors.textTertiary)
+                .tracking(1.5)
+            Chart(samples) { sample in
+                LineMark(x: .value("Time", sample.timestamp), y: .value("Score", sample.score))
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(Theme.Colors.info)
+            }
+            .chartYScale(domain: HealthScoreSample.chartDomain(samples))
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .frame(height: 28)
+            .accessibilityElement()
+            .accessibilityLabel("Health score history")
+            .accessibilityValue("\(samples.count) samples")
+            .accessibilityIdentifier("dashboard_chart_healthHistory")
+        }
     }
 
     private var healthStatusTitle: String {
@@ -434,7 +462,7 @@ struct RefinedNetworkHealthCard: View {
             return "Check your local connection"
         }
         var parts: [String] = []
-        parts.append("\(viewModel.deviceCount) devices active")
+        parts.append("\(viewModel.deviceCount) devices")
         if let latency = viewModel.gateway?.latency {
             parts.append("Gateway \(Int(latency))ms")
         }
@@ -686,84 +714,192 @@ private struct DeviceListRoute: Hashable {}
 
 struct LocalDevicesCard: View {
     @Bindable var viewModel: DashboardViewModel
+    /// The network's saved rows (#583), with their presence, plus the scan's devices not saved yet.
+    /// The network's saved devices, paged by device (#594).
+    @State private var saved = SavedDeviceRows()
+    @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
+    @Environment(MacInventoryModel.self) private var inventoryModel: MacInventoryModel?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    init(viewModel: DashboardViewModel) {
+        self.viewModel = viewModel
+    }
+
     /// Show all devices on iPad, cap at 5 on iPhone
-    private var visibleDevices: [DiscoveredDevice] {
-        if sizeClass == .regular {
-            return Array(viewModel.discoveredDevices)
-        }
-        return Array(viewModel.discoveredDevices.prefix(5))
+    private func visibleEntries(_ list: SavedDeviceList) -> [SavedDeviceList.Entry] {
+        sizeClass == .regular ? list.entries : Array(list.entries.prefix(5))
     }
 
     var body: some View {
+        let presence = presenceModel?.snapshot ?? DevicePresenceModel.noScans
+        let list = SavedDeviceList(
+            saved: saved.rows, live: viewModel.discoveredDevices,
+            network: viewModel.deviceNetworkID, sort: .status, showPast: false, presence: presence,
+            overlay: inventoryModel?.overlay ?? .none
+        )
         NavigationLink(value: DeviceListRoute()) {
-            GlassCard(statusGlow: Theme.Colors.info) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("ACTIVE DEVICES")
-                            .font(.system(.caption2, weight: .heavy))
-                            .foregroundStyle(Theme.Colors.textTertiary)
-                            .tracking(2.0)
-                        Spacer()
-                        HStack(spacing: 4) {
-                            Text("\(viewModel.deviceCount) total")
-                                .font(.system(.caption2, weight: .bold))
-                                .foregroundStyle(Theme.Colors.accent)
-                            Image(systemName: "chevron.right")
-                                .font(.system(.caption2, weight: .bold))
-                                .foregroundStyle(Theme.Colors.textTertiary)
-                        }
-                    }
-
-                    VStack(spacing: 0) {
-                        ForEach(visibleDevices) { device in
-                            DeviceRow(device: device)
-                            if device.id != visibleDevices.last?.id {
-                                Divider()
-                                    .background(Theme.Colors.divider)
-                                    .padding(.vertical, 4)
-                            }
-                        }
-                    }
-
-                    if viewModel.discoveredDevices.isEmpty {
-                        HStack(spacing: 8) {
-                            if viewModel.isScanning {
-                                ProgressView(value: viewModel.scanProgress)
-                                    .progressViewStyle(.circular)
-                                    .controlSize(.small)
-                                Text("SCANNING • \(viewModel.scanPhase.rawValue.uppercased())")
-                            } else if !viewModel.isConnected {
-                                Image(systemName: "wifi.slash")
-                                Text("CONNECT TO WI-FI TO SCAN")
-                            } else if viewModel.lastScanDate != nil {
-                                Image(systemName: "arrow.clockwise")
-                                Text("NO DEVICES FOUND • SCAN AGAIN")
-                            } else {
-                                Image(systemName: "dot.radiowaves.left.and.right")
-                                Text("NO SCAN YET • RUN A DEVICE SCAN")
-                            }
-                        }
-                        .font(.system(.caption2, design: .monospaced, weight: .black))
-                        .foregroundStyle(Theme.Colors.textTertiary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 10)
-                        .accessibilityIdentifier("dashboard_devices_emptyState")
-                    }
-                }
-            }
-            .accessibilityIdentifier("dashboard_card_localDevices")
+            card(list)
         }
         .buttonStyle(PlainButtonStyle())
         .frame(maxHeight: sizeClass == .regular ? .infinity : nil)
+        .readsSavedDevices(saved, network: viewModel.deviceNetworkID)
         .accessibilityIdentifier("dashboard_link_devices")
-        .accessibilityValue("\(viewModel.deviceCount) devices")
+        .accessibilityValue("\(list.onlineCount) online, \(list.entries.count) devices")
+    }
+
+    private func card(_ list: SavedDeviceList) -> some View {
+        GlassCard(statusGlow: Theme.Colors.info) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("DEVICES")
+                        .font(.system(.caption2, weight: .heavy))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .tracking(2.0)
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Text("\(list.onlineCount) online · \(list.entries.count) total")
+                            .font(.system(.caption2, weight: .bold))
+                            .foregroundStyle(Theme.Colors.accent)
+                        Image(systemName: "chevron.right")
+                            .font(.system(.caption2, weight: .bold))
+                            .foregroundStyle(Theme.Colors.textTertiary)
+                    }
+                }
+
+                // Where the states come from while the Mac's inventory is shown (#585).
+                if let source = list.sourceText {
+                    Label(source, systemImage: "desktopcomputer")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Colors.accent)
+                        .accessibilityIdentifier("dashboard_label_macInventory")
+                }
+
+                VStack(spacing: 0) {
+                    let entries = visibleEntries(list)
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .saved(let device):
+                            SavedDeviceRow(device: device, list: list)
+                        case .found(let device):
+                            DeviceRow(device: device, isOnline: list.freshness(of: device).isOnline)
+                                .accessibilityValue(list.foundText(device))
+                        case .mac(let record):
+                            MacOnlyDeviceRow(record: record, now: list.presence.now, accessibilityID: "dashboard_device_row_\(record.ipAddress)")
+                        }
+                        if entry.id != entries.last?.id {
+                            Divider()
+                                .background(Theme.Colors.divider)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                if list.entries.isEmpty || viewModel.isScanning {
+                    HStack(spacing: 8) {
+                        if viewModel.isScanning {
+                            ProgressView(value: viewModel.scanProgress)
+                                .progressViewStyle(.circular)
+                                .controlSize(.small)
+                            Text("SCANNING • \(viewModel.scanPhase.rawValue.uppercased())")
+                        } else if !viewModel.isConnected {
+                            Image(systemName: "wifi.slash")
+                            Text("CONNECT TO WI-FI TO SCAN")
+                        } else if viewModel.lastScanDate != nil {
+                            Image(systemName: "arrow.clockwise")
+                            Text("NO DEVICES FOUND • SCAN AGAIN")
+                        } else {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text("NO SCAN YET • RUN A DEVICE SCAN")
+                        }
+                    }
+                    .font(.system(.caption2, design: .monospaced, weight: .black))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 10)
+                    .accessibilityIdentifier("dashboard_devices_emptyState")
+                }
+            }
+        }
+        .accessibilityIdentifier("dashboard_card_localDevices")
+    }
+}
+
+/// A saved device on the dashboard card (#583): its presence dot, the latency only while online,
+/// else its state, and always how long ago it was last seen. A group of interfaces is one row
+/// (#594): the primary's name and icon, the current member's address.
+struct SavedDeviceRow: View {
+    let device: DeviceProjection
+    let list: SavedDeviceList
+
+    var body: some View {
+        let freshness = list.freshness(of: device)
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Theme.Colors.crystalBase)
+                    .frame(width: 36, height: 36)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Theme.Colors.divider, lineWidth: 1)
+                    )
+
+                Image(systemName: device.primary.deviceType.iconName)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.Colors.accent)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.displayName)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Theme.Colors.textStrong)
+                Text(device.ipAddress)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .tracking(0.3)
+                if let seen = list.phoneSightingText(device) {
+                    Text(seen)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: 6) {
+                    PresenceDot(freshness: freshness, size: 6)
+                    if let latency = list.latencyText(device) {
+                        Text(latency)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.Colors.success)
+                    } else if !freshness.isOnline {
+                        Text(freshness == .offline ? "Offline" : "Not checked")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                // The Mac's last seen says so; the phone's own reads as before (#585).
+                Text(list.macRecord(for: device) == nil ? list.relativeLastSeen(device) : "\(list.relativeLastSeen(device)) · from your Mac")
+                    .font(.system(.caption2, design: .rounded))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        // The state and last seen once, from the one place that words them.
+        .accessibilityValue([list.accessibilityText(device), list.phoneSightingText(device)].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityIdentifier("dashboard_device_row_\(device.ipAddress)")
     }
 }
 
 struct DeviceRow: View {
     let device: DiscoveredDevice
+    /// Whether the sighting is recent (#583): an old one shows no live dot or latency.
+    var isOnline = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -794,12 +930,12 @@ struct DeviceRow: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Circle()
-                    .fill(Theme.Colors.success)
-                    .frame(width: 6, height: 6)
-                Text(device.latencyText)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.Colors.success)
+                PresenceDot(freshness: isOnline ? .online : .notCheckedRecently, size: 6)
+                if isOnline {
+                    Text(device.latencyText)
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.Colors.success)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -945,9 +1081,9 @@ struct LiveEventTicker: View {
     }
 
     private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
     }()
 
     var body: some View {

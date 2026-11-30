@@ -4,7 +4,7 @@
 # NetMonitor-macOS/Views/Tools
 
 ## Purpose
-Network diagnostic tool views for macOS. Each tool is presented as a sheet from `ToolsView`. Tools share the same functional design as iOS but use macOS-native layout (no liquid glass theme).
+Network diagnostic tool views for macOS. Each tool opens in the main window's detail pane: `ToolsView` sets `selection = .tool(tool)` and `ContentView.toolView(for:)` shows it. Tools share the same functional design as iOS but use macOS-native layout (no liquid glass theme).
 
 ## Key Files
 
@@ -20,11 +20,15 @@ Network diagnostic tool views for macOS. Each tool is presented as a sheet from 
 | `WakeOnLanToolView.swift` | Magic packet sender with MAC address input |
 | `SpeedTestToolView.swift` | Download/upload speed test with gauge display |
 | `PortForwardsToolView.swift` | Read-only table of the router's UPnP port forwards (#400); state from Core `PortForwardsState` |
+| `SecurityReadoutView.swift` | Ranked risks from measured open ports (#454); findings from Core `SecurityRuleTable`, optional model overview via `SecurityReadoutMacViewModel` |
+| `TroubleshootToolView.swift` | Guided troubleshooter (#451): symptom → the app's fixed checks with live results → ranked likely causes → optional model explanation; state from Core `TroubleshootState` via `TroubleshootMacViewModel`. AX flow: `scripts/ax/451-troubleshoot.sh` |
+| `AskToolView.swift` | Ask your network (#452), in Monitoring and hidden without the model: a question answered by the on-device model through Core `AskToolbox` tools, with citations that open device detail (by `LocalDevice.id`) or the Timeline at the event's day, and the app's freshness line (`AskAnswer.freshness`, from the profile's `lastScanned`); state from Core `AskState` via `AskMacViewModel`. UI tests: `--uitest-ask=answer\|hold\|unavailable` (`Shared/UITest/AskUITestFixture.swift`). AX flow: `scripts/ax/452-ask.sh`. Live tools (#579): `pingDevice` and `networkStatus` (Core `AskLiveTools`) show the app's own lines (`ask_label_measurement_N`); under `--uitest-ask` they use the fixture's fake pinger. AX flow: `scripts/ax/579-ask-live.sh` |
 
 ## For AI Agents
 
 ### macOS Tool Pattern
-- Tools are sheets — always wrap in `ToolSheetContainer` for consistent chrome
+- Tools fill the detail pane — always wrap in `ToolSheetContainer` for consistent chrome; its Close calls the `closeTool` environment action (back to the Tools grid, #545)
+- Exceptions: Wi-Fi Heatmap (`../Heatmap/WiFiHeatmapView.swift`) and Timeline (`../TimelineView.swift`) are full-pane views without `ToolSheetContainer`, so they have no Close button; the toolbar Back button (`contentView_button_back`) is their only way back to the Tools grid
 - Service protocols from `NetMonitorCore` are injected via `@Environment`
 - Use `Table` (macOS 13+) for result lists with sortable columns where appropriate
 - Input validation: disable the run button until input is non-empty and valid

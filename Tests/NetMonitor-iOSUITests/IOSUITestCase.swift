@@ -10,6 +10,9 @@ class IOSUITestCase: XCTestCase {
     /// duplicating this class's `setUp()`.
     var additionalLaunchEnvironment: [String: String] { [:] }
 
+    /// Extra launch arguments, after `--uitesting --uitesting-reset`.
+    var additionalLaunchArguments: [String] { [] }
+
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -33,7 +36,7 @@ class IOSUITestCase: XCTestCase {
             }
             return false
         }
-        app.launchArguments += ["--uitesting", "--uitesting-reset"]
+        app.launchArguments += ["--uitesting", "--uitesting-reset"] + additionalLaunchArguments
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
         for (key, value) in additionalLaunchEnvironment {
@@ -145,4 +148,53 @@ class IOSUITestCase: XCTestCase {
         }
         return false
     }
+}
+
+extension XCUIElement {
+    /// Flips a `Toggle`. On iOS 26+ the identified `Switch` is the full-width row, so a tap at its centre
+    /// lands on the label and changes nothing; the unnamed `Switch` inside it is the control. Waits for
+    /// the value to change and fails the test if it doesn't.
+    func flipSwitch(file: StaticString = #filePath, line: UInt = #line) {
+        let before = value as? String
+        let control = switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        let changed = NSPredicate(format: "value != %@", before ?? "")
+        let result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: changed, object: self)], timeout: 3)
+        XCTAssertEqual(result, .completed, "\(self) should change value after the tap", file: file, line: line)
+    }
+}
+
+extension XCUIApplication {
+    /// Some element that carries the accessibility ID, of any type: first match. The iOS 27 runtime
+    /// reports a screen as a `CollectionView`, `ScrollView` or `Other` depending on its content, so an
+    /// `otherElements["screen_…"]` lookup misses it (#604); and it stamps a container's ID onto
+    /// children without their own, so a plain `[id]` subscript finds several and fails (#610).
+    /// Use it to ask whether a screen, card or control is there, or to tap it. The match can be a
+    /// stamped child rather than the container, so don't read a container's `staticTexts` or frame
+    /// from it: use `texts(carrying:)` for a card's content, or an element-type query.
+    func byID(_ identifier: String) -> XCUIElement {
+        descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    /// The non-empty static texts inside the container with this ID. iOS 27 stamps the container's ID
+    /// onto them, so this finds a card's real content whichever element `byID` returned.
+    func texts(carrying identifier: String) -> XCUIElementQuery {
+        staticTexts.matching(identifier: identifier).matching(NSPredicate(format: "label != ''"))
+    }
+
+    /// The first text inside the container whose label matches the regular expression, or a
+    /// non-existent element.
+    func text(carrying identifier: String, matching pattern: String) -> XCUIElement {
+        texts(carrying: identifier).matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
+    }
+}
+
+extension XCUIElementQuery {
+    /// True when nothing matches. `count == 0` is rejected by SwiftLint's `empty_count` rule, and
+    /// `isEmpty` is not a member of `XCUIElementQuery`, so a stock name could clash with a later SDK.
+    var hasNoMatches: Bool { !element(boundBy: 0).exists }
 }

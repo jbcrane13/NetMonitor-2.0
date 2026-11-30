@@ -14,6 +14,7 @@ import os
 struct DataSettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(DeviceDiscoveryCoordinator.self) private var deviceDiscovery: DeviceDiscoveryCoordinator?
+    @Environment(AlertRuleStore.self) private var ruleStore: AlertRuleStore?
     @AppStorage(HistoryRetention.key) private var historyRetention = HistoryRetention.default.rawValue
 
     @State private var showExportDialog = false
@@ -32,7 +33,11 @@ struct DataSettingsView: View {
             } header: {
                 Text("History")
             } footer: {
-                Text("Older measurements, monitoring sessions and timeline events will be automatically deleted to save space.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Older measurements, monitoring sessions and timeline events will be automatically deleted to save space.")
+                    Text("Event history keeps up to the newest \(NetworkEventService.eventCeiling.formatted()) events.")
+                        .accessibilityIdentifier("settings_label_eventHistoryCeiling")
+                }
             }
 
             SwiftUI.Section {
@@ -98,12 +103,17 @@ struct DataSettingsView: View {
         do {
             try modelContext.delete(model: TargetMeasurement.self)
             try modelContext.delete(model: NetworkTarget.self)
-            try modelContext.delete(model: LocalDevice.self)
+            // Device rows are deleted only through the group writer (#594).
+            try DeviceGroupWriter(context: modelContext).deleteAll()
             try modelContext.delete(model: SessionRecord.self)
             try modelContext.save()
+            // The deleted targets' device links go with them (#450).
+            ruleStore?.unlinkAllTargets()
             // Forget remembered devices too, so change detection starts a fresh baseline (#393).
-            DeviceChangeTracker().clearAll()
+            LegacyDeviceChangeRegistry.clear()
+            ScanHistory().clearAll()
             DeviceSuggestionStore().clearAll()
+            HealthScoreHistoryStore.shared.clearAll()
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
         }

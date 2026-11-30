@@ -291,14 +291,16 @@ struct DeviceDiscoveryNewDeviceHookTests {
             pipelineFactory: { _ in
                 ScanPipeline(steps: [ScanPipeline.Step(phases: [ListUpsertPhase(box: box)], concurrent: false)])
             },
-            portChecker: { _, _, _ in false }
+            portChecker: { _, _, _ in false },
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
         )
         let suite = "DeviceDiscoveryNewDeviceHookTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         defer { defaults.removePersistentDomain(forName: suite) }
-        coordinator.changeTracker = DeviceChangeTracker(defaults: defaults)
         var reported: [[String]] = []
-        coordinator.onDeviceChanges = { events in
+        coordinator.addDeviceChangeHandler { events, _ in
             let firstSeen = events.compactMap { event -> String? in
                 if case let .firstSeen(device) = event {
                     return device.ipAddress
@@ -332,7 +334,8 @@ struct DeviceDiscoveryNewDeviceHookTests {
         coordinator.startScan()
         await waitUntil { !coordinator.isScanning }
         let rows = try container.mainContext.fetch(FetchDescriptor<LocalDevice>())
-        #expect(rows.first { $0.ipAddress == "192.0.2.4" }?.status == .cached)
+        // A cached sighting never makes a row (#596).
+        #expect(!rows.contains { $0.ipAddress == "192.0.2.4" })
         #expect(reported == [["192.0.2.3"]])
 
         // When that device first answers, it alerts once (#393 folds in the #407 trade-off).
@@ -367,14 +370,16 @@ struct DeviceDiscoveryNewDeviceHookTests {
             pipelineFactory: { _ in
                 ScanPipeline(steps: [ScanPipeline.Step(phases: [ListUpsertPhase(box: box)], concurrent: false)])
             },
-            portChecker: { _, _, _ in false }
+            portChecker: { _, _, _ in false },
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
         )
         let suite = "UpgradeSeedTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         defer { defaults.removePersistentDomain(forName: suite) }
-        coordinator.changeTracker = DeviceChangeTracker(defaults: defaults)
         var events: [DeviceChangeEvent] = []
-        coordinator.onDeviceChanges = { events += $0 }
+        coordinator.addDeviceChangeHandler { changes, _ in events += changes }
 
         coordinator.startScan()
         await waitUntil { !coordinator.isScanning }

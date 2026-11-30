@@ -19,10 +19,20 @@ public final class NetworkProfileManager {
         activeProfilesProvider().isEmpty ? nil : localProfile
     }
 
+    /// Whether an observation of network `id` still describes where this device is (#628): see
+    /// `observationNetworkIsCurrent(_:saved:current:)`, with this manager's profiles.
+    public func observationNetworkIsCurrent(_ id: UUID) -> Bool {
+        Self.observationNetworkIsCurrent(id, saved: profiles, current: connectedLocalProfile)
+    }
+
     private let userDefaults: UserDefaults
     private let activeProfilesProvider: @Sendable () -> [NetworkProfile]
+    /// Which same-subnet network the detected local network is (#628 PR B): given its group and the
+    /// ID it had before identification (the v1 map's), the ID it goes by. Set on the Mac by
+    /// `NetworkIdentityController`; nil keeps the v1 ID (the iPhone).
+    @ObservationIgnored public var localNetworkIdentity: (@MainActor (NetworkGroup, UUID) -> UUID)?
 
-    private static let storageKey = "netmonitor.networkProfiles"
+    nonisolated private static let storageKey = "netmonitor.networkProfiles"
 
     public init(
         userDefaults: UserDefaults = .standard,
@@ -122,9 +132,7 @@ public final class NetworkProfileManager {
         let normalizedInterface = interfaceName?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        let resolvedInterface = (normalizedInterface?.isEmpty == false)
-            ? normalizedInterface!
-            : "companion-\(gateway)"
+        let resolvedInterface = normalizedInterface.flatMap { $0.isEmpty ? nil : $0 } ?? "companion-\(gateway)"
         let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Companion \(cidr.cidr)"
             : name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -233,7 +241,10 @@ public final class NetworkProfileManager {
         detected.discoveryMethod = .auto
         // Each network the device joins gets its own id, so devices found on one network
         // are never listed, merged or cached under another one on the same interface.
-        let networkID = resolveLocalNetworkID(for: detected)
+        var networkID = resolveLocalNetworkID(for: detected)
+        if let localNetworkIdentity {
+            networkID = localNetworkIdentity(NetworkGroup(interface: detected.interfaceName, subnet: detected.subnet), networkID)
+        }
         if networkID != detected.id {
             detected = detected.withID(networkID)
         }
@@ -323,69 +334,6 @@ public final class NetworkProfileManager {
         detectActiveProfiles().first
     }
 
-    // MARK: - Persistence
-
-    private func loadProfiles() {
-        guard let data = userDefaults.data(forKey: Self.storageKey), let decoded = try? JSONDecoder().decode([NetworkProfile].self, from: data) else { return }
-        profiles = decoded
-        activeProfile = Self.primaryProfile(from: decoded)
-    }
-
-    private func persistProfiles() {
-        guard let encoded = try? JSONEncoder().encode(profiles) else { return }
-        userDefaults.set(encoded, forKey: Self.storageKey)
-    }
-
-    // MARK: - Per-network ids
-
-    /// "interface|subnet" → profile id, for every local network this device has been on.
-    private static let knownLocalNetworksKey = "netmonitor.knownLocalNetworkIDs"
-
-    nonisolated static func localNetworkKey(interface: String, subnet: String) -> String {
-        "\(interface)|\(subnet)"
-    }
-
-    /// The id the detected network goes by. Before this, a detected network's id was its
-    /// interface's `stableID`, so the home network and any other Wi-Fi shared one id and
-    /// each one showed the other's devices. Now:
-    /// - a network seen before keeps the id it had, so its devices come back;
-    /// - the first network seen on an interface keeps the interface's `stableID`, which is
-    ///   what every existing install already stored its devices under;
-    /// - any other network on that interface gets an id derived from interface and subnet.
-    /// Read from and written to `userDefaults` on every call, because each view model owns
-    /// its own manager and they must all agree on the id.
-    private func resolveLocalNetworkID(for detected: NetworkProfile) -> UUID {
-        let stored = userDefaults.dictionary(forKey: Self.knownLocalNetworksKey) as? [String: String] ?? [:]
-        var known = stored.compactMapValues(UUID.init(uuidString:))
-        let before = known
-
-        // Seed with the local profile persisted before this map existed, so an update keeps
-        // the current network's devices under the id they were saved with.
-        for profile in profiles where profile.isLocal && profile.discoveryMethod == .auto {
-            let key = Self.localNetworkKey(interface: profile.interfaceName, subnet: profile.subnet)
-            if known[key] == nil, !known.values.contains(profile.id) {
-                known[key] = profile.id
-            }
-        }
-
-        let key = Self.localNetworkKey(interface: detected.interfaceName, subnet: detected.subnet)
-        let id: UUID
-        if let existing = known[key] {
-            id = existing
-        } else if known.values.contains(detected.id) {
-            id = NetworkProfile.networkID(forKey: key)
-            known[key] = id
-        } else {
-            id = detected.id
-            known[key] = id
-        }
-
-        if known != before {
-            userDefaults.set(known.mapValues(\.uuidString), forKey: Self.knownLocalNetworksKey)
-        }
-        return id
-    }
-
     // MARK: - Helpers
 
     private struct CIDRDescriptor {
@@ -472,5 +420,132 @@ public final class NetworkProfileManager {
             }
             persistProfiles()
         }
+    }
+}
+
+// MARK: - Persistence and per-network ids
+
+extension NetworkProfileManager {
+    // MARK: - Persistence
+
+    /// The profiles saved in `userDefaults`, read without detecting or writing (#491). For code
+    /// that only needs the current network: a manager of its own would save its startup copy of
+    /// the list over networks other managers added since.
+    nonisolated public static func savedProfiles(in userDefaults: UserDefaults = .standard) -> [NetworkProfile] {
+        guard let data = userDefaults.data(forKey: storageKey) else { return [] }
+        return (try? JSONDecoder().decode([NetworkProfile].self, from: data)) ?? []
+    }
+
+    /// The saved local network, chosen as ``localProfile`` chooses it. Read only.
+    /// The network this device is on now (#582, #585): the saved local network when a live
+    /// interface is on that same network (interface and subnet); nil without a live interface, or on a
+    /// network not saved yet. Read only.
+    nonisolated public static func currentProfile(
+        active: () -> [NetworkProfile] = detectActiveProfiles, saved: () -> NetworkProfile? = { savedLocalProfile() }
+    ) -> NetworkProfile? {
+        guard let local = saved() else { return nil }
+        return active().contains { $0.interfaceName == local.interfaceName && $0.subnet == local.subnet } ? local : nil
+    }
+
+    /// Whether an observation of network `id` still describes where this device is (#628, for
+    /// `NetworkJoinClock.networkIsCurrent`): a manual or companion network (reached by route) always;
+    /// the local network only while this device is on it (`current`); any other ID, such as a local
+    /// network this device has left, never.
+    nonisolated public static func observationNetworkIsCurrent(
+        _ id: UUID, saved: [NetworkProfile], current: NetworkProfile?
+    ) -> Bool {
+        if let profile = saved.first(where: { $0.id == id }), !(profile.isLocal && profile.discoveryMethod == .auto) {
+            return true
+        }
+        return current?.id == id
+    }
+
+    /// `observationNetworkIsCurrent(_:saved:current:)` with the profiles saved in `userDefaults`
+    /// and the network this device is on now (`currentProfile`), for code without a manager.
+    nonisolated public static func observationNetworkIsCurrent(_ id: UUID, in userDefaults: UserDefaults = .standard) -> Bool {
+        observationNetworkIsCurrent(
+            id, saved: savedProfiles(in: userDefaults), current: currentProfile(saved: { savedLocalProfile(in: userDefaults) })
+        )
+    }
+
+    nonisolated public static func savedLocalProfile(in userDefaults: UserDefaults = .standard) -> NetworkProfile? {
+        let saved = savedProfiles(in: userDefaults)
+        return saved.first { $0.isLocal && $0.discoveryMethod == .auto } ?? saved.first(where: \.isLocal)
+    }
+
+    private func loadProfiles() {
+        let decoded = Self.savedProfiles(in: userDefaults)
+        guard !decoded.isEmpty else { return }
+        profiles = decoded
+        activeProfile = Self.primaryProfile(from: decoded)
+    }
+
+    private func persistProfiles() {
+        guard let encoded = try? JSONEncoder().encode(profiles) else { return }
+        userDefaults.set(encoded, forKey: Self.storageKey)
+    }
+
+    // MARK: - Per-network ids
+
+    /// "interface|subnet" → profile id, for every local network this device has been on.
+    nonisolated private static let knownLocalNetworksKey = "netmonitor.knownLocalNetworkIDs"
+
+    /// The v1 map, "interface|subnet" → network ID: what identification migrates from (#628 PR B). Like
+    /// `resolveLocalNetworkID`, it's seeded with the local profile saved before the map existed (#645).
+    nonisolated public static func knownLocalNetworkIDs(in userDefaults: UserDefaults = .standard) -> [String: UUID] {
+        var known = (userDefaults.dictionary(forKey: knownLocalNetworksKey) as? [String: String] ?? [:])
+            .compactMapValues(UUID.init(uuidString:))
+        for profile in savedProfiles(in: userDefaults) where profile.isLocal && profile.discoveryMethod == .auto {
+            let key = localNetworkKey(interface: profile.interfaceName, subnet: profile.subnet)
+            if known[key] == nil, !known.values.contains(profile.id) {
+                known[key] = profile.id
+            }
+        }
+        return known
+    }
+
+    nonisolated static func localNetworkKey(interface: String, subnet: String) -> String {
+        "\(interface)|\(subnet)"
+    }
+
+    /// The id the detected network goes by. Before this, a detected network's id was its
+    /// interface's `stableID`, so the home network and any other Wi-Fi shared one id and
+    /// each one showed the other's devices. Now:
+    /// - a network seen before keeps the id it had, so its devices come back;
+    /// - the first network seen on an interface keeps the interface's `stableID`, which is
+    ///   what every existing install already stored its devices under;
+    /// - any other network on that interface gets an id derived from interface and subnet.
+    /// Read from and written to `userDefaults` on every call, because each view model owns
+    /// its own manager and they must all agree on the id.
+    private func resolveLocalNetworkID(for detected: NetworkProfile) -> UUID {
+        let stored = userDefaults.dictionary(forKey: Self.knownLocalNetworksKey) as? [String: String] ?? [:]
+        var known = stored.compactMapValues(UUID.init(uuidString:))
+        let before = known
+
+        // Seed with the local profile persisted before this map existed, so an update keeps
+        // the current network's devices under the id they were saved with.
+        for profile in profiles where profile.isLocal && profile.discoveryMethod == .auto {
+            let key = Self.localNetworkKey(interface: profile.interfaceName, subnet: profile.subnet)
+            if known[key] == nil, !known.values.contains(profile.id) {
+                known[key] = profile.id
+            }
+        }
+
+        let key = Self.localNetworkKey(interface: detected.interfaceName, subnet: detected.subnet)
+        let id: UUID
+        if let existing = known[key] {
+            id = existing
+        } else if known.values.contains(detected.id) {
+            id = NetworkProfile.networkID(forKey: key)
+            known[key] = id
+        } else {
+            id = detected.id
+            known[key] = id
+        }
+
+        if known != before {
+            userDefaults.set(known.mapValues(\.uuidString), forKey: Self.knownLocalNetworksKey)
+        }
+        return id
     }
 }

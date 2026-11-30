@@ -16,17 +16,22 @@ struct NetworkDetailView: View {
 
     @Query private var targets: [NetworkTarget]
 
-    /// Persists connectivity transitions and latency samples for this profile.
-    @State private var connectivityMonitor: ConnectivityMonitor?
     /// Computes uptime statistics from persisted records for display in ISPHealthCard.
     @State private var uptimeViewModel: UptimeViewModel?
     /// Shared by the health gauge and the Health Checks card so one refresh feeds both.
     @State private var healthViewModel = NetworkHealthScoreMacViewModel()
+    /// The "since yesterday" brief, shared so navigation keeps its cache (#491 S6). Not view state:
+    /// the app owns it, and the view only reads it.
+    private var changeBrief: ChangeBriefMacViewModel { ChangeBriefMacViewModel.dashboard }
 
     /// Shared diagnostics card stack used across all layout modes.
     /// WiFi Signal is 2nd so the live sparkline is visible without scrolling.
     private func diagnosticsStack(gap: CGFloat) -> some View {
         VStack(spacing: gap) {
+            if let brief = changeBrief.brief {
+                ChangeBriefCard(brief: brief)
+            }
+
             LatencyAnalysisCard(
                 session: session,
                 gatewayLatencyHistory: gatewayLatencyHistory
@@ -103,18 +108,27 @@ struct NetworkDetailView: View {
         let lastScanTime: Date?
     }
 
+    /// What the brief depends on: the network, a finished scan (its events are recorded by then),
+    /// and the scan state, so a scan in progress asks nothing and its end asks again.
+    private struct BriefRefreshKey: Equatable {
+        let profileID: UUID
+        let lastScanTime: Date?
+        let isScanning: Bool
+    }
+
     /// Gathers the Mac's own Wi-Fi and device readings, then refreshes the health score and checks.
     private func refreshHealth() async {
         let connection = try? await NetworkInfoService().getCurrentConnection()
         let isWiFi = connection?.connectionType == .wifi
-        let deviceCount = deviceDiscovery.flatMap { $0.lastScanTime == nil ? nil : $0.discoveredDevices.count }
+        let deviceCount = deviceDiscovery.flatMap { $0.lastScanTime == nil ? nil : $0.projectedDevices.count }
         await healthViewModel.refresh(
             gatewayIP: profile.gatewayIP.isEmpty ? nil : profile.gatewayIP,
             localInputs: HealthCheckInputs(
                 wifiRSSI: isWiFi ? connection?.signalStrength : nil,
                 deviceCount: deviceCount,
                 linkSpeedMbps: connection?.linkSpeed.map(Double.init)
-            )
+            ),
+            networkProfileID: profileManager?.connectedLocalProfile?.id
         )
     }
 
@@ -198,6 +212,18 @@ struct NetworkDetailView: View {
         .task(id: HealthRefreshKey(profileID: profile.id, lastScanTime: deviceDiscovery?.lastScanTime)) {
             await refreshHealth()
         }
+        // On appear and after each scan. Scan-completed handlers, which record the scan's events, run
+        // before the coordinator publishes the end of the scan, so this sees them without waiting.
+        .task(id: BriefRefreshKey(
+            profileID: profile.id, lastScanTime: deviceDiscovery?.lastScanTime, isScanning: deviceDiscovery?.isScanning ?? false
+        )) {
+            await changeBrief.refresh(
+                devices: ChangeBriefMacViewModel.savedDevices(for: profile.id, in: modelContext),
+                networkProfileID: profile.id,
+                presence: deviceDiscovery?.presence() ?? PresenceSnapshot(lastScans: [:], now: Date()),
+                isScanning: deviceDiscovery?.isScanning ?? false
+            )
+        }
     }
 
     /// A network this Mac is not on: live cards would describe the wrong network,
@@ -263,16 +289,8 @@ struct NetworkDetailView: View {
             }
         }
         .onAppear {
-            // Initialize connectivity monitoring and uptime stats if not yet set up.
-            // Only for the local network: pinging another network's gateway from here
-            // would record this Mac's connection under that network's history.
-            if connectivityMonitor == nil, Self.showsLiveDiagnostics(for: profile) {
-                let monitor = ConnectivityMonitor(
-                    profileID: profile.id,
-                    gatewayIP: profile.gatewayIP,
-                    modelContext: modelContext
-                )
-                connectivityMonitor = monitor
+            // Uptime stats for the local network. The app records its connectivity (#491 D8).
+            if uptimeViewModel == nil, Self.showsLiveDiagnostics(for: profile) {
                 let vm = UptimeViewModel(profileID: profile.id, modelContext: modelContext)
                 vm.load()
                 uptimeViewModel = vm
@@ -281,15 +299,6 @@ struct NetworkDetailView: View {
             if let session, !session.isMonitoring {
                 session.startMonitoring()
             }
-        }
-        .task(priority: .utility) {
-            // Starts NWPathMonitor and periodic latency sampling.
-            // Automatically cancelled when the view disappears.
-            await connectivityMonitor?.start()
-        }
-        .onDisappear {
-            // The path monitor outlives the cancelled task; stop it with the view.
-            connectivityMonitor?.stop()
         }
     }
 }

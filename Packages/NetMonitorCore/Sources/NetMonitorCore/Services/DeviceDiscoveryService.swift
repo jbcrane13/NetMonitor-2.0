@@ -1,6 +1,8 @@
 import Foundation
+import os
 import Network
 import NetworkScanKit
+import Synchronization
 
 @MainActor
 @Observable
@@ -11,10 +13,52 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Observable properties (read by SwiftUI on MainActor)
 
     public private(set) var discoveredDevices: [DiscoveredDevice] = []
-    public private(set) var isScanning: Bool = false
+    public private(set) var isScanning: Bool = false {
+        didSet { Self.scanningNow.withLock { $0 = isScanning } }
+    }
+
     public private(set) var scanProgress: Double = 0
     public private(set) var scanPhase: ScanDisplayPhase = .idle
     public private(set) var lastScanDate: Date?
+    /// The last scan that ran to the end, as published with `lastScanDate` (#589).
+    public private(set) var completedScanDevices: [DiscoveredDevice] = []
+    /// The Mac's answers for the last completed scan, kept apart from its devices (#585).
+    public private(set) var completedScanMacSightings: [DiscoveredDevice] = []
+    /// The Mac's answers gathered by the running scan, published with it.
+    private var pendingMacSightings: [DiscoveredDevice] = []
+    /// The token the last completed scan started with (#628).
+    public private(set) var completedScanToken: JoinToken?
+    /// Called on the main actor when a scan is dropped because its token went stale (#628), with the
+    /// network it scanned (nil: the subnet it was asked for): the app schedules a replacement scan.
+    /// Raised by both drop points: `finishScan` and `retractScan(_:)`.
+    public var onScanDropped: (@MainActor (NetworkProfile?) -> Void)?
+    /// Scans dropped so far because the path changed while they ran (#628).
+    public private(set) var droppedScanCount = 0
+    /// The token `discoveredDevices` was observed under (#628): the running or last scan's, a list
+    /// cached this launch keeps its scan's, and one loaded from disk is `.unverified`. A device-row
+    /// write from the list checks it (`NetworkJoinClock.isCurrent`) right before it writes.
+    public private(set) var discoveredDevicesToken: JoinToken? = .unverified
+    /// The token each list in `cachedDevicesByProfileID` was published under this launch.
+    private var cachedTokensByKey: [String: JoinToken] = [:]
+    /// What the last publish replaced, so a scan dropped after it was published can be retracted.
+    private struct Published {
+        let lastScanDate: Date?
+        let devices: [DiscoveredDevice]
+        let macSightings: [DiscoveredDevice]
+        let token: JoinToken?
+        let profile: NetworkProfile?
+        let cacheKey: String
+        let cached: [DiscoveredDevice]?
+        let cachedToken: JoinToken?
+    }
+
+    private var beforeLastPublish: Published?
+    /// The network the last completed scan scanned; nil for a subnet scan.
+    private var completedScanProfile: NetworkProfile?
+    private static let logger = Logger(subsystem: "com.netmonitor", category: "discovery")
+    private let joinClock: NetworkJoinClock
+    /// The scan's phases; tests pass a fixture (#628).
+    private let pipelineFactory: @MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline
 
     // MARK: - Private scan filter / target types
 
@@ -51,8 +95,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     public init(
         macConnectionService: (any MacConnectionServiceProtocol)? = nil,
-        userDefaults: UserDefaults = .standard
+        userDefaults: UserDefaults = .standard,
+        joinClock: NetworkJoinClock = .shared,
+        pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
+        self.joinClock = joinClock
+        self.pipelineFactory = pipelineFactory ?? { Self.makePipeline(bonjourService: $0, nameResolver: $1) }
         self.macConnectionService = macConnectionService
         self.userDefaults = userDefaults
         loadCachedDevices()
@@ -90,7 +138,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             source: device.source,
             networkProfileID: profileID,
             isCached: keepCached && device.isCached,
-            identity: device.identity
+            identity: device.identity,
+            bonjourClaims: device.bonjourClaims
         )
     }
 
@@ -118,12 +167,14 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     /// Flush accumulated devices and progress to UI.
     private func flushToMainActor(
+        token: JoinToken,
         progress: Double? = nil,
         phase: ScanDisplayPhase? = nil,
         profileID: UUID? = nil
     ) async {
         let devices = await engine.accumulator.snapshot().map { Self.withProfile($0, profileID: profileID) }
         self.discoveredDevices = devices
+        self.discoveredDevicesToken = token
         if let progress {
             self.scanProgress = progress
         }
@@ -153,6 +204,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 
     private func performScan(subnet: String? = nil, profile: NetworkProfile? = nil) async {
+        // The path the scan's device observations start on (#628).
+        let token = joinClock.token(for: profile?.id)
         let scanTarget: ScanTarget
         if let profile {
             scanTarget = makeScanTarget(profile: profile)
@@ -172,12 +225,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         scanProgress = 0
         scanPhase = .arpScan
         discoveredDevices = staleDevices
+        discoveredDevicesToken = cachedTokensByKey[cacheKey] ?? .unverified
         progressCoalescer = ScanProgressCoalescer()
 
         defer {
             isScanning = false
             scanPhase = .idle
-            lastScanDate = Date()
         }
 
         // If paired with Mac, kick off its scan early (it runs in parallel)
@@ -204,7 +257,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         // Names through the gateway's DNS too: a VPN's DNS (Tailscale) knows no LAN names.
         let nameResolver = GatewayNameResolver(interface: interfaceName)
 
-        let pipeline = Self.makePipeline(bonjourService: bonjourService, nameResolver: nameResolver)
+        let pipeline = pipelineFactory(bonjourService, nameResolver)
 
         // Run the scan engine
         let engineRef = engine
@@ -224,6 +277,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
                 guard let self else { return }
                 self.scanProgress = progress
                 self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
+                self.discoveredDevicesToken = token
                 if let phase = ScanDisplayPhase(phaseID: phaseID) {
                     self.scanPhase = phase
                 }
@@ -237,23 +291,93 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         scanProgress = 0.90
 
         let macStillConnected = macConnectionService?.connectionState.isConnected ?? false
-        if macStillConnected {
+        // An inventory Mac sends its list after each of its own scans (#585): no request, no wait.
+        if macStillConnected, macConnectionService?.macOffersInventory != true {
             await macConnectionService?.send(command: CommandPayload(action: .refreshDevices))
             try? await Task.sleep(for: .seconds(1))
         }
         guard !Task.isCancelled else { return }
-        await mergeCompanionDevices(filter: scanTarget.filter, profileID: profileID)
+        await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected)
         await identifyDevices(context: context, nameResolver: nameResolver)
-        await flushToMainActor(progress: 0.95, profileID: profileID)
+        await flushToMainActor(token: token, progress: 0.95, profileID: profileID)
 
         // Final sort and flush
         let sorted = await engine.accumulator.sortedSnapshot().map { Self.withProfile($0, profileID: profileID) }
+        // Stopped during the companion merge or identity steps: not a finished scan, and its
+        // engine may already hold a newer scan's devices (#582).
+        guard !Task.isCancelled else { return }
         let result = Self.finalDevices(scanned: sorted, previous: staleDevices)
+        finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile)
+    }
+
+    /// Publishes a finished scan, unless a path update or resume happened since it started (#628):
+    /// then its devices may be another network's, so it is not published, cached or saved, and the
+    /// list goes back to `previous`, with the token it was published under. The check and the
+    /// publish run in one main-actor block.
+    private func finishScan(
+        _ result: [DiscoveredDevice], restoring previous: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?
+    ) {
+        guard joinClock.isCurrent(token) else {
+            Self.logger.notice("Scan dropped: the network path changed while it ran")
+            discoveredDevices = previous
+            discoveredDevicesToken = cachedTokensByKey[cacheKey] ?? .unverified
+            droppedScanCount += 1
+            onScanDropped?(profile)
+            return
+        }
+        publishCompletedScan(result, cacheKey: cacheKey, token: token, profile: profile)
+    }
+
+    /// Whether the last completed scan's token is still current (#628): a caller stamps "last
+    /// scanned" or counts a scan only then. False before any scan has completed.
+    public var lastScanIsCurrent: Bool {
+        joinClock.isCurrent(completedScanToken)
+    }
+
+    /// Retracts the scan published under `token` when its token went stale before it was saved
+    /// (#628): its last scan date, completed list, list and cache go back to what they were, and the
+    /// scan counts as dropped (`droppedScanCount`, `onScanDropped`). False, and nothing changes, when
+    /// `token` isn't the last published scan's or is still current.
+    @discardableResult
+    public func retractScan(_ token: JoinToken) -> Bool {
+        guard token == completedScanToken, !joinClock.isCurrent(token), let before = beforeLastPublish else { return false }
+        Self.logger.notice("Scan dropped: the network path changed before it was saved")
+        let profile = completedScanProfile
+        lastScanDate = before.lastScanDate
+        completedScanDevices = before.devices
+        completedScanMacSightings = before.macSightings
+        completedScanToken = before.token
+        completedScanProfile = before.profile
+        cachedDevicesByProfileID[before.cacheKey] = before.cached
+        cachedTokensByKey[before.cacheKey] = before.cachedToken
+        persistCachedDevices()
+        discoveredDevices = before.cached ?? []
+        discoveredDevicesToken = before.cachedToken ?? .unverified
+        beforeLastPublish = nil
+        droppedScanCount += 1
+        onScanDropped?(profile)
+        return true
+    }
+
+    /// Publishes a scan that ran to the end. Only such a scan moves `lastScanDate` and
+    /// `completedScanDevices`: a stopped one leaves a partial list (#582, #589).
+    private func publishCompletedScan(_ result: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?) {
+        beforeLastPublish = Published(
+            lastScanDate: lastScanDate, devices: completedScanDevices, macSightings: completedScanMacSightings, token: completedScanToken,
+            profile: completedScanProfile, cacheKey: cacheKey, cached: cachedDevicesByProfileID[cacheKey], cachedToken: cachedTokensByKey[cacheKey]
+        )
+        completedScanProfile = profile
         discoveredDevices = result
         cachedDevicesByProfileID[cacheKey] = result
         persistCachedDevices()
         scanProgress = 1.0
         scanPhase = .done
+        completedScanDevices = result
+        completedScanMacSightings = pendingMacSightings
+        completedScanToken = token
+        discoveredDevicesToken = token
+        cachedTokensByKey[cacheKey] = token
+        lastScanDate = Date()
     }
 
     /// Identity after the Mac companion's devices are merged: the enrolled UniFi controller's
@@ -355,27 +479,154 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
         return hosts
     }
+}
 
-    // MARK: - Mac Companion Merge
+// MARK: - Mac Companion Merge
 
-    /// Merge devices discovered by the paired Mac into accumulated results.
-    private func mergeCompanionDevices(filter: ScanFilter, profileID: UUID?) async {
-        let macDevices = macConnectionService?.lastDeviceList?.devices
-        guard let macDevices else { return }
+extension DeviceDiscoveryService {
 
-        for macDevice in macDevices where macDevice.isOnline {
-            guard filter.contains(ipAddress: macDevice.ipAddress) else { continue }
+    /// The oldest a Mac's device list may be and still count as the devices answering now (#598).
+    nonisolated public static let companionListFreshness: TimeInterval = 120
 
-            await engine.accumulator.upsert(DiscoveredDevice(
-                ipAddress: macDevice.ipAddress,
-                hostname: macDevice.hostname,
-                vendor: macDevice.vendor,
-                macAddress: macDevice.macAddress.isEmpty ? nil : macDevice.macAddress,
+    /// The paired Mac's devices as this scan's sightings, and whether they are fresh: only while the
+    /// Mac is connected and its list arrived within `companionListFreshness`. A stale list (the Mac
+    /// disconnected, or its list is old) is left out of the scan (`mergeCompanion`) (#598). A device
+    /// with `members` (a Mac with #594 PR2) gives one sighting per interface that answered the Mac's
+    /// latest scan, when that scan is newer than `ownLastScan` (this phone's own last scan of the
+    /// network); a newly received list is not proof of a new scan. The Mac's scan is placed on this
+    /// phone's clock as `receivedAt - scanAge`, never by comparing the two devices' clocks (#619).
+    /// A list that carries `network` is an `inventory.v1` Mac's (#585) and adds nothing to the scan,
+    /// whatever its heartbeat said yet: its answers refresh existing rows apart (`inventorySightings`).
+    nonisolated public static func companionSightings(
+        list: DeviceListPayload?,
+        receivedAt: Date?,
+        macConnected: Bool,
+        now: Date,
+        includes: (String) -> Bool,
+        profileID: UUID?,
+        ownLastScan: Date? = nil
+    ) -> (devices: [DiscoveredDevice], fresh: Bool) {
+        guard let list, list.network == nil else { return ([], false) }
+        let fresh = macConnected && receivedAt.map { now.timeIntervalSince($0) < companionListFreshness } == true
+        func sighting(ipAddress: String, macAddress: String?, of device: DeviceInfo, named: Bool = true) -> DiscoveredDevice {
+            DiscoveredDevice(
+                ipAddress: ipAddress,
+                hostname: named ? device.hostname : nil,
+                vendor: device.vendor,
+                macAddress: (macAddress ?? "").isEmpty ? nil : macAddress,
                 latency: nil,
-                discoveredAt: Date(),
+                discoveredAt: receivedAt ?? now,
                 source: .macCompanion,
                 networkProfileID: profileID
-            ))
+            )
+        }
+        let devices = list.devices.flatMap { device -> [DiscoveredDevice] in
+            // A Mac before #594 PR2: the device's one address, when it answered the Mac's latest scan.
+            guard let members = device.members else {
+                return device.isOnline && includes(device.ipAddress)
+                    ? [sighting(ipAddress: device.ipAddress, macAddress: device.macAddress, of: device)] : []
+            }
+            // Each interface that answered a Mac scan newer than the phone's own (#594 PR2), with
+            // the Mac's scan placed on this phone's clock by its age when sent (#619).
+            return members.filter { member in
+                // A negative, non-finite or absurd age is rejected, never read as a scan at sending
+                // (#585 review): a Mac whose clock went back would renew its old answers.
+                if member.scanAge != nil, MacInventory.validAge(member.scanAge) == nil {
+                    return false
+                }
+                let scannedHere = MacInventory.validAge(member.scanAge).map { (receivedAt ?? now).addingTimeInterval(-$0) }
+                return member.answeredLatestScan && includes(member.ipAddress)
+                    && (ownLastScan.map { own in scannedHere.map { $0 > own } ?? false } ?? true)
+            }.map { member in
+                // The device's name is its primary's: another interface's sighting carries none, so
+                // one without a MAC still matches the phone's own row at its address (#619).
+                let isPrimary = member.isPrimary ?? (members.count == 1)
+                return sighting(ipAddress: member.ipAddress, macAddress: member.macAddress, of: device, named: isPrimary)
+            }
+        }
+        return (devices, fresh)
+    }
+
+    /// The paired Mac's devices for this scan: an older Mac's list merged into the scan when fresh
+    /// (`companionSightings`); an inventory Mac's answers kept apart for the reconciler, only while
+    /// its inventory is live for the scanned network (#585).
+    private func mergeCompanionDevices(filter: ScanFilter, profile: NetworkProfile?, macConnected: Bool) async {
+        let list = macConnectionService?.lastDeviceList, receivedAt = macConnectionService?.lastDeviceListReceivedAt
+        let ownLastScan = ScanHistory().lastScanTime(for: profile?.id)
+        pendingMacSightings = []
+        if let list, list.network != nil {
+            // The phone's current network, not the scanned or selected profile (#624).
+            pendingMacSightings = profile.map { scanned in
+                Self.inventoryMacSightings(
+                    list: list, receivedAt: receivedAt, link: macConnected ? macConnectionService?.linkPath : nil,
+                    current: NetworkProfileManager.currentProfile(), scanned: scanned, gateway: NetworkUtilities.detectRoutedGateway(),
+                    ownLastScan: ownLastScan, now: Date()
+                )
+            } ?? []
+            return
+        }
+        await Self.mergeCompanion(
+            Self.companionSightings(
+                list: list, receivedAt: receivedAt, macConnected: macConnected, now: Date(), includes: { filter.contains(ipAddress: $0) },
+                profileID: profile?.id, ownLastScan: ownLastScan
+            ),
+            into: engine.accumulator
+        )
+    }
+
+    /// An inventory Mac's answers for a scan of `scanned` (#585, #624): only while its inventory is live
+    /// for the network the phone is on now (`current`), and `scanned` is that network.
+    nonisolated public static func inventoryMacSightings(
+        list: DeviceListPayload, receivedAt: Date?, link: CompanionLinkPath?, current: NetworkProfile?, scanned: NetworkProfile,
+        gateway: String?, ownLastScan: Date?, now: Date
+    ) -> [DiscoveredDevice] {
+        guard let receivedAt else { return [] }
+        let availability = MacInventory.availability(
+            list: list, receivedAt: receivedAt, link: link, phone: current.map { PhoneNetwork(profile: $0, gatewayIP: gateway) },
+            viewing: scanned.id, presence: PresenceSnapshot(lastScans: [:], now: now)
+        )
+        return inventorySightings(list: list, availability: availability, receivedAt: receivedAt, profileID: scanned.id, ownLastScan: ownLastScan)
+    }
+
+    /// An inventory Mac's answers as sightings (#585): each interface that answered the Mac's latest
+    /// scan, when that scan is newer than the phone's own, only while the inventory is live. They
+    /// refresh existing rows (`ScanReconciler.reconcile(_:macSightings:…)`) and never join the scan.
+    nonisolated public static func inventorySightings(
+        list: DeviceListPayload, availability: MacInventory.Availability, receivedAt: Date, profileID: UUID?, ownLastScan: Date?
+    ) -> [DiscoveredDevice] {
+        guard case .live(let inventory) = availability, ownLastScan.map({ inventory.scanTime > $0 }) ?? true else { return [] }
+        return list.devices.flatMap { device in
+            (device.members ?? []).filter(\.answeredLatestScan).map { member in
+                let isPrimary = member.isPrimary ?? (device.members?.count == 1)
+                return DiscoveredDevice(
+                    ipAddress: member.ipAddress, hostname: isPrimary ? device.hostname : nil, vendor: nil,
+                    macAddress: (member.macAddress ?? "").isEmpty ? nil : member.macAddress, latency: nil, discoveredAt: receivedAt,
+                    source: .macCompanion, networkProfileID: profileID
+                )
+            }
         }
     }
+
+    /// Adds the Mac's devices to a scan as answers when its list is fresh. A stale list adds nothing:
+    /// merging it, even unconfirmed, would lend a device the Mac saw before (its MAC, name, maker) to
+    /// whatever the phone finds at that address now, such as another device DHCP gave it to (#598).
+    /// A device only the stale list has is simply absent, which saved presence counts as a miss.
+    nonisolated public static func mergeCompanion(
+        _ sightings: (devices: [DiscoveredDevice], fresh: Bool),
+        into accumulator: ScanAccumulator
+    ) async {
+        guard sightings.fresh else { return }
+        for device in sightings.devices {
+            await accumulator.upsert(device)
+        }
+    }
+}
+
+// MARK: - Scan state for any thread (#642)
+
+extension DeviceDiscoveryService {
+    /// Whether the phone's scan runs now, readable from any thread: the identity route checks it at
+    /// the send itself (#642). The app runs one discovery service, so this is its `isScanning`.
+    nonisolated static let scanningNow = Mutex(false)
+    nonisolated public static var isScanningNow: Bool { scanningNow.withLock { $0 } }
 }

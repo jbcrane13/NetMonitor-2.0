@@ -16,17 +16,16 @@ final class SpyNetworkEventService: NetworkEventServiceProtocol, @unchecked Send
         lock.withLock { _loggedEvents.append(event) }
     }
 
-    func log(type: NetworkEventType, title: String, details: String?, severity: NetworkEventSeverity) {
-        let event = NetworkEvent(type: type, title: title, details: details, severity: severity)
-        lock.withLock { _loggedEvents.append(event) }
-    }
-
     func events(ofType type: NetworkEventType) -> [NetworkEvent] {
         loggedEvents.filter { $0.type == type }
     }
 
     func events(from start: Date, to end: Date) -> [NetworkEvent] {
         loggedEvents.filter { $0.timestamp >= start && $0.timestamp <= end }
+    }
+
+    func removeEvents(olderThan cutoff: Date) {
+        lock.withLock { _loggedEvents.removeAll { $0.timestamp < cutoff } }
     }
 
     func clearAll() {
@@ -52,7 +51,8 @@ struct EventListenerServiceTests {
         let service = EventListenerService(
             eventService: spy,
             networkMonitor: NetworkMonitorService.shared,
-            discoveryService: DeviceDiscoveryService.shared
+            discoveryService: DeviceDiscoveryService.shared,
+            dispatcher: DeviceEventDispatcher()
         )
         _ = service
         // No crash; dependencies are wired correctly
@@ -64,7 +64,8 @@ struct EventListenerServiceTests {
         let service = EventListenerService(
             eventService: spy,
             networkMonitor: NetworkMonitorService.shared,
-            discoveryService: DeviceDiscoveryService.shared
+            discoveryService: DeviceDiscoveryService.shared,
+            dispatcher: DeviceEventDispatcher()
         )
         service.start()
         // Brief pause to let observation tracking set up
@@ -79,7 +80,8 @@ struct EventListenerServiceTests {
         let service = EventListenerService(
             eventService: spy,
             networkMonitor: NetworkMonitorService.shared,
-            discoveryService: DeviceDiscoveryService.shared
+            discoveryService: DeviceDiscoveryService.shared,
+            dispatcher: DeviceEventDispatcher()
         )
         service.stop()
         service.stop() // double stop should not crash
@@ -91,7 +93,8 @@ struct EventListenerServiceTests {
         let service = EventListenerService(
             eventService: spy,
             networkMonitor: NetworkMonitorService.shared,
-            discoveryService: DeviceDiscoveryService.shared
+            discoveryService: DeviceDiscoveryService.shared,
+            dispatcher: DeviceEventDispatcher()
         )
         service.start()
         try? await Task.sleep(for: .milliseconds(20))

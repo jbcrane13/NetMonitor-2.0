@@ -1,5 +1,6 @@
 import Foundation
 import NetMonitorCore
+import NetworkScanKit
 import os
 
 // MARK: - ObservationChangeWaiter
@@ -51,47 +52,75 @@ final class ObservationChangeWaiter: @unchecked Sendable {
 
 // MARK: - EventListenerService
 
-/// Observes NetworkMonitorService and DeviceDiscoveryService to log connectivity
-/// and device-change events into NetworkEventService for the Timeline tab.
+/// Logs connectivity and scan events for the Timeline from the network monitor and a device
+/// discovery service, and device events from the `DeviceEventDispatcher` (#603): only the
+/// reconcile that applied a scan delivers them, so the Timeline agrees with the saved rows. Each
+/// device event is named by its device (a group's primary's name, #594), carries the primary row's
+/// ID and its network's ID, and a group of interfaces logs at most one per scan.
 @MainActor
 final class EventListenerService {
-
-    static let shared = EventListenerService()
 
     // MARK: - Dependencies
 
     private let eventService: any NetworkEventServiceProtocol
     private let networkMonitor: NetworkMonitorService
-    private let discoveryService: DeviceDiscoveryService
+    private let discoveryService: any DeviceDiscoveryServiceProtocol
+    /// The network events are about when a device doesn't say which it was scanned on.
+    private let currentNetworkProfileID: @MainActor () -> UUID?
+    private let dispatcher: any DeviceEventDispatcherProtocol
 
     // MARK: - Tracking state
 
     private var lastIsConnected: Bool?
     private var lastConnectionType: ConnectionType?
     private var wasScanning: Bool = false
-    private var knownDeviceIPs: Set<String> = []
+    /// The last scan finish handled, so a scan that finished unobserved is still logged.
+    private var handledScanDate: Date?
 
     private var monitorTask: Task<Void, Never>?
+    private var subscription: UUID?
 
     // MARK: - Init
 
     init(
         eventService: any NetworkEventServiceProtocol = NetworkEventService.shared,
         networkMonitor: NetworkMonitorService = NetworkMonitorService.shared,
-        discoveryService: DeviceDiscoveryService = DeviceDiscoveryService.shared
+        discoveryService: any DeviceDiscoveryServiceProtocol = DeviceDiscoveryService.shared,
+        currentNetworkProfileID: @escaping @MainActor () -> UUID? = { nil },
+        dispatcher: any DeviceEventDispatcherProtocol
     ) {
         self.eventService = eventService
         self.networkMonitor = networkMonitor
         self.discoveryService = discoveryService
+        self.currentNetworkProfileID = currentNetworkProfileID
+        self.dispatcher = dispatcher
+        // From creation, not from `start()`: the app makes the listener at launch, so a scan a
+        // background launch reconciles before any view appears still reaches the Timeline.
+        subscribeToDeviceEvents()
+    }
+
+    /// Whether `start()` is watching connectivity and scans.
+    var isRunning: Bool {
+        monitorTask != nil
     }
 
     // MARK: - Lifecycle
 
+    /// Watches connectivity and scan completion; device events are logged from creation (and again
+    /// after `stop()`).
     func start() {
         monitorTask?.cancel()
+        subscribeToDeviceEvents()
+        // The baseline: a scan running now, or finishing before the first check, is still logged.
+        wasScanning = discoveryService.isScanning
+        handledScanDate = discoveryService.lastScanDate
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                // Check, then register for the next change, in one main-actor turn, so no change
+                // falls between them.
+                self.handleConnectivityChange()
+                self.handleScanChange()
                 let waiter = ObservationChangeWaiter()
                 await waiter.wait { onChange in
                     withObservationTracking {
@@ -99,13 +128,11 @@ final class EventListenerService {
                         _ = self.networkMonitor.connectionType
                         _ = self.discoveryService.isScanning
                         _ = self.discoveryService.discoveredDevices
+                        _ = self.discoveryService.lastScanDate
                     } onChange: {
                         onChange()
                     }
                 }
-                guard !Task.isCancelled else { return }
-                self.handleConnectivityChange()
-                self.handleScanChange()
             }
         }
     }
@@ -114,6 +141,17 @@ final class EventListenerService {
     func stop() {
         monitorTask?.cancel()
         monitorTask = nil
+        if let subscription {
+            dispatcher.unsubscribe(subscription)
+        }
+        subscription = nil
+    }
+
+    private func subscribeToDeviceEvents() {
+        guard subscription == nil else { return }
+        subscription = dispatcher.subscribe(owner: self) { [weak self] batch in
+            self?.logDeviceEvents(batch)
+        }
     }
 
     // MARK: - Private handlers
@@ -141,7 +179,9 @@ final class EventListenerService {
             severity = .warning
         }
 
-        eventService.log(type: .connectivityChange, title: title, details: nil, severity: severity)
+        eventService.log(
+            type: .connectivityChange, title: title, details: nil, severity: severity, networkProfileID: currentNetworkProfileID()
+        )
         lastIsConnected = isConnected
         lastConnectionType = connectionType
     }
@@ -149,45 +189,47 @@ final class EventListenerService {
     private func handleScanChange() {
         let isScanning = discoveryService.isScanning
 
-        // Detect scan completion: was scanning, now not scanning
-        if wasScanning && !isScanning {
+        // A scan finished: seen going from scanning to not, or a new finish time while unobserved.
+        let lastScanDate = discoveryService.lastScanDate
+        if !isScanning, wasScanning || lastScanDate != handledScanDate {
+            handledScanDate = lastScanDate
             let currentDevices = discoveryService.discoveredDevices
-            let currentIPs = Set(currentDevices.map { $0.ipAddress })
-
-            let joined = currentIPs.subtracting(knownDeviceIPs)
-            let left = knownDeviceIPs.subtracting(currentIPs)
-
-            for ip in joined.sorted() {
-                let device = currentDevices.first { $0.ipAddress == ip }
-                let label = device?.hostname ?? device?.maker ?? ip
-                eventService.log(
-                    type: .deviceJoined,
-                    title: "Device Joined: \(label)",
-                    details: ip == label ? nil : ip,
-                    severity: .success
-                )
-            }
-
-            for ip in left.sorted() {
-                eventService.log(
-                    type: .deviceLeft,
-                    title: "Device Left: \(ip)",
-                    details: nil,
-                    severity: .warning
-                )
-            }
+            // A scan's devices carry the network it scanned; the current network is the fallback.
+            let network = currentDevices.first?.networkProfileID ?? currentNetworkProfileID()
 
             let count = currentDevices.count
             eventService.log(
                 type: .scanComplete,
                 title: "Scan Complete — \(count) \(count == 1 ? "device" : "devices") found",
                 details: nil,
-                severity: .info
+                severity: .info,
+                networkProfileID: network
             )
-
-            knownDeviceIPs = currentIPs
         }
 
         wasScanning = isScanning
+    }
+
+    /// An applied scan's device events: a device that joined, came back online, or went offline
+    /// under grace. An address change or a rename is no Timeline entry, as on the Mac.
+    private func logDeviceEvents(_ batch: DeviceEventBatch) {
+        for event in batch.events {
+            let type: NetworkEventType
+            switch event.kind {
+            case .joined, .cameOnline: type = .deviceJoined
+            case .wentOffline: type = .deviceLeft
+            case .addressChanged, .renamed: continue
+            }
+            // "Device Back Online" is the Mac's wording, which the change digest and Ask read as a return.
+            guard let prefix = DeviceTimelineTitle.prefix(for: event.kind) else { continue }
+            eventService.log(
+                type: type,
+                title: DeviceTimelineTitle.title(prefix, name: event.name),
+                details: event.name == event.ipAddress ? nil : event.ipAddress,
+                severity: type == .deviceJoined ? .success : .warning,
+                deviceID: event.rowID,
+                networkProfileID: event.networkProfileID ?? batch.networkProfileID
+            )
+        }
     }
 }

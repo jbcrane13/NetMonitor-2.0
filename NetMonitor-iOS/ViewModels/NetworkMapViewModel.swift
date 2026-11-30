@@ -67,8 +67,35 @@ final class NetworkMapViewModel {
         return scopedDevices(from: deviceDiscoveryService.cachedDevices(for: activeNetwork))
     }
 
+    /// The saved rows that are in a group (#594), from the view's query: the map shows each such
+    /// device once. Set through ``showGroups(_:)``.
+    private(set) var groupedRows: [LocalDevice] = []
+
+    /// The view's query of grouped rows changed.
+    func showGroups(_ rows: [LocalDevice]) {
+        groupedRows = rows
+    }
+
+    /// The map's nodes: the scan's devices, a saved device of several interfaces once (#594).
+    var nodes: [DiscoveredDevice] {
+        ScanDeviceGroups.onePerDevice(discoveredDevices, grouped: groupedRows)
+    }
+
     var isScanning: Bool {
         deviceDiscoveryService.isScanning
+    }
+
+    /// The map's note when its network's last scan is older than the grace interval (#583): its
+    /// nodes are that scan's, so they are not online now. Nil while scanning, with no nodes, or
+    /// when the scan is recent.
+    func notCheckedRecentlyNote(_ presence: PresenceSnapshot) -> String? {
+        let devices = discoveredDevices
+        guard !isScanning, !devices.isEmpty else { return nil }
+        let network = devices.lazy.compactMap(\.networkProfileID).first ?? activeNetwork?.id
+        guard !presence.isNetworkChecked(network) else { return nil }
+        let lastScan = presence.lastScan(for: network)
+        return lastScan.map { "Not checked recently · last scan \(PresenceFreshness.relativeText(since: $0, now: presence.now))" }
+            ?? "Not checked recently · scan to update"
     }
 
     var scanProgress: Double {
@@ -89,7 +116,7 @@ final class NetworkMapViewModel {
     }
 
     var deviceCount: Int {
-        discoveredDevices.count
+        nodes.count
     }
 
     var gateway: GatewayInfo? {
@@ -104,7 +131,8 @@ final class NetworkMapViewModel {
     var activeNetworkDeviceCount: Int? {
         // The list on screen is the truth: an automatic rescan after a network change
         // fills it without writing the profile's scan metadata.
-        let live = scopedDevices(from: deviceDiscoveryService.discoveredDevices).count
+        let scanned = scopedDevices(from: deviceDiscoveryService.discoveredDevices)
+        let live = ScanDeviceGroups.onePerDevice(scanned, grouped: groupedRows).count
         return live > 0 ? live : activeNetwork?.deviceCount
     }
 
@@ -138,7 +166,10 @@ final class NetworkMapViewModel {
             return
         }
         let profile = activeNetwork
+        let dropped = deviceDiscoveryService.droppedScanCount
         await deviceDiscoveryService.scanNetwork(profile: profile)
+        // A scan dropped because its token went stale leaves no trace (#628).
+        guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
         updateScanMetadata(for: profile)
         reviewPrompt?.recordScanCompleted()
     }
@@ -250,10 +281,8 @@ final class NetworkMapViewModel {
 
     private func isHostReachable(_ host: String) async -> Bool {
         let pingStream = await pingService.ping(host: host, count: 2, timeout: 1.5)
-        for await result in pingStream {
-            if !result.isTimeout {
-                return true
-            }
+        for await result in pingStream where !result.isTimeout {
+            return true
         }
         return false
     }

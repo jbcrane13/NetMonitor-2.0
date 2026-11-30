@@ -29,10 +29,15 @@ enum ToolCategory: String, CaseIterable, Identifiable {
     }
 
     var tools: [NetworkTool] {
+        // Ask your network (#452): only with the on-device model.
+        tools(showsAsk: AskMacViewModel.isAvailable)
+    }
+
+    func tools(showsAsk: Bool) -> [NetworkTool] {
         switch self {
-        case .diagnostics: return [.ping, .traceroute, .dnsLookup, .whois]
-        case .discovery:   return [.portScanner, .bonjourBrowser, .subnetCalculator, .portForwards]
-        case .monitoring:  return [.speedTest, .worldPing, .sslMonitor, .wifiHeatmap]
+        case .diagnostics: return [.ping, .traceroute, .dnsLookup, .whois, .troubleshoot]
+        case .discovery:   return [.portScanner, .bonjourBrowser, .subnetCalculator, .portForwards, .securityReadout]
+        case .monitoring:  return [.speedTest, .worldPing, .sslMonitor, .wifiHeatmap, .timeline] + (showsAsk ? [.ask] : [])
         case .actions:     return [.wakeOnLan, .geoTrace]
         }
     }
@@ -56,8 +61,18 @@ enum NetworkTool: String, CaseIterable, Identifiable {
     case sslMonitor = "SSL Monitor"
     case wifiHeatmap = "WiFi Heatmap"
     case portForwards = "Port Forwards"
+    case timeline = "Timeline"
+    case securityReadout = "Security Readout"
+    case troubleshoot = "Troubleshoot"
+    // Ask your network (#452)
+    case ask = "Ask"
 
     var id: String { rawValue }
+
+    /// The Tools grid card's accessibility identifier, such as `tools_card_timeline`.
+    var cardIdentifier: String {
+        "tools_card_\(rawValue.lowercased().replacingOccurrences(of: " ", with: "_"))"
+    }
 
     var iconName: String {
         switch self {
@@ -75,6 +90,10 @@ enum NetworkTool: String, CaseIterable, Identifiable {
         case .sslMonitor: return "lock.shield"
         case .wifiHeatmap: return "wifi"
         case .portForwards: return "arrow.left.arrow.right.circle"
+        case .timeline: return "clock.arrow.circlepath"
+        case .securityReadout: return "exclamationmark.shield"
+        case .troubleshoot: return "stethoscope"
+        case .ask: return "questionmark.bubble"
         }
     }
 
@@ -94,6 +113,10 @@ enum NetworkTool: String, CaseIterable, Identifiable {
         case .sslMonitor: return "Certificate expiry check"
         case .wifiHeatmap: return "Survey WiFi coverage"
         case .portForwards: return "Router UPnP port forwards"
+        case .timeline: return "Network event history"
+        case .securityReadout: return "Risky open ports"
+        case .troubleshoot: return "Find what's wrong"
+        case .ask: return "Ask about your network"
         }
     }
 }
@@ -132,7 +155,7 @@ struct ToolsView: View {
                                     .onTapGesture {
                                         selection = .tool(tool)
                                     }
-                                    .accessibilityIdentifier("tools_card_\(tool.rawValue.lowercased().replacingOccurrences(of: " ", with: "_"))")
+                                    .accessibilityIdentifier(tool.cardIdentifier)
                             }
                         }
                     }

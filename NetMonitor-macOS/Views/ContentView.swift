@@ -76,10 +76,11 @@ struct ContentView: View {
             // View Details on an alert (#478).
             guard let route else { return }
             NotificationRouter.shared.pending = nil
-            // Only the saved devices at the alert's address.
+            // Only the saved devices at the alert's address, each with all its interfaces (#594).
             var devices: [LocalDevice] = []
             if case let .device(ip, _) = route {
-                devices = (try? modelContext.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.ipAddress == ip }))) ?? []
+                let rows = (try? modelContext.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.ipAddress == ip }))) ?? []
+                devices = LocalDeviceQueries.completed(rows, in: modelContext)
             }
             let target = NotificationRouter.selection(
                 for: route, devices: devices, localNetworkID: profileManager?.localProfile?.id
@@ -95,6 +96,10 @@ struct ContentView: View {
             selectedSection = Self.followLocalNetwork(selectedSection, from: oldID, to: newID)
         }
         .onAppear {
+            // UI tests of the heatmap advisor (#455) launch into the seeded survey.
+            if selectedSection == nil, UITestHeatmapAdvisor.opensHeatmap {
+                selectedSection = .tool(.wifiHeatmap)
+            }
             // Launch into the active (local) network dashboard
             if selectedSection == nil,
                let activeProfile = profileManager?.localProfile
@@ -166,14 +171,22 @@ struct ContentView: View {
         switch section {
         case .devices:
             DevicesView()
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("contentView_nav_devices")
         case .tools:
             ToolsView(selection: $selectedSection)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("contentView_nav_tools")
         case .settings:
             SettingsView()
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("contentView_nav_settings")
         }
+    }
+
+    /// Back and a tool's Close both return to the Tools grid (#545).
+    private func returnToTools() {
+        selectedSection = .section(.tools)
     }
 
     private func toolView(for tool: NetworkTool) -> some View {
@@ -193,12 +206,17 @@ struct ContentView: View {
             case .sslMonitor: SSLCertificateMonitorView()
             case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: pendingSurveyURL)
             case .portForwards: PortForwardsToolView()
+            case .timeline: TimelineView()
+            case .securityReadout: SecurityReadoutView()
+            case .troubleshoot: TroubleshootToolView()
+            case .ask: AskToolView()
             }
         }
+        .environment(\.closeTool) { returnToTools() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
-                    selectedSection = .section(.tools)
+                    returnToTools()
                 } label: {
                     Label("Back", systemImage: "chevron.left")
                 }

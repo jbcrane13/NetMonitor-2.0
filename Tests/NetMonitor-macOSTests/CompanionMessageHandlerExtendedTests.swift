@@ -11,6 +11,7 @@ struct CompanionMessageHandlerExtendedTests {
 
     // MARK: - Fixture
 
+    // swiftlint:disable large_tuple
     private func makeFixture(
         activeProfiles: @escaping @Sendable () -> [NetworkProfile] = NetworkProfileManager.detectActiveProfiles
     ) throws -> (
@@ -20,6 +21,7 @@ struct CompanionMessageHandlerExtendedTests {
         DeviceDiscoveryCoordinator,
         MonitoringSession
     ) {
+        // swiftlint:enable large_tuple
         let schema = Schema([
             NetworkTarget.self,
             TargetMeasurement.self,
@@ -37,7 +39,10 @@ struct CompanionMessageHandlerExtendedTests {
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: networkProfileManager,
             // Empty pipeline: `.scanDevices` must not start a real LAN scan from a unit test (#309).
-            pipelineFactory: { _ in ScanPipeline(steps: []) }
+            pipelineFactory: { _ in ScanPipeline(steps: []) },
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
         )
 
         let handler = CompanionMessageHandler(
@@ -74,7 +79,7 @@ struct CompanionMessageHandlerExtendedTests {
         let (container, _, handler, _, _) = try makeFixture()
         _ = container
 
-        let response = await handler.handle(.command(CommandPayload(action: .startMonitoring)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .startMonitoring)), from: UUID(), authorization: .always)
         guard case .statusUpdate? = response else {
             #expect(Bool(false), "Expected .statusUpdate response from startMonitoring")
             return
@@ -100,7 +105,7 @@ struct CompanionMessageHandlerExtendedTests {
         let (container, _, handler, coordinator, _) = try makeFixture()
         _ = container
 
-        coordinator.mergeDiscoveredDevices([
+        coordinator.reconcileScan([
             LocalDiscoveredDevice(ipAddress: "192.168.1.10", macAddress: "AA:BB:CC:DD:EE:10", hostname: "printer"),
             LocalDiscoveredDevice(ipAddress: "192.168.1.11", macAddress: "AA:BB:CC:DD:EE:11", hostname: "camera"),
         ], profileID: nil)
@@ -130,7 +135,7 @@ struct CompanionMessageHandlerExtendedTests {
         defer { withExtendedLifetime(container) {} }
         defer { deviceDiscovery.stopScan() }
 
-        let response = await handler.handle(.command(CommandPayload(action: .scanDevices)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .scanDevices)), from: UUID(), authorization: .always)
         guard case .toolResult(let payload)? = response else {
             #expect(Bool(false), "Expected .toolResult")
             return
@@ -145,7 +150,7 @@ struct CompanionMessageHandlerExtendedTests {
         defer { withExtendedLifetime(container) {} }
         defer { deviceDiscovery.stopScan() }
 
-        let response = await handler.handle(.command(CommandPayload(action: .scanDevices)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .scanDevices)), from: UUID(), authorization: .always)
         guard case .toolResult(let payload)? = response else {
             #expect(Bool(false), "Expected .toolResult")
             return
@@ -158,7 +163,7 @@ struct CompanionMessageHandlerExtendedTests {
         let (container, _, handler, _, _) = try makeFixture()
         _ = container
 
-        let response = await handler.handle(.command(CommandPayload(action: .refreshDevices)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .refreshDevices)), from: UUID(), authorization: .always)
         guard case .deviceList? = response else {
             #expect(Bool(false), "Expected .deviceList from refreshDevices")
             return
@@ -172,7 +177,7 @@ struct CompanionMessageHandlerExtendedTests {
         let (container, _, handler, _, _) = try makeFixture()
         _ = container
 
-        let response = await handler.handle(.command(CommandPayload(action: .portScan)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .portScan)), from: UUID(), authorization: .always)
         guard case .error(let payload)? = response else {
             #expect(Bool(false), "Expected .error for unsupported portScan command")
             return
@@ -185,7 +190,7 @@ struct CompanionMessageHandlerExtendedTests {
         let (container, _, handler, _, _) = try makeFixture()
         _ = container
 
-        let response = await handler.handle(.command(CommandPayload(action: .dnsLookup)), from: UUID())
+        let response = await handler.handle(.command(CommandPayload(action: .dnsLookup)), from: UUID(), authorization: .always)
         guard case .error(let payload)? = response else {
             #expect(Bool(false), "Expected .error for dnsLookup command")
             return

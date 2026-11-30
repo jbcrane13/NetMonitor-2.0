@@ -5,15 +5,13 @@ import SwiftData
 struct TimelineView: View {
     @State private var viewModel: TimelineViewModel
     @State private var showingFilterSheet = false
-    /// Summaries name devices through their saved rows and compare speed tests (#453).
-    @Query(Self.savedDevicesDescriptor) private var savedDevices: [LocalDevice]
+    @State private var isConfirmingClear = false
+    /// Set once the list has scrolled to `focusDay`, so later changes don't scroll it back.
+    @State private var hasFocused = false
+    /// Summaries name devices through their saved rows (read when asked, #594) and compare speed
+    /// tests (#453).
+    @Environment(\.modelContext) private var modelContext
     @Query(Self.speedTestsDescriptor) private var speedTests: [SpeedTestResult]
-
-    private static var savedDevicesDescriptor: FetchDescriptor<LocalDevice> {
-        var descriptor = FetchDescriptor<LocalDevice>()
-        descriptor.fetchLimit = 500
-        return descriptor
-    }
 
     private static var speedTestsDescriptor: FetchDescriptor<SpeedTestResult> {
         var descriptor = FetchDescriptor<SpeedTestResult>(sortBy: [SortDescriptor(\SpeedTestResult.timestamp, order: .reverse)])
@@ -21,13 +19,18 @@ struct TimelineView: View {
         return descriptor
     }
 
-    init(env: AppEnvironment) {
-        _viewModel = State(initialValue: TimelineViewModel(service: env.eventService))
+    /// The day to scroll to when the list loads: an Ask citation's event (#452).
+    private let focusDay: Date?
+
+    init(env: AppEnvironment, focusDay: Date? = nil) {
+        _viewModel = State(initialValue: TimelineViewModel(env: env))
+        self.focusDay = focusDay
     }
 
     var body: some View {
         NavigationStack {
-            ZStack {
+            VStack(spacing: 0) {
+                rangePicker
                 if viewModel.hasEvents {
                     eventList
                 } else {
@@ -57,9 +60,10 @@ struct TimelineView: View {
                 }
 
                 ToolbarItem(placement: .topBarLeading) {
-                    if !viewModel.events.isEmpty {
-                        Button("Clear") {
-                            viewModel.clearAll()
+                    // Whenever the log has events, even outside the range: it deletes them all.
+                    if viewModel.hasLoggedEvents {
+                        Button("Clear All") {
+                            isConfirmingClear = true
                         }
                         .font(.caption)
                         .foregroundStyle(Theme.Colors.error)
@@ -76,6 +80,16 @@ struct TimelineView: View {
             .sheet(isPresented: $showingFilterSheet) {
                 TimelineFilterSheet(viewModel: viewModel)
             }
+            .confirmationDialog("Delete all network events?", isPresented: $isConfirmingClear, titleVisibility: .visible) {
+                Button("Clear All", role: .destructive) {
+                    viewModel.clearAll()
+                }
+                .accessibilityIdentifier("timeline_button_confirmClearAll")
+            } message: {
+                Text("This removes every event in the log, not just the ones shown.")
+            }
+            // Keeps the empty state's and the list's own identifiers on iOS 26+.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("screen_networkTimeline")
         }
         .sheet(isPresented: $showingFilterSheet) {
@@ -84,32 +98,58 @@ struct TimelineView: View {
     }
 
     private var eventList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
-                ForEach(viewModel.groupedEvents, id: \.label) { group in
-                    Section {
-                        if let summary = viewModel.summary(for: group.label) {
-                            TimelineDaySummary(summary: summary, label: group.label)
-                                .padding(.horizontal, Theme.Layout.screenPadding)
-                                .padding(.bottom, Theme.Layout.itemSpacing)
-                        }
-                        VStack(spacing: 1) {
-                            ForEach(group.events) { event in
-                                TimelineEventRow(event: event)
-                            }
-                        }
-                        .glassCard()
-                        .padding(.horizontal, Theme.Layout.screenPadding)
-                        .padding(.bottom, Theme.Layout.itemSpacing)
-                    } header: {
-                        sectionHeader(group.label)
-                    }
-                }
+        ScrollViewReader { proxy in
+            ScrollView {
+                eventSections
             }
-            .padding(.top, Theme.Layout.smallCornerRadius)
-            .padding(.bottom, Theme.Layout.sectionSpacing)
+            .task(id: viewModel.groupedEvents.count) {
+                // The range is All on open, so the focused day's section is in the list.
+                guard !hasFocused, let focusDay, !viewModel.groupedEvents.isEmpty else { return }
+                proxy.scrollTo(viewModel.day(of: focusDay), anchor: .top)
+                hasFocused = true
+            }
         }
         .accessibilityIdentifier("timeline_list_events")
+    }
+
+    private var eventSections: some View {
+        LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+            ForEach(viewModel.groupedEvents, id: \.day) { group in
+                Section {
+                    if let summary = viewModel.summary(for: group.label) {
+                        TimelineDaySummary(summary: summary, label: group.label)
+                            .padding(.horizontal, Theme.Layout.screenPadding)
+                            .padding(.bottom, Theme.Layout.itemSpacing)
+                    }
+                    // Lazy too, so a day of thousands of events stays smooth (#491 D3).
+                    LazyVStack(spacing: 1) {
+                        ForEach(group.events) { event in
+                            TimelineEventRow(event: event)
+                        }
+                    }
+                    .glassCard()
+                    .padding(.horizontal, Theme.Layout.screenPadding)
+                    .padding(.bottom, Theme.Layout.itemSpacing)
+                } header: {
+                    sectionHeader(group.label)
+                }
+                .id(group.day)
+            }
+        }
+        .padding(.top, Theme.Layout.smallCornerRadius)
+        .padding(.bottom, Theme.Layout.sectionSpacing)
+    }
+
+    private var rangePicker: some View {
+        Picker("Range", selection: $viewModel.selectedRange) {
+            ForEach(TimelineRange.allCases) { range in
+                Text(range.title).tag(range)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, Theme.Layout.screenPadding)
+        .padding(.vertical, Theme.Layout.smallCornerRadius)
+        .accessibilityIdentifier("timeline_picker_range")
     }
 
     private func sectionHeader(_ label: String) -> some View {
@@ -122,7 +162,9 @@ struct TimelineView: View {
             // Hidden where the on-device model is unavailable, and while a summary is on its way.
             if viewModel.canSummarize, viewModel.summary(for: label) != .loading {
                 Button {
-                    Task { await viewModel.summarize(label, savedDevices: savedDevices, speedTests: speedTests) }
+                    // The most recent devices of every network, each with every member (#594).
+                    let saved = (try? DeviceGroups.recentDevices(in: .allNetworks, limit: 500, in: modelContext))?.flatMap(\.members) ?? []
+                    Task { await viewModel.summarize(label, savedDevices: saved, speedTests: speedTests) }
                 } label: {
                     Label("Summarize", systemImage: "sparkles")
                         .font(.caption.weight(.semibold))
@@ -144,14 +186,17 @@ struct TimelineView: View {
                 .font(.title3)
                 .fontWeight(.semibold)
                 .foregroundStyle(Theme.Colors.textPrimary)
-            Text("Network events will appear here as they occur.")
+                // On the text: iOS 26+ gives the stack no element of its own to carry it.
+                .accessibilityIdentifier("timeline_label_emptyState")
+            Text(viewModel.hasLoggedEvents
+                ? "No events match this range and filter."
+                : "Network events will appear here as they occur.")
                 .font(.caption)
                 .foregroundStyle(Theme.Colors.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("timeline_label_emptyState")
     }
 }
 

@@ -7,6 +7,11 @@ enum ScanReason {
     case periodic
     case menuBar
     case companion
+    /// The network was identified after a hold (#628 PR B): what was scanned meanwhile wasn't saved.
+    case identified
+    /// The one scan that replaces a scan dropped because the path changed while it ran (#628): of
+    /// the manual network it scanned, else the local network.
+    case replacement(manual: NetworkProfile?)
     /// A scan the user asked for, of `network` or, with nil, the coordinator's current network.
     case user(NetworkProfile?)
 
@@ -19,7 +24,18 @@ enum ScanReason {
         case .periodic: "periodic"
         case .menuBar: "menuBar"
         case .companion: "companion"
+        case .identified: "identified"
+        case .replacement: "replacement"
         case .user: "user"
+        }
+    }
+
+    /// The manual network the scan is for, if it names one.
+    var manualNetwork: NetworkProfile? {
+        switch self {
+        case .user(let profile?) where profile.discoveryMethod != .auto: profile
+        case .replacement(let manual?): manual
+        default: nil
         }
     }
 
@@ -57,7 +73,9 @@ enum ScanPolicy {
         case .networkChanged:
             guard let local else { return .ignore }
             return isScanning ? .replace(local) : .start(local)
-        case .launch, .periodic, .menuBar, .companion:
+        case .replacement(let manual?):
+            return isScanning ? .ignore : .start(manual)
+        case .launch, .periodic, .menuBar, .companion, .identified, .replacement:
             guard let local, !isScanning else { return .ignore }
             return .start(local)
         }

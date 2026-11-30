@@ -14,6 +14,7 @@ struct MenuBarPopoverView: View {
     @Bindable var session: MonitoringSession
     var deviceDiscovery: DeviceDiscoveryCoordinator
     let onClose: () -> Void
+    @Environment(\.presence) private var presence
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,14 @@ struct MenuBarPopoverView: View {
             connectionStatus
 
             Divider()
+
+            // Which network is this? (#645): answered in the Devices list.
+            if let identity = deviceDiscovery.identity {
+                NetworkIdentityBanner(identity: identity, screen: "menubar", usesSystemColors: true) {
+                    onClose()
+                    NotificationRouter.shared.open(.devices)
+                }
+            }
 
             // Device count + gateway latency
             networkStats
@@ -279,11 +288,18 @@ struct MenuBarPopoverView: View {
 
     // MARK: - Problem Devices
 
-    /// Devices that are offline or have high latency — surfaced prominently
-    private var problemDevices: [LocalDevice] {
-        deviceDiscovery.discoveredDevices.filter { device in
-            device.status == .offline ||
-            (device.lastLatency ?? 0) > 100
+    /// Devices that are offline or have high latency, surfaced prominently. Past devices and
+    /// rows whose network wasn't checked recently are no news (#583). One entry per device: a
+    /// device is offline only when every interface is (#594), and its latency is the current one's.
+    private var problemDevices: [DeviceProjection] {
+        Self.problemDevices(deviceDiscovery.projectedDevices, presence: presence)
+    }
+
+    static func problemDevices(_ devices: [DeviceProjection], presence: PresenceSnapshot) -> [DeviceProjection] {
+        devices.filter { device in
+            let freshness = presence.freshness(of: device)
+            guard !presence.isPast(device), freshness != .notCheckedRecently else { return false }
+            return freshness == .offline || (device.current.lastLatency ?? 0) > 100
         }
         .prefix(3)
         .map { $0 }
@@ -305,9 +321,9 @@ struct MenuBarPopoverView: View {
 
                 ForEach(problemDevices, id: \.id) { device in
                     HStack(spacing: 6) {
-                        Image(systemName: device.deviceType.iconName)
+                        Image(systemName: device.primary.deviceType.iconName)
                             .font(.system(size: 10))
-                            .foregroundStyle(device.status == .offline ? .red : MacTheme.Colors.warning)
+                            .foregroundStyle(presence.freshness(of: device) == .offline ? .red : MacTheme.Colors.warning)
                             .frame(width: 14)
 
                         Text(device.displayName)
@@ -316,11 +332,11 @@ struct MenuBarPopoverView: View {
 
                         Spacer()
 
-                        if device.status == .offline {
+                        if presence.freshness(of: device) == .offline {
                             Text("Offline")
                                 .font(.system(size: 9, weight: .medium))
                                 .foregroundStyle(.red)
-                        } else if let latency = device.lastLatency {
+                        } else if let latency = device.current.lastLatency {
                             Text("\(Int(latency))ms")
                                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                                 .foregroundStyle(MacTheme.Colors.warning)
@@ -509,13 +525,19 @@ struct MenuBarPopoverView: View {
     private var offlineTargetCount: Int { session.offlineTargetCount }
     private var averageLatencyString: String { session.averageLatencyString }
 
-    /// Number of online devices discovered by the scanner
+    /// Online devices out of the network's current ones (past devices left out, #583).
     private var deviceCountString: String {
-        let total = deviceDiscovery.discoveredDevices.count
+        Self.deviceCountString(deviceDiscovery.projectedDevices, presence: presence)
+    }
+
+    /// "online/total" over devices, not rows (#594).
+    static func deviceCountString(_ devices: [DeviceProjection], presence: PresenceSnapshot) -> String {
+        let current = devices.filter { !presence.isPast($0) }
+        let total = current.count
         if total == 0 {
             return "—"
         }
-        let online = deviceDiscovery.discoveredDevices.filter { $0.status == .online }.count
+        let online = current.count { presence.freshness(of: $0).isOnline }
         return "\(online)/\(total)"
     }
 
@@ -584,7 +606,8 @@ struct MenuBarPopoverView: View {
     let discovery = DeviceDiscoveryCoordinator(
         modelContext: context,
         bonjourScanner: BonjourDiscoveryService(),
-        networkProfileManager: profileManager
+        networkProfileManager: profileManager,
+        dispatcher: DeviceEventDispatcher()
     )
 
     return MenuBarPopoverView(session: session, deviceDiscovery: discovery, onClose: {})

@@ -32,7 +32,10 @@ struct ScanCommandTests {
             modelContext: container.mainContext,
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: manager,
-            pipelineFactory: { _ in ScanPipeline(steps: [ScanPipeline.Step(phases: [HoldScanPhase()], concurrent: false)]) }
+            pipelineFactory: { _ in ScanPipeline(steps: [ScanPipeline.Step(phases: [HoldScanPhase()], concurrent: false)]) },
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
         )
         defer { coordinator.stopScan() }
 

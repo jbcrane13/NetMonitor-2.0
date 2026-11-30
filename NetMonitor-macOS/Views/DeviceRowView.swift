@@ -1,18 +1,19 @@
 import SwiftUI
 import NetMonitorCore
 
+/// One device (#594: a row, or a group of interfaces): the primary's name, type and maker, and
+/// the current member's address and MAC.
 struct DeviceRowView: View {
-    let device: LocalDevice
+    let device: DeviceProjection
+
+    @Environment(\.presence) private var presence
 
     var body: some View {
         HStack(spacing: 12) {
-            // Status indicator
-            Circle()
-                .fill(MacTheme.Colors.statusColor(device.status.statusType))
-                .frame(width: 8, height: 8)
+            PresenceDot(freshness: presence.freshness(of: device))
 
             // Device icon
-            Image(systemName: device.deviceType.iconName)
+            Image(systemName: device.primary.deviceType.iconName)
                 .font(.title2)
                 .foregroundStyle(MacTheme.Colors.labelSecondary)
                 .frame(width: 32)
@@ -26,20 +27,22 @@ struct DeviceRowView: View {
                     .font(.caption)
                     .foregroundStyle(MacTheme.Colors.labelSecondary)
                     .fontDesign(.monospaced)
+
+                PresenceStatusLabel(device: device, font: .caption2)
             }
 
             Spacer()
 
             // Vendor badge
-            if let vendor = device.makerLabel {
+            if let vendor = device.primary.makerLabel {
                 Text(vendor)
                     .font(.caption2)
                     .macGlassCard(cornerRadius: MacTheme.Layout.smallCornerRadius, padding: 6, showBorder: false)
             }
 
             // MAC address
-            if !device.macAddress.isEmpty {
-                Text(device.macAddress)
+            if !device.current.macAddress.isEmpty {
+                Text(device.current.macAddress)
                     .font(.caption)
                     .foregroundStyle(MacTheme.Colors.labelTertiary)
                     .fontDesign(.monospaced)

@@ -2,6 +2,7 @@ import SwiftUI
 import NetMonitorCore
 import SwiftData
 import BackgroundTasks
+import UIKit
 
 @main
 struct NetmonitorApp: App {
@@ -10,9 +11,17 @@ struct NetmonitorApp: App {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var showOnboarding = false
     @State private var deepLinkRouter = DeepLinkRouter()
-    @State private var environment: AppEnvironment = .live()
+    @State private var environment: AppEnvironment
     @State private var speedTestScheduler: ScheduledSpeedTestRunner?
     @State private var networkChangeMonitor: LocalNetworkChangeMonitor?
+    /// Logs connectivity and device changes for the Timeline.
+    @State private var eventListener: EventListenerService?
+    /// Puts every finished scan into the saved device rows (#582).
+    @State private var deviceRecordUpdater: DeviceRecordUpdater?
+    /// What saved devices' statuses mean now (#583), shared by every device view.
+    @State private var presence = DevicePresenceModel()
+    /// The connected Mac's inventory, computed once per change for every device view (#585).
+    @State private var macInventory: MacInventoryModel?
     @Environment(\.scenePhase) private var scenePhase
 
     private static var isUITesting: Bool {
@@ -32,17 +41,12 @@ struct NetmonitorApp: App {
     }
 
     private static let persistenceOutcome: PersistenceBootstrapOutcome<ModelContainer> = {
-        let schema = Schema([
-            PairedMac.self,
-            LocalDevice.self,
-            MonitoringTarget.self,
-            ToolResult.self,
-            SpeedTestResult.self
-        ])
+        let schema = AppModelStore.schema
         let modelConfiguration = ModelConfiguration(
             schema: schema,
             isStoredInMemoryOnly: Self.isUITesting,
-            allowsSave: true
+            allowsSave: true,
+            cloudKitDatabase: .none
         )
 
         do {
@@ -51,7 +55,7 @@ struct NetmonitorApp: App {
                     try ModelContainer(for: schema, configurations: [modelConfiguration])
                 },
                 fallbackStore: {
-                    let fallback = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+                    let fallback = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
                     return try ModelContainer(for: schema, configurations: [fallback])
                 }
             )
@@ -63,12 +67,107 @@ struct NetmonitorApp: App {
     private var sharedModelContainer: ModelContainer { Self.persistenceOutcome.store }
 
     init() {
+        // Before any scene, background task or intent can commit device rows (#628).
+        Self.configureJoinClock(.shared) { id in
+            NetworkProfileManager.observationNetworkIsCurrent(id)
+                // The UI-test discovery stamps its fixed network, the current one under the fixture.
+                || (UITestFakeDeviceFeed.isEnabled && id == UITestBootstrap.networkProfileID)
+        }
+        // Before `.live()` first loads `NetworkEventService.shared`, so a UI test's legacy
+        // events are in place to migrate (#491).
+        UITestBootstrap.prepareEventHistoryIfNeeded()
+        // The retired change registry and scan-diff baseline (#603) are dead data now (#619).
+        LegacyDeviceChangeRegistry.clearOnce()
+        let environment = AppEnvironment.live()
+        _environment = State(initialValue: environment)
+        // The Timeline listens for device events from launch (#603), so a scan a background launch
+        // reconciles before any view appears is logged; `onAppear` starts the rest of its watching.
+        if Self.isUITesting ? UITestBootstrap.recordsEvents : !Self.persistenceOutcome.isDegraded {
+            _eventListener = State(initialValue: EventListenerService(
+                eventService: environment.eventService,
+                discoveryService: environment.deviceDiscovery,
+                currentNetworkProfileID: environment.currentNetworkProfileID,
+                dispatcher: DeviceEventDispatcher.shared
+            ))
+        }
+        // Background work writes through this container's main context (#582).
+        AppModelStore.container = Self.persistenceOutcome.store
+        // Device groups made consistent, and serial notes lines moved into the field (#561, #594).
+        DeviceStoreMaintenance.runAtLaunch(on: Self.persistenceOutcome.store)
         guard !Self.isUITesting else {
             // Before any view loads, so the dashboard's first brief sees the seeded events.
             UITestBootstrap.seedEventsIfNeeded()
+            UITestBootstrap.seedRangeEventsIfNeeded()
+            UITestBootstrap.logTestEventIfRequested()
             return
         }
+        // New and missing device alerts from every applied scan, foreground or background, before
+        // any reconcile can run (#619).
+        BackgroundTaskService.shared.notifyDeviceEvents(from: DeviceEventDispatcher.shared)
         BackgroundTaskService.shared.registerTasks()
+    }
+
+    /// Starts the Timeline's connectivity and scan watching once, on the listener made at launch
+    /// (the environment's discovery service and network); device entries come from the
+    /// reconciled scans' device events, logged since launch (#603).
+    private func startEventListener() {
+        guard let eventListener, !eventListener.isRunning else { return }
+        eventListener.start()
+    }
+
+    /// Starts computing the connected Mac's inventory for the device views, once (#585).
+    private func startMacInventory() {
+        guard macInventory == nil else { return }
+        let model = MacInventoryModel(
+            connection: environment.macConnection, discovery: environment.deviceDiscovery, presence: presence,
+            context: sharedModelContainer.mainContext
+        )
+        model.start()
+        macInventory = model
+    }
+
+    /// A token's network must still be where the phone is (#628). Called from `init`, so a
+    /// background task or intent launched without the scene never runs with the closed default.
+    static func configureJoinClock(_ clock: NetworkJoinClock, networkIsCurrent: @escaping @MainActor (UUID) -> Bool) {
+        clock.networkIsCurrent = networkIsCurrent
+    }
+
+    /// #628: a dropped scan gets one replacement through `ScanRecovery`, of the manual network it
+    /// scanned or the network the phone is on now. Not under unit tests.
+    private func startScanRecovery() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let discovery = environment.deviceDiscovery
+        ScanRecovery.shared.rescan = { profile in
+            Task { await discovery.scanNetwork(profile: profile ?? CurrentNetwork.detected()) }
+        }
+        DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
+    }
+
+    /// Starts keeping the saved device rows current after each scan, once (#582).
+    private func startDeviceRecordUpdater() {
+        guard deviceRecordUpdater == nil else { return }
+        let updater = DeviceRecordUpdater(
+            discoveryService: environment.deviceDiscovery,
+            // Its own context on the app's container: a failed save rolls back only the scan, never
+            // device detail's unsaved edits in the main context, which sees the saved rows (#589).
+            // Its applied scans' device events go to the Timeline and the scheduler's diff (#603).
+            reconciler: ScanReconciler(context: ModelContext(sharedModelContainer), dispatcher: DeviceEventDispatcher.shared),
+            // Read only, and only a live network: a device without one is never filed under a
+            // network the phone has left (#589).
+            currentNetworkProfileID: { CurrentNetwork.detected()?.id },
+            clock: UITestBootstrap.scanClock ?? Date.init,
+            onSaved: { [presence, sharedModelContainer] networks, devices in
+                // Rows were reconciled: a new replacement chain (#628).
+                ScanRecovery.shared.scanSaved()
+                presence.refresh()
+                // The dashboard count and the widget, from the saved devices this scan updated (#594).
+                SavedDeviceSummaryModel.shared.publish(
+                    savedScan: devices, networks: networks, in: sharedModelContainer.mainContext, presence: presence.snapshot
+                )
+            }
+        )
+        updater.start()
+        deviceRecordUpdater = updater
     }
 
     // Respect user's appearance preference (light/dark/system)
@@ -92,6 +191,8 @@ struct NetmonitorApp: App {
                 .preferredColorScheme(resolvedColorScheme)
                 .accessibilityIdentifier("screen_main")
                 .environment(environment)
+                .environment(presence)
+                .environment(macInventory)
                 .environment(deepLinkRouter)
                 .onOpenURL { url in
                     deepLinkRouter.handle(url: url)
@@ -102,6 +203,24 @@ struct NetmonitorApp: App {
                 .onAppear {
                     UITestBootstrap.configureIfNeeded()
                     UITestBootstrap.seedReportDataIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedTimelineDeviceIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedRuleDevicesIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedPastDeviceIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedDeviceGroupIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedGroupSuggestionIfNeeded(in: sharedModelContainer.mainContext)
+                    // Ask your network (#452)
+                    UITestBootstrap.seedAskIfNeeded(in: sharedModelContainer.mainContext)
+                    if UITestBootstrap.recordsEvents {
+                        startEventListener()
+                    }
+                    // Saved device rows follow every scan, in UI tests too (#582).
+                    startDeviceRecordUpdater()
+                    // A dropped scan gets one replacement, in UI tests too (#628).
+                    startScanRecovery()
+                    // After any UI-test reset of the scan history; then every minute (#583).
+                    presence.refresh()
+                    presence.startTicking()
+                    startMacInventory()
 
                     if Self.isUITesting || Self.persistenceOutcome.isDegraded {
                         return
@@ -118,12 +237,17 @@ struct NetmonitorApp: App {
                     // Start network monitor early so the first dashboard render
                     // sees real connectivity instead of the default "No Connection".
                     _ = NetworkMonitorService.shared
+                    // When the phone joined its network: Ask pings only after a scan since (#579).
+                    _ = NetworkJoinClock.shared
 
                     // Start event listener to log connectivity/device changes for Timeline.
-                    EventListenerService.shared.start()
+                    startEventListener()
 
                     BackgroundTaskService.shared.scheduleRefreshTask()
                     BackgroundTaskService.shared.scheduleSyncTask()
+                    // The scheduled scan reschedules itself, but someone has to ask for the first
+                    // one (#582: background scans keep the saved devices current).
+                    BackgroundTaskService.shared.scheduleNetworkScanTask()
 
                     // Request notification authorization
                     Task {
@@ -150,11 +274,20 @@ struct NetmonitorApp: App {
                         networkChangeMonitor = monitor
                     }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { previous, phase in
                     // A network change while the app was suspended may never reach the path
                     // monitor, so check again whenever the app comes back.
                     if phase == .active {
                         networkChangeMonitor?.checkNow()
+                    }
+                    // Back from the background, the phone may be on another LAN with the same path:
+                    // Ask pings again only after a scan (#579).
+                    if previous == .background, phase == .active {
+                        NetworkJoinClock.shared.noteResume()
+                    }
+                    // Save events still waiting for the write debounce before iOS suspends the app (#491).
+                    if phase == .background {
+                        NetworkEventService.shared.flush()
                     }
                 }
         }

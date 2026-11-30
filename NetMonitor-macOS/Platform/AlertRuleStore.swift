@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import os
+import SwiftData
 
 /// The user's alert rules, saved in UserDefaults (#394).
 ///
@@ -14,6 +15,9 @@ final class AlertRuleStore {
     static let storageKey = "netmonitor.alertRules"
     /// Where unreadable stored rules are kept, so a save can't destroy them.
     static let unreadableKey = "netmonitor.alertRules.unreadable"
+    /// Which device each monitoring target added by a described rule checks (#450). A target
+    /// stores only an address, which the device can leave or another device can take.
+    static let targetDevicesKey = "netmonitor.alertRules.targetDevices"
 
     private(set) var rules: [AlertRule] = []
     /// Set when the stored rules couldn't be read. Shown in the Rules tab.
@@ -38,6 +42,81 @@ final class AlertRuleStore {
 
     func delete(id: UUID) {
         mutate { $0.removeAll { $0.id == id } }
+        // A link exists for a rule's device; with no rule left on it, the target stops following it.
+        let named = Set(rules.compactMap(\.conditions.deviceID))
+        setLinks(targetDevices().filter { UUID(uuidString: $0.value).map(named.contains) ?? false })
+    }
+
+    /// The device (`LocalDevice.id`) monitoring target `target` checks, when a rule linked them.
+    func device(forTarget target: UUID) -> UUID? {
+        targetDevices()[target.uuidString].flatMap(UUID.init(uuidString:))
+    }
+
+    func link(target: UUID, to device: UUID) {
+        var links = targetDevices()
+        links[target.uuidString] = device.uuidString
+        setLinks(links)
+    }
+
+    /// Forgets the links of deleted targets.
+    func unlink(targets: some Sequence<UUID>) {
+        var links = targetDevices()
+        for target in targets {
+            links[target.uuidString] = nil
+        }
+        setLinks(links)
+    }
+
+    func unlinkAllTargets() {
+        defaults.removeObject(forKey: Self.targetDevicesKey)
+    }
+
+    /// What names the row `rowID` (#594, v3.1 §1), worded for the removal confirmation: "the rule
+    /// ‘Studio down’" for each rule on the row, "the monitoring target ‘Studio’" for each of
+    /// `targets` linked to it.
+    func references(to rowID: UUID, targets: [NetworkTarget]) -> [String] {
+        let links = targetDevices()
+        let ruleNames = rules.filter { $0.conditions.deviceID == rowID }.map { "the rule ‘\($0.name)’" }
+        let targetNames = targets.filter { links[$0.id.uuidString] == rowID.uuidString }.map { "the monitoring target ‘\($0.name)’" }
+        return ruleNames + targetNames
+    }
+
+    /// Keeps only links whose target and device row still exist and whose device a rule still
+    /// names, so the links can't go stale against SwiftData. Run at launch.
+    ///
+    /// A rule names one row of a device, and a link may name another of its interfaces (#594):
+    /// `sameDevice` gives every member row ID of a row's device, and a rule naming any of them keeps
+    /// the link.
+    func pruneLinks(targets: Set<UUID>, devices: Set<UUID>, sameDevice: (UUID) -> Set<UUID> = { [$0] }) {
+        let named = Set(rules.compactMap(\.conditions.deviceID))
+        setLinks(targetDevices().filter { target, device in
+            guard let target = UUID(uuidString: target), let device = UUID(uuidString: device) else { return false }
+            return targets.contains(target) && devices.contains(device) && !sameDevice(device).union([device]).isDisjoint(with: named)
+        })
+    }
+
+    /// `pruneLinks` against the saved targets and devices in `context`.
+    func pruneLinks(in context: ModelContext) {
+        guard !targetDevices().isEmpty,
+              let targets = try? context.fetch(FetchDescriptor<NetworkTarget>()),
+              let devices = try? context.fetch(FetchDescriptor<LocalDevice>())
+        else { return }
+        let resolver = DeviceGroupResolver(rows: devices)
+        pruneLinks(targets: Set(targets.map(\.id)), devices: Set(devices.map(\.id))) { id in
+            resolver.device(for: id)?.memberIDs ?? [id]
+        }
+    }
+
+    private func targetDevices() -> [String: String] {
+        defaults.dictionary(forKey: Self.targetDevicesKey) as? [String: String] ?? [:]
+    }
+
+    private func setLinks(_ links: [String: String]) {
+        if links.isEmpty {
+            defaults.removeObject(forKey: Self.targetDevicesKey)
+        } else {
+            defaults.set(links, forKey: Self.targetDevicesKey)
+        }
     }
 
     /// Re-reads the saved rules. On unreadable data, keeps the last good rules.
@@ -89,31 +168,42 @@ final class MacRuleAlerts {
     /// The current network's device rows and ID, used to fill in a monitored target's
     /// MAC, type, maker and network from its host.
     private let currentDevices: @MainActor () -> (devices: [LocalDevice], networkID: UUID?)
+    /// What the rows' saved statuses mean now (#583): an old status is no evidence of who holds an
+    /// address. Without a coordinator there is no scan, so no saved status counts.
+    private let presence: @MainActor () -> PresenceSnapshot
     private var evaluator = AlertRuleEvaluator()
+    /// The monitoring targets being checked now. Results of others are ignored, and the rules
+    /// forget them, so a deleted, turned-off or stopped target doesn't silence scans (#574 review).
+    var activeTargets: (@MainActor () -> Set<UUID>)?
 
     init(
         store: AlertRuleStore,
         service: NotificationService,
         defaults: UserDefaults = .standard,
-        currentDevices: @escaping @MainActor () -> (devices: [LocalDevice], networkID: UUID?) = { ([], nil) }
+        currentDevices: @escaping @MainActor () -> (devices: [LocalDevice], networkID: UUID?) = { ([], nil) },
+        presence: @escaping @MainActor () -> PresenceSnapshot = { PresenceSnapshot(lastScans: [:], now: Date()) }
     ) {
         self.store = store
         self.service = service
         self.defaults = defaults
+        self.presence = presence
         self.currentDevices = currentDevices
     }
 
-    /// From a completed scan (#393). `devices` are the network's rows, used for each device's
-    /// type and maker.
+    /// From a completed scan (#393, #603): one event per device, already judged by Core's reducer.
+    /// `devices` are the network's rows, used for each device's name, type and maker.
     func handle(deviceChanges: [DeviceChangeEvent], devices: [LocalDevice], networkID: UUID?) {
         let events = deviceChanges.compactMap { change -> AlertRuleEvent? in
             switch change {
             case let .firstSeen(seen):
-                event(.firstSeen, seen.ipAddress, seen.macAddress, seen.name, devices, networkID)
+                event(.firstSeen, seen.ipAddress, seen.macAddress, seen.name, seen.deviceID, devices, networkID)
             case let .cameOnline(seen):
-                event(.cameOnline, seen.ipAddress, seen.macAddress, seen.name, devices, networkID)
+                event(.cameOnline, seen.ipAddress, seen.macAddress, seen.name, seen.deviceID, devices, networkID)
             case let .wentOffline(known):
-                event(.wentOffline, known.ipAddress, known.macAddress, known.name, devices, networkID)
+                // Reported after the grace period: the device has been down since it last answered.
+                event(
+                    .wentOffline, known.ipAddress, known.macAddress, known.name, known.deviceID, devices, networkID, offlineSince: known.lastSeen
+                )
             case .changed:
                 nil
             }
@@ -121,26 +211,78 @@ final class MacRuleAlerts {
         fire(events)
     }
 
-    /// From one monitored-target check. The target's host is looked up in the current
-    /// network's devices so device conditions can match it.
+    /// The address a linked target's device answers at now, when that isn't `host`. A check of
+    /// `host` was then of an address that may be another device's: the session drops it and
+    /// moves the target there.
+    /// A device of several interfaces (#594) answers at any of them, so a check of any member's
+    /// address is the device's; it moves to the current interface's address otherwise.
+    func movedHost(forTarget targetID: UUID, checkedAt host: String) -> String? {
+        guard let linked = store.device(forTarget: targetID),
+              let device = DeviceGroupResolver(rows: currentDevices().devices).device(for: linked),
+              !device.members.contains(where: { $0.ipAddress == host })
+        else { return nil }
+        return device.ipAddress
+    }
+
+    /// From one monitored-target check. A target a rule linked to a device is that device while
+    /// the current network shows it at the checked address; any other target's host is looked
+    /// up in the current network's devices so device conditions can match it.
     func handle(targetResult result: TargetCheckOutcome) {
-        let (devices, networkID) = currentDevices()
-        let row = devices.first {
-            $0.ipAddress == result.host
-                || ($0.hostname?.caseInsensitiveCompare(result.host) == .orderedSame)
+        if let activeTargets, !activeTargets().contains(result.targetID) {
+            return
         }
-        let subject = AlertRuleSubject(
+        guard movedHost(forTarget: result.targetID, checkedAt: result.host) == nil else { return }
+        let (rows, networkID) = currentDevices()
+        // Devices, not rows (#594): a device is every interface's row.
+        let resolver = DeviceGroupResolver(rows: rows)
+        var linked = store.device(forTarget: result.targetID)
+        let row: LocalDevice?
+        if let linkedID = linked {
+            // While the device is offline, another device that took its address answers this
+            // target. The device is still down, so its outage carries on; the answers aren't its.
+            // Only a recent scan says so (#583): on a network not checked recently the saved
+            // statuses are old, so the answers count as the device's, as with any target.
+            let presence = presence()
+            let device = resolver.device(for: linkedID)
+            let taken = resolver.devices.contains { other in
+                !other.contains(linkedID)
+                    && other.members.contains { $0.ipAddress == result.host && presence.freshness(of: $0) == .online }
+            }
+            if taken, let device, presence.freshness(of: device) == .offline {
+                fire([AlertRuleEvent(kind: .stillOffline, subject: subject(for: device, linked: linkedID, result: result, networkID: networkID))])
+                return
+            }
+            // On another network the device has no row here, so the check isn't known to be its.
+            row = device.flatMap { device in device.members.first { $0.id == linkedID } }
+            if row == nil {
+                linked = nil
+            }
+        } else {
+            row = rows.first {
+                $0.ipAddress == result.host
+                    || ($0.hostname?.caseInsensitiveCompare(result.host) == .orderedSame)
+            }
+        }
+        let device = row.flatMap { resolver.device(for: $0.id) }
+        var subject = AlertRuleSubject(
             name: result.name,
             ipAddress: result.host,
             macAddress: row.flatMap { $0.macAddress.isEmpty ? nil : $0.macAddress },
-            deviceType: row?.deviceType,
-            maker: row?.makerExcludingSuggestions,
+            deviceType: (device?.primary ?? row)?.deviceType,
+            maker: (device?.primary ?? row)?.makerExcludingSuggestions,
             networkID: row == nil ? nil : networkID,
-            stateKey: "target:\(result.targetID.uuidString)"
+            deviceID: linked ?? row?.id,
+            monitoredTargetID: result.targetID
         )
+        if let device, let row {
+            subject.setDevice(device, row: row)
+        }
         var events: [AlertRuleEvent] = []
         if result.wentDown {
             events.append(AlertRuleEvent(kind: .wentOffline, subject: subject))
+        } else if !result.isReachable {
+            // Times rules that wait for an outage to last (#450).
+            events.append(AlertRuleEvent(kind: .stillOffline, subject: subject))
         }
         if result.cameUp {
             events.append(AlertRuleEvent(kind: .cameOnline, subject: subject))
@@ -151,8 +293,34 @@ final class MacRuleAlerts {
         fire(events)
     }
 
+    /// The linked device's subject: its name, type and maker; the linked row's MAC and ID.
+    private func subject(for device: DeviceProjection, linked: UUID, result: TargetCheckOutcome, networkID: UUID?) -> AlertRuleSubject {
+        let row = device.members.first { $0.id == linked } ?? device.primary
+        var subject = AlertRuleSubject(
+            name: device.displayName,
+            ipAddress: result.host,
+            macAddress: row.macAddress.isEmpty ? nil : row.macAddress,
+            deviceType: device.primary.deviceType,
+            maker: device.primary.makerExcludingSuggestions,
+            networkID: networkID,
+            deviceID: row.id,
+            monitoredTargetID: result.targetID
+        )
+        subject.setDevice(device, row: row)
+        return subject
+    }
+
+    /// Monitoring stopped: targets go unchecked from here, so their duration timers start over
+    /// when it resumes. Scan-timed outages keep theirs.
+    func monitoringStopped() {
+        evaluator.endMonitoredTargetEpisodes()
+    }
+
     private func fire(_ events: [AlertRuleEvent]) {
         guard !events.isEmpty else { return }
+        if let activeTargets {
+            evaluator.retainTargets(activeTargets())
+        }
         store.reload()
         let matches = evaluator.evaluate(events, rules: store.rules)
         // The Mac's "Enable notifications" master switch silences rules too.
@@ -168,43 +336,87 @@ final class MacRuleAlerts {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     private func event(
-        _ kind: AlertRuleEvent.Kind, _ ip: String, _ mac: String?, _ name: String?, _ devices: [LocalDevice], _ networkID: UUID?
+        _ kind: AlertRuleEvent.Kind, _ ip: String, _ mac: String?, _ name: String?, _ deviceID: UUID?, _ devices: [LocalDevice],
+        _ networkID: UUID?, offlineSince: Date? = nil
     ) -> AlertRuleEvent {
-        AlertRuleEvent(kind: kind, subject: subject(ip, mac, name, devices, networkID))
+        AlertRuleEvent(kind: kind, subject: scanSubject(ip, mac, name, deviceID, devices, networkID), offlineSince: offlineSince)
     }
 
-    private func subject(
-        _ ip: String, _ mac: String?, _ name: String?, _ devices: [LocalDevice], _ networkID: UUID?
+    /// A scan event's subject. Core's reducer already judged the device (one event per device, an
+    /// interface going quiet while another answers is none), so no interface counts as still online
+    /// here: otherwise a device whose interfaces all came back together would lose its recovery.
+    private func scanSubject(
+        _ ip: String, _ mac: String?, _ name: String?, _ deviceID: UUID?, _ devices: [LocalDevice], _ networkID: UUID?
     ) -> AlertRuleSubject {
-        let row = Self.row(ip: ip, mac: mac, in: devices)
-        return AlertRuleSubject(
-            name: row?.displayName ?? name,
+        let row = Self.row(deviceID: deviceID, ip: ip, mac: mac, in: devices)
+        // The row is one interface; the name, type and maker are its device's (#594).
+        let device = row.map { Self.device(of: $0) }
+        let identity = device?.primary ?? row
+        var subject = AlertRuleSubject(
+            name: device?.displayName ?? row?.displayName ?? name,
             ipAddress: ip,
             macAddress: mac,
-            deviceType: row?.deviceType,
-            maker: row?.makerExcludingSuggestions,
-            networkID: networkID
+            deviceType: identity?.deviceType,
+            maker: identity?.makerExcludingSuggestions,
+            networkID: networkID,
+            deviceID: row?.id
         )
+        if let device, let row {
+            subject.setDevice(device, row: row, interfacePresence: false)
+        }
+        return subject
     }
 
-    /// The network's row for an event's device, for display. A MAC identifies the row
-    /// exactly; the IP is only a fallback for an event without one.
-    static func row(ip: String, mac: String?, in devices: [LocalDevice]) -> LocalDevice? {
-        if let mac, !mac.isEmpty {
-            devices.first { $0.macAddress.caseInsensitiveCompare(mac) == .orderedSame }
-        } else {
-            devices.first { $0.ipAddress == ip }
+    /// The device `row` is an interface of (#594): Core's `DeviceGroups.device(of:in:)` in the row's
+    /// own context; a row in no context is a device of its own.
+    static func device(of row: LocalDevice) -> DeviceProjection {
+        row.modelContext.flatMap { try? DeviceGroups.device(of: row, in: $0) } ?? DeviceGroups.project([row])[0]
+    }
+
+    /// The network's row for an event's device, for display. A scan event names its device's
+    /// primary row (`deviceID`, #603), which is found first, in `devices` or else in the store;
+    /// without one, a MAC identifies the row exactly and the IP is only a fallback. The row is one
+    /// interface: `device(of:)` gives the device it belongs to (#594).
+    static func row(deviceID: UUID? = nil, ip: String, mac: String?, in devices: [LocalDevice]) -> LocalDevice? {
+        if let deviceID {
+            if let row = devices.first(where: { $0.id == deviceID }) {
+                return row
+            }
+            let context = devices.lazy.compactMap(\.modelContext).first
+            if let row = try? context?.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == deviceID })).first {
+                return row
+            }
         }
+        if let mac, !mac.isEmpty {
+            return devices.first { $0.macAddress.caseInsensitiveCompare(mac) == .orderedSame }
+        }
+        return devices.first { $0.ipAddress == ip }
     }
 
     static func detail(for event: AlertRuleEvent) -> String {
         let name = event.subject.displayName
         switch event.kind {
         case .cameOnline: return "\(name) came online"
-        case .wentOffline: return "\(name) went offline"
+        case .wentOffline, .stillOffline: return "\(name) went offline"
         case .firstSeen: return "\(name) joined the network for the first time"
         case let .latency(milliseconds): return String(format: "%@ latency is %.0f ms", name, milliseconds)
         }
+    }
+}
+
+// MARK: - References that follow a device (#594)
+
+extension AlertRuleStore: DeviceReferenceStore {
+    /// After Remove this interface: rules and target links naming the removed row name the
+    /// device's primary instead, so they keep following the device's other interfaces.
+    func repoint(from removed: UUID, to device: UUID) {
+        mutate { rules in
+            for index in rules.indices where rules[index].conditions.deviceID == removed {
+                rules[index].conditions.deviceID = device
+            }
+        }
+        setLinks(targetDevices().mapValues { $0 == removed.uuidString ? device.uuidString : $0 })
     }
 }

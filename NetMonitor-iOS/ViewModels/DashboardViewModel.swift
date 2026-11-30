@@ -2,7 +2,6 @@ import Foundation
 import NetMonitorCore
 import SwiftUI
 import NetworkScanKit
-import WidgetKit
 
 @MainActor
 @Observable
@@ -15,6 +14,8 @@ final class DashboardViewModel {
     private let activityLog: ToolActivityLog
     private let userDefaults: UserDefaults
     private let reviewPrompt: ReviewPromptPolicy?
+    /// The saved devices each reconciled scan found, counted as devices (#594).
+    private let deviceSummaries: SavedDeviceSummaryModel
     private var autoRefreshStartedAt: Date?
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
@@ -63,6 +64,7 @@ final class DashboardViewModel {
         activityLog: ToolActivityLog = .shared,
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil,
+        deviceSummaries: SavedDeviceSummaryModel = .shared,
         now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.networkMonitor = networkMonitor
@@ -76,6 +78,7 @@ final class DashboardViewModel {
         self.activityLog = activityLog
         self.userDefaults = userDefaults
         self.reviewPrompt = reviewPrompt
+        self.deviceSummaries = deviceSummaries
         self.now = now
         self.sessionStartTime = Date()
 
@@ -161,8 +164,16 @@ final class DashboardViewModel {
         return scopedDevices(from: deviceDiscoveryService.cachedDevices(for: activeNetwork))
     }
 
+    /// The network whose saved rows the device list and card show (#583): the one the scan's
+    /// devices were stamped with, else the active network.
+    var deviceNetworkID: UUID? {
+        discoveredDevices.lazy.compactMap(\.networkProfileID).first ?? activeNetwork?.id
+    }
+
+    /// The devices the network's latest reconciled scan found, a device of several interfaces
+    /// once (#594); the scan's own list until a scan of it has been saved.
     var deviceCount: Int {
-        discoveredDevices.count
+        deviceSummaries.count(for: deviceNetworkID) ?? discoveredDevices.count
     }
 
     var lastScanDate: Date? {
@@ -331,7 +342,10 @@ final class DashboardViewModel {
         // describes the old one, and scanning it would only find (and keep) its devices.
         refreshAvailableNetworks()
         let profile = activeNetwork
+        let dropped = deviceDiscoveryService.droppedScanCount
         await deviceDiscoveryService.scanNetwork(profile: profile)
+        // A scan dropped because its token went stale leaves no trace (#628).
+        guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
         updateScanMetadata(for: profile)
 
         let scoped = scopedDevices(from: deviceDiscoveryService.discoveredDevices)
@@ -343,16 +357,8 @@ final class DashboardViewModel {
             success: count > 0
         )
 
-        // Update widget with top 3 discovered devices
-        let topDevicesList = scoped.prefix(3).map { device in
-            ["name": device.displayName, "ip": device.ipAddress]
-        }
-        let defaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
-        if let data = try? JSONSerialization.data(withJSONObject: Array(topDevicesList)) {
-            defaults.set(data, forKey: AppSettings.Keys.widgetTopDevices)
-        }
-        defaults.set(count, forKey: AppSettings.Keys.widgetDeviceCount)
-        WidgetCenter.shared.reloadTimelines(ofKind: "DeviceGlanceWidget")
+        // The widget's count and top three are published once the scan is saved, from the saved
+        // devices (`SavedDeviceSummaryModel`, #594).
 
         reviewPrompt?.recordScanCompleted()
     }
@@ -422,7 +428,12 @@ final class DashboardViewModel {
         await deviceDiscoveryService.scanNetwork(profile: profile)
         return nil
     }
+}
 
+// MARK: - Auto-Refresh and helpers
+
+// An extension in this file keeps the class body within the type length limit.
+extension DashboardViewModel {
     // MARK: - Auto-Refresh
 
     /// How often the loop re-reads the auto-refresh setting, so a switch to or from
@@ -498,10 +509,8 @@ final class DashboardViewModel {
     private func isHostReachable(_ host: String) async -> Bool {
         let pingStream = await pingService.ping(host: host, count: 2, timeout: 1.5)
 
-        for await result in pingStream {
-            if !result.isTimeout {
-                return true
-            }
+        for await result in pingStream where !result.isTimeout {
+            return true
         }
 
         return false

@@ -3,9 +3,13 @@ import NetMonitorCore
 
 // MARK: - Pro Mode Row View
 
+/// One device in the Pro table (#594: a row, or a group of interfaces): the primary's name, type
+/// and maker; the current member's address, MAC and latency; every member's open ports.
 struct ProModeRowView: View {
-    let device: LocalDevice
+    let device: DeviceProjection
     let isSelected: Bool
+
+    @Environment(\.presence) private var presence
 
     // Column widths — must match proModeHeaderRow in DevicesView
     static let statusWidth: CGFloat = 28
@@ -16,23 +20,25 @@ struct ProModeRowView: View {
     static let macWidth: CGFloat = 100
     static let portsWidth: CGFloat = 100
     static let latencyWidth: CGFloat = 70
-    static let seenWidth: CGFloat = 50
+    static let seenWidth: CGFloat = 90
     static let columnSpacing: CGFloat = 12
 
     var body: some View {
         HStack(spacing: Self.columnSpacing) {
             // Status
-            Circle()
-                .fill(MacTheme.Colors.statusColor(device.status.statusType).opacity(device.status == .online ? 1 : 0.4))
-                .frame(width: 8, height: 8)
-                .frame(width: Self.statusWidth, alignment: .leading)
+            PresenceDot(
+                freshness: presence.freshness(of: device),
+                accessibilityText: presence.accessibilityText(device)
+            )
+            .accessibilityIdentifier("devices_pro_presence_\(device.ipAddress)")
+            .frame(width: Self.statusWidth, alignment: .leading)
 
             // Device Type
             HStack(spacing: 4) {
-                Image(systemName: device.deviceType.iconName)
+                Image(systemName: device.primary.deviceType.iconName)
                     .font(.system(size: 11))
                     .foregroundStyle(MacTheme.Colors.textSecondary)
-                Text(device.deviceType.displayName)
+                Text(device.primary.deviceType.displayName)
                     .font(.system(size: 11))
                     .foregroundStyle(MacTheme.Colors.textTertiary)
                     .lineLimit(1)
@@ -46,19 +52,19 @@ struct ProModeRowView: View {
 
             // Name
             Text(device.displayName)
-                .fontWeight(device.customName != nil ? .semibold : .regular)
+                .fontWeight(device.primary.customName != nil ? .semibold : .regular)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: Self.nameWidth, alignment: .leading)
 
             // Vendor
-            Text(device.makerLabel ?? "")
+            Text(device.primary.makerLabel ?? "")
                 .foregroundStyle(MacTheme.Colors.textSecondary)
                 .lineLimit(1)
                 .frame(width: Self.vendorWidth, alignment: .leading)
 
             // MAC Address (last 8 chars)
-            Text(device.macAddress.isEmpty ? "" : String(device.macAddress.suffix(8)))
+            Text(device.current.macAddress.isEmpty ? "" : String(device.current.macAddress.suffix(8)))
                 .fontDesign(.monospaced)
                 .foregroundStyle(MacTheme.Colors.textTertiary)
                 .frame(width: Self.macWidth, alignment: .leading)
@@ -75,6 +81,8 @@ struct ProModeRowView: View {
             Text(lastSeenText)
                 .foregroundStyle(MacTheme.Colors.textTertiary)
                 .frame(width: Self.seenWidth, alignment: .leading)
+                // The status dot says the state and last seen to VoiceOver once.
+                .accessibilityHidden(true)
         }
         .font(.system(.body, design: .default))
         .foregroundStyle(MacTheme.Colors.textPrimary)
@@ -88,7 +96,7 @@ struct ProModeRowView: View {
 
     @ViewBuilder
     private var portsView: some View {
-        let ports = device.openPorts ?? []
+        let ports = Set(device.members.flatMap { $0.openPorts ?? [] }).sorted()
         if ports.isEmpty {
             Text("")
         } else {
@@ -102,7 +110,8 @@ struct ProModeRowView: View {
 
     @ViewBuilder
     private var latencyView: some View {
-        if let latency = device.lastLatency {
+        // A latency is news only while the device is online (#583).
+        if let latency = presence.currentLatency(device) {
             let text = latency < 1 ? "<1 ms" : String(format: "%.0f ms", latency)
             Text(text)
                 .monospacedDigit()
@@ -115,14 +124,18 @@ struct ProModeRowView: View {
     // MARK: - Last Seen
 
     private var lastSeenText: String {
-        DeviceList.recencyLabel(since: device.lastSeen, style: .compact)
+        presence.relativeLastSeen(device)
     }
+}
+
+private func previewDevice(_ row: LocalDevice) -> DeviceProjection {
+    DeviceGroups.project([row])[0]
 }
 
 #Preview {
     VStack(spacing: 0) {
         ProModeRowView(
-            device: LocalDevice(
+            device: previewDevice(LocalDevice(
                 ipAddress: "192.168.1.1",
                 macAddress: "AA:BB:CC:DD:EE:FF",
                 hostname: "router.local",
@@ -133,12 +146,12 @@ struct ProModeRowView: View {
                 isGateway: true,
                 openPorts: [22, 80, 443],
                 discoveredServices: ["SSH", "HTTP"]
-            ),
+            )),
             isSelected: false
         )
         Divider()
         ProModeRowView(
-            device: LocalDevice(
+            device: previewDevice(LocalDevice(
                 ipAddress: "192.168.1.42",
                 macAddress: "11:22:33:44:55:66",
                 hostname: "MacBook-Pro.local",
@@ -146,17 +159,17 @@ struct ProModeRowView: View {
                 deviceType: .laptop,
                 status: .online,
                 lastLatency: 45.0
-            ),
+            )),
             isSelected: true
         )
         Divider()
         ProModeRowView(
-            device: LocalDevice(
+            device: previewDevice(LocalDevice(
                 ipAddress: "192.168.1.200",
                 macAddress: "",
                 deviceType: .unknown,
                 status: .offline
-            ),
+            )),
             isSelected: false
         )
     }

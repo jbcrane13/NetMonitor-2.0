@@ -3,24 +3,71 @@ import NetMonitorCore
 import SwiftData
 
 struct DeviceDetailView: View {
-    let ipAddress: String
-    /// The network the device was found on; nil when opened without one.
-    var networkID: UUID?
-    /// The MAC the list showed, which matters for a cached result the live scan lacks.
-    var macAddress: String?
-    @State private var viewModel = DeviceDetailViewModel()
+    /// How detail finds its saved row.
+    enum Entry: Hashable {
+        /// A scan's list entry: the row the device match finds for this address on `networkID`
+        /// (nil when opened without one); `macAddress` is the MAC the list showed, which matters
+        /// for a cached result the live scan lacks.
+        case scanned(ipAddress: String, networkID: UUID?, macAddress: String?)
+        /// A link that carries `LocalDevice.id` (#584), or a device's own ID from a list (a group's,
+        /// #594): that device, whatever device has its IP now.
+        case saved(id: UUID)
+    }
+
+    let entry: Entry
+    @State private var viewModel = DeviceDetailViewModel(dispatcher: DeviceEventDispatcher.shared)
+    @State private var showsLabelCapture = false
+    /// The member "Remove this interface" asked about, while its confirmation is up (#594).
+    @State private var removingInterface: LocalDevice?
+    /// Whether "Same device as…"'s picker is up (#594 PR2).
+    @State private var showsSameDeviceAs = false
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
+
+    init(ipAddress: String, networkID: UUID? = nil, macAddress: String? = nil) {
+        entry = .scanned(ipAddress: ipAddress, networkID: networkID, macAddress: macAddress)
+    }
+
+    /// Opens the saved row with this `LocalDevice.id` (#584).
+    init(deviceID: UUID) {
+        entry = .saved(id: deviceID)
+    }
+
+    /// The address the entry names, for the title and "not found" while nothing is loaded.
+    private var enteredAddress: String {
+        switch entry {
+        case let .scanned(ipAddress, _, _): ipAddress
+        case .saved: "this saved device"
+        }
+    }
+
+    private func load() {
+        switch entry {
+        case let .scanned(ipAddress, networkID, macAddress):
+            viewModel.loadDevice(ipAddress: ipAddress, networkID: networkID, macAddress: macAddress, context: modelContext)
+        case let .saved(id):
+            viewModel.loadDevice(id: id, context: modelContext)
+        }
+    }
 
     var body: some View {
         ScrollView {
-            if let device = viewModel.device {
+            if let device = viewModel.device, let current = viewModel.current {
                 VStack(spacing: Theme.Layout.sectionSpacing) {
                     headerSection(device)
-                    networkInfoSection(device)
-                    servicesAndPortsSection(device)
+                    GroupSuggestionBanner(viewModel: viewModel)
+                    networkInfoSection(device, current: current)
+                    servicesAndPortsSection(current)
+                    if !viewModel.interfaces.isEmpty {
+                        DeviceInterfacesSection(
+                            interfaces: viewModel.interfaces, primary: device, presence: presence,
+                            groupLabel: viewModel.groupLabel(for:), onSeparate: viewModel.separateInterface, onRemove: requestRemoval
+                        )
+                    }
+                    SameDeviceAsButton(viewModel: viewModel) { showsSameDeviceAs = true }
                     statusSection(device)
-                    quickActionsSection(device)
+                    quickActionsSection(current)
                     notesSection(device)
                 }
                 .padding(.horizontal, Theme.Layout.screenPadding)
@@ -33,20 +80,20 @@ struct DeviceDetailView: View {
                 ContentUnavailableView(
                     "Device Not Found",
                     systemImage: "questionmark.circle",
-                    description: Text("No device found at \(ipAddress)")
+                    description: Text("No device found at \(enteredAddress)")
                 )
                 .accessibilityIdentifier("deviceDetail_label_notFound")
             }
         }
         .themedBackground()
-        .navigationTitle(viewModel.device?.displayName ?? ipAddress)
+        .navigationTitle(viewModel.device?.displayName ?? enteredAddress)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             if let device = viewModel.device {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: shareText(for: device)) {
+                    ShareLink(item: viewModel.shareText(presence: presence) ?? device.displayName) {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .accessibilityIdentifier("deviceDetail_button_share")
@@ -61,7 +108,7 @@ struct DeviceDetailView: View {
                     } label: {
                         Label(viewModel.isScanning ? "Scanning Ports..." : "Scan Ports", systemImage: "network")
                     }
-                    .disabled(viewModel.isScanning)
+                    .disabled(viewModel.isScanning || viewModel.probeAddress == nil)
                     .accessibilityIdentifier("deviceDetail_menu_scanPorts")
 
                     Button {
@@ -71,7 +118,7 @@ struct DeviceDetailView: View {
                     } label: {
                         Label(viewModel.isDiscovering ? "Discovering..." : "Discover Services", systemImage: "bonjour")
                     }
-                    .disabled(viewModel.isDiscovering)
+                    .disabled(viewModel.isDiscovering || viewModel.probeAddress == nil)
                     .accessibilityIdentifier("deviceDetail_menu_discoverServices")
                 } label: {
                     if viewModel.isScanning || viewModel.isDiscovering {
@@ -86,12 +133,53 @@ struct DeviceDetailView: View {
                 .accessibilityIdentifier("deviceDetail_button_actions")
             }
         }
-        .task(id: ipAddress) {
-            viewModel.loadDevice(ipAddress: ipAddress, networkID: networkID, macAddress: macAddress, context: modelContext)
+        .task(id: entry) {
+            load()
             guard !Task.isCancelled else { return }
             await viewModel.enrichDevice(bonjourServices: [])
         }
+        .sheet(isPresented: $showsLabelCapture) {
+            if let device = viewModel.device {
+                LabelCaptureView(device: device, current: viewModel.current) {
+                    // The saved values replace what the detail shows, suggestions included.
+                    load()
+                }
+            }
+        }
+        // The screen's identifier goes on the content, not the toast inset, which would otherwise
+        // carry it in place of `deviceDetail_toast_undo` (iOS 26+ stamps a container's id).
         .accessibilityIdentifier("screen_deviceDetail")
+        .modifier(DeviceGroupingPresentation(viewModel: viewModel, showsSameDeviceAs: $showsSameDeviceAs))
+        .confirmationDialog(removalTitle, isPresented: isConfirmingRemoval, titleVisibility: .visible, presenting: removingInterface) { member in
+            Button("Remove Interface", role: .destructive) {
+                viewModel.removeInterface(member)
+                removingInterface = nil
+            }
+            .accessibilityIdentifier("deviceDetail_button_confirmRemoveInterface")
+        } message: { member in
+            Text(viewModel.removalMessage(member))
+        }
+    }
+
+    private var presence: PresenceSnapshot {
+        presenceModel?.snapshot ?? DevicePresenceModel.noScans
+    }
+
+    /// Removes a member at once, or after a confirmation naming what goes with it (#594).
+    private func requestRemoval(_ member: LocalDevice) {
+        if viewModel.userContent(of: member).isEmpty {
+            viewModel.removeInterface(member)
+        } else {
+            removingInterface = member
+        }
+    }
+
+    private var isConfirmingRemoval: Binding<Bool> {
+        Binding(get: { removingInterface != nil }, set: { removingInterface = $0 ? removingInterface : nil })
+    }
+
+    private var removalTitle: String {
+        "Remove \(removingInterface?.ipAddress ?? "this interface")?"
     }
 
     // MARK: - Header Section
@@ -109,16 +197,7 @@ struct DeviceDetailView: View {
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .accessibilityIdentifier("deviceDetail_label_displayName")
 
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(device.status.color)
-                    .frame(width: 8, height: 8)
-
-                Text(device.status.statusType.label)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-            }
-            .accessibilityIdentifier("deviceDetail_label_status")
+            DeviceDetailStatusView(device: device, projection: viewModel.projection, freshness: viewModel.freshness(presence), presence: presence)
 
             if let maker = device.maker {
                 Text(maker)
@@ -133,7 +212,8 @@ struct DeviceDetailView: View {
 
     // MARK: - Network Info Section
 
-    private func networkInfoSection(_ device: LocalDevice) -> some View {
+    /// The device's identity (the primary's) and the current member's address and names.
+    private func networkInfoSection(_ device: LocalDevice, current: LocalDevice) -> some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             Text("Network Information")
                 .font(.headline)
@@ -141,18 +221,18 @@ struct DeviceDetailView: View {
                 .accessibilityIdentifier("deviceDetail_label_networkInfoTitle")
 
             VStack(spacing: Theme.Layout.itemSpacing) {
-                infoRow(label: "IP Address", value: device.ipAddress)
+                infoRow(label: "IP Address", value: current.ipAddress)
                     .accessibilityIdentifier("deviceDetail_row_ipAddress")
 
-                infoRow(label: "MAC Address", value: device.formattedMacAddress)
+                infoRow(label: "MAC Address", value: current.formattedMacAddress)
                     .accessibilityIdentifier("deviceDetail_row_macAddress")
 
-                if let hostname = device.hostname {
+                if let hostname = current.hostname {
                     infoRow(label: "Hostname", value: hostname)
                         .accessibilityIdentifier("deviceDetail_row_hostname")
                 }
 
-                if let resolvedHostname = device.resolvedHostname {
+                if let resolvedHostname = current.resolvedHostname {
                     infoRow(label: "Resolved Name", value: resolvedHostname)
                         .accessibilityIdentifier("deviceDetail_row_resolvedHostname")
                 }
@@ -167,6 +247,12 @@ struct DeviceDetailView: View {
                         .accessibilityIdentifier("deviceDetail_row_model")
                 }
 
+                // The serial (#561), moved out of the notes; the device's, so the primary's.
+                if let serial = device.serialNumber, !serial.isEmpty {
+                    infoRow(label: "Serial Number", value: serial)
+                        .accessibilityIdentifier("deviceDetail_row_serial")
+                }
+
                 // A suggested type is shown, not written, until the user accepts it (#449).
                 suggestibleRow(
                     label: "Type",
@@ -178,6 +264,8 @@ struct DeviceDetailView: View {
                 if viewModel.isShowingSuggestion {
                     suggestionRow
                 }
+
+                scanLabelButton
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,6 +274,7 @@ struct DeviceDetailView: View {
 
     // MARK: - Services & Ports Section
 
+    /// The current member's ports and services: they stay on the interface they were found on.
     private func servicesAndPortsSection(_ device: LocalDevice) -> some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             Text("Services & Ports")
@@ -203,11 +292,11 @@ struct DeviceDetailView: View {
                                 .frame(width: 24)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(wellKnownServiceName(for: port) ?? "Port \(port)")
+                                Text(WellKnownServices.name(for: port) ?? "Port \(port)")
                                     .foregroundStyle(Theme.Colors.textPrimary)
                                     .font(.subheadline)
 
-                                if wellKnownServiceName(for: port) != nil {
+                                if WellKnownServices.name(for: port) != nil {
                                     Text("Port \(port)")
                                         .foregroundStyle(Theme.Colors.textTertiary)
                                         .font(.caption)
@@ -234,7 +323,7 @@ struct DeviceDetailView: View {
 
                 // Discovered Services
                 if let services = device.discoveredServices, !services.isEmpty {
-                    if device.openPorts != nil && !device.openPorts!.isEmpty {
+                    if !(device.openPorts?.isEmpty ?? true) {
                         Divider().background(Theme.Colors.glassBorder)
                     }
 
@@ -259,8 +348,7 @@ struct DeviceDetailView: View {
                 }
 
                 // Empty state or action buttons
-                if (device.openPorts == nil || device.openPorts!.isEmpty) &&
-                   (device.discoveredServices == nil || device.discoveredServices!.isEmpty) {
+                if device.openPorts?.isEmpty ?? true, device.discoveredServices?.isEmpty ?? true {
                     Text("No services or ports discovered yet")
                         .foregroundStyle(Theme.Colors.textTertiary)
                         .font(.subheadline)
@@ -271,64 +359,73 @@ struct DeviceDetailView: View {
                 // Action buttons
                 Divider().background(Theme.Colors.glassBorder)
 
-                HStack(spacing: Theme.Layout.itemSpacing) {
-                    Button {
-                        Task {
-                            await viewModel.scanPorts()
-                        }
-                    } label: {
-                        HStack {
-                            if viewModel.isScanning {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.Colors.accent)
-                            } else {
-                                Image(systemName: "network")
-                                    .foregroundStyle(Theme.Colors.accent)
-                            }
-                            Text(viewModel.isScanning ? "Scanning..." : "Scan Ports")
-                                .foregroundStyle(Theme.Colors.textPrimary)
-                                .font(.subheadline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.Colors.glassBackground)
-                        .cornerRadius(Theme.Layout.buttonCornerRadius)
-                    }
-                    .disabled(viewModel.isScanning)
-                    .accessibilityIdentifier("deviceDetail_button_scanPorts")
-
-                    Button {
-                        Task {
-                            await viewModel.discoverServices()
-                        }
-                    } label: {
-                        HStack {
-                            if viewModel.isDiscovering {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Theme.Colors.accent)
-                            } else {
-                                Image(systemName: "bonjour")
-                                    .foregroundStyle(Theme.Colors.accent)
-                            }
-                            Text(viewModel.isDiscovering ? "Discovering..." : "Discover Services")
-                                .foregroundStyle(Theme.Colors.textPrimary)
-                                .font(.subheadline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.Colors.glassBackground)
-                        .cornerRadius(Theme.Layout.buttonCornerRadius)
-                    }
-                    .disabled(viewModel.isDiscovering)
-                    .accessibilityIdentifier("deviceDetail_button_discoverServices")
-                }
+                servicesActionButtons
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
         .accessibilityIdentifier("deviceDetail_section_services")
+    }
+}
+
+// MARK: - Services Actions
+
+extension DeviceDetailView {
+    /// Scan Ports and Discover Services, under the services list.
+    private var servicesActionButtons: some View {
+        HStack(spacing: Theme.Layout.itemSpacing) {
+            Button {
+                Task {
+                    await viewModel.scanPorts()
+                }
+            } label: {
+                HStack {
+                    if viewModel.isScanning {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.Colors.accent)
+                    } else {
+                        Image(systemName: "network")
+                            .foregroundStyle(Theme.Colors.accent)
+                    }
+                    Text(viewModel.isScanning ? "Scanning..." : "Scan Ports")
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .font(.subheadline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Theme.Colors.glassBackground)
+                .cornerRadius(Theme.Layout.buttonCornerRadius)
+            }
+            .disabled(viewModel.isScanning || viewModel.probeAddress == nil)
+            .accessibilityIdentifier("deviceDetail_button_scanPorts")
+
+            Button {
+                Task {
+                    await viewModel.discoverServices()
+                }
+            } label: {
+                HStack {
+                    if viewModel.isDiscovering {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.Colors.accent)
+                    } else {
+                        Image(systemName: "bonjour")
+                            .foregroundStyle(Theme.Colors.accent)
+                    }
+                    Text(viewModel.isDiscovering ? "Discovering..." : "Discover Services")
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .font(.subheadline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Theme.Colors.glassBackground)
+                .cornerRadius(Theme.Layout.buttonCornerRadius)
+            }
+            .disabled(viewModel.isDiscovering || viewModel.probeAddress == nil)
+            .accessibilityIdentifier("deviceDetail_button_discoverServices")
+        }
     }
 }
 
@@ -345,7 +442,7 @@ extension DeviceDetailView {
                 .accessibilityIdentifier("deviceDetail_label_statusTitle")
 
             VStack(spacing: Theme.Layout.itemSpacing) {
-                if let latency = device.lastLatency {
+                if let latency = viewModel.current?.lastLatency {
                     HStack {
                         Text("Latency")
                             .foregroundStyle(Theme.Colors.textSecondary)
@@ -357,20 +454,20 @@ extension DeviceDetailView {
                                 .fill(Theme.Colors.latencyColor(ms: latency))
                                 .frame(width: 8, height: 8)
 
-                            Text(device.latencyText ?? "")
+                            Text(viewModel.current?.latencyText ?? "")
                                 .foregroundStyle(Theme.Colors.textPrimary)
                         }
                     }
                     .accessibilityIdentifier("deviceDetail_row_latency")
                 }
 
-                infoRow(label: "First Seen", value: device.firstSeen.formatted(date: .abbreviated, time: .shortened))
+                infoRow(label: "First Seen", value: (viewModel.firstSeen ?? device.firstSeen).formatted(date: .abbreviated, time: .shortened))
                     .accessibilityIdentifier("deviceDetail_row_firstSeen")
 
-                infoRow(label: "Last Seen", value: device.lastSeen.formatted(date: .abbreviated, time: .shortened))
+                infoRow(label: "Last Seen", value: (viewModel.lastSeen ?? device.lastSeen).formatted(date: .abbreviated, time: .shortened))
                     .accessibilityIdentifier("deviceDetail_row_lastSeen")
 
-                if device.isGateway {
+                if viewModel.members.contains(where: \.isGateway) {
                     HStack {
                         Text("Gateway")
                             .foregroundStyle(Theme.Colors.textSecondary)
@@ -389,7 +486,7 @@ extension DeviceDetailView {
                     .accessibilityIdentifier("deviceDetail_row_gateway")
                 }
 
-                if device.supportsWakeOnLan {
+                if viewModel.members.contains(where: \.supportsWakeOnLan) {
                     HStack {
                         Text("Wake-on-LAN")
                             .foregroundStyle(Theme.Colors.textSecondary)
@@ -415,6 +512,7 @@ extension DeviceDetailView {
 
     // MARK: - Quick Actions Section
 
+    /// Ping, Port Scan and DNS act on the current member's address (#594).
     private func quickActionsSection(_ device: LocalDevice) -> some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             Text("Quick Actions")
@@ -487,11 +585,15 @@ extension DeviceDetailView {
                 }
                 .accessibilityIdentifier("deviceDetail_button_dnsLookup")
 
-                // Wake-on-LAN button (conditional)
-                if device.supportsWakeOnLan {
+                // Wake-on-LAN button (conditional): every interface's MAC for a device of several.
+                if (viewModel.projection?.realMACs.count ?? 0) > 1, viewModel.canWake {
                     Divider().background(Theme.Colors.glassBorder)
 
-                    NavigationLink(value: AppDestination.wakeOnLAN(mac: device.macAddress)) {
+                    WakeAllInterfacesButton(viewModel: viewModel)
+                } else if device.supportsWakeOnLan || viewModel.canWake {
+                    Divider().background(Theme.Colors.glassBorder)
+
+                    NavigationLink(value: AppDestination.wakeOnLAN(mac: viewModel.projection?.realMACs.first ?? device.macAddress)) {
                         HStack {
                             Image(systemName: "power")
                                 .foregroundStyle(Theme.Colors.success)
@@ -525,6 +627,14 @@ extension DeviceDetailView {
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .accessibilityIdentifier("deviceDetail_label_notesTitle")
 
+            // With several interfaces, each member's notes say which one they're about (#594).
+            if !viewModel.interfaces.isEmpty {
+                Text(device.ipAddress)
+                    .font(.caption)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .accessibilityIdentifier("deviceDetail_label_notesInterface")
+            }
+
             TextEditor(text: Binding(
                 get: { device.notes ?? "" },
                 set: { device.notes = $0.isEmpty ? nil : $0 }
@@ -557,35 +667,6 @@ extension DeviceDetailView {
         LabelValueRow(label: label, value: value)
     }
 
-    // MARK: - Helper Functions
-
-    private func shareText(for device: LocalDevice) -> String {
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateStyle = .medium
-        dateFormatter.timeStyle = .short
-        return """
-        NetMonitor Device Report
-        Name: \(device.displayName)
-        IP: \(device.ipAddress)
-        MAC: \(device.macAddress.isEmpty ? "—" : device.macAddress)
-        Manufacturer: \(device.maker ?? "Unknown")
-        Type: \(device.deviceType.rawValue)
-        Status: \(device.status.rawValue)
-        First Seen: \(dateFormatter.string(from: device.firstSeen))
-        Last Seen: \(dateFormatter.string(from: device.lastSeen))
-        """
-    }
-
-    private func wellKnownServiceName(for port: Int) -> String? {
-        let wellKnownPorts: [Int: String] = [
-            22: "SSH", 53: "DNS", 80: "HTTP", 443: "HTTPS",
-            21: "FTP", 25: "SMTP", 110: "POP3", 143: "IMAP",
-            445: "SMB", 548: "AFP", 631: "IPP", 3389: "RDP",
-            5900: "VNC", 8080: "HTTP Proxy", 8443: "HTTPS Alt",
-            3000: "Dev Server", 5353: "mDNS", 62078: "iSync"
-        ]
-        return wellKnownPorts[port]
-    }
 }
 
 // MARK: - Preview
@@ -608,7 +689,7 @@ extension DeviceDetailView {
                 Image(systemName: "sparkles")
                     .font(.caption)
                     .foregroundStyle(Theme.Colors.accent)
-                    .accessibilityLabel("Suggested by the on-device model")
+                    .accessibilityLabel("Suggested by \((viewModel.suggestionSource ?? .device).modelName)")
             }
         }
     }
@@ -616,11 +697,12 @@ extension DeviceDetailView {
     /// Marks what the on-device model suggested and lets the user keep or drop it (#449).
     private var suggestionRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Suggested", systemImage: "sparkles")
+            // Marked as the Mac's when the paired Mac's model suggested it (#586).
+            Label(viewModel.suggestionSource == .mac ? "Suggested by your Mac" : "Suggested", systemImage: "sparkles")
                 .font(.caption)
                 .fontWeight(.semibold)
                 .foregroundStyle(Theme.Colors.accent)
-                .accessibilityLabel("Suggested by the on-device model")
+                .accessibilityLabel("Suggested by \((viewModel.suggestionSource ?? .device).modelName)")
                 .accessibilityIdentifier("deviceDetail_badge_suggested")
 
             HStack(spacing: Theme.Layout.itemSpacing) {
@@ -633,5 +715,25 @@ extension DeviceDetailView {
             }
             .controlSize(.small)
         }
+    }
+}
+
+// MARK: - Label Capture (#456)
+
+extension DeviceDetailView {
+    /// Opens the label sheet: read the maker, model, serial and MAC from a photo of the label.
+    private var scanLabelButton: some View {
+        Button {
+            showsLabelCapture = true
+        } label: {
+            Label("Scan Label", systemImage: "text.viewfinder")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Theme.Colors.glassBackground)
+                .cornerRadius(Theme.Layout.buttonCornerRadius)
+        }
+        .foregroundStyle(Theme.Colors.textPrimary)
+        .accessibilityIdentifier("deviceDetail_button_scanLabel")
     }
 }

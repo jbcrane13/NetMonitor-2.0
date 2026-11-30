@@ -12,17 +12,35 @@ import os
 final class DeviceDiscoveryCoordinator {
 
     private(set) var isScanning: Bool = false
+    /// The scanned network's saved rows, every interface its own row: what matching and
+    /// reconciling read. Views read ``projectedDevices``.
     private(set) var discoveredDevices: [LocalDevice] = []
+    /// The network's devices as every view shows them (#594): `discoveredDevices` (all the
+    /// network's rows, so groups are complete) projected, one entry per device, latest first. A row
+    /// deleted since the last load (Remove this interface) is left out.
+    var projectedDevices: [DeviceProjection] { DeviceGroups.project(discoveredDevices.filter { $0.modelContext != nil && !$0.isDeleted }) }
     private(set) var lastScanTime: Date?
     private(set) var scanProgress: Double = 0.0
     private(set) var networkProfile: NetworkProfile?
-    /// Called after a completed scan with what changed against every device seen before on
-    /// this network, with a grace period (#393): first seen, came online, went offline,
-    /// changed. Only reports; device rows and their status are still set by the merge and
-    /// `markOfflineDevices`.
-    var onDeviceChanges: (@MainActor ([DeviceChangeEvent]) -> Void)?
-    /// Remembers devices between scans for `onDeviceChanges`. Tests inject one with fresh defaults.
-    var changeTracker = DeviceChangeTracker()
+    /// Receives what a completed scan changed, one event per device at most (#603): joined, came
+    /// online, went offline (under the grace policy), changed. Also gets the scanned network's ID.
+    /// The events are Core's `DeviceEventDispatcher` batches, which only the reconcile that applied
+    /// the scan delivers.
+    typealias DeviceChangeHandler = @MainActor (_ changes: [DeviceChangeEvent], _ profileID: UUID?) -> Void
+    /// Every subscriber gets each change: the alert dispatcher and the event recorder (#491).
+    private(set) var deviceChangeHandlers: [DeviceChangeHandler] = []
+    /// Receives each completed scan's network and how many devices it found (#491); not called for
+    /// a scan in which nothing answered or whose rows couldn't be saved (#596).
+    typealias ScanCompletedHandler = @MainActor (_ profileID: UUID?, _ deviceCount: Int) -> Void
+    private(set) var scanCompletedHandlers: [ScanCompletedHandler] = []
+    /// Where the reconciler delivers each applied scan's device events (#603); `.shared` in the
+    /// app, a fresh one per test.
+    private let dispatcher: any DeviceEventDispatcherProtocol
+    /// This coordinator's subscription to `dispatcher`, ended when it goes.
+    private var dispatcherSubscription: UUID?
+    /// Batches delivered while a reconcile runs, handed to the handlers once the rows are
+    /// reloaded, so a handler reading `discoveredDevices` finds a device that just joined.
+    private var heldBatches: [DeviceEventBatch]?
     /// Asks the on-device model what this network's devices are after each completed scan
     /// (#449). Nil, the default, turns suggestions off: only the app passes one, so tests
     /// never reach the real model.
@@ -34,7 +52,7 @@ final class DeviceDiscoveryCoordinator {
     /// which SwiftUI doesn't observe, so views read this to redraw.
     private(set) var suggestionRevision = 0
 
-    private let modelContext: ModelContext
+    let modelContext: ModelContext
     let bonjourScanner: BonjourDiscoveryService
     private let nameResolver: ShellDeviceNameResolver
     private let macVendorService: MACVendorLookupService
@@ -56,13 +74,55 @@ final class DeviceDiscoveryCoordinator {
     /// `ShellPingLatencyPhase`'s dependency (ADR-003 fallback, E3).
     private let pingRunner: @Sendable (_ host: String) async -> Double?
     private let reviewPrompt: ReviewPromptPolicy?
+    /// Each network's reconciled scans, which the grace policy counts misses against (#596).
+    private let scanHistory: ScanHistory
+    /// When a missed device goes offline: shared with the iPhone.
+    private let gracePolicy: DeviceGracePolicy
+    /// When a scan happens; read once per scan. UI tests step it to pass the grace interval.
+    private let clock: @MainActor () -> Date
+    /// The time presence is shown as of (#583); UI tests move it ahead to show a stale network.
+    private let presenceClock: @MainActor () -> Date
+    /// The latest time `clock` gave. Presence is shown as of it when it is ahead of
+    /// `presenceClock`, as under the UI tests' stepped scan clock.
+    private var lastScanClockReading: Date?
+    /// Bumped once a scan is recorded in `scanHistory`, which isn't observable, so views reading
+    /// `presence()` update.
+    private var presenceRevision = 0
+    /// How the reconciler reads the rows; tests make it fail.
+    private let reconcilerFetch: @MainActor (ModelContext) throws -> [LocalDevice]
 
-    private var scanTask: Task<Void, Never>?
+    private(set) var scanTask: Task<Void, Never>?
 
     /// Set once per scan the first time the engine reports progress from one of the four
     /// enrichment phases — gates the single sparse merge at the discovery→enrichment
     /// transition (E2) so progressive display fires exactly once per scan.
     private var didMergeAtEnrichmentTransition = false
+
+    /// Latencies the running scan measured at the discovery→enrichment transition, by row ID (#628):
+    /// shown through `presence()` and saved only by the final reconcile, so a scan dropped because
+    /// the path changed leaves no row write. Cleared when the scan ends.
+    private(set) var progressiveLatency: [UUID: Double] = [:]
+
+    /// The replacement for a scan dropped because the path changed while it ran (#628).
+    let replacementScans: ReplacementScans
+    /// Where device observations' tokens come from (#628); detail probes take theirs here too.
+    let joinClock: NetworkJoinClock
+    /// Which same-subnet network the Mac is on (#628 PR B); nil leaves identification off. A network
+    /// identified after a hold is scanned once, after the detection that settled it returns.
+    var identity: NetworkIdentityController? {
+        didSet { wireIdentity() }
+    }
+
+    /// The identification probe is running: it shares the Bonjour browser, so no scan starts meanwhile.
+    var isProbing = false
+    /// The latest identification probe's run: only it ends the run (the Bonjour browser, `isProbing`).
+    var probeRun = 0
+    /// A manual network's scan asked for while the probe ran: it runs, for that network, when the probe ends (#645).
+    var queuedManual: NetworkProfile?
+    /// The local network's scan asked for while identifying: it runs, under the identified ID, once settled.
+    var localScanQueued = false
+    /// The routed IPv4 gateway, for the identification probe's site anchor.
+    let gatewayIP: @MainActor () -> String?
 
     /// Matches iOS `DeviceDiscoveryService.maxHostsPerScan` — a bound on how many
     /// addresses `hostAddresses(limit:)` enumerates for very large subnets.
@@ -97,8 +157,19 @@ final class DeviceDiscoveryCoordinator {
         portChecker: @escaping @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool = DeviceDiscoveryCoordinator.checkPort,
         pingRunner: @escaping @Sendable (_ host: String) async -> Double? = DeviceDiscoveryCoordinator.shellPing,
         reviewPrompt: ReviewPromptPolicy? = nil,
-        suggester: DeviceSuggester? = nil
+        suggester: DeviceSuggester? = nil,
+        scanHistory: ScanHistory = ScanHistory(),
+        gracePolicy: DeviceGracePolicy = DeviceGracePolicy(),
+        clock: @escaping @MainActor () -> Date = Date.init,
+        presenceClock: @escaping @MainActor () -> Date = Date.init,
+        reconcilerFetch: @escaping @MainActor (ModelContext) throws -> [LocalDevice] = ScanReconciler.fetchAllRows,
+        dispatcher: any DeviceEventDispatcherProtocol,
+        joinClock: NetworkJoinClock = .shared,
+        gatewayIP: @escaping @MainActor () -> String? = { NetworkUtilities.detectRoutedGateway() }
     ) {
+        self.joinClock = joinClock
+        self.gatewayIP = gatewayIP
+        replacementScans = ReplacementScans(generation: joinClock.generation)
         self.modelContext = modelContext
         self.bonjourScanner = bonjourScanner
         self.nameResolver = nameResolver
@@ -109,8 +180,18 @@ final class DeviceDiscoveryCoordinator {
         self.pingRunner = pingRunner
         self.reviewPrompt = reviewPrompt
         self.suggester = suggester
+        self.scanHistory = scanHistory
+        self.gracePolicy = gracePolicy
+        self.clock = clock
+        self.presenceClock = presenceClock
+        self.reconcilerFetch = reconcilerFetch
+        self.dispatcher = dispatcher
         self.networkProfile = networkProfileManager.activeProfile
         loadPersistedDevices(for: effectiveProfileID())
+        // The one subscription (#603): every batch goes to this coordinator's handlers.
+        dispatcherSubscription = dispatcher.subscribe(owner: self) { [weak self] batch in
+            self?.received(batch)
+        }
     }
 
     var selectedInterface: String? {
@@ -120,45 +201,33 @@ final class DeviceDiscoveryCoordinator {
     /// - Parameter countsTowardReviewPrompt: `false` for scans the user didn't start here
     ///   (launch scan, companion requests), so they don't trigger the review prompt (#337).
     func startScan(countsTowardReviewPrompt: Bool = true) {
-        guard !isScanning else { return }
+        guard !isScanning, !isProbing else { return }
         cancelSuggestions()
         isScanning = true
         scanProgress = 0.0
         didMergeAtEnrichmentTransition = false
 
         let profileID = effectiveProfileID()
+        // The scan's one time: the sparse merge and the reconcile share it.
+        let scanTime = readClock()
+        // The join it runs under: it establishes the network for Ask's pings only if none happens
+        // while it runs (#579).
+        // The path the scan's observations start on (#628): checked right before they're saved, and
+        // a scan saved under it establishes the network for Ask's pings (#579). Its network is named
+        // only for the local network, checked against where the Mac is at commit.
+        let token = joinClock.token(for: networkProfileManager.localProfile?.id == profileID ? profileID : nil)
         loadPersistedDevices(for: profileID)
-        // Rows from before #393, used only when this network has no tracker state yet, so an
-        // update doesn't report every existing device as new. Every row counts as confirmed:
-        // a row's status describes the latest scan, not whether the device ever answered.
-        // Captured now, before the merge rewrites the rows.
-        let trackerSeed = Self.trackerSeed(from: discoveredDevices)
 
         let context = makeScanContext()
         let bonjourScannerRef = bonjourScanner
-        let bonjourProvider: @Sendable () async -> [BonjourServiceInfo] = {
-            await MainActor.run {
-                bonjourScannerRef.discoveredServices.map {
-                    BonjourServiceInfo(name: $0.name, type: $0.type, domain: $0.domain, txtRecord: $0.txtRecords)
-                }
-            }
-        }
-        let bonjourStop: @Sendable () async -> Void = {
-            await MainActor.run { bonjourScannerRef.stopDiscovery() }
-        }
-        let nameResolverRef = nameResolver
-        let inputs = ScanPipelineInputs(
-            bonjourServiceProvider: bonjourProvider,
-            bonjourStopProvider: bonjourStop,
-            nameResolver: { ip in await nameResolverRef.resolveName(for: ip) },
-            macVendorService: macVendorService,
-            portChecker: portChecker,
-            pingRunner: pingRunner
-        )
-        let pipeline = pipelineFactory(inputs)
+        let pipeline = makePipeline()
 
         scanTask = Task {
-            defer { isScanning = false }
+            defer {
+                isScanning = false
+                progressiveLatency = [:]
+                Task { @MainActor [weak self] in self?.runQueuedScanIfFree() }
+            }
             do {
                 try Task.checkCancellation()
 
@@ -184,28 +253,26 @@ final class DeviceDiscoveryCoordinator {
                 try Task.checkCancellation()
 
                 let allDiscovered = Self.mapDiscoveredDevices(engineDevices)
-                let seenRows = mergeDiscoveredDevices(allDiscovered, profileID: profileID, recordLatencyHistory: true)
-
-                inferDeviceTypes(profileID: profileID)
-
-                markOfflineDevices(keeping: seenRows, profileID: profileID)
-                reportDeviceChanges(allDiscovered, profileID: profileID, seed: trackerSeed)
+                // Rows and the Timeline move together: the reconcile that applies the scan delivers
+                // its events (#603); a scan it skipped (nothing answered) or couldn't save writes none.
+                let commit = commitScan(engineDevices, profileID: profileID, now: scanTime, token: token)
+                // While identification holds the local network, no scan establishes it for Ask (#645).
+                if commit == .applied, identity?.heldNetworkIDs.isEmpty != false {
+                    joinClock.scanReconciled(token, at: scanTime, networkIsCurrent: networkProfileManager.observationNetworkIsCurrent)
+                }
                 Logger.discovery.notice("Scan finished: \(allDiscovered.count, privacy: .public) devices")
                 scanProgress = 1.0
+                // A dropped scan leaves no trace: no last scan time, no count, no review prompt (#628).
+                guard commit != .dropped, commit != .held else { return }
                 lastScanTime = Date()
+                if commit == .applied {
+                    for handler in scanCompletedHandlers {
+                        handler(profileID, allDiscovered.count)
+                    }
+                }
 
                 if let profileID {
-                    let gatewayIP = networkProfile?.gatewayIP
-                        ?? networkProfileManager.profiles.first(where: { $0.id == profileID })?.gatewayIP
-                    let gatewayReachable = gatewayIP.map { gateway in
-                        allDiscovered.contains(where: { $0.ipAddress == gateway })
-                    }
-                    networkProfileManager.updateProfileScanInfo(
-                        id: profileID,
-                        lastScanned: Date(),
-                        deviceCount: discoveredDevices.count,
-                        gatewayReachable: gatewayReachable
-                    )
+                    updateProfileScanInfo(profileID: profileID, discovered: allDiscovered)
                 }
 
                 if countsTowardReviewPrompt {
@@ -217,6 +284,21 @@ final class DeviceDiscoveryCoordinator {
                 Logger.discovery.error("Scan error: \(error, privacy: .public)")
             }
         }
+    }
+
+    /// Saves the scan's time, device count and whether the gateway answered on its profile.
+    private func updateProfileScanInfo(profileID: UUID, discovered: [LocalDiscoveredDevice]) {
+        let gatewayIP = networkProfile?.gatewayIP
+            ?? networkProfileManager.profiles.first(where: { $0.id == profileID })?.gatewayIP
+        let gatewayReachable = gatewayIP.map { gateway in
+            discovered.contains(where: { $0.ipAddress == gateway })
+        }
+        networkProfileManager.updateProfileScanInfo(
+            id: profileID,
+            lastScanned: Date(),
+            deviceCount: projectedDevices.count,
+            gatewayReachable: gatewayReachable
+        )
     }
 
     /// Handles one `ScanEngine` progress callback: updates `scanProgress` (E10 — the engine
@@ -248,8 +330,7 @@ final class DeviceDiscoveryCoordinator {
 
         let snapshot = await accumulator.sortedSnapshot()
         guard !Task.isCancelled else { return }
-        let sparse = Self.mapDiscoveredDevices(snapshot)
-        mergeDiscoveredDevices(sparse, profileID: profileID, recordLatencyHistory: false, isSparse: true)
+        mergeSparseSnapshot(Self.mapDiscoveredDevices(snapshot), profileID: profileID)
     }
 
     /// The one entry point for every scan trigger (#484): `ScanPolicy` picks the network and
@@ -257,6 +338,14 @@ final class DeviceDiscoveryCoordinator {
     /// The launch scan fills the dashboard without waiting for Scan (#358).
     @discardableResult
     func rescan(_ reason: ScanReason) -> Bool {
+        // A scan the user asked for starts a new replacement chain (#628).
+        if case .user = reason {
+            replacementScans.reset()
+        }
+        // Identification first (#645): a scan now would save nothing, and one runs once it's done.
+        if queueWhileIdentifying(reason) {
+            return false
+        }
         let decision = ScanPolicy.decide(
             reason,
             isScanning: isScanning,
@@ -271,6 +360,7 @@ final class DeviceDiscoveryCoordinator {
             Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): \(why, privacy: .public)")
             return false
         case .start(let profile):
+            noteScanStarting(profile)
             Logger.discovery.notice("Scan started (\(name, privacy: .public))")
             if let profile {
                 scanNetwork(profile, countsTowardReviewPrompt: counts)
@@ -279,6 +369,7 @@ final class DeviceDiscoveryCoordinator {
             }
         case .replace(let profile):
             // A scan of the old network would only probe addresses that aren't there any more (#359).
+            noteScanStarting(profile)
             Logger.discovery.notice("Scan replaced (\(name, privacy: .public))")
             stopScan()
             scanNetwork(profile, countsTowardReviewPrompt: counts)
@@ -296,6 +387,7 @@ final class DeviceDiscoveryCoordinator {
     }
 
     func stopScan() {
+        progressiveLatency = [:]
         cancelSuggestions()
         scanTask?.cancel()
         scanTask = nil
@@ -349,94 +441,133 @@ final class DeviceDiscoveryCoordinator {
         suggestionRevision += 1
     }
 
-    /// Merges freshly-discovered devices into persisted `LocalDevice` rows.
+    /// The progressive display at the discovery→enrichment transition (E2), before names are
+    /// resolved: a fresh latency on the saved row with the device's own real MAC, nothing else
+    /// (#596). It makes no rows: new devices appear at the final pass, seconds later, which on
+    /// macOS 27 (no MACs) was already the case. Before names are known, a row made or claimed here
+    /// could duplicate a saved device (a cached ARP alias, a MAC read before the hostname that
+    /// would match a row without one, a row saved without a network) and strand its notes.
+    /// Status and `lastSeen` are left to the final pass, so a cancelled or failed scan never leaves
+    /// an old row reading Online. Cached sightings change nothing.
     ///
-    /// `vendor`/`openPorts`/`latency` are written only when non-nil (E7), so a sparse
-    /// pre-enrichment merge can never clear a value a later merge would supply.
-    /// `openPorts` unions with whatever was already persisted rather than replacing it —
-    /// each scan's quick port check only samples 15 ports, so a port seen open in an earlier
-    /// scan but not probed (or momentarily closed) this time shouldn't disappear.
-    ///
-    /// `recordLatencyHistory` controls whether a non-nil `latency` is written via
-    /// `LocalDevice.updateLatency` (which appends to the in-memory sparkline buffer) or set
-    /// directly on `lastLatency`. `startScan()` passes `false` for the sparse merge at the
-    /// discovery→enrichment transition (E2) — `ICMPLatencyPhase` already populated latency
-    /// by then — and `true` for the final merge, so `latencyHistory` grows by exactly one
-    /// point per scan rather than two.
-    ///
-    /// A device with `isCached` (no answer this scan, #378) gets `.cached` status and keeps
-    /// its old `lastSeen`; every other device becomes `.online` with `lastSeen` set to now.
-    ///
-    /// `isSparse` marks the merge at the enrichment transition, before names are resolved.
-    /// It never inserts a row for an unmatched private MAC: without a name the rotation rule
-    /// can't match it yet, and a new row there would stop the final merge from reusing the
-    /// device's existing row (#411).
-    ///
-    /// Returns the IDs of the rows this merge matched or inserted, for `markOfflineDevices`.
-    @discardableResult
-    func mergeDiscoveredDevices(
-        _ devices: [LocalDiscoveredDevice],
-        profileID: UUID?,
-        recordLatencyHistory: Bool = true,
-        isSparse: Bool = false
-    ) -> Set<UUID> {
-        let existingDevices = fetchDevices(for: profileID)
-        // The device match (#461): the same rule `DeviceChangeDetector` uses. `rows` stays
-        // index-aligned with the matcher's known devices, including rows inserted below.
-        var rows = existingDevices
-        var seenRows: Set<UUID> = []
-        var matcher = DeviceMatcher(
-            known: existingDevices.map(Self.matchCandidate),
-            observed: devices.map(Self.matchCandidate)
-        )
+    /// The latency is kept in memory (`progressiveLatency`, shown through `presence()`), never
+    /// written to the row (#628): the final reconcile saves it, and a scan dropped because the
+    /// path changed leaves nothing.
+    func mergeSparseSnapshot(_ devices: [LocalDiscoveredDevice], profileID: UUID?) {
+        let rowsByMAC = Dictionary(grouping: fetchDevices(for: profileID)) { DeviceMatcher.normalizedMAC($0.macAddress) ?? "" }
+        var measured = Set<String>()
+        var latencies: [UUID: Double] = [:]
+        for device in devices where !device.isCached {
+            // One sighting per MAC: the first that answered.
+            guard let mac = DeviceMatcher.normalizedMAC(device.macAddress), measured.insert(mac).inserted,
+                  let latency = device.latency, let rows = rowsByMAC[mac], rows.count == 1
+            else { continue }
+            latencies[rows[0].id] = latency
+        }
+        progressiveLatency = latencies
+        loadPersistedDevices(for: profileID)
+    }
 
-        for discovered in devices {
-            let candidate = Self.matchCandidate(discovered)
-            if let match = matcher.match(candidate) {
-                let existing = rows[match.index]
-                seenRows.insert(existing.id)
-                // It gained a MAC, or rotated a private one (#411, #442).
-                if let adoptedMAC = match.adoptedMAC {
-                    existing.macAddress = adoptedMAC // normalized by the matcher, never a placeholder
-                }
-                Self.apply(discovered, to: existing, recordLatencyHistory: recordLatencyHistory)
-            } else if isSparse, MACAddress.isPrivate(discovered.macAddress) {
-                continue
-            } else {
-                let newDevice = LocalDevice(
-                    ipAddress: discovered.ipAddress,
-                    macAddress: discovered.macAddress,
-                    hostname: discovered.hostname,
-                    vendor: discovered.vendor,
-                    deviceType: .unknown,
-                    status: discovered.isCached ? .cached : .online,
-                    lastLatency: discovered.latency,
-                    openPorts: discovered.openPorts,
-                    networkProfileID: profileID
-                )
-                newDevice.mergeIdentity(discovered.identity)
-                // A private MAC the sparse merge skipped is first inserted here (#411).
-                if recordLatencyHistory, !discovered.isCached, let latency = discovered.latency {
-                    newDevice.updateLatency(latency)
-                }
-                modelContext.insert(newDevice)
-                matcher.add(candidate)
-                rows.append(newDevice)
-                seenRows.insert(newDevice.id)
+    /// Whether an observation that started with `token` may still be saved (#628): no path update,
+    /// resume or join since, and its network still where the Mac is, by this coordinator's manager.
+    func isCurrent(_ token: JoinToken) -> Bool {
+        joinClock.isCurrent(token, networkIsCurrent: networkProfileManager.observationNetworkIsCurrent)
+    }
+
+    /// What became of a finished scan (#628).
+    enum ScanCommit: Equatable {
+        case applied
+        /// Nothing answered, or the rows couldn't be saved.
+        case notApplied
+        /// A path update or resume invalidated the scan's token: nothing was saved, and one
+        /// replacement scan is scheduled (`ReplacementScans`).
+        case dropped
+        /// Which same-subnet network the Mac is on isn't settled (#628 PR B): nothing was saved.
+        case held
+    }
+
+    /// Saves a finished scan only if no path update or resume happened since it started (#628):
+    /// the token check and the reconcile run in one main-actor block, with no `await` between.
+    /// A dropped scan writes no row and schedules a replacement; an applied one starts a new chain.
+    func commitScan(_ scan: [DiscoveredDevice], profileID: UUID?, now: Date, token: JoinToken) -> ScanCommit {
+        guard isCurrent(token) else {
+            Logger.discovery.notice("Scan dropped: the network path changed while it ran")
+            // A manual network is scanned again; the local network is re-read when it starts.
+            let manual = networkProfile.flatMap { $0.id == profileID && $0.discoveryMethod != .auto ? $0 : nil }
+            replacementScans.scanDropped { [weak self] in
+                self?.rescan(.replacement(manual: manual)) ?? false
             }
+            return .dropped
         }
-
-        // Saved rows this scan didn't find still get a maker and model from their names: a
-        // device that stopped answering would otherwise keep an empty maker forever (#439).
-        for device in existingDevices where !seenRows.contains(device.id) {
-            Self.fillFromSavedNames(device)
+        // Which same-subnet network this is must be settled, and its router unchanged (#628 PR B).
+        if identityHolds(profileID) {
+            Logger.discovery.notice("Scan not saved: which network this is isn't settled")
+            return .held
         }
+        guard reconcileScan(scan, profileID: profileID, now: now) else { return .notApplied }
+        replacementScans.reset()
+        return .applied
+    }
 
-        do { try modelContext.save() } catch {
-            Logger.discovery.error("Failed to save discovered devices: \(error)")
+    /// The final merge of a completed scan (#596): `ScanReconciler`, shared with the iPhone, keeps
+    /// the network's rows current (which row, online, cached, offline under `DeviceGracePolicy`),
+    /// in its own context on the shared container, and infers types for the rows that answered.
+    /// Then the Mac's own steps: one sparkline point per answering row, and for rows that didn't
+    /// answer a maker or model from saved names (#439) and a type if still unknown. True when the scan was applied; false when it was
+    /// skipped (nothing answered) or its rows couldn't be saved (logged; the next scan retries).
+    /// When the network's latest scan was reconciled, on the clock that stamps `lastSeen`: the
+    /// scan "as of" which Ask states presence (#452).
+    func lastScanTime(for profileID: UUID?) -> Date? {
+        scanHistory.lastScanTime(for: profileID)
+    }
+
+    @discardableResult
+    func reconcileScan(_ scan: [DiscoveredDevice], profileID: UUID?, now: Date? = nil) -> Bool {
+        let now = now ?? readClock()
+        // The reconciler reads the store, so rows still unsaved here must reach it first.
+        saveContext("devices before reconciling")
+        let reconciler = ScanReconciler(
+            context: ModelContext(modelContext.container), history: scanHistory, policy: gracePolicy, holdsUnassignedForDetail: false,
+            fetch: reconcilerFetch, dispatcher: dispatcher
+        )
+        let outcome: ScanReconciler.Outcome
+        heldBatches = []
+        // Handed over once the rows are reloaded below; a failed or skipped reconcile delivers none.
+        defer { deliverHeldBatches() }
+        do {
+            outcome = try reconciler.reconcile(scan, networkProfileID: profileID, scanDate: now, now: now)
+        } catch {
+            Logger.discovery.error("Failed to save scanned devices: \(error)")
+            return false
         }
         loadPersistedDevices(for: profileID)
-        return seenRows
+        guard case .applied(let answered, let latencies, _) = outcome else { return false }
+        presenceRevision += 1
+        let inference = DeviceTypeInferenceService()
+        for row in discoveredDevices {
+            if answered.contains(row.id) {
+                // The reconciler's sparkline point went to its own context's copy of the row; only a
+                // latency measured this scan is a point.
+                if let latency = latencies[row.id] {
+                    row.appendLatencySample(latency)
+                }
+                continue
+            }
+            Self.fillFromSavedNames(row)
+            if row.deviceType == .unknown {
+                row.deviceType = inference.inferDeviceType(for: row)
+            }
+        }
+        saveContext("scanned devices")
+        loadPersistedDevices(for: profileID)
+        return true
+    }
+
+    private func saveContext(_ what: String) {
+        guard modelContext.hasChanges else { return }
+        do { try modelContext.save() } catch {
+            Logger.discovery.error("Failed to save \(what, privacy: .public): \(error)")
+        }
     }
 
     /// What `HostnameIdentityPhase` does for a scanned device, for a saved row the scan didn't
@@ -453,35 +584,6 @@ final class DeviceDiscoveryCoordinator {
         ))
     }
 
-    /// Writes a matched observation onto its saved row. See `mergeDiscoveredDevices`.
-    private static func apply(_ discovered: LocalDiscoveredDevice, to existing: LocalDevice, recordLatencyHistory: Bool) {
-        existing.ipAddress = discovered.ipAddress
-        if let hostname = discovered.hostname, !hostname.isEmpty {
-            existing.hostname = hostname
-        }
-        if let vendor = discovered.vendor, !vendor.isEmpty {
-            existing.vendor = vendor
-        }
-        // Maker, model and friendly name change only to an equal or higher-ranked value (#443).
-        existing.mergeIdentity(discovered.identity)
-        if let openPorts = discovered.openPorts, !openPorts.isEmpty {
-            let combined = Set(existing.openPorts ?? []).union(openPorts).sorted()
-            existing.openPorts = combined
-        }
-        if let latency = discovered.latency {
-            if recordLatencyHistory {
-                existing.updateLatency(latency)
-            } else {
-                existing.lastLatency = latency
-            }
-        }
-        // A cached device gave no answer this scan, so it wasn't "seen" (#378).
-        if !discovered.isCached {
-            existing.lastSeen = Date()
-        }
-        existing.status = discovered.isCached ? .cached : .online
-    }
-
     /// A saved row or a scan observation as the device match sees it. The name, which
     /// private-MAC rotation compares, is the hostname, else the friendly name.
     private static func matchCandidate(_ device: LocalDevice) -> DeviceMatchCandidate {
@@ -490,19 +592,6 @@ final class DeviceDiscoveryCoordinator {
 
     private static func matchCandidate(_ device: LocalDiscoveredDevice) -> DeviceMatchCandidate {
         DeviceMatchCandidate(ipAddress: device.ipAddress, macAddress: device.macAddress, name: device.matchName)
-    }
-
-    /// Marks this network's rows offline unless the scan's device match claimed them
-    /// (`keeping`, from `mergeDiscoveredDevices`). Matching by row rather than by IP means a
-    /// stale row sharing an IP with a live device still goes offline (#461).
-    func markOfflineDevices(keeping seenRows: Set<UUID>, profileID: UUID?) {
-        for device in discoveredDevices where device.networkProfileID == profileID && !seenRows.contains(device.id) {
-            device.status = .offline
-        }
-        do { try modelContext.save() } catch {
-            Logger.discovery.error("Failed to save offline status: \(error)")
-        }
-        loadPersistedDevices(for: profileID)
     }
 
     /// Shared concurrent queue for `checkPort` so each TCP probe doesn't allocate a
@@ -579,23 +668,19 @@ final class DeviceDiscoveryCoordinator {
         return result?.isReachable == true ? result?.minLatency : nil
     }
 
-    private func inferDeviceTypes(profileID: UUID?) {
-        let inference = DeviceTypeInferenceService()
-        let devices = fetchDevices(for: profileID).filter { $0.deviceType == .unknown }
-        var changed = false
-        for device in devices {
-            let inferred = inference.inferDeviceType(for: device)
-            if inferred != .unknown {
-                device.deviceType = inferred
-                changed = true
-            }
-        }
-        if changed {
-            do { try modelContext.save() } catch {
-                Logger.discovery.error("Failed to save inferred device types: \(error)")
-            }
-            loadPersistedDevices(for: profileID)
-        }
+    /// What every saved row's status means now (#583): each network's last scan, read once, as of
+    /// the later of `presenceClock` and the last scan's time.
+    func presence() -> PresenceSnapshot {
+        _ = presenceRevision
+        let now = max(presenceClock(), lastScanClockReading ?? .distantPast)
+        return scanHistory.presenceSnapshot(now: now, policy: gracePolicy).withProgressiveLatency(progressiveLatency)
+            .withHeld(identity?.heldNetworkIDs ?? [])
+    }
+
+    private func readClock() -> Date {
+        let now = clock()
+        lastScanClockReading = max(now, lastScanClockReading ?? .distantPast)
+        return now
     }
 
     private func loadPersistedDevices(for profileID: UUID?) {
@@ -603,7 +688,7 @@ final class DeviceDiscoveryCoordinator {
         discoveredDevices = devices.sorted { $0.lastSeen > $1.lastSeen }
     }
 
-    private func fetchDevices(for profileID: UUID?) -> [LocalDevice] {
+    func fetchDevices(for profileID: UUID?) -> [LocalDevice] {
         let descriptor: FetchDescriptor<LocalDevice>
         if let profileID {
             let predicate = #Predicate<LocalDevice> { $0.networkProfileID == profileID }
@@ -617,7 +702,7 @@ final class DeviceDiscoveryCoordinator {
     }
 
     /// Maps `ScanEngine` accumulator results to the macOS-local discovery type consumed
-    /// by `mergeDiscoveredDevices`. `nonisolated` and `static` so tests (and the golden-row
+    /// by the sparse merge. `nonisolated` and `static` so tests (and the golden-row
     /// equivalence tests in particular) can call it without any coordinator instance.
     nonisolated static func mapDiscoveredDevices(_ devices: [DiscoveredDevice]) -> [LocalDiscoveredDevice] {
         devices.map { device in
@@ -639,7 +724,36 @@ final class DeviceDiscoveryCoordinator {
     /// do — both platforms share `NetworkProfile` and `NetworkUtilities` in NetMonitorCore.
     /// `requiredInterfaceType` is `nil` (any interface): unlike iOS, a wired Mac must still
     /// be able to discover devices (D15).
-    private func makeScanContext() -> ScanContext {
+    /// The scan's pipeline, fed by this coordinator's Bonjour browser and services. `stopsBonjour`
+    /// says whether its Bonjour phase may still stop the shared browser: an obsolete probe's may not.
+    func makePipeline(stopsBonjour: @escaping @MainActor @Sendable () -> Bool = { true }) -> ScanPipeline {
+        let bonjourScannerRef = bonjourScanner
+        let bonjourProvider: @Sendable () async -> [BonjourServiceInfo] = {
+            await MainActor.run {
+                bonjourScannerRef.discoveredServices.map {
+                    BonjourServiceInfo(name: $0.name, type: $0.type, domain: $0.domain, txtRecord: $0.txtRecords)
+                }
+            }
+        }
+        let bonjourStop: @Sendable () async -> Void = {
+            await MainActor.run {
+                if stopsBonjour() {
+                    bonjourScannerRef.stopDiscovery()
+                }
+            }
+        }
+        let nameResolverRef = nameResolver
+        return pipelineFactory(ScanPipelineInputs(
+            bonjourServiceProvider: bonjourProvider,
+            bonjourStopProvider: bonjourStop,
+            nameResolver: { ip in await nameResolverRef.resolveName(for: ip) },
+            macVendorService: macVendorService,
+            portChecker: portChecker,
+            pingRunner: pingRunner
+        ))
+    }
+
+    func makeScanContext() -> ScanContext {
         if let profile = networkProfile {
             let hosts = profile.network.hostAddresses(limit: Self.maxHostsPerScan)
             let localIP = NetworkUtilities.detectLocalIPAddress(interface: profile.interfaceName)
@@ -705,27 +819,38 @@ final class DeviceDiscoveryCoordinator {
         candidates.first { networkProvider($0) != nil }
     }
 
-    private static func trackerSeed(from rows: [LocalDevice]) -> [KnownDevice] {
-        rows.map {
-            KnownDevice(
-                macAddress: $0.macAddress, ipAddress: $0.ipAddress, name: $0.matchName,
-                firstSeen: $0.firstSeen, lastSeen: $0.lastSeen, isConfirmed: true
-            )
+    /// A batch from the dispatcher: held while a reconcile runs, else handed over at once.
+    private func received(_ batch: DeviceEventBatch) {
+        if heldBatches != nil {
+            heldBatches?.append(batch)
+        } else {
+            notifyDeviceChanges(batch.events.map(\.change), profileID: batch.networkProfileID)
         }
     }
 
-    /// Compares a completed scan with the devices seen before and reports changes (#393).
-    private func reportDeviceChanges(_ discovered: [LocalDiscoveredDevice], profileID: UUID?, seed: [KnownDevice]) {
-        let changes = changeTracker.record(
-            scope: profileID?.uuidString ?? "default",
-            observed: discovered.map {
-                DeviceObservation(ipAddress: $0.ipAddress, macAddress: $0.macAddress, name: $0.matchName, isCached: $0.isCached)
-            },
-            knownScopes: Set(networkProfileManager.profiles.map(\.id.uuidString)),
-            seed: { seed }
-        )
-        if !changes.isEmpty {
-            onDeviceChanges?(changes)
+    private func deliverHeldBatches() {
+        let batches = heldBatches ?? []
+        heldBatches = nil
+        for batch in batches {
+            notifyDeviceChanges(batch.events.map(\.change), profileID: batch.networkProfileID)
+        }
+    }
+
+    /// Subscribes `handler` to every later scan's device changes.
+    func addDeviceChangeHandler(_ handler: @escaping DeviceChangeHandler) {
+        deviceChangeHandlers.append(handler)
+    }
+
+    /// Subscribes `handler` to every later completed scan.
+    func addScanCompletedHandler(_ handler: @escaping ScanCompletedHandler) {
+        scanCompletedHandlers.append(handler)
+    }
+
+    /// Hands `changes` to every subscriber; nothing when there are none.
+    func notifyDeviceChanges(_ changes: [DeviceChangeEvent], profileID: UUID?) {
+        guard !changes.isEmpty else { return }
+        for handler in deviceChangeHandlers {
+            handler(changes, profileID)
         }
     }
 
@@ -735,3 +860,12 @@ final class DeviceDiscoveryCoordinator {
 }
 
 // swiftlint:enable type_body_length
+
+// MARK: - Testing Support
+
+extension DeviceDiscoveryCoordinator {
+    /// Marks a scan as running or not, without scanning, for tests of what waits on scans (#457).
+    func setScanningForTesting(_ scanning: Bool) {
+        isScanning = scanning
+    }
+}

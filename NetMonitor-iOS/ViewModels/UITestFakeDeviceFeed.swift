@@ -25,11 +25,12 @@ final class UITestFakeDeviceFeed {
     static let suggestsIdentity: Bool =
         isEnabled && ProcessInfo.processInfo.environment["UITEST_FAKE_SUGGESTION"] == "1"
 
-    /// The insight service device detail asks: the fixed suggestion under the fixture,
-    /// otherwise the on-device model.
-    static var insightService: any InsightServiceProtocol {
-        suggestsIdentity ? FixedSuggestionInsightService() : InsightService.shared
-    }
+    /// With the fake Mac answering `identity.v1` too (`UITEST_FAKE_MAC_MODEL=1`, #586), the devices
+    /// have no MAC-prefix maker and device detail asks the Mac: the phone's own model is off.
+    static let asksMacForIdentity: Bool = isEnabled && UITestFakeMacModel.isActive
+
+    /// Whether the devices are the identity fixture: no MAC-prefix maker, and listed in detail's scan.
+    static let isIdentityFixture: Bool = suggestsIdentity || asksMacForIdentity
 
     private(set) var tick: Int = 0
     private var task: Task<Void, Never>?
@@ -42,12 +43,14 @@ final class UITestFakeDeviceFeed {
                 id: Self.deviceIDs[index],
                 ipAddress: "192.168.1.\(10 + index)",
                 hostname: "uitest-device-\(index)",
-                vendor: Self.suggestsIdentity ? nil : "UITest Vendor",
+                vendor: Self.isIdentityFixture ? nil : "UITest Vendor",
                 macAddress: "AA:BB:CC:DD:EE:0\(index)",
                 latency: Double(10 + ((tick + index) % 5) * 3),
                 discoveredAt: Date(),
                 source: .local,
-                networkProfileID: nil
+                // The UI-test network, as the fake scan stamps it: detail opened from the list then
+                // finds the rows scans saved there (#582).
+                networkProfileID: UITestBootstrap.networkProfileID
             )
         }
     }
@@ -61,5 +64,116 @@ final class UITestFakeDeviceFeed {
                 self.tick += 1
             }
         }
+    }
+}
+
+// MARK: - UI-test discovery
+
+/// The discovery service UI tests get with `UITEST_FAKE_DEVICES=1` (#491 D9). A scan sets
+/// `isScanning`, holds it for `hold` so observers see both states, then publishes the fixture
+/// devices stamped with `UITestBootstrap.networkProfileID` and clears `isScanning`.
+@MainActor
+@Observable
+final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
+    private(set) var discoveredDevices: [DiscoveredDevice] = []
+    private(set) var isScanning = false
+    private(set) var scanProgress: Double = 0
+    private(set) var scanPhase: ScanDisplayPhase = .idle
+    private(set) var lastScanDate: Date?
+    /// The fixture's list always describes the fixture's fixed network, so it is always current: the
+    /// host's real path updates (the simulator shares its network) say nothing about it (#628). The
+    /// completed scan's token is stamped as the real discovery's, so the path-change seam still drops
+    /// a scan before it is saved.
+    var discoveredDevicesToken: JoinToken? {
+        joinClock.token(for: nil)
+    }
+
+    private(set) var completedScanToken: JoinToken?
+    private(set) var droppedScanCount = 0
+    private let devices: @MainActor () -> [DiscoveredDevice]
+    private let hold: Duration
+    private var scans = 0
+
+    private let joinClock: NetworkJoinClock
+
+    init(
+        devices: @escaping @MainActor () -> [DiscoveredDevice] = UITestFakeDiscoveryService.fixtureDevices, hold: Duration = .milliseconds(300),
+        joinClock: NetworkJoinClock = .shared
+    ) {
+        self.devices = devices
+        self.hold = hold
+        self.joinClock = joinClock
+    }
+
+    /// The UI-test feed's devices on the UI-test network.
+    static func fixtureDevices() -> [DiscoveredDevice] {
+        UITestFakeDeviceFeed().devices.map { device in
+            DiscoveredDevice(
+                id: device.id,
+                ipAddress: device.ipAddress,
+                hostname: device.hostname,
+                vendor: device.vendor,
+                macAddress: device.macAddress,
+                latency: device.latency,
+                discoveredAt: device.discoveredAt,
+                source: device.source,
+                networkProfileID: UITestBootstrap.networkProfileID
+            )
+        } + UITestBootstrap.ruleScanDevices + UITestBootstrap.bonjourGroupScanDevices()
+    }
+
+    /// The one fake discovery the app uses under `UITEST_FAKE_DEVICES`: the dashboard and device
+    /// detail see the same list and token (#628).
+    static let shared = UITestFakeDiscoveryService()
+
+    func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {
+        discoveredDevices
+    }
+
+    func scanNetwork(subnet: String? = nil) async {
+        await scan()
+    }
+
+    func scanNetwork(profile: NetworkProfile?) async {
+        await scan()
+    }
+
+    func stopScan() {
+        isScanning = false
+        scanPhase = .idle
+    }
+
+    private func scan() async {
+        guard !isScanning else { return }
+        let isReplacement = ScanRecovery.shared.takeReplacementFlag()
+        // No network named: the fixture's network is fixed, so only path updates invalidate it.
+        let token = joinClock.token(for: nil)
+        isScanning = true
+        scanPhase = .arpScan
+        scanProgress = 0
+        try? await Task.sleep(for: hold)
+        #if DEBUG
+        // UITEST_SCAN_PATH_CHANGE=1: the network path changes while every scan but a replacement
+        // runs (#628), so a test sees scans dropped and only the replacement save.
+        if UITestBootstrap.isUITesting, ProcessInfo.processInfo.environment["UITEST_SCAN_PATH_CHANGE"] == "1", !isReplacement {
+            joinClock.generation.advance()
+        }
+        #endif
+        // Dropped as the real discovery drops it: nothing published, one replacement scheduled.
+        guard joinClock.isCurrent(token) else {
+            droppedScanCount += 1
+            scanPhase = .idle
+            isScanning = false
+            ScanRecovery.shared.scanDropped(nil)
+            return
+        }
+        scans += 1
+        // #582: later scans can miss a device, so it goes offline after the grace policy.
+        discoveredDevices = devices().filter { scans == 1 || !UITestBootstrap.dropsLastDeviceAfterFirstScan || $0.hostname != "uitest-device-4" }
+        completedScanToken = token
+        lastScanDate = Date()
+        scanProgress = 1
+        scanPhase = .idle
+        isScanning = false
     }
 }

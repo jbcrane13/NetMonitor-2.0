@@ -1,11 +1,15 @@
 import SwiftUI
+import SwiftData
 import NetMonitorCore
 import NetworkScanKit
 
 struct NetworkMapView: View {
     @State private var viewModel: NetworkMapViewModel
+    @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
     @State private var sortOrder: DeviceSortOrder = .ip
     @State private var isAddNetworkSheetPresented = false
+    /// Saved rows that are one device's interfaces: the map shows that device once (#594).
+    @Query(filter: #Predicate<LocalDevice> { $0.deviceGroupID != nil }) private var groupedRows: [LocalDevice]
 
     init(env: AppEnvironment) {
         _viewModel = State(initialValue: NetworkMapViewModel(
@@ -16,7 +20,7 @@ struct NetworkMapView: View {
     }
 
     private var sortedDevices: [DiscoveredDevice] {
-        let devices = viewModel.discoveredDevices
+        let devices = viewModel.nodes
         switch sortOrder {
         case .ip:
             return devices.sorted { $0.ipAddress.ipSortKey < $1.ipAddress.ipSortKey }
@@ -43,35 +47,59 @@ struct NetworkMapView: View {
 
     var body: some View {
         NavigationStack {
+            // The presence model refreshes after each saved scan and every minute (#583).
+            mapContent(staleNote: viewModel.notCheckedRecentlyNote(presenceModel?.snapshot ?? DevicePresenceModel.noScans))
+        }
+        .onChange(of: groupedRows.map(\.id), initial: true) {
+            viewModel.showGroups(groupedRows)
+        }
+    }
+
+    /// The grid's title, node count, the not-checked-recently note (#583) and the sort.
+    private func controlBar(staleNote: String?) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("SIGNAL GRID")
+                    .font(.system(.caption2, weight: .black))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .tracking(1.5)
+                Text(staleNote == nil ? "\(viewModel.deviceCount) active nodes" : "\(viewModel.deviceCount) nodes")
+                    .font(.system(.caption, design: .rounded, weight: .bold))
+                    .foregroundStyle(Theme.Colors.accent)
+                if let staleNote {
+                    HStack(spacing: 4) {
+                        PresenceDot(freshness: .notCheckedRecently)
+                        Text(staleNote)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("networkMap_label_notCheckedRecently")
+                }
+            }
+
+            Spacer()
+
+            Picker("Sort", selection: $sortOrder) {
+                ForEach(DeviceSortOrder.allCases, id: \.self) { order in
+                    Text(order.rawValue).tag(order)
+                }
+            }
+            .pickerStyle(.menu)
+            .tint(Theme.Colors.accent)
+            .accessibilityIdentifier("networkMap_picker_sort")
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func mapContent(staleNote: String?) -> some View {
             ScrollView {
                 VStack(spacing: Theme.Layout.sectionSpacing) {
                     // 1. Network Context Header
                     networkSummary
 
                     // 2. Control Bar
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("SIGNAL GRID")
-                                .font(.system(.caption2, weight: .black))
-                                .foregroundStyle(Theme.Colors.textTertiary)
-                                .tracking(1.5)
-                            Text("\(viewModel.deviceCount) active nodes")
-                                .font(.system(.caption, design: .rounded, weight: .bold))
-                                .foregroundStyle(Theme.Colors.accent)
-                        }
-
-                        Spacer()
-
-                        Picker("Sort", selection: $sortOrder) {
-                            ForEach(DeviceSortOrder.allCases, id: \.self) { order in
-                                Text(order.rawValue).tag(order)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .tint(Theme.Colors.accent)
-                        .accessibilityIdentifier("networkMap_picker_sort")
-                    }
-                    .padding(.horizontal, 4)
+                    controlBar(staleNote: staleNote)
 
                     // 4. High-Density Device Grid
                     if sortedDevices.isEmpty && !viewModel.isScanning {
@@ -91,8 +119,9 @@ struct NetworkMapView: View {
                                     ProDeviceRow(device: device, isScanning: viewModel.isScanning)
                                 }
                                 .buttonStyle(PlainButtonStyle())
-                                // A cached device gave no answer this scan and may have left (#378).
-                                .opacity(device.isCached ? 0.55 : 1)
+                                // A cached device gave no answer this scan and may have left (#378);
+                                // none is online now when the network wasn't checked recently (#583).
+                                .opacity(device.isCached || staleNote != nil ? 0.55 : 1)
                                 .accessibilityValue(device.isCached ? "Cached, may have left the network" : "")
                                 .accessibilityIdentifier("networkMap_row_\(device.ipAddress)")
                             }
@@ -134,7 +163,6 @@ struct NetworkMapView: View {
                 // The device joined another network: show that network, not the old one.
                 viewModel.refreshAvailableNetworks()
             }
-        }
     }
 
     // MARK: - Sub-components

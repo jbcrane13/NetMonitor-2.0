@@ -34,7 +34,10 @@ struct DeviceDiscoveryCoordinatorLiveScanTests {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager()
+            networkProfileManager: NetworkProfileManager(),
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
         )
 
         coordinator.startScan()

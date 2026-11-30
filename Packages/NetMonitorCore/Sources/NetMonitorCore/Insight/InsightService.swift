@@ -62,6 +62,30 @@ public struct FixedSuggestionInsightService: InsightServiceProtocol {
     }
 }
 
+/// Answers every request at once with a fixed text, for UI tests that need a model-written
+/// summary on screen without the on-device model (#491 S6). The answer still goes through
+/// `InsightSummarizer`'s checks, so it must state nothing the request doesn't.
+public struct FixedAnswerInsightService: InsightServiceProtocol {
+    private let answer: String
+
+    public init(answer: String) {
+        self.answer = answer
+    }
+
+    public var isAvailable: Bool { true }
+
+    public func explain(_ request: InsightRequest) -> AsyncStream<InsightUpdate> {
+        AsyncStream { continuation in
+            continuation.yield(.finished(answer))
+            continuation.finish()
+        }
+    }
+
+    public func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? {
+        nil
+    }
+}
+
 #if canImport(FoundationModels)
 /// Explains requests with the system language model. Everything stays on the device.
 /// Prompts carry addresses and hostnames, so nothing here is logged.
@@ -71,7 +95,18 @@ struct SystemInsightService: InsightServiceProtocol {
 
     func explain(_ request: InsightRequest) -> AsyncStream<InsightUpdate> {
         AsyncStream { continuation in
-            let task = Task {
+            // Counted from here, before the task runs: interactive for this Mac's own request
+            // (companion requests are busy meanwhile), or holding the companion ticket when it
+            // answers a phone, so the slot can't be freed before the model starts (#586).
+            let task = ModelAdmission.shared.task(.interactive) {
+                await Self.stream(request, into: continuation)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private static func stream(_ request: InsightRequest, into continuation: AsyncStream<InsightUpdate>.Continuation) async {
                 do {
                     let session = LanguageModelSession(instructions: request.kind.instructions)
                     var text = ""
@@ -86,21 +121,25 @@ struct SystemInsightService: InsightServiceProtocol {
                 } catch {
                     continuation.yield(.failed)
                 }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? {
-        do {
+        await Self.identity(for: evidence.projection, submission: .local)?.suggestion(from: .device)
+    }
+
+    /// The model's unchecked identity answer for `projection`; nil when the model failed or
+    /// `submission` refused to start it. The local suggestion and the Mac's answer to a phone's
+    /// `identity.v1` both come from here, from the same prompt (#586).
+    static func identity(for projection: DeviceEvidenceProjection, submission: ModelSubmission) async -> IdentityRaw? {
+        try? await submission.run {
             let session = LanguageModelSession(instructions: DeviceEvidence.instructions)
             // Guided generation into a typed answer; greedy so the same evidence gets the same answer.
             let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 120)
-            let response = try await session.respond(to: evidence.prompt, generating: GeneratedIdentity.self, options: options)
-            return response.content.suggestion
-        } catch {
-            return nil
+            // Background: registered with the admission control, but never holds companion work back;
+            // under a phone's ticket it holds that instead (#586).
+            return try await ModelAdmission.shared.runLocal(.background) {
+                try await session.respond(to: projection.prompt, generating: GeneratedIdentity.self, options: options).content.raw
+            }
         }
     }
 }
@@ -118,18 +157,8 @@ private struct GeneratedIdentity {
     @Guide(description: "How well the evidence supports the answer", .anyOf(["low", "medium", "high"]))
     var confidence: String
 
-    var suggestion: DeviceSuggestion {
-        func present(_ text: String) -> String? {
-            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : text
-        }
-        let type = DeviceType(rawValue: deviceType)
-        return DeviceSuggestion(
-            deviceType: type == .unknown ? nil : type,
-            maker: present(maker),
-            model: present(model),
-            confidence: DeviceSuggestion.Confidence(rawValue: confidence) ?? .low
-        )
+    var raw: IdentityRaw {
+        IdentityRaw(deviceType: deviceType, maker: maker, model: model, confidence: confidence)
     }
 }
 #endif

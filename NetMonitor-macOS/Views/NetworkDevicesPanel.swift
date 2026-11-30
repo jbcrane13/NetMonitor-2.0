@@ -9,6 +9,8 @@ struct NetworkDevicesPanel: View {
 
     @Environment(DeviceDiscoveryCoordinator.self) private var coordinator: DeviceDiscoveryCoordinator?
     @Environment(NetworkProfileManager.self) private var profileManager: NetworkProfileManager?
+    @Environment(\.presence) private var presence
+    @Environment(\.modelContext) private var modelContext
     @Query private var devices: [LocalDevice]
 
     init(networkProfileID: UUID?) {
@@ -52,11 +54,18 @@ struct NetworkDevicesPanel: View {
         return .startScan
     }
 
-    private var filteredDevices: [LocalDevice] {
-        DeviceList.rows(
-            devices,
-            search: searchText,
-            onlineOnly: false,
+    /// One entry per device (#594), computed once per refresh as `DevicesView` does.
+    @State private var filteredDevices: [DeviceProjection] = []
+
+    /// The 500 most recent devices of the panel's network (rows saved without a network when it
+    /// has none, as before #594), paged by device, projected, then searched and sorted.
+    private func refresh() {
+        let rows = LocalDeviceQueries.recentDevices(in: DevicesView.scope(networkProfileID), in: modelContext).flatMap(\.members)
+        filteredDevices = DeviceList.devices(
+            rows,
+            // Past devices stay in the Devices view, behind "Show past devices" (#583).
+            filter: DeviceListFilter(search: searchText),
+            presence: presence,
             sort: sortOrder,
             ascending: sortOrder == .lastSeen ? false : true
         )
@@ -146,6 +155,11 @@ struct NetworkDevicesPanel: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
+            // Which network is this? (#645): answered in the full Devices view.
+            if let identity = coordinator?.identity {
+                NetworkIdentityBanner(identity: identity, screen: "dashboard", networkID: networkProfileID) { showFullDevicesView = true }
+            }
+
             // Search bar
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -200,10 +214,10 @@ struct NetworkDevicesPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 1) {
                         ForEach(filteredDevices) { device in
-                            DevicePanelRow(device: device, isSelected: selectedDevice?.id == device.id)
+                            DevicePanelRow(device: device, isSelected: selectedDevice.map { device.contains($0.id) } ?? false)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    selectedDevice = selectedDevice?.id == device.id ? nil : device
+                                    selectedDevice = selectedDevice.map { device.contains($0.id) } == true ? nil : device.primary
                                 }
                                 .accessibilityIdentifier("networkDevicesPanel_row_\(device.ipAddress)")
                         }
@@ -240,6 +254,14 @@ struct NetworkDevicesPanel: View {
                 .allowsHitTesting(false)
             }
         }
+        .onAppear(perform: refresh)
+        .onChange(of: networkProfileID) { refresh() }
+        .onChange(of: searchText) { refresh() }
+        .onChange(of: sortOrder) { refresh() }
+        .onChange(of: presence) { refresh() }
+        // `devices` (the query) and any context's save only say when to read again.
+        .onChange(of: devices.map(\.persistentModelID)) { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)) { _ in refresh() }
     }
 
 }
@@ -261,21 +283,24 @@ extension DeviceSortOrder {
 // MARK: - Device Panel Row
 
 private struct DevicePanelRow: View {
-    let device: LocalDevice
+    /// One device (#594): the primary's name, type and maker; the current member's address, MAC
+    /// and latency; every member's open ports; the best member's presence.
+    let device: DeviceProjection
     let isSelected: Bool
 
     @State private var isHovering = false
+    @Environment(\.presence) private var presence
 
     var body: some View {
         HStack(spacing: 8) {
-            // Status dot
-            Circle()
-                .fill(MacTheme.Colors.statusColor(device.status.statusType).opacity(device.status == .online ? 1 : 0.5))
-                .frame(width: 7, height: 7)
-                .shadow(color: device.status == .online ? MacTheme.Colors.success.opacity(0.6) : .clear, radius: 3)
+            PresenceDot(
+                freshness: presence.freshness(of: device), size: 7,
+                accessibilityText: presence.accessibilityText(device)
+            )
+            .shadow(color: presence.freshness(of: device).isOnline ? MacTheme.Colors.success.opacity(0.6) : .clear, radius: 3)
 
             // Device icon
-            Image(systemName: device.deviceType.iconName)
+            Image(systemName: device.primary.deviceType.iconName)
                 .font(.system(size: 12))
                 .foregroundStyle(MacTheme.Colors.labelSecondary)
                 .frame(width: 16)
@@ -294,14 +319,14 @@ private struct DevicePanelRow: View {
             .frame(minWidth: 120, maxWidth: 200, alignment: .leading)
 
             // Vendor — constrained width
-            Text(device.makerLabel ?? "")
+            Text(device.primary.makerLabel ?? "")
                 .font(.system(size: 10))
                 .foregroundStyle(MacTheme.Colors.labelTertiary)
                 .lineLimit(1)
                 .frame(width: 120, alignment: .leading)
 
             // MAC Address (last 8 chars)
-            Text(device.macAddress.isEmpty ? "" : String(device.macAddress.suffix(8)))
+            Text(device.current.macAddress.isEmpty ? "" : String(device.current.macAddress.suffix(8)))
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(MacTheme.Colors.labelQuaternary)
                 .frame(width: 70, alignment: .leading)
@@ -316,15 +341,23 @@ private struct DevicePanelRow: View {
             Spacer(minLength: 4)
 
             // Latency — bright threshold-colored
-            if let latency = device.lastLatency, latency > 0 {
+            if let latency = presence.currentLatency(device), latency > 0 {
                 Text(String(format: "%.1fms", latency))
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(latencyColor(latency))
-            } else if device.status == .online {
+            } else if presence.freshness(of: device).isOnline {
                 Text("--")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(MacTheme.Colors.labelTertiary)
             }
+
+            // How long ago it was last seen (#583); the dot already says it to VoiceOver.
+            Text(presence.relativeLastSeen(device))
+                .font(.system(size: 10))
+                .foregroundStyle(MacTheme.Colors.labelTertiary)
+                .lineLimit(1)
+                .frame(width: 70, alignment: .trailing)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
@@ -337,7 +370,7 @@ private struct DevicePanelRow: View {
     }
 
     private var portsText: some View {
-        let ports = device.openPorts ?? []
+        let ports = Set(device.members.flatMap { $0.openPorts ?? [] }).sorted()
         if ports.isEmpty {
             return Text("")
         } else {

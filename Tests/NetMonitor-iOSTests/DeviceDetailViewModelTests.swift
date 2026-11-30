@@ -7,12 +7,22 @@ import NetworkScanKit
 
 @MainActor
 struct DeviceDetailViewModelTests {
-    @Test func loadDeviceCreatesRecordWhenNoExistingDevice() throws {
+    /// Opens `ip` as the current scan lists it: since #628, only then does detail make, fill or probe
+    /// a row.
+    func openListed(_ viewModel: DeviceDetailViewModel, in discovery: MockDeviceDiscoveryService, ip: String, mac: String, context: ModelContext) {
+        discovery.discoveredDevices.append(DiscoveredDevice(
+            ipAddress: ip, hostname: nil, vendor: nil, macAddress: mac.isEmpty ? nil : mac, latency: 3, discoveredAt: Date(), source: .local
+        ))
+        viewModel.loadDevice(ipAddress: ip, context: context)
+    }
+
+    @Test func loadDeviceCreatesRecordForAListedDevice() throws {
         let (container, context) = try makeInMemoryStore()
         _ = container
 
-        let viewModel = makeViewModel()
-        viewModel.loadDevice(ipAddress: "192.168.1.50", context: context)
+        let discovery = MockDeviceDiscoveryService()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery)
+        openListed(viewModel, in: discovery, ip: "192.168.1.50", mac: "", context: context)
 
         #expect(viewModel.device != nil)
         #expect(viewModel.device?.ipAddress == "192.168.1.50")
@@ -106,18 +116,19 @@ struct DeviceDetailViewModelTests {
         #expect(viewModel.device?.id == existing.id)
     }
 
-    @Test func enrichDeviceSetsMACPrefixMakerAndResolvedHostname() async {
+    @Test func enrichDeviceSetsMACPrefixMakerAndResolvedHostname() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
         let macLookup = MockMACVendorLookupService(vendor: "Acme Networking")
         let nameResolver = MockDeviceNameResolver(hostname: "router.local")
+        let discovery = MockDeviceDiscoveryService()
         let viewModel = makeViewModel(
             macLookupService: macLookup,
-            nameResolver: nameResolver
+            nameResolver: nameResolver,
+            deviceDiscoveryService: discovery
         )
 
-        viewModel.device = LocalDevice(
-            ipAddress: "192.168.1.1",
-            macAddress: "00:11:22:33:44:55"
-        )
+        openListed(viewModel, in: discovery, ip: "192.168.1.1", mac: "00:11:22:33:44:55", context: context)
 
         await viewModel.enrichDevice(bonjourServices: [])
 
@@ -129,15 +140,19 @@ struct DeviceDetailViewModelTests {
         #expect(viewModel.isLoading == false)
     }
 
-    @Test func enrichDeviceSkipsManufacturerLookupForEmptyMAC() async {
+    @Test func enrichDeviceSkipsManufacturerLookupForEmptyMAC() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
         let macLookup = MockMACVendorLookupService(vendor: "ShouldNotBeUsed")
         let nameResolver = MockDeviceNameResolver(hostname: "host.local")
+        let discovery = MockDeviceDiscoveryService()
         let viewModel = makeViewModel(
             macLookupService: macLookup,
-            nameResolver: nameResolver
+            nameResolver: nameResolver,
+            deviceDiscoveryService: discovery
         )
 
-        viewModel.device = LocalDevice(ipAddress: "192.168.1.10", macAddress: "")
+        openListed(viewModel, in: discovery, ip: "192.168.1.10", mac: "", context: context)
 
         await viewModel.enrichDevice(bonjourServices: [])
 
@@ -147,7 +162,10 @@ struct DeviceDetailViewModelTests {
         #expect(nameResolver.resolveCallCount == 1)
     }
 
-    @Test func scanPortsStoresOnlyOpenPortsSorted() async {
+    @Test func scanPortsStoresOnlyOpenPortsSorted() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let discovery = MockDeviceDiscoveryService()
         let portScanner = MockPortScannerService()
         portScanner.mockResults = [
             PortScanResult(port: 443, state: .closed),
@@ -157,8 +175,8 @@ struct DeviceDetailViewModelTests {
             PortScanResult(port: 80, state: .open)
         ]
 
-        let viewModel = makeViewModel(portScanner: portScanner)
-        viewModel.device = LocalDevice(ipAddress: "192.168.1.20", macAddress: "AA:BB")
+        let viewModel = makeViewModel(portScanner: portScanner, deviceDiscoveryService: discovery)
+        openListed(viewModel, in: discovery, ip: "192.168.1.20", mac: "AA:BB", context: context)
 
         await viewModel.scanPorts()
 
@@ -166,7 +184,27 @@ struct DeviceDetailViewModelTests {
         #expect(viewModel.isScanning == false)
     }
 
-    @Test func discoverServicesStoresOnlyUniqueServicesForMatchingDeviceIP() async {
+    /// PR #578 review: the refusal for a target with no known open port sends the user here, so
+    /// the scan must probe ports like a printer's 9100 or it can never find one.
+    @Test func scanPortsProbesEveryDeviceTypeRulePortAndSavesAPrinterPort() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let portScanner = MockPortScannerService()
+        portScanner.mockResults = [PortScanResult(port: 9100, state: .open)]
+        let discovery = MockDeviceDiscoveryService()
+        let viewModel = makeViewModel(portScanner: portScanner, deviceDiscoveryService: discovery)
+        openListed(viewModel, in: discovery, ip: "192.168.1.30", mac: "AA:BB", context: context)
+
+        await viewModel.scanPorts()
+
+        #expect(DeviceTypeInferenceService.rulePorts.isSubset(of: portScanner.scannedPorts))
+        #expect(viewModel.device?.openPorts == [9100])
+    }
+
+    @Test func discoverServicesStoresOnlyUniqueServicesForMatchingDeviceIP() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let discovery = MockDeviceDiscoveryService()
         let bonjour = MockBonjourDiscoveryService()
         bonjour.mockStreamServices = [
             BonjourService(
@@ -191,8 +229,8 @@ struct DeviceDetailViewModelTests {
             )
         ]
 
-        let viewModel = makeViewModel(bonjourService: bonjour)
-        viewModel.device = LocalDevice(ipAddress: "192.168.1.88", macAddress: "AA:BB")
+        let viewModel = makeViewModel(bonjourService: bonjour, deviceDiscoveryService: discovery)
+        openListed(viewModel, in: discovery, ip: "192.168.1.88", mac: "AA:BB", context: context)
 
         await viewModel.discoverServices()
 
@@ -261,9 +299,14 @@ struct DeviceDetailViewModelTests {
         #expect(viewModel.isDiscovering == false)
     }
 
+}
+
+// MARK: - Row matching, label capture and suggestions
+
+extension DeviceDetailViewModelTests {
     // MARK: - #463: the row is found by device match within its network
 
-    private func scanned(_ ip: String, mac: String?, network: UUID, hostname: String? = nil) -> DiscoveredDevice {
+    func scanned(_ ip: String, mac: String?, network: UUID, hostname: String? = nil) -> DiscoveredDevice {
         DiscoveredDevice(
             ipAddress: ip, hostname: hostname, vendor: nil, macAddress: mac,
             latency: nil, discoveredAt: Date(), source: .local, networkProfileID: network
@@ -290,6 +333,40 @@ struct DeviceDetailViewModelTests {
         viewModel.loadDevice(ipAddress: "192.168.1.10", context: context)
         #expect(viewModel.device?.notes == "home printer")
         #expect(try context.fetch(FetchDescriptor<LocalDevice>()).count == 2)
+    }
+
+    /// #456: the label's MAC belongs to a device the scan sees but that has no saved row yet.
+    /// Writing it to the open device's row would hand that row, notes and all, to the other
+    /// device at the next load, since the match goes by MAC before IP. (Test shape from the PR
+    /// agent's fix on #560.)
+    @Test func labelMACOfAnUnsavedScannedDeviceDoesNotMoveTheRow() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let home = UUID()
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [
+            scanned("192.168.1.10", mac: nil, network: home),
+            scanned("192.168.1.11", mac: "3C:22:FB:0A:1B:2C", network: home)
+        ]
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery)
+        viewModel.loadDevice(ipAddress: "192.168.1.10", context: context)
+        let row = try #require(viewModel.device)
+        row.notes = "hall closet"
+
+        let rows = try context.fetch(FetchDescriptor<LocalDevice>())
+        let scan = DeviceDetailViewModel.liveScan(discovery).filter { $0.networkProfileID == row.networkProfileID }
+        let values = LabelValues(model: "NW-AC1200", mac: "3C:22:FB:0A:1B:2C")
+        let outcome = LabelCapture.save(values, to: row, among: rows, scanned: scan)
+        #expect(outcome == .belongsTo(.scanned(ipAddress: "192.168.1.11")))
+        #expect(row.macAddress.isEmpty)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.10", context: context)
+        #expect(viewModel.device === row, "The device keeps its own row")
+        #expect(viewModel.device?.modelName == "NW-AC1200")
+        viewModel.loadDevice(ipAddress: "192.168.1.11", context: context)
+        #expect(viewModel.device !== row)
+        #expect(viewModel.device?.notes == nil, "The other device doesn't get this device's notes")
+        #expect(viewModel.device?.modelName == nil)
     }
 
     @Test func aRowSavedWithoutANetworkIsAdoptedByTheFirstNetworkThatOpensIt() throws {
@@ -379,14 +456,15 @@ struct DeviceDetailViewModelTests {
         #expect(try context.fetch(FetchDescriptor<LocalDevice>()).count == 1)
     }
 
-    private func makeViewModel(
+    func makeViewModel(
         macLookupService: any MACVendorLookupServiceProtocol = MockMACVendorLookupService(vendor: nil),
         nameResolver: any DeviceNameResolverProtocol = MockDeviceNameResolver(hostname: nil),
         portScanner: any PortScannerServiceProtocol = MockPortScannerService(),
         bonjourService: any BonjourDiscoveryServiceProtocol = MockBonjourDiscoveryService(),
         deviceDiscoveryService: any DeviceDiscoveryServiceProtocol = MockDeviceDiscoveryService(),
         insight: MockInsightService = MockInsightService(isAvailable: false),
-        suggestionDefaults: UserDefaults = UserDefaults(suiteName: "DeviceDetailViewModelTests.\(UUID().uuidString)") ?? UserDefaults()
+        suggestionDefaults: UserDefaults = UserDefaults(suiteName: "DeviceDetailViewModelTests.\(UUID().uuidString)") ?? UserDefaults(),
+        joinClock: NetworkJoinClock = .forTests
     ) -> DeviceDetailViewModel {
         DeviceDetailViewModel(
             macLookupService: macLookupService,
@@ -394,13 +472,14 @@ struct DeviceDetailViewModelTests {
             portScanner: portScanner,
             bonjourService: bonjourService,
             deviceDiscoveryService: deviceDiscoveryService,
-            suggester: DeviceSuggester(service: insight, store: DeviceSuggestionStore(defaults: suggestionDefaults))
+            suggester: DeviceSuggester(service: insight, store: DeviceSuggestionStore(defaults: suggestionDefaults)),
+            joinClock: joinClock
         )
     }
 
     // MARK: - Identity suggestion (#449)
 
-    private func suggestingViewModel(
+    func suggestingViewModel(
         _ insight: MockInsightService,
         discovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService()
     ) -> DeviceDetailViewModel {
@@ -466,10 +545,13 @@ struct DeviceDetailViewModelTests {
         let (container, context) = try makeInMemoryStore()
         defer { withExtendedLifetime(container) {} }
         let insight = MockInsightService(suggestion: DeviceSuggestion(deviceType: .tv, maker: "Samsung", confidence: .high))
-        let viewModel = makeViewModel(nameResolver: MockDeviceNameResolver(hostname: "samsung-tv.lan"), insight: insight)
+        let discovery = MockDeviceDiscoveryService()
+        let viewModel = makeViewModel(
+            nameResolver: MockDeviceNameResolver(hostname: "samsung-tv.lan"), deviceDiscoveryService: discovery, insight: insight
+        )
 
         // A row with no name or service: nothing to ask about yet.
-        viewModel.loadDevice(ipAddress: "192.168.1.91", context: context)
+        openListed(viewModel, in: discovery, ip: "192.168.1.91", mac: "", context: context)
         await viewModel.suggestionTask?.value
         #expect(insight.suggestionRequests.isEmpty)
 
@@ -552,11 +634,11 @@ struct DeviceDetailViewModelTests {
         #expect(!viewModel.isShowingSuggestion)
     }
 
-    private func scannedNamed(_ ip: String) -> DiscoveredDevice {
+    func scannedNamed(_ ip: String) -> DiscoveredDevice {
         DiscoveredDevice(ipAddress: ip, hostname: "livingroom-tv", vendor: nil, macAddress: nil, latency: nil, discoveredAt: Date(), source: .local)
     }
 
-    private func makeInMemoryStore() throws -> (ModelContainer, ModelContext) {
+    func makeInMemoryStore() throws -> (ModelContainer, ModelContext) {
         let schema = Schema([
             LocalDevice.self,
             MonitoringTarget.self,
@@ -567,33 +649,5 @@ struct DeviceDetailViewModelTests {
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
         return (container, container.mainContext)
-    }
-}
-
-private final class MockMACVendorLookupService: MACVendorLookupServiceProtocol, @unchecked Sendable {
-    private let vendor: String?
-    private(set) var lookupCallCount = 0
-
-    init(vendor: String?) {
-        self.vendor = vendor
-    }
-
-    func lookup(macAddress: String) async -> String? {
-        lookupCallCount += 1
-        return vendor
-    }
-}
-
-private final class MockDeviceNameResolver: DeviceNameResolverProtocol, @unchecked Sendable {
-    private let hostname: String?
-    private(set) var resolveCallCount = 0
-
-    init(hostname: String?) {
-        self.hostname = hostname
-    }
-
-    func resolve(ipAddress: String) async -> String? {
-        resolveCallCount += 1
-        return hostname
     }
 }

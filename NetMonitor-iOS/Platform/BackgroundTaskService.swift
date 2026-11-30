@@ -15,7 +15,9 @@ final class BackgroundTaskService {
     typealias TaskCancellation = (String) -> Void
 
     static let shared = BackgroundTaskService()
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BackgroundTaskService")
+    nonisolated private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BackgroundTaskService"
+    )
 
     static let refreshTaskIdentifier = "com.blakemiller.netmonitor.refresh"
     static let syncTaskIdentifier = "com.blakemiller.netmonitor.sync"
@@ -28,6 +30,10 @@ final class BackgroundTaskService {
     private let notifications: NotificationService
     /// Words alert bodies with the on-device model, or leaves them fixed (#453).
     private let notificationWriter: NotificationTextWriter
+    /// Reaches TCP and ICMP targets (#572).
+    private let probe: MonitoringTargetProbe
+    /// Posts the alerts of every applied reconcile's device events, from `notifyDeviceEvents(from:)` (#619).
+    private var deviceEventNotifier: DeviceEventNotifier?
 
     init(
         registerTask: @escaping TaskRegistration = { identifier, queue, launchHandler in
@@ -40,9 +46,11 @@ final class BackgroundTaskService {
         submitTask: @escaping TaskSubmission = { try BGTaskScheduler.shared.submit($0) },
         cancelTask: @escaping TaskCancellation = { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: $0) },
         notifications: NotificationService = .shared,
-        insightService: any InsightServiceProtocol = InsightService.shared,
-        isScanning: @escaping @MainActor () -> Bool = { DeviceDiscoveryService.shared.isScanning }
+        insightService: any InsightServiceProtocol = PhoneInsight.shared,
+        isScanning: @escaping @MainActor () -> Bool = { DeviceDiscoveryService.shared.isScanning },
+        probe: MonitoringTargetProbe = BackgroundTaskService.liveProbe
     ) {
+        self.probe = probe
         self.registerTask = registerTask
         self.submitTask = submitTask
         self.cancelTask = cancelTask
@@ -233,6 +241,9 @@ final class BackgroundTaskService {
         // Reload widget timeline
         Self.logger.debug("Reloading widget timelines")
         WidgetCenter.shared.reloadAllTimelines()
+
+        // Last, so a slow probe never delays the widget (#491).
+        await recordHealthSample(isCancelled: { taskCancelled })
     }
 
     private func handleSyncTask(_ task: BGProcessingTask) async {
@@ -375,7 +386,12 @@ final class BackgroundTaskService {
         }
 
         Self.logger.debug("Starting network scan...")
-        await DeviceDiscoveryService.shared.scanNetwork(subnet: nil)
+        let scanBefore = DeviceDiscoveryService.shared.lastScanDate
+        // The network this phone is on now, detected again: the saved local profile can still
+        // describe the network it left (a move from home to the office), and the scan's devices
+        // carry this network so they are saved as its devices.
+        let network = CurrentNetwork.detected()
+        await DeviceDiscoveryService.shared.scanNetwork(profile: network)
         guard !taskCancelled else {
             Self.logger.info("Task cancelled after network scan")
             return
@@ -383,13 +399,120 @@ final class BackgroundTaskService {
 
         let devices = DeviceDiscoveryService.shared.discoveredDevices
         Self.logger.info("Network scan found \(devices.count) device(s)")
-
-        let diff = ScanSchedulerService.shared.computeDiff(current: devices)
-        Self.logger.info("Scan diff: \(diff.newDevices.count) new, \(diff.removedDevices.count) removed")
-
-        await notifyScanChanges(diff, wordBodies: !taskCancelled)
+        // Only a scan that finished during this task; `lastScanDate` moves when one does, with
+        // `completedScanDevices` as its list. Its alerts come from the device events of the
+        // reconcile that applied it, this one's or the foreground updater's, posted by the
+        // device-event notifier (#603, #619); the task waits for them before it ends.
+        // Only while no path update or resume happened since it started (#628), checked in the same
+        // main-actor block as the reconcile.
+        if let scanDate = DeviceDiscoveryService.shared.lastScanDate, scanDate != scanBefore,
+           let token = DeviceDiscoveryService.shared.completedScanToken, !NetworkJoinClock.shared.isCurrent(token) {
+            // Stale before it was saved: retracted as dropped, so it leaves no trace (#628).
+            DeviceDiscoveryService.shared.retractScan(token)
+        } else if let scanDate = DeviceDiscoveryService.shared.lastScanDate, scanDate != scanBefore,
+           reconcileSavedDevices(
+               DeviceDiscoveryService.shared.completedScanDevices, macSightings: DeviceDiscoveryService.shared.completedScanMacSightings,
+               scanDate: scanDate, network: network?.id
+           ) {
+            ScanRecovery.shared.scanSaved()
+        }
+        await deviceEventAlertsPosted()
     }
 
+}
+
+// MARK: - Saved devices (#582)
+
+extension BackgroundTaskService {
+    /// Puts a background scan into the saved device rows, as the foreground updater does, through
+    /// the app's own container, so the next look at a device shows this scan. A device that carries
+    /// no network is `network`'s, the live network when the scan started; with none, nothing is
+    /// saved. The foreground updater skips the same scan.
+    @discardableResult
+    func reconcileSavedDevices(_ devices: [DiscoveredDevice], macSightings: [DiscoveredDevice] = [], scanDate: Date, network: UUID?) -> Bool {
+        guard let container = AppModelStore.sharedContainer() else {
+            Self.logger.error("Failed to open the store to save scanned devices")
+            return false
+        }
+        return Self.reconcileAndPublish(
+            devices, macSightings: macSightings, scanDate: scanDate, network: network, in: container, dispatcher: DeviceEventDispatcher.shared
+        )
+    }
+
+    /// Reconciles a background scan, then, once it saved, publishes each scanned network's
+    /// saved-device summary and so the widget (#594), as the foreground updater's `onSaved` does.
+    /// Its device events go to `dispatcher`: the Timeline, the scheduler's diff and the scan's
+    /// alerts (#603). Returns whether the scan saved.
+    @discardableResult
+    static func reconcileAndPublish(
+        _ devices: [DiscoveredDevice],
+        macSightings: [DiscoveredDevice] = [],
+        scanDate: Date,
+        network: UUID?,
+        in container: ModelContainer,
+        history: ScanHistory = ScanHistory(),
+        summaries: SavedDeviceSummaryModel = .shared,
+        defaults: UserDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard,
+        reloadWidget: Bool = true,
+        dispatcher: any DeviceEventDispatcherProtocol,
+        now: Date = Date()
+    ) -> Bool {
+        // Its own context on the app's container: a failed save rolls back only this scan, never
+        // device detail's unsaved edits in the main context.
+        let context = ModelContext(container)
+        let reconciler = ScanReconciler(context: context, history: history, dispatcher: dispatcher)
+        guard DeviceRecordUpdater.reconcile(
+            devices, macSightings: macSightings, scanDate: scanDate, network: network, with: reconciler, now: now
+        ) else {
+            return false
+        }
+        summaries.publish(
+            savedScan: devices, networks: Set(devices.compactMap { $0.networkProfileID ?? network }), in: context,
+            presence: history.presenceSnapshot(now: now), defaults: defaults, reloadWidget: reloadWidget
+        )
+        return true
+    }
+}
+
+/// Posts the scan alerts of every applied reconcile's device events (#619), foreground or
+/// background: the dispatcher delivers each reconcile's events once, so each change alerts once.
+/// Batches post in order, one after another; `posted()` waits for every one delivered so far.
+@MainActor
+final class DeviceEventNotifier {
+    typealias Post = @MainActor (ScanDiff) async -> Void
+
+    private let dispatcher: any DeviceEventDispatcherProtocol
+    private let post: Post
+    private var subscription: UUID?
+    /// The last queued post; each waits for the one before it.
+    private var queue: Task<Void, Never>?
+
+    init(dispatcher: any DeviceEventDispatcherProtocol, post: @escaping Post) {
+        self.dispatcher = dispatcher
+        self.post = post
+        subscription = dispatcher.subscribe(owner: self) { [weak self] batch in
+            self?.enqueue(ScanDiff(batch))
+        }
+    }
+
+    private func enqueue(_ diff: ScanDiff) {
+        guard !diff.newDevices.isEmpty || !diff.removedDevices.isEmpty else { return }
+        let previous = queue
+        queue = Task { [post] in
+            await previous?.value
+            await post(diff)
+        }
+    }
+
+    /// Returns once every alert queued so far, and any queued while waiting, is posted.
+    func posted() async {
+        while let current = queue {
+            await current.value
+            if queue == current {
+                return
+            }
+        }
+    }
 }
 
 // MARK: - Alerts (#453)
@@ -411,9 +534,27 @@ extension BackgroundTaskService {
         }
     }
 
-    /// Alerts for a scheduled scan's new and missing devices, with the user's toggles applied.
-    /// The UI-test notification demo calls this too.
+    /// Notifies the scan alerts of every reconcile `dispatcher` delivers from now on (#619), once;
+    /// the app calls it at launch with the shared dispatcher.
+    func notifyDeviceEvents(from dispatcher: any DeviceEventDispatcherProtocol) {
+        guard deviceEventNotifier == nil else { return }
+        deviceEventNotifier = DeviceEventNotifier(dispatcher: dispatcher) { [weak self] diff in
+            await self?.notifyScanChanges(diff)
+        }
+    }
+
+    /// Waits until the device-event alerts delivered so far are posted.
+    func deviceEventAlertsPosted() async {
+        await deviceEventNotifier?.posted()
+    }
+
+    /// Alerts for an applied scan's new and missing devices, foreground or background (from the
+    /// device-event notifier), only while scheduled scanning is on, with the user's toggles applied. The UI-test notification demo calls this too. A diff from device events names each device
+    /// by its device (#594, #603) and has one entry per device, however many interfaces it has.
     func notifyScanChanges(_ diff: ScanDiff, wordBodies: Bool = true) async {
+        // Scan alerts belong to scheduled scanning, as before #619: a user who never turned it on
+        // gets none from the scans they run themselves.
+        guard (UserDefaults.standard.object(forKey: "scheduledScan_enabled") as? Bool) == true else { return }
         let notifyNew     = (UserDefaults.standard.object(forKey: "scheduledScan_notifyNew") as? Bool) ?? true
         let notifyMissing = (UserDefaults.standard.object(forKey: "scheduledScan_notifyMissing") as? Bool) ?? true
 
@@ -430,8 +571,9 @@ extension BackgroundTaskService {
         }
         if notifyMissing, notifications.isTargetDownAlertEnabled {
             alerts += diff.removedDevices.map { device in
-                (.targetDown(name: device.displayName, host: device.ipAddress), { [notifications] body in
-                    notifications.notifyTargetDown(name: device.displayName, host: device.ipAddress, generatedBody: body)
+                let name = device.displayName
+                return (.targetDown(name: name, host: device.ipAddress), { [notifications] body in
+                    notifications.notifyTargetDown(name: name, host: device.ipAddress, generatedBody: body)
                 })
             }
         }
@@ -445,15 +587,8 @@ extension BackgroundTaskService {
     private func checkMonitoringTargets() async {
         let checkStartTime = Date()
 
-        // Create a new ModelContainer for background context with full schema
-        let schema = Schema([
-            PairedMac.self, LocalDevice.self, MonitoringTarget.self,
-            ToolResult.self, SpeedTestResult.self
-        ])
-        guard let modelContainer = try? ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)]
-        ) else {
+        // The app's own container (or the one kept fallback), never a second one over the same file.
+        guard let modelContainer = AppModelStore.sharedContainer() else {
             Self.logger.error("Failed to create ModelContainer for background task")
             return
         }
@@ -521,29 +656,26 @@ extension BackgroundTaskService {
         let startTime = Date()
 
         switch target.targetProtocol {
-        case .tcp:
-            let port = target.port ?? 80
-            let result = await tcpConnect(host: target.host, port: port, timeout: target.timeout)
-            let latency = result ? Date().timeIntervalSince(startTime) * 1000 : nil
-            return (result, latency)
+        case .tcp, .icmp:
+            // ICMP needs raw sockets, which background tasks can't use: both connect over TCP.
+            return await probe.check(target)
 
         case .http, .https:
             let result = await httpCheck(target: target)
             let latency = result ? Date().timeIntervalSince(startTime) * 1000 : nil
             return (result, latency)
-
-        case .icmp:
-            // ICMP requires raw sockets which may not work in background
-            // Fall back to TCP probe on a common port
-            let port = target.port ?? 80
-            let result = await tcpConnect(host: target.host, port: port, timeout: target.timeout)
-            let latency = result ? Date().timeIntervalSince(startTime) * 1000 : nil
-            return (result, latency)
         }
     }
 
-    private func tcpConnect(host: String, port: Int, timeout: TimeInterval) async -> Bool {
-        Self.logger.debug("TCP check: \(host):\(port) (timeout: \(timeout)s)")
+    /// The real probe: a TCP connection with `NWConnection`.
+    nonisolated static var liveProbe: MonitoringTargetProbe {
+        MonitoringTargetProbe { host, port, timeout in await tcpConnect(host: host, port: port, timeout: timeout) }
+    }
+
+    nonisolated private static func tcpConnect(host: String, port: Int, timeout: TimeInterval) async -> Bool {
+        // A target's address is an IP or a hostname; each has its own redaction.
+        let address = IPv4Address(host) == nil ? LogSanitizer.redactHostname(host) : LogSanitizer.redactIP(host)
+        logger.debug("TCP check: \(address):\(port) (timeout: \(timeout)s)")
         return await withTaskGroup(of: Bool?.self) { group in
             let connection = NWConnection(
                 host: NWEndpoint.Host(host),

@@ -106,9 +106,19 @@ final class SettingsViewModel {
 
     /// Identity suggestions (#449), cleared with the device rows they describe.
     private let suggestionStore: DeviceSuggestionStore
+    /// Saved health scores (#491), cleared with the other measurements.
+    private let healthHistory: HealthScoreHistoryStore
+    /// Saved devices' missed-scan counts (#582), cleared with the devices.
+    private let scanHistory: ScanHistory
 
-    init(suggestionStore: DeviceSuggestionStore = DeviceSuggestionStore()) {
+    init(
+        suggestionStore: DeviceSuggestionStore = DeviceSuggestionStore(),
+        healthHistory: HealthScoreHistoryStore = .shared,
+        scanHistory: ScanHistory = ScanHistory()
+    ) {
         self.suggestionStore = suggestionStore
+        self.healthHistory = healthHistory
+        self.scanHistory = scanHistory
         let defaults = UserDefaults.standard
         defaultPingCount = defaults.object(forKey: AppSettings.Keys.defaultPingCount) as? Int ?? 4
         pingTimeout = defaults.object(forKey: AppSettings.Keys.pingTimeout) as? Double ?? 5.0
@@ -157,11 +167,18 @@ final class SettingsViewModel {
         isClearingCache = true
         clearCacheSuccess = false
 
+        // Devices first, through the one writer that deletes device rows (#594). It saves on its
+        // own and rolls back on failure, so nothing else is pending in the context yet.
+        do {
+            try DeviceGroupWriter(context: modelContext).deleteAll()
+        } catch {
+            Logger.app.error("Failed to delete saved devices: \(error)")
+        }
+
         // SwiftData deletions stay on MainActor — modelContext is MainActor-bound.
         let modelTypes: [any PersistentModel.Type] = [
             ToolResult.self,
             SpeedTestResult.self,
-            LocalDevice.self,
             MonitoringTarget.self,
             PairedMac.self
         ]
@@ -180,6 +197,9 @@ final class SettingsViewModel {
             Logger.app.error("Failed to save after clearing data: \(error)")
         }
         suggestionStore.clearAll()
+        healthHistory.clearAll()
+        // The saved devices are gone, so their missed-scan counts go too (#582).
+        scanHistory.clearAll()
 
         // URLCache + file-system sweeps run on a background executor — they're
         // sync I/O and can take noticeable time on a populated cache.
