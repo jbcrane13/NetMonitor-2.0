@@ -77,9 +77,14 @@ struct TracerouteToolView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.top, 40)
                     } else {
-                        ForEach(hops) { hop in
-                            hopRow(hop).id(hop.id)
+                        // A real container, so the list id doesn't replace each row's id (#640).
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(hops) { hop in
+                                hopRow(hop).id(hop.id)
+                            }
                         }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Traceroute Hops")
                         .accessibilityIdentifier("traceroute_section_hops")
                         if let error = errorMessage {
                             Text(error)

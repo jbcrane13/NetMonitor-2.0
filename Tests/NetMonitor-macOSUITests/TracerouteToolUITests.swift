@@ -7,9 +7,9 @@ final class TracerouteToolUITests: MacOSUITestCase {
         openTool(cardID: "tools_card_traceroute", sheetElement: "traceroute_textfield_host")
     }
 
-    /// The texts of the rendered hop rows.
-    private var hopTexts: XCUIElementQuery {
-        app.staticTexts.matching(identifier: "traceroute_section_hops")
+    /// The rendered hop rows, one `traceroute_row_<hopNumber>` per hop.
+    private var hopRows: XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "traceroute_row_"))
     }
 
     // MARK: - Element Existence
@@ -66,12 +66,9 @@ final class TracerouteToolUITests: MacOSUITestCase {
         clearAndTypeText("1.1.1.1", into: app.textFields["traceroute_textfield_host"])
         app.buttons["traceroute_button_run"].click()
 
-        // Verify real hop rows appear. The list's `traceroute_section_hops` id replaces each
-        // row's `traceroute_row_<hopNumber>` in the tree (#640), so find hop #1 (the first
-        // upstream gateway) by its hop number.
-        let firstHop = hopTexts.matching(NSPredicate(format: "value MATCHES %@", "\\s*1\\s*")).firstMatch
+        // Verify real hop rows appear: hop #1 is the first upstream gateway.
         XCTAssertTrue(
-            firstHop.waitForExistence(timeout: 20),
+            ui("traceroute_row_1").waitForExistence(timeout: 20),
             "Traceroute should render hop #1 when tracing 1.1.1.1"
         )
         captureScreenshot(named: "Traceroute_Running")
@@ -90,10 +87,11 @@ final class TracerouteToolUITests: MacOSUITestCase {
             "Clear button should appear after traceroute produces hop data"
         )
 
-        XCTAssertGreaterThan(
-            hopTexts.count, 0,
-            "Traceroute should render at least one hop result"
+        XCTAssertGreaterThanOrEqual(
+            hopRows.count, 3,
+            "Traceroute should render a row per hop (at least 3 to 8.8.8.8)"
         )
+        XCTAssertTrue(ui("traceroute_section_hops").exists, "The hop list container should keep its id")
         captureScreenshot(named: "Traceroute_Results")
     }
 }
