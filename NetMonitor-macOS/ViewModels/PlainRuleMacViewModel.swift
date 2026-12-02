@@ -24,8 +24,6 @@ final class PlainRuleMacViewModel {
     private var targets: [NetworkTarget] = []
     /// The device each linked target checks, by target ID.
     private var targetLinks: [UUID: UUID] = [:]
-    /// How often each host's target is checked: its enabled target, or else the turned-off one.
-    private var targetIntervals: [String: TimeInterval] = [:]
 
     init(parser: any RuleIntentParsing = UITestPlainRules.parser, timing: RuleTiming = RuleTiming(targetCheckInterval: TargetDefaults.interval())) {
         composer = PlainRuleComposer(parser: parser, platform: .mac)
@@ -38,7 +36,7 @@ final class PlainRuleMacViewModel {
     var notes: [String] {
         guard let draft else { return [] }
         var timing = timing
-        if let host = draft.device?.ipAddress, let interval = targetIntervals[host] {
+        if let interval = draft.device.flatMap(checkInterval) {
             timing.targetCheckInterval = interval
         }
         return draft.notes(addingTarget: addsTarget, timing: timing)
@@ -82,6 +80,14 @@ final class PlainRuleMacViewModel {
         }
     }
 
+    /// How often the device is checked: by its enabled targets, else by a turned-off one that
+    /// `confirm` would turn back on. By device, not address (#576): a target linked to another
+    /// device at this address doesn't check it.
+    private func checkInterval(for device: RuleDevice) -> TimeInterval? {
+        let checking = targets.filter { checks($0, device) }
+        return checking.filter(\.isEnabled).map(\.checkInterval).min() ?? checking.first?.checkInterval
+    }
+
     private func disabledTarget(for device: RuleDevice) -> NetworkTarget? {
         targets.first { !$0.isEnabled && checks($0, device) }
     }
@@ -105,8 +111,6 @@ final class PlainRuleMacViewModel {
         targetLinks = Dictionary(uniqueKeysWithValues: targets.compactMap { target in linkedDevice(target.id).map { (target.id, $0) } })
         // Monitoring checks enabled targets only; a turned-off one doesn't make the device monitored.
         let enabled = targets.filter(\.isEnabled)
-        targetIntervals = Dictionary(targets.filter { !$0.isEnabled }.map { ($0.host, $0.checkInterval) }) { first, _ in first }
-            .merging(Dictionary(enabled.map { ($0.host, $0.checkInterval) }, uniquingKeysWith: min)) { _, enabled in enabled }
         // The addresses of devices an enabled target checks: a linked target counts only for its
         // own device, an unlinked one for the device at its address.
         let monitored = candidates.filter { device in enabled.contains { checks($0, device) } }
@@ -177,7 +181,6 @@ final class PlainRuleMacViewModel {
         startsMonitoring = true
         targets = []
         targetLinks = [:]
-        targetIntervals = [:]
         composer.clear()
     }
 

@@ -79,14 +79,13 @@ public enum TroubleshootReportBuilder {
 
     // MARK: - Denials (#451 review)
 
-    /// Words that say a finding's subject is fine, checked only near the subject. Deliberately no
-    /// "good": "move closer to get a good signal" is advice, not a denial. "Working" counts only for
+    /// Words that say a finding's subject is fine, checked only near the subject. "Working" counts only for
     /// a device or site ("example.com is working"); "check it is powered on and working" is advice,
     /// which is skipped. A failed lookup has no healthy words beyond "fine/fast/…": "DNS is not
     /// resolving" describes the failure itself.
     static func healthyWords(for kind: TroubleshootFinding.Kind) -> Set<String> {
         switch kind {
-        case .weakSignal: ["fine", "strong", "excellent", "healthy", "solid"]
+        case .weakSignal: ["fine", "good", "strong", "excellent", "healthy", "solid"]
         case .gatewayLoss: ["negligible", "minimal", "0%", "zero", "none", "no"]
         case .unstableRouterLink: ["stable", "steady", "smooth", "negligible", "minimal", "fine"]
         case .dnsFailed, .dnsSlow: ["fine", "fast", "quick", "normal", "healthy"]
@@ -105,6 +104,23 @@ public enum TroubleshootReportBuilder {
     static let negators: Set<String> = ["not", "no", "never", "isn't", "wasn't", "aren't", "doesn't", "didn't", "stopped", "longer"]
     /// An all-clear denied by naming a problem.
     static let problemWords: Set<String> = ["weak", "loss", "slow", "slower", "offline", "unstable", "failed", "failing", "down"]
+    /// The app's verdict for a finding whose subject has no verdict of its own (#577, PR #684
+    /// review): a part that names the subject without one of these words, not negated, is dropped,
+    /// so "your signal is great / okay / not bad" and "nothing weak about your signal" never stand
+    /// next to "weak". When unsure, the check rejects and the user sees the app's own text; a
+    /// correct sentence that talks about the signal without saying "weak" ("find where the signal
+    /// drops") is dropped on purpose.
+    static func verdictWords(for kind: TroubleshootFinding.Kind) -> Set<String>? {
+        kind == .weakSignal ? ["weak", "weaker"] : nil
+    }
+
+    /// Whether `words` says one of `verdict` without a negation in the two words before it.
+    static func restates(_ verdict: Set<String>, in words: [String]) -> Bool {
+        words.indices.contains { index in
+            verdict.contains(words[index]) && words[max(0, index - 2)..<index].allSatisfy { !negators.union(["nothing"]).contains($0) }
+        }
+    }
+
     /// Words before and after the subject that count as near it.
     static let window = (before: 3, after: 5)
 
@@ -112,8 +128,9 @@ public enum TroubleshootReportBuilder {
     /// judged alone. Near an occurrence of the subject, a part denies the finding when it has a
     /// healthy word for it that isn't negated ("packet loss was negligible", "the printer is
     /// awake"), negates the finding's state or cause ("not weak", "not the problem"), or calls the
-    /// subject no problem ("no signal problem"). Advice ("check that …", "make sure …") is skipped.
-    /// For an all-clear, a part that names a problem denies it.
+    /// subject no problem ("no signal problem"), or names a subject that has a verdict word without
+    /// saying it (`verdictWords`). Advice ("check that …", "make sure …") is skipped. For an
+    /// all-clear, a part that names a problem denies it.
     static func denies(_ text: String, top: TroubleshootFinding) -> Bool {
         // The finding's own name stays whole: the dots in "example.com" don't end a sentence.
         let name = top.subject?.lowercased() ?? ""
@@ -130,7 +147,11 @@ public enum TroubleshootReportBuilder {
         let healthy = healthyWords(for: top.kind)
         return parts.contains { part in
             guard !isAdvice(part) else { return false }
-            return occurrences(of: subjects, in: part).contains { range in
+            let found = occurrences(of: subjects, in: part)
+            if !found.isEmpty, let verdict = verdictWords(for: top.kind), !restates(verdict, in: part) {
+                return true
+            }
+            return found.contains { range in
                 let lower = max(0, range.lowerBound - window.before), upper = min(part.count, range.upperBound + window.after)
                 let near = Array(part[lower..<upper])
                 for (index, word) in near.enumerated() {

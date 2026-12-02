@@ -40,6 +40,13 @@ final class AlertRuleStore {
         }
     }
 
+    /// Saves an edited rule, then drops the target links no rule names any more (#576): a rule moved
+    /// to another device stops its old device's target following that device.
+    func update(_ rule: AlertRule, pruningLinksIn context: ModelContext) {
+        update(rule)
+        pruneLinks(in: context)
+    }
+
     func delete(id: UUID) {
         mutate { $0.removeAll { $0.id == id } }
         // A link exists for a rule's device; with no rule left on it, the target stops following it.
@@ -249,7 +256,11 @@ final class MacRuleAlerts {
                     && other.members.contains { $0.ipAddress == result.host && presence.freshness(of: $0) == .online }
             }
             if taken, let device, presence.freshness(of: device) == .offline {
-                fire([AlertRuleEvent(kind: .stillOffline, subject: subject(for: device, linked: linkedID, result: result, networkID: networkID))])
+                // The target isn't failing: its check was answered, by the other device (#576).
+                let still = subject(for: device, linked: linkedID, result: result, networkID: networkID)
+                var event = AlertRuleEvent(kind: .stillOffline, subject: still)
+                event.addressTaken = true
+                fire([event])
                 return
             }
             // On another network the device has no row here, so the check isn't known to be its.

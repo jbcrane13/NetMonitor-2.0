@@ -106,7 +106,7 @@ private struct RulesForm: View {
                 deviceHasTarget: deviceHasTarget(rule.conditions.deviceID),
                 onSave: { saved in
                     if store.rules.contains(where: { $0.id == saved.id }) {
-                        store.update(saved)
+                        store.update(saved, pruningLinksIn: modelContext)
                     } else {
                         store.add(saved)
                     }
