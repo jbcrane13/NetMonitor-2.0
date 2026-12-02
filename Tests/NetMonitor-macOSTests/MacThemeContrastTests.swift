@@ -303,6 +303,36 @@ struct MacThemeContrastTests {
         #expect(textSecondary.a > 0.7)
         #expect(textTertiary.a > 0.5)
     }
+
+    // MARK: Sidebar accent (#540)
+
+    @Test("every selectable accent, as the sidebar draws it in light mode, meets 3:1 on the selected row",
+          arguments: AppearanceSettingsView.presetColors.map(\.hex))
+    @MainActor
+    func sidebarAccentMeetsContrastInLightMode(hex: String) {
+        let drawn = resolveColor(MacTheme.Colors.sidebarAccent(Color(hex: hex), isDark: false), appearance: .aqua)
+        let ratio = contrastRatio(foreground: (drawn.r, drawn.g, drawn.b), background: MacTheme.Colors.sidebarSelectedFillLight)
+        #expect(ratio >= 3.0, "Light: sidebar accent \(hex) on the selected row = \(String(format: "%.2f", ratio)):1 (need 3:1)")
+    }
+
+    @Test("the sidebar keeps the user's accent in dark mode")
+    @MainActor
+    func sidebarAccentUnchangedInDarkMode() {
+        let drawn = resolveColor(MacTheme.Colors.sidebarAccent(Color(hex: "#06B6D4"), isDark: true), appearance: .darkAqua)
+        let original = resolveColor(Color(hex: "#06B6D4"), appearance: .darkAqua)
+        #expect(drawn.r == original.r && drawn.g == original.g && drawn.b == original.b)
+    }
+
+    @Test("the light-mode sidebar accent keeps the user's hue")
+    @MainActor
+    func sidebarAccentKeepsHue() {
+        let base = resolveColor(Color(hex: "#3B82F6"), appearance: .aqua)
+        let out = resolveColor(MacTheme.Colors.sidebarAccent(Color(hex: "#3B82F6"), isDark: false), appearance: .aqua)
+        func hue(_ c: (r: Double, g: Double, b: Double, a: Double)) -> CGFloat {
+            NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1).hueComponent
+        }
+        #expect(abs(hue(base) - hue(out)) < 0.03)
+    }
 }
 
 /// Contrast of `color` over a glass card: crystalBase composited over backgroundBase.

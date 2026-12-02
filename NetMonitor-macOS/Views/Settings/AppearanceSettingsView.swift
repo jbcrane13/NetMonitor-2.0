@@ -14,7 +14,7 @@ struct AppearanceSettingsView: View {
 
     @State private var selectedColor: Color = .cyan
 
-    private let presetColors: [(name: String, color: Color, hex: String)] = [
+    nonisolated static let presetColors: [(name: String, color: Color, hex: String)] = [
         ("Cyan", .cyan, "#06B6D4"),
         ("Blue", .blue, "#3B82F6"),
         ("Purple", .purple, "#8B5CF6"),
@@ -59,7 +59,7 @@ struct AppearanceSettingsView: View {
                     Text("Accent Color")
 
                     HStack(spacing: 12) {
-                        ForEach(presetColors, id: \.hex) { preset in
+                        ForEach(Self.presetColors, id: \.hex) { preset in
                             Button {
                                 selectedColor = preset.color
                                 accentColorHex = preset.hex
@@ -98,7 +98,7 @@ struct AppearanceSettingsView: View {
         .navigationTitle("Appearance")
         .onAppear {
             // Sync color from stored hex
-            if let preset = presetColors.first(where: { $0.hex == accentColorHex }) {
+            if let preset = Self.presetColors.first(where: { $0.hex == accentColorHex }) {
                 selectedColor = preset.color
             }
         }

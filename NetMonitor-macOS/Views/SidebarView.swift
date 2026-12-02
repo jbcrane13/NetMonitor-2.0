@@ -174,21 +174,26 @@ struct SidebarRow: View {
         colorScheme == .dark ? .white : Color(red: 51/255, green: 65/255, blue: 85/255)
     }
 
+    /// The user's accent, darkened in light mode to meet 3:1 on the sidebar (#540).
+    private var markerColor: Color {
+        MacTheme.Colors.sidebarAccent(accentColor, isDark: colorScheme == .dark)
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             // Active Indicator
             if isSelected {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(accentColor)
+                    .fill(markerColor)
                     .frame(width: 3, height: 16)
-                    .shadow(color: accentColor.opacity(0.5), radius: 4)
+                    .shadow(color: markerColor.opacity(0.5), radius: 4)
             } else {
                 Spacer().frame(width: 3)
             }
 
             Image(systemName: icon)
                 .font(.system(size: 14, weight: isSelected ? .bold : .medium))
-                .foregroundColor(isSelected ? accentColor : secondaryText)
+                .foregroundColor(isSelected ? markerColor : secondaryText)
                 .frame(width: 20)
 
             Text(title)
