@@ -83,7 +83,7 @@ final class DeviceDetailViewModel {
         wakeService: any WakeOnLANServiceProtocol = WakeOnLANService(),
         references: [any DeviceReferenceStore] = [NetworkEventService.shared],
         scanHistory: ScanHistory = ScanHistory(),
-        clock: @escaping @MainActor () -> Date = { Date() },
+        clock: @escaping @MainActor () -> Date = Date.init,
         dispatcher: (any DeviceEventDispatcherProtocol)? = nil,
         joinClock: NetworkJoinClock = .shared
     ) {
