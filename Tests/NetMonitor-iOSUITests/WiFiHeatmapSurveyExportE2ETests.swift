@@ -6,6 +6,8 @@ import XCTest
 
 @MainActor
 final class WiFiHeatmapSurveyExportE2ETests: IOSUITestCase {
+    /// Saves a finished survey, so the export test has a floor plan to share.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1"] }
 
     private func navigateToHeatmap() {
         openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
@@ -30,7 +32,8 @@ final class WiFiHeatmapSurveyExportE2ETests: IOSUITestCase {
 
         // Assert heatmap canvas container exists or empty-state prompt exists
         let canvasContainer = ui("heatmap_canvas_container")
-        let importPrompt = ui("heatmap_button_chooseFile")
+        // With no floor plan the start screen offers Import Floor Plan (`chooseFile` is in its dialog).
+        let importPrompt = app.buttons["heatmap_button_import"]
 
         XCTAssertTrue(
             waitForEither([canvasContainer, importPrompt], timeout: 5),
@@ -41,14 +44,8 @@ final class WiFiHeatmapSurveyExportE2ETests: IOSUITestCase {
     }
 
     func testHeatmapExportButtonPresentsShareSheet() {
-        navigateToHeatmap()
-
-        // Dismiss shortcut setup if present
-        let shortcutSkip = ui("shortcutSetup_button_skip")
-        if shortcutSkip.waitForExistence(timeout: 3) {
-            shortcutSkip.tap()
-            waitForDisappearance(shortcutSkip, timeout: 2)
-        }
+        // The share button is in the toolbar once a floor plan is loaded.
+        openSeededHeatmapSurvey()
 
         // Assert share button exists
         let shareButton = ui("heatmap_button_share")

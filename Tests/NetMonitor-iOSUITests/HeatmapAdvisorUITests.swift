@@ -7,29 +7,6 @@ private extension IOSUITestCase {
         app.descendants(matching: .any)[id]
     }
 
-    /// Opens the seeded weak-corner survey from Tools → Wi-Fi Heatmap → Open Survey.
-    func openSeededSurvey() {
-        app.tabBars.buttons["Tools"].tap()
-        // ToolsView lowercases the tool name, hyphen included. The card is in a lazy grid
-        // below the fold, so swipe the Tools screen itself until it is on screen.
-        let card = ui("tools_card_wi-fi_heatmap").firstMatch
-        let tools = ui("screen_tools")
-        requireExists(tools, timeout: 8, message: "Tools screen should open")
-        for _ in 0 ..< 6 where !(card.exists && card.isHittable) {
-            tools.swipeUp()
-        }
-        requireExists(card, timeout: 8, message: "Wi-Fi Heatmap card should exist in tools grid").tap()
-        requireExists(ui("screen_heatmapSurvey"), timeout: 8, message: "Heatmap survey screen should appear")
-        let skip = ui("shortcutSetup_button_skip")
-        if skip.waitForExistence(timeout: 3) {
-            skip.tap()
-            _ = waitForDisappearance(skip, timeout: 3)
-        }
-        // The survey screen's identifier is stamped over its children's, so match by text.
-        requireExists(app.buttons["Open Saved Survey"].firstMatch, timeout: 5, message: "Open Survey should be offered").tap()
-        requireExists(app.staticTexts["UITest Weak Corner"].firstMatch, timeout: 8, message: "The seeded survey should be listed").tap()
-    }
-
     /// The advisor card, with its key points checked.
     func requireAdvisorKeyPoints() -> XCUIElement {
         let card = ui("heatmap_card_advisor")
@@ -71,7 +48,7 @@ final class HeatmapAdvisorUITests: IOSUITestCase {
     }
 
     func testFinishedSurveyShowsTheAdvisorWithTheModelsText() {
-        openSeededSurvey()
+        openSeededHeatmapSurvey()
 
         let card = requireAdvisorKeyPoints()
         let text = ui("heatmap_label_advisorText")
@@ -95,7 +72,7 @@ final class HeatmapAdvisorUnavailableUITests: IOSUITestCase {
     }
 
     func testFinishedSurveyShowsOnlyTheKeyPointsWithoutTheModel() {
-        openSeededSurvey()
+        openSeededHeatmapSurvey()
 
         let card = requireAdvisorKeyPoints()
         // Long enough for an answer to have arrived, had one been asked for.

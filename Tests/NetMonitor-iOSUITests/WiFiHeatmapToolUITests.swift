@@ -2,6 +2,8 @@ import XCTest
 
 @MainActor
 final class WiFiHeatmapToolUITests: IOSUITestCase {
+    /// Saves a finished survey for the tests that need a floor plan loaded; the start screen is unchanged.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1"] }
 
     private func navigateToHeatmap() {
         openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
@@ -42,7 +44,8 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     // MARK: - Toolbar Actions
 
     func testToolbarMenuExists() throws {
-        navigateToHeatmap()
+        // The toolbar's share button and menu appear once a floor plan is loaded.
+        openSeededHeatmapSurvey()
         let moreMenu = ui("heatmap_menu_more")
         let shareButton = ui("heatmap_button_share")
         XCTAssertTrue(
@@ -201,7 +204,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     // MARK: - Canvas
 
     func testCanvasContainerExists() throws {
-        navigateToHeatmap()
+        openSeededHeatmapSurvey()
         let canvas = ui("heatmap_canvas_container")
         let floorplan = ui("heatmap_canvas_floorplan")
         XCTAssertTrue(

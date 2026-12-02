@@ -66,8 +66,9 @@ final class WakeOnLANToolUITests: IOSUITestCase {
         let infoLabel = app.byID("wol_label_info")
         XCTAssertTrue(infoLabel.waitForExistence(timeout: 5), "Info card should exist")
         // FUNCTIONAL: info card should contain descriptive text
+        // iOS 27 stamps the card's id onto its texts, so read them by that id.
         XCTAssertTrue(
-            !infoLabel.staticTexts.hasNoMatches,
+            app.text(carrying: "wol_label_info", matching: ".*magic packet.*").exists,
             "Info card should contain descriptive text about Wake on LAN"
         )
     }

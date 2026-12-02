@@ -185,6 +185,23 @@ class IOSUITestCase: XCTestCase {
         )
     }
 
+    /// Opens the survey the app seeds under `UITEST_SEED_HEATMAP=1` (set it in the class's
+    /// `additionalLaunchEnvironment`): Tools → Wi-Fi Heatmap → Open Saved Survey → "UITest Weak Corner".
+    func openSeededHeatmapSurvey(file: StaticString = #filePath, line: UInt = #line) {
+        openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey", file: file, line: line)
+        let skip = app.byID("shortcutSetup_button_skip")
+        if skip.waitForExistence(timeout: 3) {
+            skip.tap()
+            waitForDisappearance(skip, timeout: 3)
+        }
+        let open = app.buttons["heatmap_button_opensurvey"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "Open Saved Survey should be offered", file: file, line: line)
+        open.tap()
+        let survey = app.staticTexts["UITest Weak Corner"].firstMatch
+        XCTAssertTrue(survey.waitForExistence(timeout: 8), "The seeded survey should be listed", file: file, line: line)
+        survey.tap()
+    }
+
     func tapTrailingEdge(of element: XCUIElement) {
         requireExists(element, timeout: 5, message: "Expected element before tapping trailing edge")
         let coordinate = element.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
