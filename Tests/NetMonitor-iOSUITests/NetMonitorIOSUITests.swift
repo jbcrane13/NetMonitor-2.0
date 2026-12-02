@@ -1,18 +1,9 @@
 import XCTest
 
 @MainActor
-class NetMonitorIOSUITests: XCTestCase {
-    var app: XCUIApplication!
-
-    override func setUpWithError() throws {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
-    }
-
-    override func tearDownWithError() throws {
-        app = nil
-    }
+class NetMonitorIOSUITests: IOSUITestCase {
+    // Launches with `--uitesting` (`IOSUITestCase`): a plain launch on a fresh simulator shows the
+    // onboarding sheet over the tab bar, so no tab tap lands.
 
     func testAppLaunches() throws {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
@@ -82,23 +73,4 @@ class NetMonitorIOSUITests: XCTestCase {
         )
     }
 
-    private func requireExists(
-        _ element: XCUIElement,
-        timeout: TimeInterval = 5,
-        message: String
-    ) -> XCUIElement {
-        XCTAssertTrue(element.waitForExistence(timeout: timeout), message)
-        return element
-    }
-
-    private func waitForEither(_ elements: [XCUIElement], timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if elements.contains(where: { $0.exists }) {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        return false
-    }
 }

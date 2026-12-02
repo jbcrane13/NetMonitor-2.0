@@ -4,12 +4,7 @@ import XCTest
 final class BonjourDiscoveryToolUITests: IOSUITestCase {
 
     private func navigateToBonjourTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let bonjourCard = app.byID("tools_card_bonjour")
-        scrollToElement(bonjourCard)
-        requireExists(bonjourCard, timeout: 8, message: "Bonjour tool card should exist")
-        bonjourCard.tap()
-        requireExists(app.byID("screen_bonjourTool"), timeout: 8, message: "Bonjour tool screen should appear")
+        openTool(card: "tools_card_bonjour", screen: "screen_bonjourTool")
     }
 
     // MARK: - Screen Existence

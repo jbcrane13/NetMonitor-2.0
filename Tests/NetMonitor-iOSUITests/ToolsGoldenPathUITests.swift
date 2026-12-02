@@ -398,7 +398,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
 
         requireExists(
-            ui("geoTrace_map"),
+            ui("geoTrace_label_map"),
             message: "Geo Trace: map view should be visible"
         )
         let traceButton = requireExists(
@@ -407,13 +407,15 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(traceButton.isEnabled, "Geo Trace: trace should be disabled without a host")
 
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
         XCTAssertTrue(traceButton.isEnabled, "Geo Trace: trace should be enabled after entering a host")
 
         traceButton.tap()
-        let stopButton = app.buttons["geoTrace_button_stop"]
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
+        ).firstMatch
         let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
         let anyOutcome = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] 'hop' OR label CONTAINS[c] 'unreachable' OR label CONTAINS[c] 'timeout'")
@@ -478,15 +480,6 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
     }
 
     // MARK: - Helpers
-
-    private func openTool(card cardID: String, screen screenID: String) {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should appear")
-        let card = ui(cardID)
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "\(cardID) should exist in tools grid").tap()
-        requireExists(ui(screenID), timeout: 8, message: "\(screenID) should appear after opening \(cardID)")
-    }
 
     private func ui(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any)[identifier]

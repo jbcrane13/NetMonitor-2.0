@@ -145,22 +145,7 @@ final class SubnetCalculatorToolUITests: IOSUITestCase {
     }
 
     private func openSubnetCalculator() {
-        openToolsRoot()
-
-        let card = ui("tools_card_subnet_calc")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Subnet calculator tool card should exist").tap()
-
-        requireExists(
-            ui("screen_subnetCalculatorTool"),
-            timeout: 8,
-            message: "Subnet calculator screen should open from tools grid"
-        )
-    }
-
-    private func openToolsRoot() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools root should be visible")
+        openTool(card: "tools_card_subnet_calc", screen: "screen_subnetCalculatorTool")
     }
 
     private func ui(_ identifier: String) -> XCUIElement {

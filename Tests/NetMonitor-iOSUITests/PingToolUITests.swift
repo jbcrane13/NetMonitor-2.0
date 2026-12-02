@@ -4,12 +4,7 @@ import XCTest
 final class PingToolUITests: IOSUITestCase {
 
     private func navigateToPingTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = app.byID("tools_card_ping")
-        scrollToElement(pingCard)
-        requireExists(pingCard, timeout: 8, message: "Ping tool card should exist")
-        pingCard.tap()
-        requireExists(app.byID("screen_pingTool"), timeout: 8, message: "Ping tool screen should appear")
+        openTool(card: "tools_card_ping", screen: "screen_pingTool")
     }
 
     // MARK: - Screen Existence

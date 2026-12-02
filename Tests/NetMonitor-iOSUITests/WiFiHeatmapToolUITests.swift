@@ -4,12 +4,7 @@ import XCTest
 final class WiFiHeatmapToolUITests: IOSUITestCase {
 
     private func navigateToHeatmap() {
-        app.tabBars.buttons["Tools"].tap()
-        let card = app.byID("tools_card_wifi_heatmap")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Wi-Fi Heatmap card should exist in tools grid")
-        card.tap()
-        requireExists(ui("screen_heatmapSurvey"), timeout: 8, message: "Heatmap survey screen should appear")
+        openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
     }
 
     private func ui(_ id: String) -> XCUIElement {
@@ -19,11 +14,8 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     // MARK: - Screen & Navigation
 
     func testHeatmapCardExistsInToolsGrid() {
-        app.tabBars.buttons["Tools"].tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should open")
-        let card = ui("tools_card_wifi_heatmap")
-        scrollToElement(card)
-        XCTAssertTrue(card.waitForExistence(timeout: 8), "Wi-Fi Heatmap card should exist in tools grid")
+        let card = revealToolCard("tools_card_wi-fi_heatmap")
+        XCTAssertTrue(card.label.contains("Wi-Fi Heatmap"), "Wi-Fi Heatmap card should show its name")
         captureScreenshot(named: "Heatmap_CardInGrid")
     }
 

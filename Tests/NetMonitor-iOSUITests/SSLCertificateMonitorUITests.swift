@@ -110,22 +110,7 @@ final class SSLCertificateMonitorUITests: IOSUITestCase {
     }
 
     private func openSSLMonitor() {
-        openToolsRoot()
-
-        let card = ui("tools_card_ssl_monitor")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "SSL Monitor tool card should exist").tap()
-
-        requireExists(
-            ui("screen_sslCertificateMonitor"),
-            timeout: 8,
-            message: "SSL monitor screen should open from tools grid"
-        )
-    }
-
-    private func openToolsRoot() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools root should be visible")
+        openTool(card: "tools_card_ssl_monitor", screen: "screen_sslCertificateMonitor")
     }
 
     private func ui(_ identifier: String) -> XCUIElement {

@@ -4,12 +4,7 @@ import XCTest
 final class WakeOnLANToolUITests: IOSUITestCase {
 
     private func navigateToWoLTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let wolCard = app.byID("tools_card_wake_on_lan")
-        scrollToElement(wolCard)
-        requireExists(wolCard, timeout: 8, message: "Wake on LAN tool card should exist")
-        wolCard.tap()
-        requireExists(app.byID("screen_wolTool"), timeout: 8, message: "Wake on LAN tool screen should appear")
+        openTool(card: "tools_card_wake_on_lan", screen: "screen_wolTool")
     }
 
     // MARK: - Screen Existence

@@ -4,32 +4,13 @@ import XCTest
 final class WorldPingToolUITests: IOSUITestCase {
 
     private func openWorldPing() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should open")
-
-        let card = ui("tools_card_world_ping")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "World Ping card should exist").tap()
-
-        requireExists(
-            ui("screen_worldPingTool"),
-            timeout: 8,
-            message: "World Ping screen should open"
-        )
+        openTool(card: "tools_card_world_ping", screen: "screen_worldPingTool")
     }
 
     func testWorldPingCardExistsInGridAndShowsLabel() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should open")
-
-        let card = ui("tools_card_world_ping")
-        scrollToElement(card)
-        XCTAssertTrue(card.waitForExistence(timeout: 8), "World Ping card should exist in tools grid")
+        let card = revealToolCard("tools_card_world_ping")
         // FUNCTIONAL: card should have a visible label
-        XCTAssertTrue(
-            card.staticTexts.count > 0 || card.label.contains("World Ping") || card.label.contains("Ping"),
-            "World Ping card should display a label identifying the tool"
-        )
+        XCTAssertTrue(card.label.contains("World Ping"), "World Ping card should display a label identifying the tool")
         captureScreenshot(named: "WorldPing_CardInGrid")
     }
 

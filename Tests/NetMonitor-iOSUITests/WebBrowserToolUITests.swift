@@ -3,9 +3,11 @@ import XCTest
 @MainActor
 final class WebBrowserToolUITests: IOSUITestCase {
 
-    override func setUp() async throws {
-        try await super.setUp()
-        openWebBrowser()
+    /// Opens the tool here, not in the async `setUp()`: an assertion failure recorded there stalls the
+    /// run until the xcodebuild timeout (the class sat 45 minutes in triage), while here it fails at once.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        openTool(card: "tools_card_web_browser", screen: "screen_webBrowser")
     }
 
     // MARK: - Screen Existence
@@ -190,33 +192,6 @@ final class WebBrowserToolUITests: IOSUITestCase {
     }
 
     // MARK: - Helpers
-
-    private func openWebBrowser() {
-        let toolsTab = app.tabBars.buttons["Tools"]
-        guard toolsTab.waitForExistence(timeout: 5) else {
-            XCTFail("Tools tab should exist")
-            return
-        }
-        toolsTab.tap()
-
-        guard ui("screen_tools").waitForExistence(timeout: 8) else {
-            XCTFail("Tools root should be visible")
-            return
-        }
-
-        let card = ui("tools_card_web_browser")
-        scrollToElement(card)
-        guard card.waitForExistence(timeout: 8) else {
-            XCTFail("Web browser tool card should exist")
-            return
-        }
-        card.tap()
-
-        guard ui("screen_webBrowser").waitForExistence(timeout: 8) else {
-            XCTFail("Web browser screen should open from tools grid")
-            return
-        }
-    }
 
     private func ui(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any)[identifier]

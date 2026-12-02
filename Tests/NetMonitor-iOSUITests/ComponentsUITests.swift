@@ -1,17 +1,9 @@
 import XCTest
 
-final class ComponentsUITests: XCTestCase {
-    var app: XCUIApplication!
-
-    override func setUpWithError() throws {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
-    }
-
-    override func tearDownWithError() throws {
-        app = nil
-    }
+@MainActor
+final class ComponentsUITests: IOSUITestCase {
+    // Launches with `--uitesting` (`IOSUITestCase`): a plain launch on a fresh simulator shows the
+    // onboarding sheet over the tab bar, so no tab tap lands.
 
     private func ui(_ identifier: String) -> XCUIElement {
         app.byID(identifier)
@@ -101,11 +93,7 @@ final class ComponentsUITests: XCTestCase {
     // MARK: - ToolRunButton (All tool screens)
 
     func testToolRunButtonOnPingScreenDisabledWithoutInput() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = ui("tools_card_ping")
-        if pingCard.waitForExistence(timeout: 5) {
-            pingCard.tap()
-        }
+        revealToolCard("tools_card_ping").tap()
         let runButton = app.buttons["pingTool_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "Ping run button should exist")
@@ -115,11 +103,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolRunButtonOnTracerouteScreenDisabledWithoutInput() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let tracerouteCard = ui("tools_card_traceroute")
-        if tracerouteCard.waitForExistence(timeout: 5) {
-            tracerouteCard.tap()
-        }
+        revealToolCard("tools_card_traceroute").tap()
         let runButton = app.buttons["tracerouteTool_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "Traceroute run button should exist")
@@ -129,11 +113,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolRunButtonOnDNSScreenDisabledWithoutInput() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let dnsCard = ui("tools_card_dns_lookup")
-        if dnsCard.waitForExistence(timeout: 5) {
-            dnsCard.tap()
-        }
+        revealToolCard("tools_card_dns_lookup").tap()
         let runButton = app.buttons["dnsLookup_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "DNS lookup run button should exist")
@@ -143,11 +123,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolRunButtonOnWHOISScreenDisabledWithoutInput() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let whoisCard = ui("tools_card_whois")
-        if whoisCard.waitForExistence(timeout: 5) {
-            whoisCard.tap()
-        }
+        revealToolCard("tools_card_whois").tap()
         let runButton = app.buttons["whois_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "WHOIS run button should exist")
@@ -157,11 +133,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolRunButtonOnSpeedTestScreenIsEnabled() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let speedTestCard = ui("tools_card_speed_test")
-        if speedTestCard.waitForExistence(timeout: 5) {
-            speedTestCard.tap()
-        }
+        revealToolCard("tools_card_speed_test").tap()
         let runButton = app.buttons["speedTest_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "Speed test run button should exist")
@@ -171,11 +143,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolRunButtonOnBonjourScreenIsEnabled() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let bonjourCard = ui("tools_card_bonjour")
-        if bonjourCard.waitForExistence(timeout: 5) {
-            bonjourCard.tap()
-        }
+        revealToolCard("tools_card_bonjour").tap()
         let runButton = app.buttons["bonjour_button_run"]
         XCTAssertTrue(runButton.waitForExistence(timeout: 5),
                      "Bonjour run button should exist")
@@ -187,11 +155,7 @@ final class ComponentsUITests: XCTestCase {
     // MARK: - ToolClearButton (After running tools)
 
     func testToolClearButtonAppearsAfterPingRun() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = ui("tools_card_ping")
-        if pingCard.waitForExistence(timeout: 5) {
-            pingCard.tap()
-        }
+        revealToolCard("tools_card_ping").tap()
         let hostField = app.textFields["pingTool_input_host"]
         if hostField.waitForExistence(timeout: 5) {
             hostField.tap()
@@ -210,11 +174,7 @@ final class ComponentsUITests: XCTestCase {
     // MARK: - ToolInputField (All tool screens)
 
     func testToolInputFieldOnPingScreenAcceptsText() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = ui("tools_card_ping")
-        if pingCard.waitForExistence(timeout: 5) {
-            pingCard.tap()
-        }
+        revealToolCard("tools_card_ping").tap()
         let inputField = app.textFields["pingTool_input_host"]
         XCTAssertTrue(inputField.waitForExistence(timeout: 5),
                      "Ping input field should exist")
@@ -236,11 +196,7 @@ final class ComponentsUITests: XCTestCase {
     }
 
     func testToolInputFieldOnPortScannerScreenAcceptsText() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let portScannerCard = ui("tools_card_port_scanner")
-        if portScannerCard.waitForExistence(timeout: 5) {
-            portScannerCard.tap()
-        }
+        revealToolCard("tools_card_port_scanner").tap()
         let inputField = app.textFields["portScanner_input_host"]
         XCTAssertTrue(inputField.waitForExistence(timeout: 5),
                      "Port scanner input field should exist")
@@ -268,11 +224,7 @@ final class ComponentsUITests: XCTestCase {
     // MARK: - ToolStatisticsCard (After ping completion)
 
     func testToolStatisticsCardAfterPingContainsStats() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = ui("tools_card_ping")
-        if pingCard.waitForExistence(timeout: 5) {
-            pingCard.tap()
-        }
+        revealToolCard("tools_card_ping").tap()
         let hostField = app.textFields["pingTool_input_host"]
         if hostField.waitForExistence(timeout: 5) {
             hostField.tap()
@@ -298,10 +250,10 @@ final class ComponentsUITests: XCTestCase {
                      "Tools grid section should exist")
 
         // Verify key tool cards exist
-        XCTAssertTrue(ui("tools_card_ping").exists, "Ping card should exist in grid")
-        XCTAssertTrue(ui("tools_card_traceroute").exists, "Traceroute card should exist in grid")
-        XCTAssertTrue(ui("tools_card_dns_lookup").exists, "DNS lookup card should exist in grid")
-        XCTAssertTrue(ui("tools_card_port_scanner").exists, "Port scanner card should exist in grid")
+        XCTAssertTrue(toolCard("tools_card_ping").isHittable, "Ping card should be tappable in grid")
+        XCTAssertTrue(toolCard("tools_card_traceroute").isHittable, "Traceroute card should be tappable in grid")
+        XCTAssertTrue(toolCard("tools_card_dns_lookup").isHittable, "DNS lookup card should be tappable in grid")
+        XCTAssertTrue(revealToolCard("tools_card_port_scanner").isHittable, "Port scanner card should be tappable in grid")
     }
 
     func testToolCardsNavigateCorrectlyToToolScreens() throws {

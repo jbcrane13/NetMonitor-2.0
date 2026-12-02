@@ -8,12 +8,7 @@ import XCTest
 final class WiFiHeatmapSurveyExportE2ETests: IOSUITestCase {
 
     private func navigateToHeatmap() {
-        app.tabBars.buttons["Tools"].tap()
-        let card = app.byID("tools_card_wifi_heatmap")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Wi-Fi Heatmap card should exist in tools grid")
-        card.tap()
-        requireExists(ui("screen_heatmapSurvey"), timeout: 8, message: "Heatmap survey screen should appear")
+        openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
     }
 
     private func ui(_ id: String) -> XCUIElement {

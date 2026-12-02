@@ -4,12 +4,7 @@ import XCTest
 final class TracerouteToolUITests: IOSUITestCase {
 
     private func navigateToTracerouteTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let tracerouteCard = app.byID("tools_card_traceroute")
-        scrollToElement(tracerouteCard)
-        requireExists(tracerouteCard, timeout: 8, message: "Traceroute tool card should exist")
-        tracerouteCard.tap()
-        requireExists(app.byID("screen_tracerouteTool"), timeout: 8, message: "Traceroute tool screen should appear")
+        openTool(card: "tools_card_traceroute", screen: "screen_tracerouteTool")
     }
 
     // MARK: - Screen Existence

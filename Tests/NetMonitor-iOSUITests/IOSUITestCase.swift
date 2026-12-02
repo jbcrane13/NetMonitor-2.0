@@ -43,7 +43,16 @@ class IOSUITestCase: XCTestCase {
             app.launchEnvironment[key] = value
         }
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should launch to foreground")
+        // Throw rather than assert: an assertion failure recorded in an async `setUp()` stalls the run
+        // after "Tear Down" until the xcodebuild timeout, while a thrown error fails the test at once.
+        // So subclasses do their per-test navigation in `setUpWithError()` or in the test, not here.
+        guard app.wait(for: .runningForeground, timeout: 10) else {
+            throw LaunchFailure()
+        }
+    }
+
+    private struct LaunchFailure: Error, CustomStringConvertible {
+        var description: String { "App should launch to foreground" }
     }
 
     override func tearDown() async throws {
@@ -121,6 +130,59 @@ class IOSUITestCase: XCTestCase {
                 app.swipeDown()
             }
         }
+    }
+
+    // MARK: - Tools grid
+
+    /// The tappable button of a Tools-grid card. The card's `NavigationLink` button carries an identifier
+    /// made of its children's (`tools_card_ping-tools_card_ping-…`), and the plain identifier sits on the
+    /// card's two images and two texts, so `[cardID]` finds four elements and `byID` a non-button.
+    func toolCard(_ cardID: String) -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR identifier BEGINSWITH %@", cardID, cardID + "-")
+        ).firstMatch
+    }
+
+    /// Selects the Tools tab and scrolls the grid until the card lies wholly between the navigation bar and
+    /// the tab bar, failing the test if it never does. The grid is lazy, so a card below the fold doesn't
+    /// exist until it scrolls into view, and a flick's distance changes between runtimes (about 50 pt on
+    /// iOS 26, 500 pt on iOS 27.2) and can carry a card under a bar. So this drags 250 pt at a time,
+    /// without momentum, towards the card: up while it's missing or below, down once it's above.
+    @discardableResult
+    func revealToolCard(_ cardID: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let toolsTab = app.tabBars.buttons["Tools"]
+        XCTAssertTrue(toolsTab.waitForExistence(timeout: 5), "Tools tab should exist", file: file, line: line)
+        toolsTab.tap()
+        let grid = app.scrollViews.matching(identifier: "screen_tools").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), "Tools screen should appear", file: file, line: line)
+
+        let card = toolCard(cardID)
+        for _ in 0..<16 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            let isAbove = card.exists && card.frame.minY < top
+            if card.exists, !isAbove, card.frame.maxY <= bottom, card.isHittable {
+                return card
+            }
+            let middle = grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let from = middle.withOffset(CGVector(dx: 0, dy: isAbove ? -125 : 125))
+            let to = middle.withOffset(CGVector(dx: 0, dy: isAbove ? 125 : -125))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let position = card.exists ? "at \(card.frame)" : "not rendered"
+        XCTFail("\(cardID) should be visible in the Tools grid (\(position))", file: file, line: line)
+        return card
+    }
+
+    /// Opens a tool from its Tools-grid card and waits for the tool's screen.
+    func openTool(card cardID: String, screen screenID: String, file: StaticString = #filePath, line: UInt = #line) {
+        revealToolCard(cardID, file: file, line: line).tap()
+        XCTAssertTrue(
+            app.byID(screenID).waitForExistence(timeout: 8),
+            "\(screenID) should appear after opening \(cardID)",
+            file: file,
+            line: line
+        )
     }
 
     func tapTrailingEdge(of element: XCUIElement) {

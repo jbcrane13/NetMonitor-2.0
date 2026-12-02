@@ -4,12 +4,7 @@ import XCTest
 final class DNSLookupToolUITests: IOSUITestCase {
 
     private func navigateToDNSTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let dnsCard = app.byID("tools_card_dns_lookup")
-        scrollToElement(dnsCard)
-        requireExists(dnsCard, timeout: 8, message: "DNS lookup tool card should exist")
-        dnsCard.tap()
-        requireExists(app.byID("screen_dnsLookupTool"), timeout: 8, message: "DNS lookup tool screen should appear")
+        openTool(card: "tools_card_dns_lookup", screen: "screen_dnsLookupTool")
     }
 
     // MARK: - Screen Existence

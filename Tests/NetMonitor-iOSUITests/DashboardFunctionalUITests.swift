@@ -11,7 +11,7 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
     private func screenContainsText(_ substring: String) -> Bool {
@@ -20,63 +20,45 @@ final class DashboardFunctionalUITests: IOSUITestCase {
         ).firstMatch.waitForExistence(timeout: 3)
     }
 
-    // MARK: - 1. Health Score Card -> Health Detail Navigation
+    // MARK: - 1. Health Score Card Content
 
-    func testTapHealthScoreCardNavigatesToHealthDetail() {
-        let healthCard = ui("dashboard_card_healthScore")
-        requireExists(healthCard, timeout: 10, message: "Health score card should be visible on dashboard")
-        healthCard.tap()
-
-        // After tapping health score, we should navigate to a health detail screen
-        // or see an expanded health view with score breakdown
-        let navigated = waitForEither([
-            ui("screen_healthDetail"),
-            ui("healthDetail_score"),
-            app.navigationBars["Network Health"]
-        ], timeout: 8)
-
+    // The health score and WAN cards aren't links: the app has no health or WAN detail screen, so these
+    // check what the cards show. (They used to tap and accept "navigated, or the card is still there".)
+    // iOS 27 stamps a card's identifier onto its texts; `text(carrying:matching:)` reads them.
+    func testHealthScoreCardShowsScoreAndGrade() {
+        requireExists(ui("dashboard_card_healthScore"), timeout: 10, message: "Health score card should be visible on dashboard")
+        requireExists(
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[0-9]{1,3}$"),
+            timeout: 10,
+            message: "Health score card should show a numeric score"
+        )
         XCTAssertTrue(
-            navigated || ui("dashboard_card_healthScore").exists,
-            "Tapping health score card should navigate to health detail or show expanded health info"
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[A-F]$").exists,
+            "Health score card should show a letter grade"
         )
 
-        captureScreenshot(named: "Dashboard_HealthScoreNav")
+        captureScreenshot(named: "Dashboard_HealthScoreCard")
     }
 
-    // MARK: - 2. WAN Card -> WAN Detail Navigation
+    // MARK: - 2. WAN Card Content
 
-    func testTapWANCardNavigatesToWANDetail() {
-        let wanCard = ui("dashboard_card_wan")
-        scrollToElement(wanCard)
-
-        guard wanCard.waitForExistence(timeout: 8) else {
-            // WAN card may not exist in simulator without network — acceptable
-            return
+    func testWANCardShowsISPPublicIPAndDNSRows() {
+        requireExists(ui("dashboard_card_wan"), timeout: 10, message: "WAN card should be visible on dashboard")
+        for title in ["ISP", "PUBLIC IP", "DNS"] {
+            XCTAssertTrue(
+                app.text(carrying: "dashboard_card_wan", matching: "^\(title)$").exists,
+                "WAN card should show its \(title) row"
+            )
         }
 
-        wanCard.tap()
-
-        // Should navigate to WAN detail or connectivity detail view
-        let navigated = waitForEither([
-            ui("screen_wanDetail"),
-            ui("screen_connectivityDetail"),
-            app.navigationBars["WAN"],
-            app.navigationBars["Connectivity"]
-        ], timeout: 8)
-
-        XCTAssertTrue(
-            navigated || wanCard.exists,
-            "Tapping WAN card should navigate to WAN detail or show expanded WAN info"
-        )
-
-        captureScreenshot(named: "Dashboard_WANCardNav")
+        captureScreenshot(named: "Dashboard_WANCard")
     }
 
     // MARK: - 3. Local Devices Card -> Device List Navigation
 
     func testTapLocalDevicesCardNavigatesToDeviceList() {
-        let devicesCard = ui("dashboard_card_localDevices")
-        scrollToElement(devicesCard)
+        // The card's link button; its texts carry `dashboard_card_localDevices`.
+        let devicesCard = app.buttons["dashboard_link_devices"]
         requireExists(devicesCard, timeout: 10, message: "Local devices card should exist on dashboard")
 
         devicesCard.tap()
@@ -105,15 +87,8 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     // MARK: - 4. Speed Test Card -> Speed Test Tool Navigation
 
     func testTapSpeedTestCardNavigatesToSpeedTestTool() {
-        let speedCard = ui("dashboard_card_speedTest")
-        scrollToElement(speedCard)
-
-        guard speedCard.waitForExistence(timeout: 8) else {
-            // Speed test card may not be present on all dashboard configurations
-            return
-        }
-
-        speedCard.tap()
+        let speedCard = app.buttons["dashboard_link_speedTest"]
+        requireExists(speedCard, timeout: 10, message: "Speed test card should exist on dashboard").tap()
 
         // Should navigate to speed test tool screen
         let navigated = waitForEither([

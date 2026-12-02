@@ -16,7 +16,7 @@ final class GeoTraceUITests: IOSUITestCase {
         openGeoTrace()
 
         requireExists(
-            app.textFields["geoTrace_textfield_host"],
+            app.textFields["geoTrace_input_host"],
             message: "Host input field should be visible"
         )
 
@@ -30,7 +30,7 @@ final class GeoTraceUITests: IOSUITestCase {
         openGeoTrace()
 
         requireExists(
-            app.descendants(matching: .any)["geoTrace_map"],
+            app.descendants(matching: .any)["geoTrace_label_map"],
             timeout: 8,
             message: "Map view should be visible"
         )
@@ -48,7 +48,7 @@ final class GeoTraceUITests: IOSUITestCase {
     func testGeoTraceButtonEnabledAfterHostEntry() {
         openGeoTrace()
 
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
 
         let traceButton = app.buttons["geoTrace_button_trace"]
         XCTAssertTrue(traceButton.isEnabled, "Trace button should be enabled with a host")
@@ -56,7 +56,7 @@ final class GeoTraceUITests: IOSUITestCase {
 
     func testGeoTraceTriggersTraceAndShowsOutcome() {
         openGeoTrace()
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
         // After tap, verify either:
@@ -64,9 +64,11 @@ final class GeoTraceUITests: IOSUITestCase {
         // - Hop annotations appear on map
         // - Error message appears (network unavailable on simulator)
         // - Results section appears
-        let stopButton = app.buttons["geoTrace_button_stop"]
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
+        ).firstMatch
         let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
         let errorLabel = app.descendants(matching: .any)["geoTrace_error"]
         let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
@@ -90,7 +92,7 @@ final class GeoTraceUITests: IOSUITestCase {
 
     func testGeoTraceClearRemovesResults() {
         openGeoTrace()
-        clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
         // Wait briefly for some outcome (running, results, or error)
@@ -109,7 +111,7 @@ final class GeoTraceUITests: IOSUITestCase {
 
         let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
         let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
 
         XCTAssertFalse(resultsSection.exists, "Results should be removed after clear")
@@ -119,15 +121,6 @@ final class GeoTraceUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func openGeoTrace() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(
-            app.byID("screen_tools"),
-            timeout: 8,
-            message: "Tools root should be visible"
-        )
-
-        let card = app.byID("tools_card_geo_trace")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Geo Trace tool card should exist").tap()
+        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
     }
 }

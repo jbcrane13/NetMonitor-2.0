@@ -93,17 +93,16 @@ final class AppStoreScreenshotUITests: IOSUITestCase {
         expectedScreenIdentifier: String,
         fileName: String
     ) {
-        openTab("Tools", expectedScreen: "screen_tools")
-
-        let card = toolCard(toolCardIdentifier)
-        scrollToElement(card, maxSwipes: 8)
-        requireExists(card, timeout: 3, message: "Expected tool card \(toolCardIdentifier)")
-        card.tap()
-
-        XCTAssertTrue(
-            ui(expectedScreenIdentifier).waitForExistence(timeout: 8),
-            "Expected screen \(expectedScreenIdentifier)"
-        )
+        if toolCardIdentifier.hasPrefix("tools_card_") {
+            openTool(card: toolCardIdentifier, screen: expectedScreenIdentifier)
+        } else {
+            openTab("Tools", expectedScreen: "screen_tools")
+            requireExists(app.buttons[toolCardIdentifier], timeout: 3, message: "Expected \(toolCardIdentifier)").tap()
+            XCTAssertTrue(
+                ui(expectedScreenIdentifier).waitForExistence(timeout: 8),
+                "Expected screen \(expectedScreenIdentifier)"
+            )
+        }
         pauseForAnimation()
         capture(fileName)
         navigateBackFromTool()
@@ -138,11 +137,5 @@ final class AppStoreScreenshotUITests: IOSUITestCase {
 
     private func ui(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any)[identifier]
-    }
-
-    private func toolCard(_ identifier: String) -> XCUIElement {
-        app.buttons.matching(
-            NSPredicate(format: "identifier == %@ OR identifier CONTAINS %@", identifier, identifier)
-        ).firstMatch
     }
 }

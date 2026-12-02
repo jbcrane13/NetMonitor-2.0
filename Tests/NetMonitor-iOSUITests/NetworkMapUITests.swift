@@ -3,8 +3,9 @@ import XCTest
 @MainActor
 final class NetworkMapUITests: IOSUITestCase {
 
-    override func setUp() async throws {
-        try await super.setUp()
+    // Not in the async `setUp()`: an assertion failure there stalls the run (see `IOSUITestCase`).
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         app.tabBars.buttons["Map"].tap()
     }
 
@@ -40,15 +41,14 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 
     func testNetworkPickerExistsAndIsTappable() throws {
-        let addButton = app.buttons["Add Network"].firstMatch
+        let addButton = addNetworkMenuItem()
         XCTAssertTrue(addButton.waitForExistence(timeout: 5),
                      "Add Network button should exist on network map")
         XCTAssertTrue(addButton.isEnabled, "Add Network button should be tappable")
     }
 
     func testAddNetworkSheetShowsManualFields() throws {
-        let addButton = app.buttons["Add Network"].firstMatch
-        requireExists(addButton, message: "Add Network button should exist").tap()
+        requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
         requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
 
         let manualTab = app.segmentedControls.buttons["Manual"]
@@ -97,7 +97,9 @@ final class NetworkMapUITests: IOSUITestCase {
                     app.sheets.firstMatch,
                     app.menus.firstMatch,
                     app.popovers.firstMatch,
-                    app.tables.firstMatch
+                    app.tables.firstMatch,
+                    // An open menu-style picker lists its options as buttons; only the menu shows "Latency".
+                    app.buttons["Latency"]
                 ],
                 timeout: 5
             ),
@@ -146,7 +148,7 @@ final class NetworkMapUITests: IOSUITestCase {
 
     func testEmptyStateOrDeviceRowsVisible() throws {
         let emptyLabel = ui("networkMap_label_empty")
-        let deviceRow = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).firstMatch
+        let deviceRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).firstMatch
         XCTAssertTrue(
             emptyLabel.exists || deviceRow.exists || app.activityIndicators.firstMatch.exists,
             "Network map should show devices, empty state, or activity indicator"
@@ -214,7 +216,9 @@ final class NetworkMapUITests: IOSUITestCase {
                     app.sheets.firstMatch,
                     app.menus.firstMatch,
                     app.popovers.firstMatch,
-                    app.tables.firstMatch
+                    app.tables.firstMatch,
+                    // An open menu-style picker lists its options as buttons; only the menu shows "Latency".
+                    app.buttons["Latency"]
                 ],
                 timeout: 5
             ),
@@ -242,8 +246,7 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 
     func testAddNetworkManualTabFieldsAcceptInputAndCancelDismisses() {
-        let addButton = app.buttons["Add Network"].firstMatch
-        requireExists(addButton, message: "Add Network button should exist").tap()
+        requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
         requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
 
         let manualTab = app.segmentedControls.buttons["Manual"]
@@ -322,7 +325,15 @@ final class NetworkMapUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
+    }
+
+    /// "Add Network" is the last item of the networks menu at the top left, not a button on the screen.
+    private func addNetworkMenuItem() -> XCUIElement {
+        requireExists(app.buttons["networkMap_menu_networks"], message: "Networks menu should exist").tap()
+        return app.buttons.matching(
+            NSPredicate(format: "identifier == 'networkMap_button_addNetwork' OR label == 'Add Network'")
+        ).firstMatch
     }
 
 }
