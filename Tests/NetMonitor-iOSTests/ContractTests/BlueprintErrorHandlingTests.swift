@@ -296,7 +296,9 @@ struct BlueprintErrorHandlingTests {
     func largeBlueprint() throws {
         var floorsJSON = "["
         for i in 0..<50 {
-            if i > 0 { floorsJSON += "," }
+            if i > 0 {
+                floorsJSON += ","
+            }
             floorsJSON += """
             {
               "id": "A47AC10B-58CC-4372-A567-0E02B2C3D4\(String(format: "%02X", i))",

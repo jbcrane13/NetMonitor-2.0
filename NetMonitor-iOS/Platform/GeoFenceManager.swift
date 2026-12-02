@@ -72,7 +72,9 @@ final class GeoFenceManager: NSObject {
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         authorizationStatus = locationManager.authorizationStatus
         loadGeofences()
-        if isAuthorized { restartActiveRegions() }
+        if isAuthorized {
+            restartActiveRegions()
+        }
     }
 
     // MARK: - Authorization
@@ -91,7 +93,9 @@ final class GeoFenceManager: NSObject {
     func addGeofence(_ entry: GeoFenceEntry) {
         geofences.append(entry)
         saveGeofences()
-        if entry.isEnabled { startMonitoring(entry) }
+        if entry.isEnabled {
+            startMonitoring(entry)
+        }
     }
 
     // periphery:ignore
@@ -198,7 +202,9 @@ extension GeoFenceManager: CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         Task { @MainActor in
             self.authorizationStatus = status
-            if self.isAuthorized { self.restartActiveRegions() }
+            if self.isAuthorized {
+                self.restartActiveRegions()
+            }
         }
     }
 

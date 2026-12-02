@@ -17,7 +17,9 @@ private final class StubISPService: ISPLookupServiceProtocol, @unchecked Sendabl
     }
 
     func lookup() async throws -> ISPLookupService.ISPInfo {
-        if let error { throw error }
+        if let error {
+            throw error
+        }
         return info ?? ISPLookupService.ISPInfo(
             publicIP: "93.184.216.34", isp: "Example ISP",
             organization: "AS13335 Cloudflare", asn: "AS13335",

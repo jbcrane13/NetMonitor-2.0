@@ -15,7 +15,9 @@ public actor ResumeState {
     /// Returns `true` if this call was the first to resume (safe to proceed),
     /// or `false` if already resumed (should bail out).
     public func tryResume() -> Bool {
-        if hasResumed { return false }
+        if hasResumed {
+            return false
+        }
         hasResumed = true
         return true
     }

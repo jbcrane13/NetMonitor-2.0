@@ -45,7 +45,6 @@ struct VPNInfoView: View {
         .onDisappear { viewModel.stopMonitoring() }
     }
 
-    @ViewBuilder
     private func macRow(label: String, value: String) -> some View {
         HStack {
             Text(label).font(.caption).foregroundStyle(MacTheme.Colors.labelSecondary)

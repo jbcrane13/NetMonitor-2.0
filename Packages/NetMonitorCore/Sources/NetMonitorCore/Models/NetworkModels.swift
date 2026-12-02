@@ -149,7 +149,9 @@ public struct GatewayInfo: Sendable, Equatable {
 
     public var latencyText: String? {
         guard let latency else { return nil }
-        if latency < 1 { return "<1 ms" }
+        if latency < 1 {
+            return "<1 ms"
+        }
         return String(format: "%.0f ms", latency)
     }
 }
@@ -193,8 +195,12 @@ public struct ISPInfo: Sendable, Equatable {
 
     public var locationText: String? {
         var parts: [String] = []
-        if let city { parts.append(city) }
-        if let c = countryCode ?? country { parts.append(c) }
+        if let city {
+            parts.append(city)
+        }
+        if let c = countryCode ?? country {
+            parts.append(c)
+        }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }

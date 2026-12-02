@@ -30,7 +30,9 @@ public enum ServiceUtilities {
     /// - Parameter hostname: A hostname or IP address string.
     /// - Returns: The resolved IPv4 address, or `nil` if resolution fails.
     public static func resolveHostname(_ hostname: String) async -> String? {
-        if isIPv4Address(hostname) { return hostname }
+        if isIPv4Address(hostname) {
+            return hostname
+        }
 
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -48,7 +50,9 @@ public enum ServiceUtilities {
     /// - Returns: The resolved IPv4 address, or `nil` if resolution fails.
     public static func resolveHostnameSync(_ hostname: String) -> String? {
         var testAddr = in_addr()
-        if inet_pton(AF_INET, hostname, &testAddr) == 1 { return hostname }
+        if inet_pton(AF_INET, hostname, &testAddr) == 1 {
+            return hostname
+        }
 
         var hints = addrinfo()
         hints.ai_family = AF_INET

@@ -106,7 +106,6 @@ struct SubnetCalculatorToolView: View {
 
     // MARK: - Results
 
-    @ViewBuilder
     private func resultsSection(_ info: SubnetInfo) -> some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             Text("Results")

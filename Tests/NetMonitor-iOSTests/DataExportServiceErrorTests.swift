@@ -47,7 +47,9 @@ struct DataExportServiceErrorTests {
     func writeEmptyDataReturnsURL() {
         let url = DataExportService.writeToTempFile(data: Data(), name: "empty_test", ext: "json")
         #expect(url != nil, "Writing empty data should still create a file")
-        if let url { try? FileManager.default.removeItem(at: url) }
+        if let url {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - Documenting the Silent Failure Gap

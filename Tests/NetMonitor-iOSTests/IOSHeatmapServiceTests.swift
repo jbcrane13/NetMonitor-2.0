@@ -40,7 +40,9 @@ private final class MockHeatmapSpeedTestService: SpeedTestServiceProtocol, @unch
     var shouldThrow = false
 
     func startTest() async throws -> SpeedTestData {
-        if shouldThrow { throw URLError(.notConnectedToInternet) }
+        if shouldThrow {
+            throw URLError(.notConnectedToInternet)
+        }
         return stubbedResult ?? SpeedTestData(downloadSpeed: 100, uploadSpeed: 50, latency: 15)
     }
 

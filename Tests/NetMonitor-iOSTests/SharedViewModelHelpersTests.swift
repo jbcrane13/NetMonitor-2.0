@@ -49,7 +49,9 @@ struct RestoreSelectedNetworkTests {
         localProfile: NetworkProfile? = nil
     ) -> NetworkProfileManager {
         let provider: @Sendable () -> [NetworkProfile] = {
-            if let p = localProfile { return [p] }
+            if let p = localProfile {
+                return [p]
+            }
             return []
         }
         return NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: provider)

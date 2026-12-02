@@ -49,7 +49,9 @@ actor ShellDeviceNameResolver {
                     if parts.count > 1 {
                         var hostname = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
                         // Remove trailing dot if present
-                        if hostname.hasSuffix(".") { hostname.removeLast() }
+                        if hostname.hasSuffix(".") {
+                            hostname.removeLast()
+                        }
                         if !hostname.isEmpty && hostname != ip {
                             return hostname
                         }
@@ -73,7 +75,9 @@ actor ShellDeviceNameResolver {
             if result.exitCode == 0, !result.stdout.isEmpty {
                 var hostname = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                 // Remove trailing dot if present
-                if hostname.hasSuffix(".") { hostname.removeLast() }
+                if hostname.hasSuffix(".") {
+                    hostname.removeLast()
+                }
                 if !hostname.isEmpty && hostname != ip {
                     return hostname
                 }

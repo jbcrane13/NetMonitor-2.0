@@ -65,12 +65,16 @@ public final class MonitoringTarget {
 
     public var latencyText: String? {
         guard let latency = currentLatency else { return nil }
-        if latency < 1 { return "<1 ms" }
+        if latency < 1 {
+            return "<1 ms"
+        }
         return String(format: "%.0f ms", latency)
     }
 
     public var hostWithPort: String {
-        if let port { return "\(host):\(port)" }
+        if let port {
+            return "\(host):\(port)"
+        }
         return host
     }
 
@@ -82,7 +86,9 @@ public final class MonitoringTarget {
         currentLatency = latency
         isOnline = true
         lastChecked = Date()
-        if wasOffline { lastStatusChange = Date() }
+        if wasOffline {
+            lastStatusChange = Date()
+        }
         updateLatencyStats(latency)
     }
 
@@ -94,7 +100,9 @@ public final class MonitoringTarget {
         lastChecked = Date()
         if consecutiveFailures >= 3 {
             isOnline = false
-            if wasOnline { lastStatusChange = Date() }
+            if wasOnline {
+                lastStatusChange = Date()
+            }
         }
     }
 

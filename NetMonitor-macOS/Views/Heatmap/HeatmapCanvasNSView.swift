@@ -37,7 +37,11 @@ struct HeatmapCanvasRepresentable: NSViewRepresentable {
         nsView.isSurveying = isSurveying
         nsView.isMeasuring = isMeasuring
         nsView.pendingMeasurementLocation = pendingMeasurementLocation
-        if isMeasuring { nsView.startPulseAnimation() } else { nsView.stopPulseAnimation() }
+        if isMeasuring {
+            nsView.startPulseAnimation()
+        } else {
+            nsView.stopPulseAnimation()
+        }
         nsView.heatmapCGImage = heatmapCGImage
         nsView.overlayOpacity = overlayOpacity
         nsView.coverageThreshold = coverageThreshold
@@ -193,7 +197,9 @@ class HeatmapCanvasNS: NSView {
         pulseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.pulsePhase += 0.08
-            if self.pulsePhase > .pi * 2 { self.pulsePhase -= .pi * 2 }
+            if self.pulsePhase > .pi * 2 {
+                self.pulsePhase -= .pi * 2
+            }
             self.needsDisplay = true
         }
     }
@@ -451,9 +457,15 @@ class HeatmapCanvasNS: NSView {
         var tooltipX = x + 16
         var tooltipY = y - tooltipH / 2
         // Keep on screen
-        if tooltipX + tooltipW > bounds.maxX - 8 { tooltipX = x - tooltipW - 16 }
-        if tooltipY < 8 { tooltipY = 8 }
-        if tooltipY + tooltipH > bounds.maxY - 8 { tooltipY = bounds.maxY - tooltipH - 8 }
+        if tooltipX + tooltipW > bounds.maxX - 8 {
+            tooltipX = x - tooltipW - 16
+        }
+        if tooltipY < 8 {
+            tooltipY = 8
+        }
+        if tooltipY + tooltipH > bounds.maxY - 8 {
+            tooltipY = bounds.maxY - tooltipH - 8
+        }
 
         let tooltipRect = CGRect(x: tooltipX, y: tooltipY, width: tooltipW, height: tooltipH)
         context.setFillColor(NSColor(white: 0.1, alpha: 0.95).cgColor)
@@ -481,15 +493,27 @@ class HeatmapCanvasNS: NSView {
 
     private func buildTooltipLines(_ point: MeasurementPoint) -> [String] {
         var lines: [String] = []
-        if let snr = point.snr { lines.append("SNR: \(snr) dB") }
-        if let ssid = point.ssid { lines.append("SSID: \(ssid)") }
+        if let snr = point.snr {
+            lines.append("SNR: \(snr) dB")
+        }
+        if let ssid = point.ssid {
+            lines.append("SSID: \(ssid)")
+        }
         if let ch = point.channel, let band = point.band {
             lines.append("Ch \(ch) · \(band.rawValue)")
         }
-        if let speed = point.linkSpeed { lines.append("Link: \(speed) Mbps") }
-        if let dl = point.downloadSpeed { lines.append(String(format: "DL: %.1f Mbps", dl)) }
-        if let ul = point.uploadSpeed { lines.append(String(format: "UL: %.1f Mbps", ul)) }
-        if let lat = point.latency { lines.append(String(format: "Latency: %.1f ms", lat)) }
+        if let speed = point.linkSpeed {
+            lines.append("Link: \(speed) Mbps")
+        }
+        if let dl = point.downloadSpeed {
+            lines.append(String(format: "DL: %.1f Mbps", dl))
+        }
+        if let ul = point.uploadSpeed {
+            lines.append(String(format: "UL: %.1f Mbps", ul))
+        }
+        if let lat = point.latency {
+            lines.append(String(format: "Latency: %.1f ms", lat))
+        }
 
         lines.append(HeatmapCanvasNS.tooltipTimeFormatter.string(from: point.timestamp))
 

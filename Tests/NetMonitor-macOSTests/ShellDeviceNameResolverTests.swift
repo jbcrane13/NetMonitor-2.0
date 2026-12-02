@@ -84,7 +84,9 @@ struct ShellDeviceNameResolverParsingTests {
         // The resolver contains: if hostname.hasSuffix(".") { hostname.removeLast() }
         // Verify the String operation works as expected
         var hostname = "router.local."
-        if hostname.hasSuffix(".") { hostname.removeLast() }
+        if hostname.hasSuffix(".") {
+            hostname.removeLast()
+        }
         #expect(hostname == "router.local")
     }
 
@@ -92,7 +94,9 @@ struct ShellDeviceNameResolverParsingTests {
     func emptyHostnameRejected() {
         // The resolver contains: if !hostname.isEmpty && hostname != ip
         var hostname = "."
-        if hostname.hasSuffix(".") { hostname.removeLast() }
+        if hostname.hasSuffix(".") {
+            hostname.removeLast()
+        }
         let isValid = !hostname.isEmpty && hostname != "192.168.1.1"
         #expect(!isValid, "Single dot should result in empty string, rejected")
     }
@@ -109,7 +113,9 @@ struct ShellDeviceNameResolverParsingTests {
     func validHostnamePassesFilters() {
         var hostname = "my-router.local."
         let ip = "192.168.1.1"
-        if hostname.hasSuffix(".") { hostname.removeLast() }
+        if hostname.hasSuffix(".") {
+            hostname.removeLast()
+        }
         let isValid = !hostname.isEmpty && hostname != ip
         #expect(isValid, "Valid hostname should pass all filters")
         #expect(hostname == "my-router.local")
@@ -121,7 +127,9 @@ struct ShellDeviceNameResolverParsingTests {
         let parts = line.components(separatedBy: "domain name pointer ")
         #expect(parts.count > 1)
         var hostname = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        if hostname.hasSuffix(".") { hostname.removeLast() }
+        if hostname.hasSuffix(".") {
+            hostname.removeLast()
+        }
         #expect(hostname == "router.local")
     }
 
@@ -129,7 +137,9 @@ struct ShellDeviceNameResolverParsingTests {
     func mdnsDigOutputParsing() {
         let output = "MacBook-Pro.local.\n"
         var hostname = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hostname.hasSuffix(".") { hostname.removeLast() }
+        if hostname.hasSuffix(".") {
+            hostname.removeLast()
+        }
         #expect(hostname == "MacBook-Pro.local")
     }
 }

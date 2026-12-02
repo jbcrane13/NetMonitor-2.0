@@ -616,7 +616,9 @@ struct HeatmapSurveyViewModelSaveLoadTests {
         #expect(url?.pathExtension == "netmonsurvey")
 
         // Clean up
-        if let url { try? FileManager.default.removeItem(at: url) }
+        if let url {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 

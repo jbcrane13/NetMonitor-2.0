@@ -39,11 +39,21 @@ public enum VPNProtocolType: String, Sendable {
     /// Infer protocol from interface name prefix.
     public static func from(interfaceName: String) -> VPNProtocolType {
         let lower = interfaceName.lowercased()
-        if lower.hasPrefix("utun") { return .other }
-        if lower.hasPrefix("ipsec") { return .ipsec }
-        if lower.hasPrefix("ppp") { return .pptp }
-        if lower.hasPrefix("l2tp") { return .l2tp }
-        if lower.hasPrefix("ikev2") { return .ikev2 }
+        if lower.hasPrefix("utun") {
+            return .other
+        }
+        if lower.hasPrefix("ipsec") {
+            return .ipsec
+        }
+        if lower.hasPrefix("ppp") {
+            return .pptp
+        }
+        if lower.hasPrefix("l2tp") {
+            return .l2tp
+        }
+        if lower.hasPrefix("ikev2") {
+            return .ikev2
+        }
         return .unknown
     }
 }
@@ -138,7 +148,9 @@ public final class VPNDetectionService: VPNDetectionServiceProtocol, @unchecked 
             let proto = ifName.map { VPNProtocolType.from(interfaceName: $0) } ?? .other
             let start = lock.withLock { connectionStart ?? Date() }
             lock.lock()
-            if connectionStart == nil { connectionStart = Date() }
+            if connectionStart == nil {
+                connectionStart = Date()
+            }
             lock.unlock()
             newStatus = VPNStatus(
                 isActive: true,
@@ -179,7 +191,9 @@ public final class VPNDetectionService: VPNDetectionServiceProtocol, @unchecked 
                     let start = range.lowerBound
                     let end = desc[start...].firstIndex(where: { $0 == " " || $0 == "," || $0 == ")" }) ?? desc.endIndex
                     let name = String(desc[start..<end])
-                    if !name.isEmpty { return name }
+                    if !name.isEmpty {
+                        return name
+                    }
                     return prefix + "0"
                 }
             }

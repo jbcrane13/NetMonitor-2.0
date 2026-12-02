@@ -73,7 +73,9 @@ final class LiveActivityUITests: XCTestCase {
     @MainActor
     func testNetworkScanShowsProgressOrResults() {
         let dashTab = app.tabBars.buttons["Dashboard"]
-        if dashTab.exists { dashTab.tap() }
+        if dashTab.exists {
+            dashTab.tap()
+        }
 
         let scanButton = app.buttons.matching(NSPredicate(format:
             "identifier CONTAINS 'scan' OR label CONTAINS 'Scan'"
