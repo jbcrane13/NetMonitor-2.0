@@ -87,15 +87,17 @@ public final class NetworkIdentityStore {
     private let legacyNetworks: () -> [String: UUID]
     private let reservedIDs: @MainActor () -> Set<UUID>
     private let write: Writer
+    private let now: () -> Date
     private static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
 
     /// - Parameters:
     ///   - legacyNetworks: the v1 map, "interface|subnet" → network ID.
     ///   - reservedIDs: IDs already in use outside the store: saved profiles and the network IDs of
     ///     device rows.
+    ///   - now: the clock for Start over's wait before it sets an unreadable file aside (#648).
     public init(
         directory: URL, defaults: UserDefaults, legacyNetworks: @escaping () -> [String: UUID],
-        reservedIDs: @escaping @MainActor () -> Set<UUID>, write: Writer? = nil
+        reservedIDs: @escaping @MainActor () -> Set<UUID>, write: Writer? = nil, now: @escaping () -> Date = Date.init
     ) {
         self.directory = directory
         fileURL = directory.appending(path: Self.fileName)
@@ -103,6 +105,7 @@ public final class NetworkIdentityStore {
         self.legacyNetworks = legacyNetworks
         self.reservedIDs = reservedIDs
         self.write = write ?? { data, url in try data.write(to: url, options: .atomic) }
+        self.now = now
         lockURL = directory.appending(path: "network-identity.lock")
         contents = Contents(revision: 0, records: [], legacyIDs: [])
         state = .damaged
