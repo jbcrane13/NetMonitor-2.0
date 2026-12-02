@@ -488,15 +488,17 @@ struct CompanionModelResponderTests {
         #expect(response?.output == nil, "no answer goes out once the owner turned answering off")
     }
 
+    /// "At once" is well under the phone inference's 60 s timeout, with room for a slow runner
+    /// (#691): a Mac request that waited for that inference would take the whole timeout.
     @Test("a Mac request during a companion inference runs at once, and goes ahead of the next phone request")
     func macRequestDuringCompanionInference() async {
         let model = ScriptedCompanionModel(output: .rules(Self.rule), holds: true)
         let admission = ModelAdmission()
-        let responder = CompanionModelResponder(model: model, admission: admission)
+        let responder = CompanionModelResponder(model: model, admission: admission, timeout: .seconds(60))
         let phone = Task { await responder.respond(to: Self.request(), authorization: .always) }
         await waitForModel { model.submissions == 1 }
         // The Mac's own request starts while the phone's inference runs: it never waits
-        // (worst case it shares the model with that one inference, at most the 10 s timeout).
+        // (worst case it shares the model with that one inference, at most its timeout).
         let started = ContinuousClock.now
         let local = await admission.runLocal(.interactive) {
             // Meanwhile the phone's inference ends, and the next phone request comes in.
@@ -504,7 +506,7 @@ struct CompanionModelResponderTests {
             _ = await phone.value
             return await responder.respond(to: Self.request(), authorization: .always)
         }
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < .seconds(30), "not left to the inference's timeout")
         #expect(local?.failure == "busy", "the Mac's request goes first; the phone's next one is busy")
         #expect(await responder.respond(to: Self.request(), authorization: .always)?.result(expecting: .rules) != nil)
     }

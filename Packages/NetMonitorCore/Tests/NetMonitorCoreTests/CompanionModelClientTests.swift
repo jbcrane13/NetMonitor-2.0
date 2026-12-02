@@ -88,9 +88,10 @@ struct CompanionModelClientTests {
         #expect(await result.value == .output(.rules(Self.rule)))
     }
 
+    /// "At once": well under the request's 60 s timeout, with room for a slow runner (#691).
     @Test("a reply on another link is ignored; one for another schema fails the request at once")
     func wrongLinkOrSchema() async throws {
-        let (client, link) = Self.makeClient(timeout: .seconds(5))
+        let (client, link) = Self.makeClient(timeout: .seconds(60))
         let linkID = UUID()
         client.received(heartbeat: Self.offering, onLink: linkID)
         let started = ContinuousClock.now
@@ -102,7 +103,7 @@ struct CompanionModelClientTests {
         // rather than waiting out its timeout for an answer this Mac won't give.
         client.received(ModelResponsePayload(requestID: id, output: .symptoms(SymptomIntentRaw(kind: "weakWiFi"))), onLink: linkID)
         #expect(await result.value == .refused)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < .seconds(30), "not left to its timeout")
     }
 
     @Test("busy is reported as busy; the phone can try again")
@@ -280,10 +281,11 @@ struct RoutedModelFeatureTests {
         #expect(await parsed.value == nil)
     }
 
+    /// "At once": well under the request's 60 s timeout, with room for a slow runner (#691).
     @Test("withdrawing consent ends the request at once and tells the Mac (#586 review)")
     func withdrawalCancels() async throws {
         let link = RecordingLink()
-        let mac = CompanionModelClient(send: { message, id, isWanted in link.send(message, id, isWanted) }, timeout: .seconds(30))
+        let mac = CompanionModelClient(send: { message, id, isWanted in link.send(message, id, isWanted) }, timeout: .seconds(60))
         mac.received(heartbeat: HeartbeatPayload(capabilities: ["symptoms.v1"]), onLink: UUID())
         let consent = MacInsightConsent(defaults: nil, decision: true)
         let classifier = RoutedSymptomClassifier(local: UnavailableSymptomClassifier(), mac: mac, consent: consent)
@@ -292,7 +294,7 @@ struct RoutedModelFeatureTests {
         await waitForModel { !link.sent.isEmpty }
         consent.setAllowed(false)
         #expect(await classified.value == nil)
-        #expect(ContinuousClock.now - started < .seconds(3), "not left to its timeout")
+        #expect(ContinuousClock.now - started < .seconds(30), "not left to its timeout")
         await waitForModel { link.sent.count == 2 }
         #expect(link.sent.map(\.type) == ["modelRequest", "modelCancel"])
     }
