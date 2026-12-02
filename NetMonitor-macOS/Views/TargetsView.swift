@@ -87,6 +87,7 @@ struct TargetsView: View {
                 Button(action: { showingAddSheet = true }) {
                     Label("Add Target", systemImage: "plus")
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("targets_button_add")
             }
             ToolbarItem(placement: .automatic) {
@@ -107,6 +108,7 @@ struct TargetsView: View {
                         }
                     }
                     .pickerStyle(.inline)
+                    .accessibilityIdentifier("targets_picker_sortBy")
                 } label: {
                     Label("Sort", systemImage: "arrow.up.arrow.down")
                 }

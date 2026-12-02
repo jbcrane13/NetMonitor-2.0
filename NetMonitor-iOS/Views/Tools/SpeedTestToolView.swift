@@ -283,6 +283,7 @@ struct SpeedTestToolView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("speedTest_section_results")
         }
 

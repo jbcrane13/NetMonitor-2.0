@@ -147,6 +147,7 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.Colors.accent)
                             .accessibilityIdentifier("settings_stepper_highLatencyThresholdControl")
                     }
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settings_stepper_highLatencyThreshold")
                 }
             } header: {
@@ -338,6 +339,7 @@ struct SettingsView: View {
         }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen_settings")
     }
 
@@ -401,9 +403,11 @@ extension SettingsView {
                     Button("Export as JSON") {
                         exportData(option: option, format: .json)
                     }
+                    .accessibilityIdentifier("settings_button_exportJSON_\(option.rawValue)")
                     Button("Export as CSV") {
                         exportData(option: option, format: .csv)
                     }
+                    .accessibilityIdentifier("settings_button_exportCSV_\(option.rawValue)")
                 } label: {
                     HStack {
                         Label(option.label, systemImage: option.icon)

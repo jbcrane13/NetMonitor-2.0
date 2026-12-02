@@ -289,6 +289,7 @@ struct SSLCertificateMonitorView: View {
                 .foregroundStyle(Theme.Colors.accent)
                 .accessibilityIdentifier("sslMonitor_button_refreshAll")
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sslMonitor_section_watchlist")
 
             if viewModel.trackedDomains.isEmpty {

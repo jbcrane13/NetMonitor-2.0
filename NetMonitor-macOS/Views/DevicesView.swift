@@ -524,6 +524,7 @@ struct DevicesView: View {
             .background(Color.primary.opacity(0.04))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .frame(minWidth: 120, maxWidth: 200)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("devices_textfield_search")
 
             Divider()
@@ -804,6 +805,7 @@ struct DevicePingSheet: View {
             .padding()
         }
         .frame(width: 600, height: 500)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("devices_section_pingSheet")
         .onAppear {
             if !isPinging && pingResults.isEmpty {
@@ -979,6 +981,7 @@ struct DevicePortScanSheet: View {
             .padding()
         }
         .frame(width: 500, height: 600)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("devices_section_portScanSheet")
         .onAppear {
             if !isScanning && portScanResults.isEmpty {

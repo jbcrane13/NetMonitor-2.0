@@ -127,6 +127,7 @@ struct ISPInfoCard: View {
             }
         }
         .macGlassCard()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen_ispCard")
         .task {
             await loadISPInfo()

@@ -187,6 +187,7 @@ struct DeviceDetailView: View {
             }
         }
         .macGlassCard(cornerRadius: MacTheme.Layout.cardCornerRadius)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deviceDetail_card_header")
     }
 
@@ -239,6 +240,7 @@ struct DeviceDetailView: View {
             )
             .accessibilityIdentifier("deviceDetail_button_qaAddTarget")
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deviceDetail_section_quickActions")
     }
 
@@ -465,6 +467,7 @@ struct DeviceDetailView: View {
             }
         }
         .macGlassCard(cornerRadius: MacTheme.Layout.cardCornerRadius)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deviceDetail_card_actions")
     }
 

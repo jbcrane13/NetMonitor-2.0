@@ -471,6 +471,7 @@ struct ToolsGridSection: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tools_section_grid")
     }
 }
@@ -562,6 +563,7 @@ struct RecentActivitySection: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tools_section_recentActivity")
     }
 

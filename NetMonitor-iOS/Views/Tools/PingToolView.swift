@@ -85,6 +85,7 @@ struct PingToolView: View {
                     chartStatItem(label: "Max", value: viewModel.liveMaxLatency, color: Theme.Colors.warning)
                         .accessibilityIdentifier("pingTool_label_max")
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("pingTool_section_statBar")
 
                 GlassCard {
@@ -142,6 +143,7 @@ struct PingToolView: View {
                     .accessibilityIdentifier("pingTool_label_latencyChart")
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("pingTool_section_latencyChart")
         }
     }

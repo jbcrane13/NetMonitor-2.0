@@ -20,6 +20,7 @@ struct HeatmapSidebarSheet: View {
                 .frame(width: 36, height: 5)
                 .padding(.top, 8)
                 .onTapGesture { isExpanded.toggle() }
+                .accessibilityIdentifier("heatmapSidebar_handle_toggle")
 
             VStack(spacing: 12) {
                 // The finished survey's advice (#455); hidden while surveying.
@@ -39,6 +40,7 @@ struct HeatmapSidebarSheet: View {
         .glassCard(cornerRadius: 20, padding: 0)
         .padding(.horizontal)
         .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_sheet_sidebar")
     }
 
@@ -193,6 +195,7 @@ struct HeatmapSidebarSheet: View {
             .scrollTargetBehavior(.viewAligned)
             .sensoryFeedback(.selection, trigger: viewModel.selectedVisualization)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_picker_visualization")
     }
 
@@ -238,6 +241,7 @@ struct HeatmapSidebarSheet: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_picker_colorScheme")
     }
 

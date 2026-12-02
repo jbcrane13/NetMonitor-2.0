@@ -45,6 +45,7 @@ struct HealthChecklistCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .macGlassCard(cornerRadius: 14, padding: 10, statusGlow: MacTheme.Colors.info)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard_card_healthChecks")
     }
 

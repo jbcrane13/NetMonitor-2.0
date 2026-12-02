@@ -62,6 +62,7 @@ struct HeatmapCalibrationSheet: View {
                         viewModel.cancelCalibration()
                         dismiss()
                     }
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("heatmap_button_cancelCalibration")
                 }
             }

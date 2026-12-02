@@ -40,6 +40,7 @@ struct VPNInfoView: View {
             }
         }
         .macGlassCard()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vpn_card_info")
         .task { viewModel.startMonitoring() }
         .onDisappear { viewModel.stopMonitoring() }

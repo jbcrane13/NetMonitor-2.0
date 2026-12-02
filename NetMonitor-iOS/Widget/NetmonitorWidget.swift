@@ -396,6 +396,7 @@ struct DeviceGlanceWidgetView: View {
             }
         }
         .padding()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deviceGlance_widget_view")
     }
 }

@@ -69,6 +69,7 @@ struct NetworkHealthScoreView: View {
             }
         }
         .macGlassCard()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard_card_healthScore")
         .task { await viewModel.refresh() }
     }

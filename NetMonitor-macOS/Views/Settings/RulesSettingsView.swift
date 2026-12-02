@@ -303,6 +303,7 @@ private struct RuleEditorView: View {
                     Button("Remove") { rule.minimumDuration = nil }
                         .accessibilityIdentifier("rules_button_clearDuration")
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("rules_label_duration")
                 if let warning = RuleDescription.durationWarning(rule, trigger: triggerKind == .wentOffline, hasTarget: deviceHasTarget) {
                     Label(warning, systemImage: "exclamationmark.triangle")
@@ -321,6 +322,7 @@ private struct RuleEditorView: View {
                         Button("Remove") { rule.conditions.deviceID = nil }
                             .accessibilityIdentifier("rules_button_clearDeviceID")
                     }
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("rules_label_deviceID")
                 } else {
                     TextField("Device", text: optionalText(\.device), prompt: Text("IP, MAC or name"))

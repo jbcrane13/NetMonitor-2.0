@@ -1,0 +1,22 @@
+# Exceptions to scripts/accessibility/audit-identifiers.py: `path::Kind::snippet` (first 60 chars of the control).
+# Every entry needs a reason line above it. Prefer adding an identifier to listing a control here.
+
+# Main-menu commands (CommandMenu items): drawn by the system menu bar, they take no identifier.
+NetMonitor-macOS/MenuBar/MenuBarCommands.swift::UNIDENTIFIED::Button(isMonitoring ? "Stop Monitoring" : "Start Monitoring"
+NetMonitor-macOS/MenuBar/MenuBarCommands.swift::UNIDENTIFIED::Button("Scan Network") { (scanFocusedNetwork ?? scanNetwork)
+# Shared helper: every call site applies the identifier (menubar_button_*).
+NetMonitor-macOS/MenuBar/MenuBarPopoverView.swift::UNIDENTIFIED::Button(action: action) { VStack(spacing: 3) { Image(systemNa
+# Shared helper: every call site applies the identifier (deviceDetail_button_*).
+NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::Button(action: action) { VStack(spacing: 4) { Image(systemNa
+NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::Button(action: action) { VStack(spacing: 4) { Image(systemNa
+# The enclosing HStack carries the stepper's identifier (settings_stepper_*); tests query that id.
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::Stepper("\(viewModel.defaultPingCount)", value: $viewModel.d
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::Stepper("\(Int(viewModel.pingTimeout))s", value: $viewModel.
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::Stepper(String(format: "%.1fs", viewModel.portScanTimeout),
+# Alert action: drawn by the system alert.
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::Button("Clear", role: .destructive) { viewModel.clearAllHist
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::Button("Clear All", role: .destructive) { Task { await viewM
+# The identifier sits on the label content's outer view (tools_card_*), which is the button's element.
+NetMonitor-iOS/Views/Tools/ToolsView.swift::UNIDENTIFIED::NavigationLink(value: tool.destination) { VStack(alignment:
+# The identifier sits on the label content's outer view (webBrowser_bookmark_*), which is the button's element.
+NetMonitor-iOS/Views/Tools/WebBrowserToolView.swift::UNIDENTIFIED::Button(action: action) { HStack(spacing: 12) { Image(systemN
