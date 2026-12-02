@@ -45,6 +45,28 @@ struct SecurityReadoutScanTests {
         #expect(SecurityRuleTable.findings(for: [device]).isEmpty)
     }
 
+    /// The camera answered the scan (ARP) but gave no TCP answer on any port: a sleep proxy, or a
+    /// stalled link. Timeouts say nothing about the ports, so every saved port and finding stays.
+    @Test func aHostThatGaveNoTCPAnswerKeepsItsPortsAndFindings() async throws {
+        let scan = try ScanFixture(savedPorts: [23, 80])
+        await scan.run(QuickPortScanPhase(prober: { _, _, _ in .noAnswer }))
+
+        let device = try scan.camera()
+        #expect(device.openPorts == [23, 80])
+        #expect(SecurityRuleTable.findings(for: [device]).map(\.title) == ["Telnet port 23 is open", "HTTP admin page port 80 is open"])
+    }
+
+    /// Telnet was refused (the host reset the connection) and every other probe timed out: only
+    /// telnet is forgotten.
+    @Test func onlyARefusedPortIsForgottenWhenTheRestTimedOut() async throws {
+        let scan = try ScanFixture(savedPorts: [23, 80])
+        await scan.run(QuickPortScanPhase(prober: { _, port, _ in port == 23 ? .refused : .noAnswer }))
+
+        let device = try scan.camera()
+        #expect(device.openPorts == [80])
+        #expect(SecurityRuleTable.findings(for: [device]).map(\.title) == ["HTTP admin page port 80 is open"])
+    }
+
     /// The port phase hit its deadline before it finished the device: nothing was probed, so the
     /// saved telnet port and its finding stay.
     @Test func aPortPhaseThatTimedOutForgetsNothing() async throws {

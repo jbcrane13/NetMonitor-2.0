@@ -9,12 +9,26 @@ extension ScanPhaseID {
     static let portScan = ScanPhaseID(rawValue: "portScan")
 }
 
+/// What one TCP probe of a port found (#548). Only `open` and `refused` are answers: a port that
+/// timed out (dropped, or the host went quiet) says nothing about whether it is open.
+enum PortProbe: Sendable, Equatable {
+    case open
+    case refused
+    case noAnswer
+
+    /// A yes/no checker read as probes: yes is open, no is refused. Tests and fixtures only.
+    static func from(
+        _ checker: @escaping @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool
+    ) -> @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe {
+        { host, port, timeoutMs in await checker(host, port, timeoutMs) ? .open : .refused }
+    }
+}
+
 /// Quick TCP fingerprinting scan over every accumulator entry, writing `openPorts`
 /// (E7) and, for each device it finished, `probedPorts` (#548).
 ///
-/// `checker` still runs under `withConnectionSlot`, exactly as today — that happens inside
-/// the checker itself (the default is `DeviceDiscoveryCoordinator.checkPort`), unchanged by
-/// this phase.
+/// `prober` still runs under `withConnectionSlot` — that happens inside the prober itself (the
+/// default is `DeviceDiscoveryCoordinator.probePort`), unchanged by this phase.
 struct QuickPortScanPhase: ScanPhase, Sendable {
     let id: ScanPhaseID = .portScan
     let displayName = "Scanning ports…"
@@ -27,20 +41,30 @@ struct QuickPortScanPhase: ScanPhase, Sendable {
     static let commonPorts = DeviceTypeInferenceService.fingerprintPorts
         + SecurityRuleTable.ports.subtracting(DeviceTypeInferenceService.fingerprintPorts).sorted()
 
-    private let checker: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool
+    private let prober: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe
     /// Matches the retired `quickPortScan`'s device-level sliding-window cap.
     private let maxConcurrentHosts: Int
 
+    init(
+        prober: @escaping @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe,
+        weight: Double = 0.09,
+        maxConcurrentHosts: Int = 10,
+        timeout: Duration? = .seconds(60)
+    ) {
+        self.prober = prober
+        self.weight = weight
+        self.maxConcurrentHosts = maxConcurrentHosts
+        self.timeout = timeout
+    }
+
+    /// A yes/no checker: no reads as refused (`PortProbe.from`). Tests and fixtures.
     init(
         checker: @escaping @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool,
         weight: Double = 0.09,
         maxConcurrentHosts: Int = 10,
         timeout: Duration? = .seconds(60)
     ) {
-        self.checker = checker
-        self.weight = weight
-        self.maxConcurrentHosts = maxConcurrentHosts
-        self.timeout = timeout
+        self.init(prober: PortProbe.from(checker), weight: weight, maxConcurrentHosts: maxConcurrentHosts, timeout: timeout)
     }
 
     func execute(
@@ -59,41 +83,43 @@ struct QuickPortScanPhase: ScanPhase, Sendable {
 
         let total = devices.count
         var completed = 0
-        let checker = self.checker
+        let prober = self.prober
 
-        await forEachBounded(devices, limit: maxConcurrentHosts, operation: { device -> (String, [Int])? in
+        await forEachBounded(devices, limit: maxConcurrentHosts, operation: { device -> (ip: String, open: [Int], probed: [Int])? in
             let ip = device.ipAddress
-            var openPorts: [Int] = []
-            await withTaskGroup(of: (Int, Bool).self) { portGroup in
+            var open: [Int] = []
+            var probed: [Int] = []
+            await withTaskGroup(of: (Int, PortProbe).self) { portGroup in
                 for port in Self.commonPorts {
-                    portGroup.addTask {
-                        let isOpen = await checker(ip, port, 1000)
-                        return (port, isOpen)
+                    portGroup.addTask { await (port, prober(ip, port, 1000)) }
+                }
+                for await (port, result) in portGroup {
+                    // OLD RULE (red step): every finished probe counts as probed.
+                    probed.append(port)
+                    if result == .open {
+                        open.append(port)
                     }
                 }
-                for await (port, isOpen) in portGroup where isOpen {
-                    openPorts.append(port)
-                }
             }
-            // A probe cut off by the phase deadline reads as closed: none of them count (#548).
+            // A probe cut off by the phase deadline is no answer: none of them count (#548).
             guard !Task.isCancelled else { return nil }
-            return (ip, openPorts.sorted())
+            return (ip, open.sorted(), probed.sorted())
         }, onResult: { result in
             completed += 1
-            if let (ip, openPorts) = result {
-                // Every port was probed, so the saved ports this scan found closed are dropped (#548).
-                // Only an open port is evidence the device answered.
+            if let result, !result.probed.isEmpty {
+                // The saved ports this scan probed and found closed are dropped (#548). Only an
+                // open port is evidence the device answered.
                 await accumulator.upsert(DiscoveredDevice(
-                    ipAddress: ip,
+                    ipAddress: result.ip,
                     hostname: nil,
                     vendor: nil,
                     macAddress: nil,
                     latency: nil,
                     discoveredAt: Date(),
                     source: .local,
-                    openPorts: openPorts,
-                    probedPorts: Self.commonPorts
-                ), confirmsPresence: !openPorts.isEmpty)
+                    openPorts: result.open,
+                    probedPorts: result.probed
+                ), confirmsPresence: !result.open.isEmpty)
             }
             await onProgress(Double(completed) / Double(max(total, 1)))
         })

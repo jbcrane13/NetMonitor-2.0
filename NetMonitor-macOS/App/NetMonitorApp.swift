@@ -534,7 +534,7 @@ enum UITestScanFixture {
     /// `unprobed`, with no port scan finished for it.
     private static var securityCameraScan: [DiscoveredDevice] {
         let mode = ProcessInfo.processInfo.environment["UITEST_SCAN_CAMERA"]
-        guard mode == "closed" || mode == "unprobed" else { return [] }
+        guard mode == "closed" || mode == "unprobed", ProcessInfo.processInfo.arguments.contains("--seed-security-devices") else { return [] }
         return [DiscoveredDevice(
             ipAddress: "192.168.77.30", hostname: "uitest-camera", vendor: nil, macAddress: "02:00:00:77:00:30", latency: 3,
             discoveredAt: Date(), source: .local,

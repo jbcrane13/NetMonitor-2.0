@@ -63,6 +63,9 @@ xcodebuild test -scheme NetMonitor-macOS
 | Try again (a failed save); Start over (a damaged store) | `devices_identity_retry`; `devices_identity_startOver` |
 | Banner on the dashboard panel / in the menu bar popover; its text; its Answer button | `dashboard_identity_banner` / `menubar_identity_banner`; `…_identity_text`; `…_identity_button_answer` |
 
+### Device detail ports (#549)
+`ProDeviceDetailView.probeOpenPorts(on:using:)` probes a device with no saved ports on `QuickPortScanPhase.commonPorts`, the quick scan's own list, so the two can't drift. Its port list is `deviceDetail_list_ports`.
+
 ### Device groups (#594)
 One device can be several saved rows (its interfaces). Both detail views (`DeviceDetailView`, `Devices/ProDeviceDetailView`) show:
 - `Devices/DeviceInterfacesCard.swift`: the Interfaces section;

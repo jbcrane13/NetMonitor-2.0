@@ -64,10 +64,9 @@ final class DeviceDiscoveryCoordinator {
     /// tests inject a fixture pipeline for deterministic runs.
     private let pipelineFactory: @Sendable (ScanPipelineInputs) -> ScanPipeline
 
-    /// Checks whether `host:port` is reachable. Defaulted to the real raw-socket
-    /// `checkPort`; tests inject a no-op checker for deterministic runs. Also the
-    /// `QuickPortScanPhase`'s dependency.
-    private let portChecker: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool
+    /// Probes `host:port` for the `QuickPortScanPhase`: the real raw-socket `probePort`, or the
+    /// yes/no `portChecker` tests inject, read through `PortProbe.from` (no is refused).
+    private let portProber: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe
 
     /// Pings a host and returns the measured latency, or `nil` if unreachable. Defaulted to
     /// the real shell `/sbin/ping` (3 probes, min latency); tests inject a stub. The
@@ -154,7 +153,7 @@ final class DeviceDiscoveryCoordinator {
                 trailingSteps: [ScanPipeline.Step(phases: [UniFiInventoryPhase()], concurrent: false), inputs.standardEnrichmentStep]
             )
         },
-        portChecker: @escaping @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool = DeviceDiscoveryCoordinator.checkPort,
+        portChecker: (@Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool)? = nil,
         pingRunner: @escaping @Sendable (_ host: String) async -> Double? = DeviceDiscoveryCoordinator.shellPing,
         reviewPrompt: ReviewPromptPolicy? = nil,
         suggester: DeviceSuggester? = nil,
@@ -176,7 +175,7 @@ final class DeviceDiscoveryCoordinator {
         self.macVendorService = macVendorService
         self.networkProfileManager = networkProfileManager
         self.pipelineFactory = pipelineFactory
-        self.portChecker = portChecker
+        portProber = portChecker.map(PortProbe.from) ?? DeviceDiscoveryCoordinator.probePort
         self.pingRunner = pingRunner
         self.reviewPrompt = reviewPrompt
         self.suggester = suggester
@@ -594,7 +593,7 @@ final class DeviceDiscoveryCoordinator {
         DeviceMatchCandidate(ipAddress: device.ipAddress, macAddress: device.macAddress, name: device.matchName)
     }
 
-    /// Shared concurrent queue for `checkPort` so each TCP probe doesn't allocate a
+    /// Shared concurrent queue for `probePort` so each TCP probe doesn't allocate a
     /// fresh `DispatchQueue`. Concurrent attribute preserves parallel fan-out across
     /// ports/devices (15 ports x N devices were previously running on N*15 disposable
     /// queues per scan). See #203.
@@ -604,10 +603,12 @@ final class DeviceDiscoveryCoordinator {
         attributes: .concurrent
     )
 
-    /// Non-blocking TCP connect check with configurable timeout, counted against the
-    /// shared `ConnectionBudget` like every other raw-socket / `NWConnection` probe.
-    /// `QuickPortScanPhase`'s default `checker`.
-    nonisolated private static func checkPort(host: String, port: Int, timeoutMs: Int32) async -> Bool {
+    /// Non-blocking TCP connect probe with configurable timeout, counted against the shared
+    /// `ConnectionBudget` like every other raw-socket / `NWConnection` probe. `QuickPortScanPhase`'s
+    /// default prober. Open when the connection completes, refused when the host answers with a
+    /// reset (`ECONNREFUSED`), and no answer otherwise: a timeout, an unreachable host, a local
+    /// error, or no slot because the scan was cancelled (#548).
+    nonisolated static func probePort(host: String, port: Int, timeoutMs: Int32) async -> PortProbe {
         await withConnectionSlot {
             await withCheckedContinuation { continuation in
                 portScanQueue.async {
@@ -621,14 +622,14 @@ final class DeviceDiscoveryCoordinator {
                     let resolveStatus = getaddrinfo(host, portString, &hints, &result)
 
                     guard resolveStatus == 0, let addrInfo = result else {
-                        continuation.resume(returning: false)
+                        continuation.resume(returning: .noAnswer)
                         return
                     }
                     defer { freeaddrinfo(result) }
 
                     let sock = socket(addrInfo.pointee.ai_family, addrInfo.pointee.ai_socktype, addrInfo.pointee.ai_protocol)
                     guard sock >= 0 else {
-                        continuation.resume(returning: false)
+                        continuation.resume(returning: .noAnswer)
                         return
                     }
                     defer { close(sock) }
@@ -638,25 +639,27 @@ final class DeviceDiscoveryCoordinator {
                     flags |= O_NONBLOCK
                     _ = fcntl(sock, F_SETFL, flags)
 
-                    _ = connect(sock, addrInfo.pointee.ai_addr, addrInfo.pointee.ai_addrlen)
-
-                    if errno == EINPROGRESS {
+                    var connectError: Int32 = 0
+                    if connect(sock, addrInfo.pointee.ai_addr, addrInfo.pointee.ai_addrlen) != 0 {
+                        connectError = errno
+                    }
+                    if connectError == EINPROGRESS {
                         var pfd = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
-                        let pollResult = poll(&pfd, 1, timeoutMs)
-                        if pollResult > 0 {
-                            var socketError: Int32 = 0
-                            var errorLen = socklen_t(MemoryLayout<Int32>.size)
-                            getsockopt(sock, SOL_SOCKET, SO_ERROR, &socketError, &errorLen)
-                            continuation.resume(returning: socketError == 0)
-                        } else {
-                            continuation.resume(returning: false)
+                        guard poll(&pfd, 1, timeoutMs) > 0 else {
+                            continuation.resume(returning: .noAnswer)
+                            return
                         }
-                    } else {
-                        continuation.resume(returning: errno == 0)
+                        var errorLen = socklen_t(MemoryLayout<Int32>.size)
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, &connectError, &errorLen)
+                    }
+                    switch connectError {
+                    case 0: continuation.resume(returning: .open)
+                    case ECONNREFUSED: continuation.resume(returning: .refused)
+                    default: continuation.resume(returning: .noAnswer)
                     }
                 }
             }
-        } ?? false
+        } ?? .noAnswer
     }
 
     /// Pings `host` (3 probes, 2s timeout each) via `/sbin/ping` and returns the minimum
@@ -748,7 +751,7 @@ final class DeviceDiscoveryCoordinator {
             bonjourStopProvider: bonjourStop,
             nameResolver: { ip in await nameResolverRef.resolveName(for: ip) },
             macVendorService: macVendorService,
-            portChecker: portChecker,
+            portProber: portProber,
             pingRunner: pingRunner
         ))
     }

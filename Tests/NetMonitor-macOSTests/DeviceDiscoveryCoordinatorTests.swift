@@ -758,7 +758,7 @@ struct DeviceDiscoveryEnrichmentTests {
                     bonjourStopProvider: {},
                     nameResolver: { ip in ip == deviceAIP ? "device-a.local" : nil },
                     macVendorService: vendorService,
-                    portChecker: { ip, port, _ in ip == deviceAIP && (port == 22 || port == 443) },
+                    portProber: PortProbe.from { ip, port, _ in ip == deviceAIP && (port == 22 || port == 443) },
                     pingRunner: { ip in
                         await pingerCalls.record(ip)
                         return ip == deviceAIP ? deviceAPingedLatency : overwriteAttemptLatency

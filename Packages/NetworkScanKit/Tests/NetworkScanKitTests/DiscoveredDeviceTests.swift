@@ -188,6 +188,21 @@ struct DiscoveredDeviceTests {
         #expect(decoded.openPorts == [22, 80, 443])
     }
 
+    @Test("probedPorts round-trips through JSON, and a cache without it decodes as nil (#548)")
+    func probedPortsRoundTripsAndDefaultsToNil() throws {
+        let device = DiscoveredDevice(
+            ipAddress: "10.0.0.4", hostname: nil, vendor: nil, macAddress: nil, latency: nil, discoveredAt: Date(),
+            source: .local, openPorts: [80], probedPorts: [23, 80]
+        )
+        let decoded = try JSONDecoder().decode(DiscoveredDevice.self, from: JSONEncoder().encode(device))
+        #expect(decoded.probedPorts == [23, 80])
+
+        let old = Data(#"{"id":"\#(UUID().uuidString)","ipAddress":"10.0.0.5","discoveredAt":0,"source":"local","openPorts":[23]}"#.utf8)
+        let decodedOld = try JSONDecoder().decode(DiscoveredDevice.self, from: old)
+        #expect(decodedOld.probedPorts == nil)
+        #expect(decodedOld.openPorts == [23])
+    }
+
     @Test("JSON cached before openPorts existed still decodes, with openPorts nil")
     func jsonWithoutOpenPortsKeyStillDecodes() throws {
         // Simulates a UserDefaults cache written by a version of the app that
