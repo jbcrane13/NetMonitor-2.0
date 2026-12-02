@@ -184,6 +184,8 @@ def main():
     for t in TARGETS:
         for p in sorted((ROOT / t).rglob("*.swift")):
             rel = p.relative_to(ROOT).as_posix()
+            if "/Widget/" in rel:  # widgets have no UI-test or AX surface
+                continue
             for kind, ln, name, snip in audit_file(p):
                 key = f"{rel}::{kind}::{snip}"
                 rows.append((rel, ln, kind, name, snip, key in allow))
