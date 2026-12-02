@@ -198,8 +198,8 @@ public struct ISPInfo: Sendable, Equatable {
         if let city {
             parts.append(city)
         }
-        if let c = countryCode ?? country {
-            parts.append(c)
+        if let country = countryCode ?? country {
+            parts.append(country)
         }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }

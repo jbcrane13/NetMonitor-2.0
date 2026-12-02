@@ -47,7 +47,10 @@ public enum PersistenceBootstrap {
             """
             let recovery = PersistenceRecoveryState(
                 title: "Data Store Needs Attention",
-                message: "NetMonitor could not open its saved data. No changes will be persisted until the store is repaired. Your existing store has not been deleted.",
+                message: """
+                NetMonitor could not open its saved data. No changes will be persisted until the store is repaired. \
+                Your existing store has not been deleted.
+                """,
                 diagnosticText: diagnosticText
             )
             return PersistenceBootstrapOutcome(store: fallback, recovery: recovery)

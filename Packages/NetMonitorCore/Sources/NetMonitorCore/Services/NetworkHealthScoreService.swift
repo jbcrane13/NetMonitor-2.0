@@ -62,14 +62,14 @@ public final class NetworkHealthScoreService: NetworkHealthScoreServiceProtocol,
         let grade = Self.grade(for: score)
 
         var details: [String: String] = [:]
-        if let l = latency {
-            details["latency"] = String(format: "%.0f ms", l)
+        if let latency {
+            details["latency"] = String(format: "%.0f ms", latency)
         }
-        if let p = loss    {
-            details["packetLoss"] = String(format: "%.0f%%", p * 100)
+        if let loss {
+            details["packetLoss"] = String(format: "%.0f%%", loss * 100)
         }
-        if let d = dns     {
-            details["dns"] = String(format: "%.0f ms", d)
+        if let dns {
+            details["dns"] = String(format: "%.0f ms", dns)
         }
         if let dc = deviceCount {
             details["devices"] = "\(dc)"
