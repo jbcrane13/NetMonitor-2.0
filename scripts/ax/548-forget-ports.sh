@@ -3,9 +3,9 @@
 # Launches a Debug build with UI-test arguments and --seed-security-devices (a camera with telnet 23
 # and HTTP 80 saved open, a NAS with SMB 445), opens Tools > Security Readout, sees the telnet
 # finding, then runs a fixture scan (Scan Network) in which the camera answers:
-#   closed:   its quick-scan ports were probed and only 80 was open. The telnet finding leaves the
-#             readout, and the camera's detail lists 80 but no longer 23;
-#   unprobed: no port scan finished for it. The telnet finding stays, and the detail still lists 23.
+#   closed:   every quick-scan port answered: only 80 open, the rest refused. The telnet finding
+#             leaves the readout, and the camera's detail lists 80 but no longer 23;
+#   unprobed: no port gave an answer. The telnet finding stays, and the detail still lists 23.
 # Screenshots are the app window cropped to the readout or the detail sheet: only fixture devices.
 # Never touches an installed /Applications copy: it drives only the process it started.
 # Usage: scripts/ax/548-forget-ports.sh <Debug NetMonitor-macOS.app> <out-dir> closed|unprobed

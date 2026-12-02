@@ -64,7 +64,7 @@ final class DeviceDiscoveryCoordinator {
     /// tests inject a fixture pipeline for deterministic runs.
     private let pipelineFactory: @Sendable (ScanPipelineInputs) -> ScanPipeline
 
-    /// Probes `host:port` for the `QuickPortScanPhase`: the real raw-socket `probePort`, or the
+    /// Probes `host:port` for the `QuickPortScanPhase`: the real raw-socket `PortProbe.probe`, or the
     /// yes/no `portChecker` tests inject, read through `PortProbe.from` (no is refused).
     private let portProber: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe
 
@@ -175,7 +175,7 @@ final class DeviceDiscoveryCoordinator {
         self.macVendorService = macVendorService
         self.networkProfileManager = networkProfileManager
         self.pipelineFactory = pipelineFactory
-        portProber = portChecker.map(PortProbe.from) ?? DeviceDiscoveryCoordinator.probePort
+        portProber = portChecker.map(PortProbe.from) ?? PortProbe.probe
         self.pingRunner = pingRunner
         self.reviewPrompt = reviewPrompt
         self.suggester = suggester
@@ -591,75 +591,6 @@ final class DeviceDiscoveryCoordinator {
 
     private static func matchCandidate(_ device: LocalDiscoveredDevice) -> DeviceMatchCandidate {
         DeviceMatchCandidate(ipAddress: device.ipAddress, macAddress: device.macAddress, name: device.matchName)
-    }
-
-    /// Shared concurrent queue for `probePort` so each TCP probe doesn't allocate a
-    /// fresh `DispatchQueue`. Concurrent attribute preserves parallel fan-out across
-    /// ports/devices (15 ports x N devices were previously running on N*15 disposable
-    /// queues per scan). See #203.
-    nonisolated private static let portScanQueue = DispatchQueue(
-        label: "com.netmonitor.quickportscan",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
-
-    /// Non-blocking TCP connect probe with configurable timeout, counted against the shared
-    /// `ConnectionBudget` like every other raw-socket / `NWConnection` probe. `QuickPortScanPhase`'s
-    /// default prober. Open when the connection completes, refused when the host answers with a
-    /// reset (`ECONNREFUSED`), and no answer otherwise: a timeout, an unreachable host, a local
-    /// error, or no slot because the scan was cancelled (#548).
-    nonisolated static func probePort(host: String, port: Int, timeoutMs: Int32) async -> PortProbe {
-        await withConnectionSlot {
-            await withCheckedContinuation { continuation in
-                portScanQueue.async {
-                    var hints = addrinfo()
-                    hints.ai_family = AF_INET
-                    hints.ai_socktype = SOCK_STREAM
-                    hints.ai_protocol = IPPROTO_TCP
-
-                    var result: UnsafeMutablePointer<addrinfo>?
-                    let portString = String(port)
-                    let resolveStatus = getaddrinfo(host, portString, &hints, &result)
-
-                    guard resolveStatus == 0, let addrInfo = result else {
-                        continuation.resume(returning: .noAnswer)
-                        return
-                    }
-                    defer { freeaddrinfo(result) }
-
-                    let sock = socket(addrInfo.pointee.ai_family, addrInfo.pointee.ai_socktype, addrInfo.pointee.ai_protocol)
-                    guard sock >= 0 else {
-                        continuation.resume(returning: .noAnswer)
-                        return
-                    }
-                    defer { close(sock) }
-
-                    // Non-blocking
-                    var flags = fcntl(sock, F_GETFL, 0)
-                    flags |= O_NONBLOCK
-                    _ = fcntl(sock, F_SETFL, flags)
-
-                    var connectError: Int32 = 0
-                    if connect(sock, addrInfo.pointee.ai_addr, addrInfo.pointee.ai_addrlen) != 0 {
-                        connectError = errno
-                    }
-                    if connectError == EINPROGRESS {
-                        var pfd = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
-                        guard poll(&pfd, 1, timeoutMs) > 0 else {
-                            continuation.resume(returning: .noAnswer)
-                            return
-                        }
-                        var errorLen = socklen_t(MemoryLayout<Int32>.size)
-                        getsockopt(sock, SOL_SOCKET, SO_ERROR, &connectError, &errorLen)
-                    }
-                    switch connectError {
-                    case 0: continuation.resume(returning: .open)
-                    case ECONNREFUSED: continuation.resume(returning: .refused)
-                    default: continuation.resume(returning: .noAnswer)
-                    }
-                }
-            }
-        } ?? .noAnswer
     }
 
     /// Pings `host` (3 probes, 2s timeout each) via `/sbin/ping` and returns the minimum
