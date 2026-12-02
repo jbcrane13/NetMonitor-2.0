@@ -82,10 +82,14 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         let join: NetworkJoinClock
         let context: ModelContext
         let container: ModelContainer
+        let store: NetworkIdentityStore
         var local: UUID { manager.localProfile?.id ?? UUID() }
     }
 
-    func setUp(_ box: Box, legacy: [String: UUID] = [:]) throws -> Setup {
+    func setUp(
+        _ box: Box, legacy: [String: UUID] = [:],
+        fetch: @escaping @MainActor (ModelContext) throws -> [LocalDevice] = ScanReconciler.fetchAllRows
+    ) throws -> Setup {
         let (container, context) = try base.makeStore()
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.168.1.10",
@@ -113,6 +117,7 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
             },
             portChecker: { _, _, _ in false },
             scanHistory: .forTesting(),
+            reconcilerFetch: fetch,
             dispatcher: DeviceEventDispatcher(),
             joinClock: join,
             gatewayIP: { "192.168.1.1" }
@@ -125,7 +130,7 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         coordinator.identity = identity
         manager.localNetworkIdentity = { identity.resolveID(group: $0, defaultID: $1) }
         manager.detectLocalNetwork()
-        return Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container)
+        return Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store)
     }
 
     private func row(_ setup: Setup, _ ip: String, _ name: String) throws -> LocalDevice {
@@ -243,6 +248,36 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         let setup = try setUp(box, legacy: ["en0|192.168.1.0/24": legacy])
         box.devices = [DeviceDiscoveryCoordinatorReconcileTests.engine("192.168.1.1", "rt-ax86u-7c10")]
         #expect(await setup.coordinator.identificationProbe(legacy: legacy) == true)
+    }
+
+    /// #649: the saved-device fetch fails during the probe. That isn't "no saved devices": the probe is
+    /// inconclusive, so nothing is approved and the question is asked. The fetch is injected through the
+    /// coordinator's `reconcilerFetch` seam; before the fix the probe read rows with `try? … ?? []`,
+    /// which turns the failure into an empty history.
+    @Test func aFailedSavedDeviceFetchApprovesNothingAndAsks() async throws {
+        final class StoreSwitch { var isDown = false }
+        struct StoreUnavailable: Error {}
+        let fetchState = StoreSwitch()
+        let box = Box()
+        let legacy = UUID()
+        box.hint = .present(keyA)
+        box.holds = true
+        let setup = try setUp(box, legacy: ["en0|192.168.1.0/24": legacy]) { context in
+            if fetchState.isDown {
+                throw StoreUnavailable()
+            }
+            return try ScanReconciler.fetchAllRows(context)
+        }
+        await waitUntil { !box.gates.isEmpty }
+        fetchState.isDown = true
+        box.devices = [DeviceDiscoveryCoordinatorReconcileTests.engine("192.168.1.1", "another-router")]
+        box.release()
+        await setup.identity.probeTask?.value
+
+        #expect(setup.store.contents.approvals.isEmpty)
+        let group = NetworkGroup(interface: "en0", subnet: "192.168.1.0/24")
+        #expect(setup.identity.question == .isLegacy(group: group, key: keyA, record: legacy))
+        #expect(!setup.identity.authorizes(legacy))
     }
 
     /// A scan asked for while the probe runs is refused (it would save nothing), and one runs once the
