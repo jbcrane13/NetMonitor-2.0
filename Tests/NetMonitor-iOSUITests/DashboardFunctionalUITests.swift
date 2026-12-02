@@ -27,14 +27,15 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     // iOS 27 stamps a card's identifier onto its texts; `text(carrying:matching:)` reads them.
     func testHealthScoreCardShowsScoreAndGrade() {
         requireExists(ui("dashboard_card_healthScore"), timeout: 10, message: "Health score card should be visible on dashboard")
+        // Until the first score the card shows "0" and "—"; then a score and its grade (A/B/C/D/F).
         requireExists(
-            app.text(carrying: "dashboard_card_healthScore", matching: "^[0-9]{1,3}$"),
-            timeout: 10,
-            message: "Health score card should show a numeric score"
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[A-F]$"),
+            timeout: 20,
+            message: "Health score card should show a letter grade"
         )
         XCTAssertTrue(
-            app.text(carrying: "dashboard_card_healthScore", matching: "^[A-F]$").exists,
-            "Health score card should show a letter grade"
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[0-9]{1,3}$").exists,
+            "Health score card should show a numeric score"
         )
 
         captureScreenshot(named: "Dashboard_HealthScoreCard")

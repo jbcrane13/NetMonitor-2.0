@@ -85,6 +85,8 @@ struct PingToolView: View {
                     chartStatItem(label: "Max", value: viewModel.liveMaxLatency, color: Theme.Colors.warning)
                         .accessibilityIdentifier("pingTool_label_max")
                 }
+                // Without `.contain` this identifier replaces the identifiers of the views inside it.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("pingTool_section_statBar")
 
                 GlassCard {
@@ -142,6 +144,8 @@ struct PingToolView: View {
                     .accessibilityIdentifier("pingTool_label_latencyChart")
                 }
             }
+            // Without `.contain` this identifier replaces the identifiers of the views inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("pingTool_section_latencyChart")
         }
     }
@@ -197,6 +201,8 @@ struct PingToolView: View {
                     }
                 }
             }
+            // Without `.contain` this identifier replaces the identifiers of the views inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("pingTool_section_results")
         }
     }
@@ -226,6 +232,8 @@ struct PingToolView: View {
                     )
                 ]
             )
+            // Without `.contain` this identifier replaces the identifiers of the views inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("pingTool_card_statistics")
 
             if showDetailedResults {

@@ -152,6 +152,8 @@ struct DNSLookupToolView: View {
                         )
                     }
                 }
+                // Without `.contain` this identifier replaces the identifiers of the views inside it.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dnsLookup_section_queryInfo")
 
                 // Records

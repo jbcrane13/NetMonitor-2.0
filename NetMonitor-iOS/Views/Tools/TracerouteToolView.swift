@@ -133,6 +133,8 @@ struct TracerouteToolView: View {
                     }
                 }
             }
+            // Without `.contain` this identifier replaces the identifiers of the views inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("tracerouteTool_section_hops")
         }
     }

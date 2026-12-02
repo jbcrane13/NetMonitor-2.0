@@ -79,7 +79,9 @@ final class PingToolUITests: IOSUITestCase {
         let clearButton = app.buttons["pingTool_input_host_button_clear"]
         if clearButton.waitForExistence(timeout: 3) {
             clearButton.tap()
-            XCTAssertEqual(hostField.value as? String, "", "Field should be cleared")
+            // iOS 27 reports an empty field's value as its placeholder.
+            let value = hostField.value as? String
+            XCTAssertTrue(value == "" || value == hostField.placeholderValue, "Field should be cleared, got \(value ?? "nil")")
         }
     }
 
@@ -137,7 +139,7 @@ final class PingToolUITests: IOSUITestCase {
         navigateToPingTool()
         clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
         app.buttons["pingTool_button_run"].tap()
-        let chart = app.byID("pingTool_chart_latency")
+        let chart = app.byID("pingTool_label_latencyChart")
         XCTAssertTrue(chart.waitForExistence(timeout: 20), "Latency chart should appear after successful pings")
         // FUNCTIONAL: chart should contain visual data
         XCTAssertTrue(chart.exists, "Latency chart should be visible with ping data")
@@ -149,20 +151,20 @@ final class PingToolUITests: IOSUITestCase {
         navigateToPingTool()
         clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
         app.buttons["pingTool_button_run"].tap()
-        let chart = app.byID("pingTool_chart_latency")
+        let chart = app.byID("pingTool_label_latencyChart")
         XCTAssertTrue(chart.waitForExistence(timeout: 20), "Chart should appear so stats are visible")
 
         // FUNCTIONAL: at least one stat label should be visible
-        let minStat = app.byID("pingTool_stat_min").waitForExistence(timeout: 5)
-            || app.staticTexts["pingTool_stat_min"].waitForExistence(timeout: 3)
+        let minStat = app.byID("pingTool_label_min").waitForExistence(timeout: 5)
+            || app.staticTexts["pingTool_label_min"].waitForExistence(timeout: 3)
         XCTAssertTrue(minStat, "Min stat should be visible during ping")
 
-        let avgStat = app.byID("pingTool_stat_avg").waitForExistence(timeout: 5)
-            || app.staticTexts["pingTool_stat_avg"].waitForExistence(timeout: 3)
+        let avgStat = app.byID("pingTool_label_avg").waitForExistence(timeout: 5)
+            || app.staticTexts["pingTool_label_avg"].waitForExistence(timeout: 3)
         XCTAssertTrue(avgStat, "Avg stat should be visible during ping")
 
-        let maxStat = app.byID("pingTool_stat_max").waitForExistence(timeout: 5)
-            || app.staticTexts["pingTool_stat_max"].waitForExistence(timeout: 3)
+        let maxStat = app.byID("pingTool_label_max").waitForExistence(timeout: 5)
+            || app.staticTexts["pingTool_label_max"].waitForExistence(timeout: 3)
         XCTAssertTrue(maxStat, "Max stat should be visible during ping")
     }
 
@@ -222,7 +224,7 @@ final class PingToolUITests: IOSUITestCase {
         clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
         app.buttons["pingTool_button_run"].tap()
 
-        let chart = app.byID("pingTool_chart_latency")
+        let chart = app.byID("pingTool_label_latencyChart")
         XCTAssertTrue(chart.waitForExistence(timeout: 20), "Chart should appear before we can clear it")
 
         let clearButton = app.buttons["pingTool_button_clear"]
@@ -287,9 +289,9 @@ final class PingToolUITests: IOSUITestCase {
         app.buttons["pingTool_button_run"].tap()
 
         let statsCard = app.byID("pingTool_card_statistics")
-        let minStat = app.byID("pingTool_stat_min")
-        let avgStat = app.byID("pingTool_stat_avg")
-        let maxStat = app.byID("pingTool_stat_max")
+        let minStat = app.byID("pingTool_label_min")
+        let avgStat = app.byID("pingTool_label_avg")
+        let maxStat = app.byID("pingTool_label_max")
 
         XCTAssertTrue(
             waitForEither([statsCard, minStat, avgStat, maxStat], timeout: 30),
