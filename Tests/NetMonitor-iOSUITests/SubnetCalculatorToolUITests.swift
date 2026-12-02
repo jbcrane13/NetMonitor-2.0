@@ -17,8 +17,9 @@ final class SubnetCalculatorToolUITests: IOSUITestCase {
         calculateButton.tap()
         // FUNCTIONAL: invalid CIDR should show an error card
         requireExists(ui("subnetTool_card_error"), timeout: 5, message: "Invalid CIDR should show error card")
-        XCTAssertTrue(
-            ui("subnetTool_card_error").staticTexts.count > 0,
+        // iOS 27 stamps the card's identifier onto its texts, so read them through it.
+        XCTAssertFalse(
+            app.texts(carrying: "subnetTool_card_error").hasNoMatches,
             "Error card should contain error description text"
         )
 
@@ -145,26 +146,11 @@ final class SubnetCalculatorToolUITests: IOSUITestCase {
     }
 
     private func openSubnetCalculator() {
-        openToolsRoot()
-
-        let card = ui("tools_card_subnet_calc")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Subnet calculator tool card should exist").tap()
-
-        requireExists(
-            ui("screen_subnetCalculatorTool"),
-            timeout: 8,
-            message: "Subnet calculator screen should open from tools grid"
-        )
-    }
-
-    private func openToolsRoot() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools root should be visible")
+        openTool(card: "tools_card_subnet_calc", screen: "screen_subnetCalculatorTool")
     }
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
 }

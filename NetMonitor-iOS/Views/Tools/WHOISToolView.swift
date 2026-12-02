@@ -195,6 +195,8 @@ extension WHOISToolView {
                 }
             }
         }
+        // Without `.contain` this identifier replaces the identifiers of the views inside it.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("whois_section_domainInfo")
     }
 

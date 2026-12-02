@@ -43,7 +43,16 @@ class IOSUITestCase: XCTestCase {
             app.launchEnvironment[key] = value
         }
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should launch to foreground")
+        // Throw rather than assert: an assertion failure recorded in an async `setUp()` stalls the run
+        // after "Tear Down" until the xcodebuild timeout, while a thrown error fails the test at once.
+        // So subclasses do their per-test navigation in `setUpWithError()` or in the test, not here.
+        guard app.wait(for: .runningForeground, timeout: 10) else {
+            throw LaunchFailure()
+        }
+    }
+
+    private struct LaunchFailure: Error, CustomStringConvertible {
+        var description: String { "App should launch to foreground" }
     }
 
     override func tearDown() async throws {
@@ -80,7 +89,10 @@ class IOSUITestCase: XCTestCase {
             element.typeText(deleteSequence)
         }
 
-        element.typeText(text)
+        // An empty `text` only clears the field.
+        if !text.isEmpty {
+            element.typeText(text)
+        }
     }
 
     func scrollToElement(_ element: XCUIElement, maxSwipes: Int = 5) {
@@ -121,6 +133,88 @@ class IOSUITestCase: XCTestCase {
                 app.swipeDown()
             }
         }
+    }
+
+    // MARK: - Tools grid
+
+    /// The tappable button of a Tools-grid card. The card's `NavigationLink` button carries an identifier
+    /// made of its children's (`tools_card_ping-tools_card_ping-…`), and the plain identifier sits on the
+    /// card's two images and two texts, so `[cardID]` finds four elements and `byID` a non-button.
+    func toolCard(_ cardID: String) -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR identifier BEGINSWITH %@", cardID, cardID + "-")
+        ).firstMatch
+    }
+
+    /// Selects the Tools tab and scrolls the grid until the card lies wholly between the navigation bar and
+    /// the tab bar, failing the test if it never does. The grid is lazy, so a card off screen doesn't
+    /// exist until it scrolls into view, and a flick's distance changes between runtimes (about 50 pt on
+    /// iOS 26, 500 pt on iOS 27.2) and can carry a card under a bar. So this drags 250 pt at a time,
+    /// without momentum, towards the card: down the grid while it's missing or below, back up once it's
+    /// above. A missing card is looked for further down first; when a drag no longer moves the grid
+    /// (an end), the search turns round.
+    @discardableResult
+    func revealToolCard(_ cardID: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let toolsTab = app.tabBars.buttons["Tools"]
+        XCTAssertTrue(toolsTab.waitForExistence(timeout: 5), "Tools tab should exist", file: file, line: line)
+        toolsTab.tap()
+        let grid = app.scrollViews.matching(identifier: "screen_tools").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), "Tools screen should appear", file: file, line: line)
+
+        let card = toolCard(cardID)
+        let anyCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tools_card_'"))
+        var searchUp = false
+        for _ in 0..<24 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            let isAbove = card.exists && card.frame.minY < top
+            if card.exists, !isAbove, card.frame.maxY <= bottom, card.isHittable {
+                return card
+            }
+            // Finger moves up to go down the grid, and down to go back up.
+            let goUp = card.exists ? isAbove : searchUp
+            let marker = anyCard.firstMatch
+            let before = marker.exists ? "\(marker.identifier)@\(marker.frame.minY)" : ""
+            let middle = grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let from = middle.withOffset(CGVector(dx: 0, dy: goUp ? -125 : 125))
+            let to = middle.withOffset(CGVector(dx: 0, dy: goUp ? 125 : -125))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+            let after = marker.exists ? "\(marker.identifier)@\(marker.frame.minY)" : ""
+            if !card.exists, before == after {
+                searchUp.toggle()
+            }
+        }
+        let position = card.exists ? "at \(card.frame)" : "not rendered"
+        XCTFail("\(cardID) should be visible in the Tools grid (\(position))", file: file, line: line)
+        return card
+    }
+
+    /// Opens a tool from its Tools-grid card and waits for the tool's screen.
+    func openTool(card cardID: String, screen screenID: String, file: StaticString = #filePath, line: UInt = #line) {
+        revealToolCard(cardID, file: file, line: line).tap()
+        XCTAssertTrue(
+            app.byID(screenID).waitForExistence(timeout: 8),
+            "\(screenID) should appear after opening \(cardID)",
+            file: file,
+            line: line
+        )
+    }
+
+    /// Opens the survey the app seeds under `UITEST_SEED_HEATMAP=1` (set it in the class's
+    /// `additionalLaunchEnvironment`): Tools → Wi-Fi Heatmap → Open Saved Survey → "UITest Weak Corner".
+    func openSeededHeatmapSurvey(file: StaticString = #filePath, line: UInt = #line) {
+        openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey", file: file, line: line)
+        let skip = app.byID("shortcutSetup_button_skip")
+        if skip.waitForExistence(timeout: 3) {
+            skip.tap()
+            waitForDisappearance(skip, timeout: 3)
+        }
+        let open = app.buttons["heatmap_button_opensurvey"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "Open Saved Survey should be offered", file: file, line: line)
+        open.tap()
+        let survey = app.staticTexts["UITest Weak Corner"].firstMatch
+        XCTAssertTrue(survey.waitForExistence(timeout: 8), "The seeded survey should be listed", file: file, line: line)
+        survey.tap()
     }
 
     func tapTrailingEdge(of element: XCUIElement) {

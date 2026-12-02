@@ -11,7 +11,7 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
     private func openNetworkMap() {
@@ -189,7 +189,7 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
     func testNetworkSummaryShowsNetworkInfo() {
         openNetworkMap()
 
-        let summary = ui("networkMap_summary")
+        let summary = ui("networkMap_label_summary")
         requireExists(summary, timeout: 8, message: "Network summary should exist on map screen")
 
         // Summary should contain gateway, network, or signal information
@@ -220,10 +220,11 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
     func testAddNetworkSheetOpensAndDismisses() {
         openNetworkMap()
 
-        let addButton = app.buttons["Add Network"].firstMatch
-        guard addButton.waitForExistence(timeout: 5) else { return }
-
-        addButton.tap()
+        // "Add Network" is the last item of the networks menu at the top left.
+        requireExists(app.buttons["networkMap_menu_networks"], message: "Networks menu should exist").tap()
+        requireExists(app.buttons.matching(
+            NSPredicate(format: "identifier == 'networkMap_button_addNetwork' OR label == 'Add Network'")
+        ).firstMatch, message: "Add Network should be in the networks menu").tap()
 
         let addSheet = app.navigationBars["Add Network"]
         requireExists(addSheet, timeout: 8, message: "Add Network sheet should appear")
@@ -231,8 +232,8 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         // Sheet should contain input fields
         let hasFields = waitForEither([
             app.segmentedControls.firstMatch,
-            app.textFields["networkSheet_field_gateway"],
-            app.textFields["networkSheet_field_name"]
+            app.textFields["addNetwork_textfield_gateway"],
+            app.textFields["addNetwork_textfield_name"]
         ], timeout: 5)
 
         XCTAssertTrue(hasFields,

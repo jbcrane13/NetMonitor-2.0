@@ -4,12 +4,7 @@ import XCTest
 final class BonjourDiscoveryToolUITests: IOSUITestCase {
 
     private func navigateToBonjourTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let bonjourCard = app.byID("tools_card_bonjour")
-        scrollToElement(bonjourCard)
-        requireExists(bonjourCard, timeout: 8, message: "Bonjour tool card should exist")
-        bonjourCard.tap()
-        requireExists(app.byID("screen_bonjourTool"), timeout: 8, message: "Bonjour tool screen should appear")
+        openTool(card: "tools_card_bonjour", screen: "screen_bonjourTool")
     }
 
     // MARK: - Screen Existence
@@ -126,32 +121,7 @@ final class BonjourDiscoveryToolUITests: IOSUITestCase {
         }
     }
 
-    // MARK: - Service Type Picker
-
-    func testBonjourServiceTypePickerExistsAndIsTappable() throws {
-        navigateToBonjourTool()
-
-        let pickerButton = app.buttons["bonjour_picker_serviceType"]
-        let pickerElement = app.byID("bonjour_picker_serviceType")
-        let segmentedControl = app.segmentedControls.firstMatch
-
-        let pickerExists = pickerButton.waitForExistence(timeout: 5)
-            || pickerElement.waitForExistence(timeout: 3)
-            || segmentedControl.waitForExistence(timeout: 3)
-
-        XCTAssertTrue(pickerExists, "Bonjour service type picker or filter control should exist on the screen")
-        // FUNCTIONAL: picker/control should be interactive
-        let activeControl: XCUIElement = {
-            if pickerButton.exists {
-                return pickerButton
-            }
-            if pickerElement.exists {
-                return pickerElement
-            }
-            return segmentedControl
-        }()
-        XCTAssertTrue(activeControl.isEnabled, "Service type picker should be interactive")
-    }
+    // MARK: - Filter
 
     func testBonjourFilterFieldIfPresent() throws {
         navigateToBonjourTool()

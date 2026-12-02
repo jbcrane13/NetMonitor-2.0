@@ -4,12 +4,7 @@ import XCTest
 final class PortScannerToolUITests: IOSUITestCase {
 
     private func navigateToPortScannerTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let portScannerCard = app.byID("tools_card_port_scanner")
-        scrollToElement(portScannerCard)
-        requireExists(portScannerCard, timeout: 8, message: "Port scanner tool card should exist")
-        portScannerCard.tap()
-        requireExists(app.byID("screen_portScannerTool"), timeout: 8, message: "Port scanner tool screen should appear")
+        openTool(card: "tools_card_port_scanner", screen: "screen_portScannerTool")
     }
 
     // MARK: - Screen Existence

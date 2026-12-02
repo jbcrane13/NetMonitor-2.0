@@ -9,7 +9,12 @@ Findings, for NetMonitor-macOS and NetMonitor-iOS (the widget is skipped):
                 identifier over identified children that doesn't use .accessibilityElement(children: .contain) before
                 the identifier. macOS 27 lets a container's identifier replace its children's. .combine and .ignore
                 hide the children too, so they are reported.
-                (On iOS an identifier on a container sits beside its children's; .contain there broke UI tests.)
+                On iOS 27 the same is true: a container's identifier replaces those of identified controls inside it
+                unless it uses .contain, and children with no identifier get the container's stamped on them (read
+                their texts by it). The rule isn't enforced on iOS because .contain there isn't always safe: on a
+                Tools-grid card inside a NavigationLink it made tools_card_* match twice, and on a Settings Form row
+                it hid the high-latency stepper's id (#676). Use it on an iOS stack or section whose identified
+                controls a UI test needs, and run that test (#689).
 
 Usage:
   audit-identifiers.py                print counts, per-file counts and every finding

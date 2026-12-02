@@ -185,18 +185,23 @@ extension NetworkIdentityStoreTests {
     }
 
     /// Item 9: the lock is real: another holder of `flock` makes an update fail as a conflict after a
-    /// bounded wait, instead of blocking.
+    /// bounded wait (20 tries, 25 ms apart), instead of blocking. The pauses are counted, not timed
+    /// (#691: a slow runner took 2.09 s). The loop is bounded, so it can't hang.
     @Test func anotherHolderOfTheLockMakesAnUpdateConflict() throws {
         let env = try makeEnvironment()
-        let store = store(env)
+        var pauses = 0
+        let store = NetworkIdentityStore(
+            directory: env.dir, defaults: env.defaults, legacyNetworks: { ["en0|192.168.1.0/24": legacyID] },
+            reservedIDs: { [] }, lockRetryPause: { pauses += 1 }
+        )
+        #expect(pauses == 0, "nothing else holds the lock at launch")
         let descriptor = open(env.dir.appending(path: "network-identity.lock").path, O_CREAT | O_RDWR, 0o600)
         #expect(descriptor >= 0)
         defer { close(descriptor) }
         #expect(flock(descriptor, LOCK_EX) == 0)
-        let start = Date()
         #expect(throws: NetworkIdentityStore.Conflict.self) {
             try store.update { $0.records.append(IdentityRecord(id: UUID(), group: home, recordClass: .bucket)) }
         }
-        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(pauses == 19, "20 tries, a pause between each")
     }
 }

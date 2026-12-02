@@ -11,7 +11,7 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
     private func screenContainsText(_ substring: String) -> Bool {
@@ -20,63 +20,32 @@ final class DashboardFunctionalUITests: IOSUITestCase {
         ).firstMatch.waitForExistence(timeout: 3)
     }
 
-    // MARK: - 1. Health Score Card -> Health Detail Navigation
+    // MARK: - 1. Health Score Card Content
 
-    func testTapHealthScoreCardNavigatesToHealthDetail() {
-        let healthCard = ui("dashboard_card_healthScore")
-        requireExists(healthCard, timeout: 10, message: "Health score card should be visible on dashboard")
-        healthCard.tap()
-
-        // After tapping health score, we should navigate to a health detail screen
-        // or see an expanded health view with score breakdown
-        let navigated = waitForEither([
-            ui("screen_healthDetail"),
-            ui("healthDetail_score"),
-            app.navigationBars["Network Health"]
-        ], timeout: 8)
-
+    // The health score and WAN cards aren't links: the app has no health or WAN detail screen, so these
+    // check what the cards show. (They used to tap and accept "navigated, or the card is still there".)
+    // iOS 27 stamps a card's identifier onto its texts; `text(carrying:matching:)` reads them.
+    func testHealthScoreCardShowsScoreAndGrade() {
+        requireExists(ui("dashboard_card_healthScore"), timeout: 10, message: "Health score card should be visible on dashboard")
+        // Until the first score the card shows "0" and "—"; then a score and its grade (A/B/C/D/F).
+        requireExists(
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[A-F]$"),
+            timeout: 20,
+            message: "Health score card should show a letter grade"
+        )
         XCTAssertTrue(
-            navigated || ui("dashboard_card_healthScore").exists,
-            "Tapping health score card should navigate to health detail or show expanded health info"
+            app.text(carrying: "dashboard_card_healthScore", matching: "^[0-9]{1,3}$").exists,
+            "Health score card should show a numeric score"
         )
 
-        captureScreenshot(named: "Dashboard_HealthScoreNav")
-    }
-
-    // MARK: - 2. WAN Card -> WAN Detail Navigation
-
-    func testTapWANCardNavigatesToWANDetail() {
-        let wanCard = ui("dashboard_card_wan")
-        scrollToElement(wanCard)
-
-        guard wanCard.waitForExistence(timeout: 8) else {
-            // WAN card may not exist in simulator without network — acceptable
-            return
-        }
-
-        wanCard.tap()
-
-        // Should navigate to WAN detail or connectivity detail view
-        let navigated = waitForEither([
-            ui("screen_wanDetail"),
-            ui("screen_connectivityDetail"),
-            app.navigationBars["WAN"],
-            app.navigationBars["Connectivity"]
-        ], timeout: 8)
-
-        XCTAssertTrue(
-            navigated || wanCard.exists,
-            "Tapping WAN card should navigate to WAN detail or show expanded WAN info"
-        )
-
-        captureScreenshot(named: "Dashboard_WANCardNav")
+        captureScreenshot(named: "Dashboard_HealthScoreCard")
     }
 
     // MARK: - 3. Local Devices Card -> Device List Navigation
 
     func testTapLocalDevicesCardNavigatesToDeviceList() {
-        let devicesCard = ui("dashboard_card_localDevices")
-        scrollToElement(devicesCard)
+        // The card's link button; its texts carry `dashboard_card_localDevices`.
+        let devicesCard = app.buttons["dashboard_link_devices"]
         requireExists(devicesCard, timeout: 10, message: "Local devices card should exist on dashboard")
 
         devicesCard.tap()
@@ -105,15 +74,8 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     // MARK: - 4. Speed Test Card -> Speed Test Tool Navigation
 
     func testTapSpeedTestCardNavigatesToSpeedTestTool() {
-        let speedCard = ui("dashboard_card_speedTest")
-        scrollToElement(speedCard)
-
-        guard speedCard.waitForExistence(timeout: 8) else {
-            // Speed test card may not be present on all dashboard configurations
-            return
-        }
-
-        speedCard.tap()
+        let speedCard = app.buttons["dashboard_link_speedTest"]
+        requireExists(speedCard, timeout: 10, message: "Speed test card should exist on dashboard").tap()
 
         // Should navigate to speed test tool screen
         let navigated = waitForEither([
@@ -242,67 +204,66 @@ final class DashboardFunctionalUITests: IOSUITestCase {
         captureScreenshot(named: "Dashboard_ConnectionStatus")
     }
 
-    // MARK: - 9. Connectivity Panel Shows ISP Data
-
-    func testConnectivityPanelDisplaysISPData() {
-        let panel = ui("dashboard_card_connectivity")
-        scrollToElement(panel)
-
-        guard panel.waitForExistence(timeout: 8) else { return }
-
-        // Functional: panel should contain ISP or IP data, not be empty
-        let hasISPData = screenContainsText("ISP")
-            || screenContainsText("IP")
-            || screenContainsText("Connection")
-            || screenContainsText("Wi-Fi")
-            || screenContainsText("Ethernet")
-
-        XCTAssertTrue(hasISPData,
-                      "Connectivity panel should display ISP, IP, or connection type information")
-
-        captureScreenshot(named: "Dashboard_ConnectivityPanel")
-    }
-
     // MARK: - 10. Add Network Sheet Validates Input
 
+    /// The dashboard has no Add Network entry; the sheet opens from the Map's networks menu.
     func testAddNetworkSheetValidatesGatewayInput() {
-        let addButton = app.buttons["Add Network"].firstMatch
-        guard addButton.waitForExistence(timeout: 5) else { return }
+        app.tabBars.buttons["Map"].tap()
+        requireExists(app.buttons["networkMap_menu_networks"], timeout: 8, message: "Networks menu should exist").tap()
+        requireExists(app.buttons.matching(
+            NSPredicate(format: "identifier == 'networkMap_button_addNetwork' OR label == 'Add Network'")
+        ).firstMatch, message: "Add Network should be in the networks menu").tap()
+        let sheet = app.navigationBars["Add Network"]
+        requireExists(sheet, timeout: 8, message: "Add Network sheet should appear")
 
-        addButton.tap()
-        requireExists(app.navigationBars["Add Network"], timeout: 8,
-                      message: "Add Network sheet should appear")
+        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
+        requireExists(
+            app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch,
+            message: "Manual tab should exist in the Add Network sheet"
+        ).tap()
 
-        // Switch to Manual tab
-        let manualTab = app.segmentedControls.buttons["Manual"]
-        if manualTab.waitForExistence(timeout: 3) {
-            manualTab.tap()
-        }
+        // Validate & Add needs both the gateway and the subnet. The sheet may prefill both from the
+        // current gateway, so empty them first.
+        let gateway = app.textFields["addNetwork_textfield_gateway"]
+        let subnet = app.textFields["addNetwork_textfield_subnet"]
+        clearAndTypeText("", into: gateway)
+        clearAndTypeText("", into: subnet)
+        let addButton = requireExists(app.buttons["networkSheet_button_addManual"], message: "Validate & Add should exist")
+        XCTAssertFalse(addButton.isEnabled, "Validate & Add should be disabled with empty fields")
+        clearAndTypeText("192.168.1.1", into: gateway)
+        XCTAssertFalse(addButton.isEnabled, "Validate & Add should stay disabled without a subnet")
+        clearAndTypeText("192.168.1.0/24", into: subnet)
+        XCTAssertTrue(addButton.isEnabled, "Validate & Add should enable once gateway and subnet are entered")
 
-        // Save button should be disabled with empty fields
-        let saveButton = app.buttons.matching(
-            NSPredicate(format: "identifier == 'networkSheet_button_save' OR label == 'Save' OR label == 'Add'")
-        ).firstMatch
+        requireExists(app.buttons["networkSheet_button_cancel"], message: "Cancel should exist").tap()
+        XCTAssertTrue(waitForDisappearance(sheet, timeout: 5), "Cancel should dismiss the Add Network sheet")
+    }
+}
 
-        if saveButton.waitForExistence(timeout: 3) {
-            XCTAssertFalse(saveButton.isEnabled,
-                          "Save button should be disabled with empty gateway field")
+/// The WAN card under the fixture ISP (`UITEST_FAKE_ISP=1`: "Example Test ISP", 203.0.113.7), so it
+/// shows known values rather than the machine's real public address.
+@MainActor
+final class DashboardWANCardUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_ISP": "1"] }
 
-            // Fill gateway and verify save becomes enabled
-            let gatewayField = app.textFields["networkSheet_field_gateway"]
-            if gatewayField.waitForExistence(timeout: 3) {
-                clearAndTypeText("192.168.1.1", into: gatewayField)
-                XCTAssertTrue(saveButton.isEnabled,
-                             "Save button should enable after entering valid gateway")
-            }
-        }
+    func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() {
+        requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should be visible on dashboard")
+        // The card's texts carry its id.
+        requireExists(
+            app.text(carrying: "dashboard_card_wan", matching: "^Example Test ISP$"),
+            timeout: 10,
+            message: "WAN card should show the fixture ISP"
+        )
+        XCTAssertTrue(app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$").exists, "WAN card should show the fixture public IP")
 
-        // Cancel to dismiss
-        let cancelButton = app.buttons.matching(
-            NSPredicate(format: "identifier == 'networkSheet_button_cancel' OR label == 'Cancel'")
-        ).firstMatch
-        if cancelButton.waitForExistence(timeout: 3) {
-            cancelButton.tap()
-        }
+        // DNS comes from the system resolver (no fixture): "Auto" with no servers, else up to two addresses.
+        let texts = app.texts(carrying: "dashboard_card_wan").allElementsBoundByIndex.map(\.label)
+        let dns = texts.firstIndex(of: "DNS").flatMap { $0 + 1 < texts.count ? texts[$0 + 1] : nil } ?? ""
+        let address = "^[0-9A-Fa-f:.]*[0-9][0-9A-Fa-f:.]*$"
+        let servers = dns.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertTrue(
+            dns == "Auto" || (!servers.isEmpty && servers.allSatisfy { $0.range(of: address, options: .regularExpression) != nil }),
+            "The DNS value should be \"Auto\" or a list of addresses"
+        )
     }
 }

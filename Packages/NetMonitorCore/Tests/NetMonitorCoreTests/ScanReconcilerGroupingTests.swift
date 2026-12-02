@@ -177,6 +177,85 @@ final class ScanReconcilerGroupingTests {
         }
     }
 
+    /// #620 through a real scan: the user separates a MAC-less interface; the device comes back at
+    /// another address and gets a new row. The scan doesn't group it again; the new row is
+    /// suggested instead, so the user is asked.
+    @Test("A separated MAC-less interface re-created at a new address is suggested, not grouped (#620)")
+    func separatedInterfaceComesBackAsASuggestion() throws {
+        try reconcile([routerSeen], at: 0)
+        try reconcile([routerSeen, seen("10.0.0.10", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 5)
+        let rows = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        let separated = try #require(rows.first { $0.ipAddress == "10.0.0.10" })
+        _ = try DeviceGroupWriter(context: context).ungroupForUser(separated.id)
+        #expect(try devices().allSatisfy { !$0.isGroup })
+
+        try reconcile([routerSeen, seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 10)
+
+        let all = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        let reborn = try #require(all.first { $0.ipAddress == "10.0.0.77" }, "the device came back as a new row")
+        #expect(reborn.id != separated.id)
+        let projected = try devices()
+        #expect(projected.allSatisfy { !$0.isGroup }, "no silent regrouping")
+        let rebornDevice = try #require(projected.first { $0.contains(reborn.id) })
+        let asked = DeviceGroups.suggestions(for: rebornDevice, among: all, now: minutes(10))
+        // The device it was separated from is asked about, and so is its own old row.
+        #expect(Set(asked.map(\.ipAddress)) == ["10.0.0.40", "10.0.0.10"], "the user is asked instead")
+    }
+
+    /// PR #684 review: the user deletes the separated row's old copy. The next scan still doesn't
+    /// group; the device is suggested. Declining clears the dangling exclusion and records one
+    /// against the row actually seen; accepting groups them, and its Undo leaves them protected.
+    @Test("Deleting the excluded row brings no silent regrouping back; the suggestion settles it (#620)")
+    func deletingTheExcludedRowStillSuggests() throws {
+        try reconcile([routerSeen], at: 0)
+        try reconcile([routerSeen, seen("10.0.0.10", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 5)
+        let separated = try #require(try ModelContext(container).fetch(FetchDescriptor<LocalDevice>()).first { $0.ipAddress == "10.0.0.10" })
+        let writer = DeviceGroupWriter(context: context)
+        _ = try writer.ungroupForUser(separated.id)
+        try writer.deleteDevice(separated.id)
+
+        try reconcile([routerSeen, seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 10)
+
+        var all = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        let reborn = try #require(all.first { $0.ipAddress == "10.0.0.77" })
+        let studio = try #require(all.first { $0.ipAddress == "10.0.0.40" })
+        #expect(try devices().allSatisfy { !$0.isGroup }, "no silent regrouping")
+        let rebornDevice = try #require(try devices().first { $0.contains(reborn.id) })
+        #expect(DeviceGroups.suggestions(for: rebornDevice, among: all, now: minutes(10)).map(\.ipAddress) == ["10.0.0.40"])
+
+        // Accept, then Undo: still protected from the next scan.
+        let undo = try writer.groupForUser([reborn.id, studio.id], primary: studio.id)
+        try writer.undo(undo)
+        try reconcile([routerSeen, seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 15)
+        #expect(try devices().allSatisfy { !$0.isGroup }, "after Undo, the scan still doesn't group")
+
+        // Decline: the dangling exclusion is replaced by one against the row actually seen.
+        try writer.exclude(studio.id, reborn.id)
+        all = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        #expect(all.first { $0.id == studio.id }?.notSameAsIDs == [reborn.id])
+        #expect(all.first { $0.id == reborn.id }?.notSameAsIDs == [studio.id])
+    }
+
+    /// The refusal and the suggestion agree in time: the old row's host is long expired, yet the
+    /// two rows answering now are suggested (both seen now), never grouped.
+    @Test("An old exclusion still refuses; the rows answering now are suggested (#620)")
+    func anOldExclusionStillSuggests() throws {
+        try reconcile([routerSeen], at: 0)
+        try reconcile([routerSeen, seen("10.0.0.10", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: 5)
+        let separated = try #require(try ModelContext(container).fetch(FetchDescriptor<LocalDevice>()).first { $0.ipAddress == "10.0.0.10" })
+        _ = try DeviceGroupWriter(context: context).ungroupForUser(separated.id)
+        let sixtyDays = 60.0 * 24 * 60
+
+        try reconcile([routerSeen, seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], at: sixtyDays)
+
+        let all = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        let reborn = try #require(all.first { $0.ipAddress == "10.0.0.77" })
+        #expect(try devices().allSatisfy { !$0.isGroup })
+        let rebornDevice = try #require(try devices().first { $0.contains(reborn.id) })
+        #expect(DeviceGroups.suggestions(for: rebornDevice, among: all, now: minutes(sixtyDays)).map(\.ipAddress) == ["10.0.0.40"],
+                "the expired old row isn't suggested; the device answering now is")
+    }
+
     @Test("A scan reconciled twice delivers once")
     func deliversOnce() throws {
         try reconcile([routerSeen], at: 0)

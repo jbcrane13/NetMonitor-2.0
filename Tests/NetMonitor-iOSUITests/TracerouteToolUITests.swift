@@ -4,12 +4,7 @@ import XCTest
 final class TracerouteToolUITests: IOSUITestCase {
 
     private func navigateToTracerouteTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let tracerouteCard = app.byID("tools_card_traceroute")
-        scrollToElement(tracerouteCard)
-        requireExists(tracerouteCard, timeout: 8, message: "Traceroute tool card should exist")
-        tracerouteCard.tap()
-        requireExists(app.byID("screen_tracerouteTool"), timeout: 8, message: "Traceroute tool screen should appear")
+        openTool(card: "tools_card_traceroute", screen: "screen_tracerouteTool")
     }
 
     // MARK: - Screen Existence
@@ -106,7 +101,7 @@ final class TracerouteToolUITests: IOSUITestCase {
         XCTAssertTrue(firstHop.waitForExistence(timeout: 15), "First hop row should appear")
         // FUNCTIONAL: hop row should contain address or latency data
         XCTAssertTrue(
-            !firstHop.staticTexts.hasNoMatches || firstHop.exists,
+            !app.texts(carrying: "tracerouteTool_row_1").hasNoMatches,
             "First hop row should contain hop data (address/latency)"
         )
     }
@@ -162,7 +157,7 @@ final class TracerouteToolUITests: IOSUITestCase {
             )
             // FUNCTIONAL: hop row should have content
             XCTAssertTrue(
-                !firstHop.staticTexts.hasNoMatches,
+                !app.texts(carrying: "tracerouteTool_row_1").hasNoMatches,
                 "Hop row should contain hop number, address, or latency data"
             )
             captureScreenshot(named: "Traceroute_HopRows")

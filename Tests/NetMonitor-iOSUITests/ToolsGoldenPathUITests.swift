@@ -106,12 +106,11 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
             "DNS Lookup: should enter loading state or show results/error"
         )
 
-        // FUNCTIONAL: verify DNS lookup produced query info or error
-        let hasQueryInfo = ui("dnsLookup_section_queryInfo").exists
-        let hasError = ui("dnsLookup_label_error").exists
-        let hasClearButton = app.buttons["dnsLookup_button_clear"].exists
+        // FUNCTIONAL: the loading state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasQueryInfo || hasError || hasClearButton,
+            waitForEither([
+                ui("dnsLookup_section_queryInfo"), ui("dnsLookup_label_error"), app.buttons["dnsLookup_button_clear"]
+            ], timeout: 30),
             "DNS Lookup: should produce query results, error, or clear button after execution"
         )
     }
@@ -277,11 +276,9 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
             "WHOIS: should enter loading state or show results/error"
         )
 
-        // FUNCTIONAL: verify WHOIS produced domain info or error
-        let hasDomainInfo = ui("whois_section_domainInfo").exists
-        let hasError = ui("whois_label_error").exists
+        // FUNCTIONAL: the loading state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasDomainInfo || hasError,
+            waitForEither([ui("whois_section_domainInfo"), ui("whois_label_error")], timeout: 30),
             "WHOIS: should produce domain info or error after lookup execution"
         )
     }
@@ -368,26 +365,27 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(runButton.isEnabled, "World Ping: run should be disabled without a host")
 
-        clearAndTypeText("google.com", into: app.textFields["worldPing_textfield_host"])
+        clearAndTypeText("google.com", into: app.textFields["worldPing_input_host"])
         XCTAssertTrue(runButton.isEnabled, "World Ping: run should be enabled after entering a host")
 
         runButton.tap()
+        // Rows are `worldPing_row_<id>`.
+        let worldPingRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'worldPing_row_'")).firstMatch
         XCTAssertTrue(
             waitForEither([
                 ui("worldPing_section_results"),
                 app.staticTexts.matching(
                     NSPredicate(format: "label CONTAINS[c] 'pinging' OR label CONTAINS[c] 'checking'")
                 ).firstMatch,
-                ui("worldPing_row")
+                worldPingRow
             ], timeout: 20),
             "World Ping: should enter running state or show location results"
         )
 
-        // FUNCTIONAL: verify world ping produced an outcome
-        let hasResults = ui("worldPing_section_results").exists
-        let hasRows = ui("worldPing_row").exists
+        // FUNCTIONAL: the running state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasResults || hasRows,
+            waitForEither([ui("worldPing_section_results"), worldPingRow], timeout: 30),
             "World Ping: should show location results or result rows after execution"
         )
     }
@@ -398,7 +396,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
 
         requireExists(
-            ui("geoTrace_map"),
+            ui("geoTrace_label_map"),
             message: "Geo Trace: map view should be visible"
         )
         let traceButton = requireExists(
@@ -407,13 +405,15 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(traceButton.isEnabled, "Geo Trace: trace should be disabled without a host")
 
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
         XCTAssertTrue(traceButton.isEnabled, "Geo Trace: trace should be enabled after entering a host")
 
         traceButton.tap()
-        let stopButton = app.buttons["geoTrace_button_stop"]
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
+        ).firstMatch
         let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
         let anyOutcome = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] 'hop' OR label CONTAINS[c] 'unreachable' OR label CONTAINS[c] 'timeout'")
@@ -452,7 +452,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(queryButton.isEnabled, "SSL Monitor: query should be disabled with empty domain")
 
-        clearAndTypeText("example.com", into: app.textFields["sslMonitor_textfield_domain"])
+        clearAndTypeText("example.com", into: app.textFields["ssl_monitor_input_domain"])
         XCTAssertTrue(queryButton.isEnabled, "SSL Monitor: query should be enabled after entering a domain")
 
         queryButton.tap()
@@ -479,16 +479,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
 
     // MARK: - Helpers
 
-    private func openTool(card cardID: String, screen screenID: String) {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should appear")
-        let card = ui(cardID)
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "\(cardID) should exist in tools grid").tap()
-        requireExists(ui(screenID), timeout: 8, message: "\(screenID) should appear after opening \(cardID)")
-    }
-
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 }

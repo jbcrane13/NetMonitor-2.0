@@ -4,12 +4,7 @@ import XCTest
 final class WHOISToolUITests: IOSUITestCase {
 
     private func navigateToWHOISTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let whoisCard = app.byID("tools_card_whois")
-        scrollToElement(whoisCard)
-        requireExists(whoisCard, timeout: 8, message: "WHOIS tool card should exist")
-        whoisCard.tap()
-        requireExists(app.byID("screen_whoisTool"), timeout: 8, message: "WHOIS tool screen should appear")
+        openTool(card: "tools_card_whois", screen: "screen_whoisTool")
     }
 
     // MARK: - Screen Existence
