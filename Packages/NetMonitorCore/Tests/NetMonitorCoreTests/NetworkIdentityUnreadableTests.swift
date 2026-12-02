@@ -15,7 +15,7 @@ extension NetworkIdentityControllerTests {
     }
 
     /// L holds keyA and N holds keyB, in one store, with a second copy of it opened afterwards.
-    private func twoCopies() throws -> TwoCopies {
+    func twoCopies() throws -> TwoCopies {
         let (store, dir, defaults) = try makeStore()
         let homeL = UUID()
         let siteN = UUID()
@@ -31,11 +31,11 @@ extension NetworkIdentityControllerTests {
         return TwoCopies(store: store, other: other, homeL: homeL, siteN: siteN, file: dir.appending(path: NetworkIdentityStore.fileName))
     }
 
-    private func moveKeyA(to id: UUID) -> (inout NetworkIdentityStore.Contents) -> Void {
+    func moveKeyA(to id: UUID) -> (inout NetworkIdentityStore.Contents) -> Void {
         { contents in NetworkIdentityController.approve(self.keyA, group: self.home, on: id, now: Date(), in: &contents) }
     }
 
-    private func setReadable(_ file: URL, _ readable: Bool) throws {
+    func setReadable(_ file: URL, _ readable: Bool) throws {
         try FileManager.default.setAttributes([.posixPermissions: readable ? 0o644 : 0o000], ofItemAtPath: file.path)
     }
 
