@@ -217,4 +217,96 @@ struct PlainRuleTargetLinkTests {
         #expect(model.draft?.hasTarget == false, "The draft offers a target, as the editor would warn")
         #expect(model.draft?.offersTarget == true)
     }
+
+    // MARK: - #576
+
+    /// "Tell me when the NAS goes offline" (no duration) with its target. The NAS goes down and a
+    /// phone takes its address before the target's next check, so the target never fails. The
+    /// scan's report is the target's to make, and the target reports the NAS still offline: that
+    /// alerts, once.
+    @Test func aRuleWithoutADurationAlertsWhenAnotherDeviceTakesTheAddressBeforeTheTargetFails() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlertRuleStore(defaults: defaults)
+        let device = nas()
+        let phone = LocalDevice(ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:99", hostname: "phone", deviceType: .phone)
+        phone.status = .offline
+        store.add(AlertRule(name: "NAS offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device.id)))
+        let target = UUID()
+        store.link(target: target, to: device.id)
+        let poster = ReviewPoster()
+        let rules = alerts(store, defaults, poster, devices: [device, phone], active: [target])
+
+        check(rules, target, reachable: true)
+        device.status = .offline
+        phone.status = .online
+        rules.handle(deviceChanges: [scanOffline(device)], devices: [device, phone], networkID: nil)
+        #expect(poster.requests.isEmpty, "The target reports the NAS's outage")
+        check(rules, target, reachable: true)
+        check(rules, target, reachable: true)
+
+        #expect(poster.requests.map(\.content.title) == ["NAS offline"])
+        #expect(poster.requests.first?.content.body == "uitest-nas went offline")
+    }
+
+    /// Editing a rule from the NAS to another device: the NAS's target stops following the NAS
+    /// (#576). A rule on another interface of the device keeps the link.
+    @Test func editingARuleOntoAnotherDeviceRemovesItsTargetsLink() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        ])
+        let context = container.mainContext
+        let device = nas()
+        let wifi = LocalDevice(ipAddress: "192.168.77.41", macAddress: "02:00:00:77:00:41", hostname: "uitest-nas", deviceType: .storage)
+        let group = UUID()
+        for member in [device, wifi] {
+            member.deviceGroupID = group
+            member.groupPrimaryID = device.id
+        }
+        let printer = LocalDevice(ipAddress: "192.168.77.50", macAddress: "02:00:00:77:00:50", hostname: "uitest-printer", deviceType: .printer)
+        let target = NetworkTarget(name: "NAS", host: device.ipAddress, targetProtocol: .icmp)
+        [device, wifi, printer].forEach(context.insert)
+        context.insert(target)
+        try context.save()
+        let store = AlertRuleStore(defaults: defaults)
+        var rule = AlertRule(name: "NAS offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: wifi.id))
+        store.add(rule)
+        store.link(target: target.id, to: device.id)
+
+        rule.name = "Storage offline"
+        store.update(rule, pruningLinksIn: context)
+        #expect(store.device(forTarget: target.id) == device.id, "The rule still names the NAS, by another interface")
+
+        rule.conditions.deviceID = printer.id
+        store.update(rule, pruningLinksIn: context)
+        #expect(store.device(forTarget: target.id) == nil, "No rule names the NAS: its target stops following it")
+    }
+
+    /// A stale row of another device at the address a linked target's device had: the draft for it
+    /// agrees with the editor that no target checks it, and its note quotes the interval of the
+    /// target it would add, not the linked target's (#576).
+    @Test func theDraftForAStaleRowAtALinkedDevicesAddressHasNoTarget() async throws {
+        let device = nas()
+        let stale = LocalDevice(ipAddress: device.ipAddress, macAddress: "02:00:00:77:00:98", hostname: "uitest-nas-old", deviceType: .storage)
+        let linked = NetworkTarget(name: "NAS", host: device.ipAddress, targetProtocol: .icmp, checkInterval: 120)
+        func links(_ id: UUID) -> UUID? { id == linked.id ? device.id : nil }
+        #expect(!PlainRuleMacViewModel.isMonitored(deviceID: stale.id, address: stale.ipAddress, targets: [linked], linkedDevice: links))
+
+        let model = viewModel()
+        model.text = nasSentence
+        await model.submit(devices: [device, stale], targets: [linked], isScanning: false, linkedDevice: links)
+        guard case let .pickDevice(choices)? = model.composer.outcome, let old = choices.first(where: { $0.id == stale.id }) else {
+            Issue.record("expected a choice between the two NAS rows")
+            return
+        }
+        model.choose(old)
+
+        #expect(model.draft?.device?.id == stale.id)
+        #expect(model.draft?.hasTarget == false, "As the editor says")
+        #expect(model.addsTarget)
+        #expect(model.notes.contains { $0.contains("checks it every 30 seconds") }, "\(model.notes)")
+    }
 }

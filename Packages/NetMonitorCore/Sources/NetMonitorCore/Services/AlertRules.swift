@@ -393,6 +393,15 @@ public struct AlertRuleEvaluator: Sendable {
             return durationRuleFires(rule.trigger, duration: duration, event: event, key: stateKey, now: now)
         }
         guard case let .latencyAbove(threshold) = rule.trigger else {
+            // A target whose device went down while another device took its address never fails a
+            // check: it reports the device still offline, and the scan's report is the target's to
+            // make. That report is the outage for a rule without a duration (#576);
+            // `isFirstAlertOfOutage` keeps it to one alert per outage, so a rule enabled mid-outage
+            // alerts at the next check, as a duration rule does.
+            if rule.trigger == .wentOffline, event.kind == .stillOffline, event.subject.monitoredTargetID != nil,
+               event.subject.deviceKey != nil {
+                return true
+            }
             return AlertRuleEngine.triggerMatches(rule.trigger, event.kind)
         }
         guard case let .latency(milliseconds) = event.kind else { return false }

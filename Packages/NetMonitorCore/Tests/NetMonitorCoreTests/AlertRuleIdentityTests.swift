@@ -311,4 +311,42 @@ struct AlertRuleIdentityTests {
         run(.stillOffline, target, at: 900)
         #expect(fired == ["Offline@0", "Down 5 min@0", "Offline@600", "Down 5 min@900"])
     }
+
+    // MARK: - #576
+
+    /// "Tell me when the NAS goes offline" (no duration) with its target. The NAS goes down and
+    /// another device takes its address before the target's next check, so the target never fails:
+    /// it reports the NAS still offline. The scan's report is the target's to make, so the target's
+    /// report alerts, once.
+    @Test func aRuleWithoutADurationAlertsWhenTheTargetOnlyEverReportsTheDeviceStillOffline() {
+        var evaluator = AlertRuleEvaluator()
+        let offline = AlertRule(name: "Offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: nasID))
+        let target = targetSubject(UUID())
+        var fired: [String] = []
+        func run(_ kind: AlertRuleEvent.Kind, _ subject: AlertRuleSubject, at time: TimeInterval, since: Date? = nil) {
+            fired += evaluator.evaluate([AlertRuleEvent(kind: kind, subject: subject, offlineSince: since)], rules: [offline], now: at(time))
+                .map { "\($0.event.subject.monitoredTargetID == nil ? "scan" : "target")@\(Int(time))" }
+        }
+        run(.latency(milliseconds: 4), target, at: 0)
+        run(.wentOffline, nas(named: "NAS"), at: 900, since: at(100))
+        run(.stillOffline, target, at: 960)
+        run(.stillOffline, target, at: 1020)
+        #expect(fired == ["target@960"])
+        // Back, then an ordinary outage: its down alerts and the checks after it don't.
+        run(.cameOnline, target, at: 1100)
+        run(.wentOffline, target, at: 1200)
+        run(.stillOffline, target, at: 1260)
+        #expect(fired == ["target@960", "target@1200"])
+    }
+
+    /// A target with no device row has no outage to remember, so its still-offline checks never
+    /// alert a rule without a duration (its down already did).
+    @Test func aStillOfflineCheckOfATargetWithoutADeviceNeverFiresARuleWithoutADuration() {
+        var evaluator = AlertRuleEvaluator()
+        let rule = AlertRule(name: "Offline", trigger: .wentOffline)
+        let unknown = AlertRuleSubject(name: "Router ping", ipAddress: "10.0.0.1", monitoredTargetID: UUID())
+        #expect(evaluator.evaluate([AlertRuleEvent(kind: .wentOffline, subject: unknown)], rules: [rule], now: at(0)).count == 1)
+        #expect(evaluator.evaluate([AlertRuleEvent(kind: .stillOffline, subject: unknown)], rules: [rule], now: at(60)).isEmpty)
+        #expect(evaluator.evaluate([AlertRuleEvent(kind: .stillOffline, subject: unknown)], rules: [rule], now: at(120)).isEmpty)
+    }
 }

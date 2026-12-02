@@ -40,6 +40,13 @@ final class AlertRuleStore {
         }
     }
 
+    /// Saves an edited rule, then drops the target links no rule names any more (#576): a rule moved
+    /// to another device stops its old device's target following that device.
+    func update(_ rule: AlertRule, pruningLinksIn context: ModelContext) {
+        update(rule)
+        pruneLinks(in: context)
+    }
+
     func delete(id: UUID) {
         mutate { $0.removeAll { $0.id == id } }
         // A link exists for a rule's device; with no rule left on it, the target stops following it.
