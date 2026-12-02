@@ -123,7 +123,7 @@ public final class NetworkIdentityController {
     /// The last write conflicted with another copy of the app, for one automatic re-resolve.
     @ObservationIgnored private var lastWriteConflicted = false
     /// Failed reads of the file, at commit (round 8) or in an update (#648), since a commit-time check last read it.
-    @ObservationIgnored private var unreadableChecks = 0
+    @ObservationIgnored var unreadableChecks = 0
     /// The running probe's identity and the token it started under: only it may end identifying.
     @ObservationIgnored private var probeID: UUID?
     @ObservationIgnored private var probeToken: JoinToken?
@@ -146,12 +146,12 @@ public final class NetworkIdentityController {
     @ObservationIgnored private let settleDelay: @Sendable (TimeInterval) -> Duration
     @ObservationIgnored private var pendingRetry: (@MainActor () -> Void)?
     @ObservationIgnored private var lastLoggedHintKind: String?
-    @ObservationIgnored private let store: NetworkIdentityStore
+    @ObservationIgnored let store: NetworkIdentityStore
     @ObservationIgnored let clock: NetworkJoinClock
     @ObservationIgnored private let readHint: @MainActor (String) -> RouterHintStatus
     @ObservationIgnored private let probe: @MainActor (UUID, NetworkGroup) async -> Bool?
     @ObservationIgnored private let requestDetection: @MainActor () -> Void
-    private static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
+    static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
 
     /// How long "no IPv6 router" must be read consistently, from the generation's start, before the
     /// no-hint approval is used or a no-hint answer accepted: a router advertisement can be late.
@@ -610,17 +610,6 @@ extension NetworkIdentityController {
         }
         return true
     }
-
-    /// The file couldn't be read: fail closed (round 8, #648). A second failed read before a commit-time
-    /// check reads it again moves to the damaged state, with its recovery card; true when it did.
-    func noteUnreadable() -> Bool {
-        unreadableChecks += 1
-        guard unreadableChecks > 1 else { return false }
-        Self.logger.error("Network identity file unreadable twice: paused")
-        store.pauseAsDamaged()
-        syncStoreState()
-        return true
-    }
 }
 
 // MARK: - Tentative networks
@@ -650,10 +639,10 @@ extension NetworkIdentityController {
         // Another copy of the app changed the file since: re-resolve before anything is saved (round 7).
         switch store.reloadIfChangedOnDisk() {
         case .unchanged:
-            unreadableChecks = 0
+            noteReadable()
         case .changed:
             Self.logger.notice("Network identity changed in another copy: identifying again")
-            unreadableChecks = 0
+            noteReadable()
             syncStoreState()
             state = .held(id, nil)
             detectAgain()
@@ -771,7 +760,7 @@ extension NetworkIdentityController {
     }
 
     /// Publishes the store's state (damaged, newer) where the card can observe it.
-    private func syncStoreState() {
+    func syncStoreState() {
         let damaged = store.state == .damaged
         if isDamaged != damaged {
             isDamaged = damaged
