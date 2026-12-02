@@ -101,6 +101,7 @@ public actor ScanAccumulator {
             source: existing.source,
             networkProfileID: existing.networkProfileID,
             openPorts: existing.openPorts,
+            probedPorts: existing.probedPorts,
             identity: existing.identity,
             bonjourClaims: existing.bonjourClaims
         )
@@ -173,6 +174,7 @@ public actor ScanAccumulator {
             source: existing.source,
             networkProfileID: existing.networkProfileID ?? incoming.networkProfileID,
             openPorts: existing.openPorts ?? incoming.openPorts,
+            probedPorts: existing.probedPorts ?? incoming.probedPorts,
             identity: existing.identity.merging(incoming.identity),
             // Every host claim is evidence; none is chosen over another (#594).
             bonjourClaims: existing.bonjourClaims + incoming.bonjourClaims.filter { !existing.bonjourClaims.contains($0) }

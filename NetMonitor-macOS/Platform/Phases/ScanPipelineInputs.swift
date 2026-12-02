@@ -7,7 +7,7 @@ import NetworkScanKit
 ///
 /// Before this (E9), `pipelineFactory` was `(bonjourServiceProvider, bonjourStopProvider) ->
 /// ScanPipeline` — it could see only the two Bonjour providers, so it had no way to reach
-/// `nameResolver`, `macVendorService` or `portChecker` and therefore could not construct the
+/// `nameResolver`, `macVendorService` or `portProber` and therefore could not construct the
 /// macOS enrichment phases. This struct widens the factory's input to everything it needs.
 struct ScanPipelineInputs: Sendable {
     let bonjourServiceProvider: @Sendable () async -> [BonjourServiceInfo]
@@ -22,9 +22,9 @@ struct ScanPipelineInputs: Sendable {
     /// via its `init(session:)`), so the concrete actor is itself the injection point.
     let macVendorService: MACVendorLookupService
 
-    /// Checks whether `host:port` is reachable. Same shape as
-    /// `DeviceDiscoveryCoordinator`'s `portChecker`, which stays on the coordinator's init.
-    let portChecker: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> Bool
+    /// Probes `host:port`: open, refused or no answer (#548). The coordinator's `probePort`, or its
+    /// injected `portChecker` read through `PortProbe.from`.
+    let portProber: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int32) async -> PortProbe
 
     /// Shell-ping fallback (ADR-003 / E3) for devices ICMP didn't cover. Returns the
     /// measured latency, or `nil` if unreachable.
@@ -39,7 +39,7 @@ struct ScanPipelineInputs: Sendable {
             phases: [
                 ShellNameResolutionPhase(resolver: nameResolver),
                 VendorLookupPhase(service: macVendorService),
-                QuickPortScanPhase(checker: portChecker),
+                QuickPortScanPhase(prober: portProber),
                 ShellPingLatencyPhase(pinger: pingRunner),
             ],
             concurrent: true

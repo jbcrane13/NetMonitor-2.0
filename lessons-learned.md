@@ -103,8 +103,8 @@ Project-specific notes for agents. Global lessons live in `~/.claude/lessons-lea
 - **The repo is public.** Evidence screenshots from the live Mac dashboard show the WAN IP and DNS servers: crop to the element or black them out before pushing to `pr-evidence/*`.
 
 ## 2026-11-23 — Security readout (#454)
-- **Only the macOS quick scan and the device-detail enrichment write `LocalDevice.openPorts`.** The Port Scanner tool persists nothing. A feature that reads ports must add them to `QuickPortScanPhase.commonPorts`; otherwise they are never measured (#549 tracks the enrichment's stale list).
-- **`openPorts` is a union that never forgets** (#548). A finding based on it says "found open", not "is open now".
+- **Only the macOS quick scan and the device-detail enrichment write `LocalDevice.openPorts`.** The Port Scanner tool persists nothing, by decision (#549): it scans hosts and ranges the user typed, not the saved inventory's quick list. Both writers probe `QuickPortScanPhase.commonPorts`; a feature that reads ports must add them there, otherwise they are never measured.
+- **A saved port is forgotten only when a scan reaches the device and the port is refused** (#548). A probe that times out (filtered, a sleep proxy, a stalled link) is no answer and keeps the saved state, so a finding still says "found open", not "is open now".
 - **Every Mac listens on TCP 5000** (Control Center, AirPlay Receiver). Gate any port-5000 rule by device type.
 - **The model can misattribute while passing grounding.** Asked about five findings, it put SMB on the router; every number was in the facts. Render the app's list; the model only writes an overview.
 

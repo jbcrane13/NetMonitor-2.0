@@ -82,10 +82,14 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         let join: NetworkJoinClock
         let context: ModelContext
         let container: ModelContainer
+        let store: NetworkIdentityStore
         var local: UUID { manager.localProfile?.id ?? UUID() }
     }
 
-    func setUp(_ box: Box, legacy: [String: UUID] = [:]) throws -> Setup {
+    func setUp(
+        _ box: Box, legacy: [String: UUID] = [:],
+        fetch: @escaping @MainActor (ModelContext) throws -> [LocalDevice] = ScanReconciler.fetchAllRows
+    ) throws -> Setup {
         let (container, context) = try base.makeStore()
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.168.1.10",
@@ -113,6 +117,7 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
             },
             portChecker: { _, _, _ in false },
             scanHistory: .forTesting(),
+            reconcilerFetch: fetch,
             dispatcher: DeviceEventDispatcher(),
             joinClock: join,
             gatewayIP: { "192.168.1.1" }
@@ -125,7 +130,7 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         coordinator.identity = identity
         manager.localNetworkIdentity = { identity.resolveID(group: $0, defaultID: $1) }
         manager.detectLocalNetwork()
-        return Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container)
+        return Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store)
     }
 
     private func row(_ setup: Setup, _ ip: String, _ name: String) throws -> LocalDevice {
@@ -245,6 +250,36 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         #expect(await setup.coordinator.identificationProbe(legacy: legacy) == true)
     }
 
+    /// #649: the saved-device fetch fails during the probe. That isn't "no saved devices": the probe is
+    /// inconclusive, so nothing is approved and the question is asked. The fetch is injected through the
+    /// coordinator's `reconcilerFetch` seam; before the fix the probe read rows with `try? … ?? []`,
+    /// which turns the failure into an empty history.
+    @Test func aFailedSavedDeviceFetchApprovesNothingAndAsks() async throws {
+        final class StoreSwitch { var isDown = false }
+        struct StoreUnavailable: Error {}
+        let fetchState = StoreSwitch()
+        let box = Box()
+        let legacy = UUID()
+        box.hint = .present(keyA)
+        box.holds = true
+        let setup = try setUp(box, legacy: ["en0|192.168.1.0/24": legacy]) { context in
+            if fetchState.isDown {
+                throw StoreUnavailable()
+            }
+            return try ScanReconciler.fetchAllRows(context)
+        }
+        await waitUntil { !box.gates.isEmpty }
+        fetchState.isDown = true
+        box.devices = [DeviceDiscoveryCoordinatorReconcileTests.engine("192.168.1.1", "another-router")]
+        box.release()
+        await setup.identity.probeTask?.value
+
+        #expect(setup.store.contents.approvals.isEmpty)
+        let group = NetworkGroup(interface: "en0", subnet: "192.168.1.0/24")
+        #expect(setup.identity.question == .isLegacy(group: group, key: keyA, record: legacy))
+        #expect(!setup.identity.authorizes(legacy))
+    }
+
     /// A scan asked for while the probe runs is refused (it would save nothing), and one runs once the
     /// network is identified (#645).
     @Test func aScanAskedForDuringIdentificationIsRefusedAndOneFollows() async throws {
@@ -278,6 +313,18 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         #expect(setup.identity.authorizes(legacy))
         await waitUntil { setup.coordinator.lastScanTime(for: legacy) != nil }
         #expect(setup.coordinator.lastScanTime(for: legacy) != nil)
+    }
+
+    /// #648: a Start over refused because the file can't be read right now says so and asks to try
+    /// again; otherwise the paused card explains Start over.
+    @Test func aRefusedStartOverAsksToTryAgain() {
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true).hasPrefix(
+            "Its saved file can't be read right now, so nothing was changed. Try again in a moment"
+        ))
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true).contains("kept aside"))
+        // Round 2: the attempt after the wait sets the file aside, and says so.
+        #expect(NetworkIdentityCard.rebuiltDetail.contains("the old file was kept aside and network recognition was rebuilt"))
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: false).hasPrefix("Its saved file couldn't be read"))
     }
 
     /// An option is named by what it holds, never by the generated name alone (#645).
