@@ -21,7 +21,6 @@ struct LiquidGlassFill<S: Shape>: View {
         self.tint = tint
     }
 
-    @ViewBuilder
     var body: some View {
         if #available(iOS 26.0, *) {
             shape

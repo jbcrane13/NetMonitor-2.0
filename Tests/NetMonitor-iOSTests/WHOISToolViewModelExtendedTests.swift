@@ -13,7 +13,9 @@ private final class MockWHOISServiceExtended: WHOISServiceProtocol, @unchecked S
 
     func lookup(query: String) async throws -> WHOISResult {
         lookupCallCount += 1
-        if shouldThrow { throw thrownError }
+        if shouldThrow {
+            throw thrownError
+        }
         return mockResult ?? WHOISResult(query: query, rawData: "")
     }
 }

@@ -70,7 +70,11 @@ struct MonitoringSettingsView: View {
             } header: {
                 Text("Speed Test")
             } footer: {
-                Text("Runs a speed test on this schedule while NetMonitor is open. Scheduled tests skip personal hotspots and Low Data Mode unless allowed. Results show as a 7-day trend in the Speed Test tool.")
+                Text("""
+                Runs a speed test on this schedule while NetMonitor is open. \
+                Scheduled tests skip personal hotspots and Low Data Mode unless allowed. \
+                Results show as a 7-day trend in the Speed Test tool.
+                """)
             }
 
             SwiftUI.Section {

@@ -228,7 +228,9 @@ struct BonjourDiscoveryServiceTests {
         var count1 = 0
         for await _ in stream1 {
             count1 += 1
-            if count1 > 0 { break }
+            if count1 > 0 {
+                break
+            }
         }
 
         service.stopDiscovery()

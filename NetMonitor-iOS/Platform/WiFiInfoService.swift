@@ -111,11 +111,8 @@ final class WiFiInfoService: NSObject, WiFiInfoServiceProtocol {
     private func fetchWiFiInfoModern() async -> WiFiInfo? {
         // Check location authorization first
         let authStatus = locationManager.authorizationStatus
-        guard authStatus == .authorizedWhenInUse || authStatus == .authorizedAlways else {
-            return nil
-        }
-
-        guard let network = await NEHotspotNetwork.fetchCurrent() else {
+        guard authStatus == .authorizedWhenInUse || authStatus == .authorizedAlways,
+              let network = await NEHotspotNetwork.fetchCurrent() else {
             return nil
         }
 

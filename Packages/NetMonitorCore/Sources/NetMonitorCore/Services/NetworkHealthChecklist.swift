@@ -214,7 +214,7 @@ public enum SystemDNSConfiguration {
         var buffer = [CChar](repeating: 0, count: 1024)
         let count = nm_copy_dns_servers(&buffer, Int32(buffer.count))
         guard count >= 0 else { return .unavailable }
-        let text = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let text = String(bytes: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, encoding: .utf8) ?? ""
         return usable(text.split(separator: "\n").map(String.init))
     }
 }

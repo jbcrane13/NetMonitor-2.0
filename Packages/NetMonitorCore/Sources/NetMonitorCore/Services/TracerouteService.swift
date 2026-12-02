@@ -215,7 +215,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     break
                 }
 
-                if destinationReached { break }
+                guard !destinationReached else { break }
             }
 
             let allTimeout = probeTimes.isEmpty
@@ -225,7 +225,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
             if let ip = hopIP {
                 hostname = await reverseDNS(ip)
                 // Don't set hostname if it matches the original host (redundant)
-                if hostname == host { hostname = nil }
+                if hostname == host {
+                    hostname = nil
+                }
             }
 
             continuation.yield(TracerouteHop(
@@ -236,7 +238,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 isTimeout: allTimeout
             ))
 
-            if destinationReached { break }
+            guard !destinationReached else { break }
         }
     }
 
@@ -296,7 +298,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // The API returns null values while nodes are still running — wait if not ready yet
             let allNull = pollJSON.values.allSatisfy { $0 is NSNull }
-            if allNull { continue }
+            guard !allNull else { continue }
 
             // Pick the first node with actual data (we requested max_nodes=1)
             guard let rawHops = pollJSON.values.first(where: { !($0 is NSNull) }) as? [[Any?]] else {
@@ -390,7 +392,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 isTimeout: allTimeout
             ))
 
-            if destinationReached { break }
+            guard !destinationReached else { break }
         }
     }
 

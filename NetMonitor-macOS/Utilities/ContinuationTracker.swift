@@ -53,7 +53,9 @@ final class ContinuationTracker: @unchecked Sendable {
     func tryResume() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if _hasResumed { return false }
+        if _hasResumed {
+            return false
+        }
         _hasResumed = true
         return true
     }

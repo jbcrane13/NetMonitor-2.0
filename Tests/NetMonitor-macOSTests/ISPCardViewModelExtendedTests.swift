@@ -399,7 +399,9 @@ struct ConnectivityCardViewModelExtendedTests {
 
         // Anchor pings run asynchronously — wait up to 10s for results.
         for _ in 0..<20 {
-            if !vm.anchorLatencies.isEmpty { break }
+            if !vm.anchorLatencies.isEmpty {
+                break
+            }
             try? await Task.sleep(for: .milliseconds(500))
         }
 

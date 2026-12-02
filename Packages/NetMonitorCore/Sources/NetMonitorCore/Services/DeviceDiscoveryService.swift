@@ -261,26 +261,23 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
         // Run the scan engine
         let engineRef = engine
-        _ = await engineRef.scan(pipeline: pipeline, context: context) { [weak self] progress, phaseID in
-            let shouldPublish = await MainActor.run {
-                guard let self else { return false }
-                return self.progressCoalescer.shouldPublish(
-                    progress: progress,
-                    phase: phaseID.rawValue,
-                    timestamp: ProcessInfo.processInfo.systemUptime
-                )
-            }
+        // The closure runs on the main actor itself: Swift 6.1 rejects sending the weak `self`
+        // into `MainActor.run` from a nonisolated closure (#535).
+        _ = await engineRef.scan(pipeline: pipeline, context: context) { @MainActor [weak self] progress, phaseID in
+            let shouldPublish = self?.progressCoalescer.shouldPublish(
+                progress: progress,
+                phase: phaseID.rawValue,
+                timestamp: ProcessInfo.processInfo.systemUptime
+            ) ?? false
             guard shouldPublish else { return }
 
             let snapshot = await engineRef.accumulator.snapshot()
-            await MainActor.run {
-                guard let self else { return }
-                self.scanProgress = progress
-                self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
-                self.discoveredDevicesToken = token
-                if let phase = ScanDisplayPhase(phaseID: phaseID) {
-                    self.scanPhase = phase
-                }
+            guard let self else { return }
+            self.scanProgress = progress
+            self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
+            self.discoveredDevicesToken = token
+            if let phase = ScanDisplayPhase(phaseID: phaseID) {
+                self.scanPhase = phase
             }
         }
 

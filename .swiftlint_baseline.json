@@ -2188,5 +2188,50 @@
       "ruleDescription": "Variable name 'g' should be between 2 and 50 characters long"
     },
     "text": "        let g: Double"
+  },
+  {
+    "violation": {
+      "severity": "warning",
+      "ruleName": "Function Parameter Count",
+      "ruleIdentifier": "function_parameter_count",
+      "location": {
+        "line": 576,
+        "character": 31,
+        "file": "Packages/NetMonitorCore/Sources/NetMonitorCore/Services/DeviceDiscoveryService.swift"
+      },
+      "ruleDescription": "Number of function parameters should be low.",
+      "reason": "Function should have 6 parameters or less: it currently has 8"
+    },
+    "text": "    nonisolated public static func inventoryMacSightings("
+  },
+  {
+    "violation": {
+      "severity": "warning",
+      "ruleName": "Function Parameter Count",
+      "ruleIdentifier": "function_parameter_count",
+      "location": {
+        "line": 334,
+        "character": 13,
+        "file": "Packages/NetMonitorCore/Sources/NetMonitorCore/Services/ScanReconciler.swift"
+      },
+      "ruleDescription": "Number of function parameters should be low.",
+      "reason": "Function should have 6 parameters or less: it currently has 7"
+    },
+    "text": "    private func refresh("
+  },
+  {
+    "violation": {
+      "severity": "warning",
+      "ruleName": "Cyclomatic Complexity",
+      "ruleIdentifier": "cyclomatic_complexity",
+      "location": {
+        "line": 47,
+        "character": 12,
+        "file": "Packages/NetworkScanKit/Sources/NetworkScanKit/ScanEngine.swift"
+      },
+      "ruleDescription": "Complexity of function bodies should be limited.",
+      "reason": "Function should have complexity 12 or less; currently complexity is 13"
+    },
+    "text": "    public func scan("
   }
 ]

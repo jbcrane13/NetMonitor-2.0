@@ -115,7 +115,6 @@ struct WebBrowserToolView: View {
 
     // MARK: - Recent URLs Section
 
-    @ViewBuilder
     private var recentURLsSection: some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             HStack {

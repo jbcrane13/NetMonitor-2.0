@@ -21,7 +21,9 @@ private final class MockTracerouteServiceExtended: TracerouteServiceProtocol, @u
                     if shouldDelayHops {
                         try? await Task.sleep(for: .milliseconds(5))
                     }
-                    if Task.isCancelled { break }
+                    if Task.isCancelled {
+                        break
+                    }
                     continuation.yield(hop)
                 }
                 continuation.finish()

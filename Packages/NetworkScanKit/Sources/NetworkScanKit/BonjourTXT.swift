@@ -41,7 +41,10 @@ public enum BonjourTXT {
 
     /// True for an Apple hardware model identifier: a product family then `major,minor`.
     static func isAppleModelIdentifier(_ model: String) -> Bool {
-        let families = #/(Mac|MacBook|MacBookAir|MacBookPro|Macmini|MacPro|iMac|iMacPro|iPhone|iPad|iPod|AppleTV|AudioAccessory|Watch|RealityDevice)\d+,\d+/#
+        let families = #/
+            (Mac|MacBook|MacBookAir|MacBookPro|Macmini|MacPro|iMac|iMacPro|iPhone|iPad|iPod
+            |AppleTV|AudioAccessory|Watch|RealityDevice)\d+,\d+
+            /#
         return model.trimmingCharacters(in: .whitespaces).wholeMatch(of: families) != nil
     }
 

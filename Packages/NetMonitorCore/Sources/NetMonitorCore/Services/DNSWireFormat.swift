@@ -160,10 +160,9 @@ enum DNSWireFormat {
     private static func parseSOARecord(domain: String, packet: Data, rdataOffset: Int, rdataLength: Int, ttl: UInt32) -> DNSRecord? {
         var offset = rdataOffset
 
-        guard let mname = parseDNSName(from: packet, offset: &offset) else { return nil }
-        guard let rname = parseDNSName(from: packet, offset: &offset) else { return nil }
-
-        guard packet.startIndex + offset + 20 <= packet.endIndex else { return nil }
+        guard let mname = parseDNSName(from: packet, offset: &offset),
+              let rname = parseDNSName(from: packet, offset: &offset),
+              packet.startIndex + offset + 20 <= packet.endIndex else { return nil }
 
         let base = packet.startIndex + offset
         let values = packet[base..<base + 20].withUnsafeBytes { ptr in
@@ -387,8 +386,7 @@ enum DNSWireFormat {
     private static func parseAnswers(_ data: Data, count: Int, offset: inout Int) -> [DNSRecord] {
         var records: [DNSRecord] = []
         for _ in 0..<count {
-            guard let name = parseDNSName(from: data, offset: &offset) else { break }
-            guard data.startIndex + offset + 10 <= data.endIndex else { break }
+            guard let name = parseDNSName(from: data, offset: &offset), data.startIndex + offset + 10 <= data.endIndex else { break }
 
             let base = data.startIndex + offset
             let rrtype = (UInt16(data[base]) << 8) | UInt16(data[base + 1])

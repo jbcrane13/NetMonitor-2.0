@@ -86,7 +86,6 @@ struct WorldPingToolView: View {
 
     // MARK: - Stats Bar
 
-    @ViewBuilder
     private var statsBar: some View {
         HStack(spacing: 0) {
             statItem(label: "Nodes", value: "\(viewModel.results.count)")
@@ -123,7 +122,6 @@ struct WorldPingToolView: View {
 
     // MARK: - Results
 
-    @ViewBuilder
     private var resultsSection: some View {
         VStack(alignment: .leading, spacing: Theme.Layout.itemSpacing) {
             Text("Results")

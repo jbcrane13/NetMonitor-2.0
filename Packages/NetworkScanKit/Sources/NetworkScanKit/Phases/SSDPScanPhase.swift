@@ -115,7 +115,7 @@ public struct SSDPScanPhase: ScanPhase, Sendable {
         await forEachBounded(candidates, limit: Self.maxConcurrentFetches, operation: { candidate -> (String, UPnPDeviceDescription?) in
             for url in candidate.urls {
                 guard !Task.isCancelled else { break }
-                let data = await withConnectionSlot { await fetch(url, interface) } ?? nil
+                let data = await withConnectionSlot { await fetch(url, interface) }.flatMap { $0 }
                 if let data, let description = UPnPDeviceDescription.parse(data) {
                     return (candidate.ip, description)
                 }

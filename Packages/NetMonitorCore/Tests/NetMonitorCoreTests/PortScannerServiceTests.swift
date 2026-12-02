@@ -172,7 +172,9 @@ struct PortScannerServiceIntegrationTests {
             var count = 0
             for await _ in await service.scan(host: "127.0.0.1", ports: Array(1...100), timeout: 5.0) {
                 count += 1
-                if count >= 1 { break }
+                if count >= 1 {
+                    break
+                }
             }
         }
         await service.stop()

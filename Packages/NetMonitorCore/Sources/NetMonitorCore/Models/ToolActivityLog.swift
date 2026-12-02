@@ -22,8 +22,12 @@ public struct ToolActivityItem: Identifiable, Sendable {
 
     public var timeAgoText: String {
         let interval = Date().timeIntervalSince(timestamp)
-        if interval < 60 { return "Just now" }
-        if interval < 3600 { return "\(Int(interval / 60))m ago" }
+        if interval < 60 {
+            return "Just now"
+        }
+        if interval < 3600 {
+            return "\(Int(interval / 60))m ago"
+        }
         return "\(Int(interval / 3600))h ago"
     }
 }

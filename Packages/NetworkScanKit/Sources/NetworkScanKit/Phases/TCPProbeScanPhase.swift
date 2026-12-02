@@ -254,7 +254,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
         let result = await withConnectionSlot { () async -> PortProbeOutcome in
             let host = NWEndpoint.Host(ip)
-            let endpoint = NWEndpoint.hostPort(host: host, port: NWEndpoint.Port(rawValue: port)!)
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .failed }
+            let endpoint = NWEndpoint.hostPort(host: host, port: nwPort)
             let params = NWParameters.tcp
             if let requiredInterfaceType {
                 params.requiredInterfaceType = requiredInterfaceType

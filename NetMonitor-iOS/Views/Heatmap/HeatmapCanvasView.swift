@@ -28,7 +28,7 @@ struct HeatmapCanvasView: View {
                     if let floorImage = viewModel.floorPlanImage {
                         Image(uiImage: floorImage)
                             .resizable()
-                            .aspectRatio(contentMode: .fit)
+                            .scaledToFit()
                             .frame(width: imageSize.width, height: imageSize.height)
                     }
 
@@ -36,7 +36,7 @@ struct HeatmapCanvasView: View {
                     if let heatmapCG = viewModel.heatmapImage {
                         Image(uiImage: UIImage(cgImage: heatmapCG))
                             .resizable()
-                            .aspectRatio(contentMode: .fill)
+                            .scaledToFill()
                             .frame(width: imageSize.width, height: imageSize.height)
                             .opacity(viewModel.heatmapOpacity)
                             .allowsHitTesting(false)

@@ -40,14 +40,22 @@ public final class PairedMac {
     }
 
     public var displayAddress: String {
-        if let ip = ipAddress { return "\(ip):\(port)" }
-        if let host = hostname { return "\(host):\(port)" }
+        if let ip = ipAddress {
+            return "\(ip):\(port)"
+        }
+        if let host = hostname {
+            return "\(host):\(port)"
+        }
         return "Not configured"
     }
 
     public var connectionStatusText: String {
-        if isConnected { return "Connected" }
-        if lastConnected != nil { return "Disconnected" }
+        if isConnected {
+            return "Connected"
+        }
+        if lastConnected != nil {
+            return "Disconnected"
+        }
         return "Never connected"
     }
 }

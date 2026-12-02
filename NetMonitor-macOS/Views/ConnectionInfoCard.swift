@@ -172,7 +172,6 @@ struct ConnectionInfoCard: View {
         }
     }
 
-    @ViewBuilder
     private func signalBars(for rssi: Int) -> some View {
         HStack(spacing: 2) {
             ForEach(0..<4, id: \.self) { index in
