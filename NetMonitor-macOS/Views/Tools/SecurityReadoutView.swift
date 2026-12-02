@@ -138,7 +138,9 @@ private struct SecurityReadoutContent: View {
     }
 
     private var footer: some View {
-        Text("Findings come from fixed rules and the ports scans found open. A port stays listed until the device's record is cleared.")
+        Text(
+            "Findings come from fixed rules and the ports scans found open. A port stays listed until a scan that reaches the device finds it closed."
+        )
             .font(.caption)
             .foregroundStyle(MacTheme.Colors.labelSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)

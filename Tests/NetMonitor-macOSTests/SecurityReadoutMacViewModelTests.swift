@@ -96,6 +96,22 @@ struct SecurityReadoutMacViewModelTests {
         #expect(viewModel.overview == answer)
     }
 
+    /// #548: a scan found the camera's telnet port closed. Its finding leaves the list, and the
+    /// overview written about the old findings (which mentioned telnet) no longer shows.
+    @Test func aPortFoundClosedDropsItsFindingAndTheOverviewThatDescribedIt() async {
+        let answer = "The camera has Telnet open."
+        let viewModel = SecurityReadoutMacViewModel(service: FixedAnswerInsightService(answer: answer))
+        await viewModel.refresh(devices: devices, networkProfileID: home, isScanning: false)
+        #expect(viewModel.overview == answer)
+
+        let afterScan = devices
+        afterScan[1].openPorts = [80]
+        await viewModel.refresh(devices: afterScan, networkProfileID: home, isScanning: true)
+
+        #expect(viewModel.findings.map(\.title) == ["HTTP admin page port 80 is open", "SMB file sharing port 445 is open"])
+        #expect(viewModel.overview == nil)
+    }
+
     @Test func anotherNetworkWithTheSameCountsGetsItsOwnOverview() async {
         // Counts-only requests can match across networks; switching must not leave the readout blank.
         let office = UUID()

@@ -10,7 +10,7 @@ extension ScanPhaseID {
 }
 
 /// Quick TCP fingerprinting scan over every accumulator entry, writing `openPorts`
-/// (E7).
+/// (E7) and, for each device it finished, `probedPorts` (#548).
 ///
 /// `checker` still runs under `withConnectionSlot`, exactly as today — that happens inside
 /// the checker itself (the default is `DeviceDiscoveryCoordinator.checkPort`), unchanged by
@@ -61,7 +61,7 @@ struct QuickPortScanPhase: ScanPhase, Sendable {
         var completed = 0
         let checker = self.checker
 
-        await forEachBounded(devices, limit: maxConcurrentHosts, operation: { device -> (String, [Int]) in
+        await forEachBounded(devices, limit: maxConcurrentHosts, operation: { device -> (String, [Int])? in
             let ip = device.ipAddress
             var openPorts: [Int] = []
             await withTaskGroup(of: (Int, Bool).self) { portGroup in
@@ -75,10 +75,14 @@ struct QuickPortScanPhase: ScanPhase, Sendable {
                     openPorts.append(port)
                 }
             }
+            // A probe cut off by the phase deadline reads as closed: none of them count (#548).
+            guard !Task.isCancelled else { return nil }
             return (ip, openPorts.sorted())
-        }, onResult: { ip, openPorts in
+        }, onResult: { result in
             completed += 1
-            if !openPorts.isEmpty {
+            if let (ip, openPorts) = result {
+                // Every port was probed, so the saved ports this scan found closed are dropped (#548).
+                // Only an open port is evidence the device answered.
                 await accumulator.upsert(DiscoveredDevice(
                     ipAddress: ip,
                     hostname: nil,
@@ -87,8 +91,9 @@ struct QuickPortScanPhase: ScanPhase, Sendable {
                     latency: nil,
                     discoveredAt: Date(),
                     source: .local,
-                    openPorts: openPorts
-                ))
+                    openPorts: openPorts,
+                    probedPorts: Self.commonPorts
+                ), confirmsPresence: !openPorts.isEmpty)
             }
             await onProgress(Double(completed) / Double(max(total, 1)))
         })

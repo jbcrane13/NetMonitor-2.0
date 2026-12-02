@@ -384,8 +384,8 @@ public struct ScanReconciler {
         }
     }
 
-    /// What an answering device tells its row: address, names, MAC, identity, ports, and its
-    /// Bonjour host (#594).
+    /// What an answering device tells its row: address, names, MAC, identity, ports (open ones added,
+    /// probed closed ones dropped), and its Bonjour host (#594).
     private static func fill(_ row: LocalDevice, from device: DiscoveredDevice, now: Date) {
         row.ipAddress = device.ipAddress
         if let hostname = device.hostname, !hostname.isEmpty {
@@ -399,8 +399,12 @@ public struct ScanReconciler {
             row.macAddress = mac
         }
         row.mergeIdentity(device.identity)
-        if let ports = device.openPorts, !ports.isEmpty {
-            row.openPorts = Set(row.openPorts ?? []).union(ports).sorted()
+        // A port the scan probed and found closed is forgotten; one it didn't probe keeps its last
+        // known state (#548).
+        let probed = Set(device.probedPorts ?? [])
+        let open = device.openPorts ?? []
+        if !probed.isEmpty || !open.isEmpty {
+            row.openPorts = Set(row.openPorts ?? []).subtracting(probed).union(open).sorted()
         }
         recordBonjourHost(on: row, from: device.bonjourClaims, now: now)
     }
