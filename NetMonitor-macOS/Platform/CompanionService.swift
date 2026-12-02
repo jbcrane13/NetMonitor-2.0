@@ -75,7 +75,7 @@ actor CompanionService: CompanionServiceProtocol {
         /// Deferred work for this link, cancelled when it closes.
         var tasks: [UUID: Task<Void, Never>] = [:]
         var runningModelRequests = 0
-        /// Its `modelRequest`s, so a `modelCancel` finds its task (#586).
+        /// Its `modelRequest`s and `insightRequest`s, so a `modelCancel` finds its task (#586, #588).
         var modelRequests = CompanionModelRequestLedger()
     }
 
@@ -621,9 +621,9 @@ extension CompanionService {
     /// checks the link's authorisation when it starts, so a revoke that lands first means the
     /// handler never runs; closing the link cancels it.
     ///
-    /// A `modelRequest` (#586) is also keyed by its request ID: one whose ID is running or spent
-    /// on this link is dropped. A busy reply goes out in the batch, not on a task of its own, so
-    /// the one receive per link bounds them.
+    /// A `modelRequest` (#586) or `insightRequest` (#588) is also keyed by its request ID: one
+    /// whose ID is running or spent on this link is dropped. A busy reply goes out in the batch,
+    /// not on a task of its own, so the one receive per link bounds them.
     private func deferModelRequest(_ message: CompanionMessage, from clientID: UUID) async {
         guard var link = links[clientID], link.modelRequests.admits(Self.modelRequestID(of: message)) else { return }
         guard link.runningModelRequests < limits.maximumModelRequests else {

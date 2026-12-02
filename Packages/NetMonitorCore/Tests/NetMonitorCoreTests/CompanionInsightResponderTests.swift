@@ -163,6 +163,49 @@ struct CompanionInsightResponderTests {
     }
 }
 
+/// Cancelled while it waits on the setting or the scan check, a request spends nothing (#677 review).
+struct InsightCancelBeforeAdmissionTests {
+    private static func payload() -> InsightRequestPayload {
+        InsightRequestPayload(requestID: UUID(), request: InsightRequest(subject: "s", facts: ["a"]))
+    }
+
+    @Test("cancelled while waiting on isAllowed or isScanning: no budget spent, no model stream opened", arguments: [true, false])
+    func cancelledBeforeAdmission(duringAllowedCheck: Bool) async {
+        let service = GatedInsightService()
+        let admission = ModelAdmission(companionBudget: 1)
+        let paused = AsyncSignal()
+        let resume = AsyncSignal()
+        let wait: @Sendable () async -> Void = {
+            await paused.fire()
+            await resume.wait()
+        }
+        let responder = CompanionInsightResponder(
+            service: service, admission: admission,
+            isAllowed: {
+                if duringAllowedCheck {
+                    await wait()
+                }
+                return true
+            },
+            isScanning: {
+                if !duringAllowedCheck {
+                    await wait()
+                }
+                return false
+            }
+        )
+        let reply = Task { await responder.respond(to: Self.payload(), authorization: .always) }
+        await paused.wait()
+        reply.cancel()
+        await resume.fire()
+        #expect(await reply.value.failureReason == .unavailable)
+        #expect(service.askedCount == 0, "no model stream was opened")
+        let next = admission.admitCompanion()
+        #expect(next != nil, "the one request of the budget is still unspent")
+        next.map(admission.release)
+    }
+}
+
 /// A one-shot signal: `wait` returns once `fire` has been called, before or after.
 actor AsyncSignal {
     private var fired = false
@@ -262,8 +305,49 @@ final class UncooperativeInsightService: InsightServiceProtocol, Sendable {
     func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? { nil }
 }
 
+/// A model that answers nothing and stops when its stream is cancelled, recording that it was (#588).
+final class StoppableInsightService: InsightServiceProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked = 0
+    private var stopped = 0
+
+    var isAvailable: Bool { true }
+    var askedCount: Int { lock.withLock { asked } }
+    var stoppedCount: Int { lock.withLock { stopped } }
+
+    func explain(_ request: InsightRequest) -> AsyncStream<InsightUpdate> {
+        AsyncStream { continuation in
+            lock.withLock { asked += 1 }
+            continuation.onTermination = { [weak self] _ in
+                self?.lock.withLock { self?.stopped += 1 }
+            }
+        }
+    }
+
+    func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? { nil }
+}
+
 /// The insight responder shares the companion slot properly (#586 review).
 struct CompanionInsightSlotTests {
+    @Test("a request cancelled while the model works stops the model and frees the slot at once (#588)")
+    func cancelStopsModelAndFreesSlot() async {
+        let admission = ModelAdmission()
+        let model = StoppableInsightService()
+        let responder = CompanionInsightResponder(service: model, admission: admission)
+        let payload = InsightRequestPayload(requestID: UUID(), request: InsightRequest(subject: "s", facts: ["a"]))
+        let reply = Task { await responder.respond(to: payload, authorization: .always) }
+        await waitForModel { model.askedCount == 1 }
+        let cancelled = ContinuousClock.now
+        reply.cancel()
+        _ = await reply.value
+        #expect(ContinuousClock.now - cancelled < .seconds(2), "not left to the 20 s cap")
+        #expect(model.stoppedCount == 1)
+        #expect(!admission.isCompanionSlotHeld)
+        let next = admission.admitCompanion()
+        #expect(next != nil, "the next request is admitted at once")
+        next.map(admission.release)
+    }
+
     @Test("a timed-out insight request keeps the slot until its model really stops")
     func timeoutHoldsTheSlot() async {
         let admission = ModelAdmission()
