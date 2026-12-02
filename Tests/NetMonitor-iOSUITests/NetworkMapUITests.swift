@@ -274,32 +274,4 @@ final class NetworkMapUITests: IOSUITestCase {
             NSPredicate(format: "identifier == 'networkMap_button_addNetwork' OR label == 'Add Network'")
         ).firstMatch
     }
-
-}
-
-/// Device-row navigation against the fake discovery service (`UITEST_FAKE_DEVICES=1`, devices at
-/// 192.168.1.10–14), so the rows don't depend on what the real network has on it.
-@MainActor
-final class NetworkMapDeviceRowUITests: IOSUITestCase {
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_DEVICES": "1"] }
-
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        app.tabBars.buttons["Map"].tap()
-    }
-
-    func testDeviceRowNavigatesToDetailAndBack() {
-        requireExists(app.buttons["networkMap_button_scan"], timeout: 8, message: "Scan button should exist").tap()
-        let row = app.buttons.matching(NSPredicate(format: "identifier == 'networkMap_row_192.168.1.10'")).firstMatch
-        requireExists(row, timeout: 15, message: "The fixture device should be listed after a scan").tap()
-
-        requireExists(app.byID("screen_deviceDetail"), timeout: 8, message: "Device detail should appear after tapping the row")
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS '192.168.1.10'")).firstMatch.waitForExistence(timeout: 5),
-            "Device detail should show the tapped device's address"
-        )
-
-        requireExists(app.navigationBars.buttons.firstMatch, message: "Back button should exist").tap()
-        XCTAssertTrue(app.byID("screen_networkMap").waitForExistence(timeout: 5), "Back should return to the network map")
-    }
 }

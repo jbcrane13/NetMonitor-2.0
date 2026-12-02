@@ -51,19 +51,13 @@ final class WiFiHeatmapSurveyExportE2ETests: IOSUITestCase {
         let shareButton = ui("heatmap_button_share")
         requireExists(shareButton, timeout: 5, message: "Share button should be visible")
 
-        // Attempt to tap and assert share sheet appears
+        // The seeded survey has measurements, so Share is enabled and must present the share sheet
+        // (a UIActivityViewController: its SwiftUI id may not reach XCUI, so its system view counts too).
+        XCTAssertTrue(shareButton.isEnabled, "Share should be enabled for the seeded survey's measurements")
         shareButton.tap()
         let shareSheet = ui("heatmap_sheet_share")
-
-        if shareSheet.waitForExistence(timeout: 3) {
-            XCTAssertTrue(shareSheet.exists, "Share sheet should appear when share button is tapped")
-            captureScreenshot(named: "Heatmap_ShareSheetPresented")
-            // Dismiss by tapping outside or cancel
-            app.swipeDown()
-        } else {
-            // Share button may be disabled without data; document and continue
-            XCTAssertTrue(shareButton.exists, "Share button exists; may be disabled without measurement data")
-            captureScreenshot(named: "Heatmap_ShareButtonExists")
-        }
+        let activityView = app.otherElements["ActivityListView"]
+        XCTAssertTrue(waitForEither([shareSheet, activityView], timeout: 5), "Share sheet should appear when Share is tapped")
+        captureScreenshot(named: "Heatmap_ShareSheetPresented")
     }
 }
