@@ -26,4 +26,84 @@ struct BackgroundTaskEventFlushTests {
         #expect(completedWith == true)
         #expect(savedWhenCompleted == ["Scan Complete — 3 devices found"])
     }
+
+    // MARK: - Every handler ends through the flush
+
+    /// The order the flush and the task's completion happen in.
+    final class Steps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [String] = []
+        var all: [String] { lock.withLock { recorded } }
+        func append(_ step: String) { lock.withLock { recorded.append(step) } }
+    }
+
+    /// A system task stand-in that iOS expires as soon as the handler sets its expiration handler,
+    /// so the handler stops at its first cancellation check.
+    final class ExpiringTask: BackgroundTaskHandle, @unchecked Sendable {
+        let steps: Steps
+        var expirationHandler: (() -> Void)? {
+            didSet { expirationHandler?() }
+        }
+
+        init(steps: Steps) {
+            self.steps = steps
+        }
+
+        func setTaskCompleted(success: Bool) {
+            steps.append("complete(\(success))")
+        }
+    }
+
+    func makeService(_ steps: Steps) -> BackgroundTaskService {
+        // Never registered, so nothing reaches BGTaskScheduler (#309).
+        BackgroundTaskService(
+            registerTask: { _, _, _ in false }, submitTask: { _ in }, cancelTask: { _ in },
+            flushEvents: { steps.append("flush") }
+        )
+    }
+
+    /// Runs `handle` with a task that expires at once, waits for it to end, and returns the steps.
+    func expire(_ handle: @escaping @MainActor (BackgroundTaskService, ExpiringTask) async -> Void) async -> [String] {
+        let steps = Steps()
+        let service = makeService(steps)
+        let task = ExpiringTask(steps: steps)
+        await handle(service, task)
+        return steps.all
+    }
+
+    /// The flush, then one completion. Whether the expiry or the handler's own end completes the
+    /// task depends on whether the handler suspends before it ends; both go through `complete`.
+    func savedThenCompleted(_ steps: [String]) -> Bool {
+        steps.count == 2 && steps[0] == "flush" && steps[1].hasPrefix("complete(")
+    }
+
+    @Test func theRefreshTaskSavesEventsBeforeItCompletesOnExpiry() async {
+        let steps = await expire { service, task in await service.handleRefreshTask(task) }
+        #expect(savedThenCompleted(steps), "\(steps)")
+    }
+
+    @Test func theSyncTaskSavesEventsBeforeItCompletesOnExpiry() async {
+        let steps = await expire { service, task in await service.handleSyncTask(task) }
+        #expect(savedThenCompleted(steps), "\(steps)")
+    }
+
+    @Test func theScanTaskSavesEventsBeforeItCompletesOnExpiry() async {
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: "scheduledScan_enabled")
+        defer { restoreDefault(defaults, key: "scheduledScan_enabled", to: original) }
+        defaults.set(true, forKey: "scheduledScan_enabled")
+
+        let steps = await expire { service, task in await service.handleScheduledNetworkScanTask(task) }
+        #expect(savedThenCompleted(steps), "\(steps)")
+    }
+
+    @Test func theScanTaskTurnedOffSavesEventsBeforeItCompletes() async {
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: "scheduledScan_enabled")
+        defer { restoreDefault(defaults, key: "scheduledScan_enabled", to: original) }
+        defaults.set(false, forKey: "scheduledScan_enabled")
+
+        let steps = await expire { service, task in await service.handleScheduledNetworkScanTask(task) }
+        #expect(steps == ["flush", "complete(true)"])
+    }
 }

@@ -7,6 +7,15 @@ import WidgetKit
 import Network
 import os
 
+/// What a background task handler uses of the system's task: tests drive the handlers with a
+/// stand-in (#517).
+protocol BackgroundTaskHandle: AnyObject {
+    var expirationHandler: (() -> Void)? { get set }
+    func setTaskCompleted(success: Bool)
+}
+
+extension BGTask: BackgroundTaskHandle {}
+
 /// Manages background task scheduling for periodic network checks
 @MainActor
 final class BackgroundTaskService {
@@ -172,7 +181,7 @@ final class BackgroundTaskService {
         setTaskCompleted(success)
     }
 
-    private func handleRefreshTask(_ task: BGAppRefreshTask) async {
+    func handleRefreshTask(_ task: some BackgroundTaskHandle) async {
         let taskStartTime = Date()
         Self.logger.info("📱 Refresh task started")
 
@@ -258,7 +267,7 @@ final class BackgroundTaskService {
         await recordHealthSample(isCancelled: { taskCancelled })
     }
 
-    private func handleSyncTask(_ task: BGProcessingTask) async {
+    func handleSyncTask(_ task: some BackgroundTaskHandle) async {
         let taskStartTime = Date()
         Self.logger.info("🔄 Sync task started")
 
@@ -360,7 +369,7 @@ final class BackgroundTaskService {
         }
     }
 
-    private func handleScheduledNetworkScanTask(_ task: BGProcessingTask) async {
+    func handleScheduledNetworkScanTask(_ task: some BackgroundTaskHandle) async {
         let taskStartTime = Date()
         Self.logger.info("🔍 Network scan task started")
 
