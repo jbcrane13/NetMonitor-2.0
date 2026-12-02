@@ -10,6 +10,14 @@ private actor ReachableService: NetMonitor_macOS.NetworkMonitorService {
     }
 }
 
+@MainActor
+private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
 @Suite(.serialized)
 @MainActor
 struct TargetAdderTests {
