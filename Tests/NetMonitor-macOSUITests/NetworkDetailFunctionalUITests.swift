@@ -113,8 +113,8 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         requireExists(pingButton, timeout: 5, message: "Device detail should offer a Ping action")
         pingButton.click()
 
-        // The sheet root's id (devices_section_pingSheet) is stamped over its
-        // controls on macOS 27, so devicePingSheet_button_close is not exposed.
+        // The sheet root is a `.contain` group (#263), so its controls keep their own ids;
+        // `.firstMatch` because the group and its children are separate elements.
         let pingSheet = ui("devices_section_pingSheet").firstMatch
         requireExists(pingSheet, timeout: 5, message: "Ping action should open the device ping sheet")
         requireExists(staticText("Target:"), timeout: 3, message: "Ping sheet should show its target row")

@@ -70,6 +70,8 @@ struct ConnectivityCard: View {
             anchorPingsView
         }
         .macGlassCard(cornerRadius: 14, padding: 10, statusGlow: MacTheme.Colors.info)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Connectivity")
         .accessibilityIdentifier("dashboard_card_connectivity")
         .task {
             await vm.load()

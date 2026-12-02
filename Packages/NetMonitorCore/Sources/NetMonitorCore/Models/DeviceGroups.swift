@@ -123,10 +123,11 @@ public enum DeviceGroups {
     /// Every row of the groups `groupIDs`, by predicate.
     public static func members(ofGroups groupIDs: Set<UUID>, in context: ModelContext) throws -> [LocalDevice] {
         guard !groupIDs.isEmpty else { return [] }
-        // SwiftData's SQL can't translate `??` or optional binding here; the unwrap is guarded.
+        // Compared as optionals: before iOS 27 / macOS 27, SwiftData rejects a force unwrap in a
+        // predicate (`unsupportedPredicate`), so every group read failed there (#535).
+        let ids: [UUID?] = groupIDs.map { $0 }
         return try context.fetch(FetchDescriptor<LocalDevice>(
-            // swiftlint:disable:next force_unwrapping
-            predicate: #Predicate { $0.deviceGroupID != nil && groupIDs.contains($0.deviceGroupID!) }
+            predicate: #Predicate { ids.contains($0.deviceGroupID) }
         ))
     }
 

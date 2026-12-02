@@ -244,6 +244,7 @@ struct SSLCertificateMonitorView: View {
                             TextField("Notes (optional)", text: $notes)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 160)
+                                .accessibilityIdentifier("sslMonitor_textfield_notes")
                             Button("Add") {
                                 Task {
                                     await tracker.addDomain(result.domain, port: result.port, notes: notes.isEmpty ? nil : notes)

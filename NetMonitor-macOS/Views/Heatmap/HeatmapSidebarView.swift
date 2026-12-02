@@ -238,6 +238,7 @@ struct HeatmapSidebarView: View {
             }
         }
         .font(.caption)
+        .accessibilityIdentifier("heatmap_disclosure_nearbyAPs")
     }
 
     // MARK: - Analyze Content
