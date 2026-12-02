@@ -277,11 +277,9 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
             "WHOIS: should enter loading state or show results/error"
         )
 
-        // FUNCTIONAL: verify WHOIS produced domain info or error
-        let hasDomainInfo = ui("whois_section_domainInfo").exists
-        let hasError = ui("whois_label_error").exists
+        // FUNCTIONAL: the loading state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasDomainInfo || hasError,
+            waitForEither([ui("whois_section_domainInfo"), ui("whois_label_error")], timeout: 30),
             "WHOIS: should produce domain info or error after lookup execution"
         )
     }
@@ -372,22 +370,23 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         XCTAssertTrue(runButton.isEnabled, "World Ping: run should be enabled after entering a host")
 
         runButton.tap()
+        // Rows are `worldPing_row_<id>`.
+        let worldPingRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'worldPing_row_'")).firstMatch
         XCTAssertTrue(
             waitForEither([
                 ui("worldPing_section_results"),
                 app.staticTexts.matching(
                     NSPredicate(format: "label CONTAINS[c] 'pinging' OR label CONTAINS[c] 'checking'")
                 ).firstMatch,
-                ui("worldPing_row")
+                worldPingRow
             ], timeout: 20),
             "World Ping: should enter running state or show location results"
         )
 
-        // FUNCTIONAL: verify world ping produced an outcome
-        let hasResults = ui("worldPing_section_results").exists
-        let hasRows = ui("worldPing_row").exists
+        // FUNCTIONAL: the running state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasResults || hasRows,
+            waitForEither([ui("worldPing_section_results"), worldPingRow], timeout: 30),
             "World Ping: should show location results or result rows after execution"
         )
     }

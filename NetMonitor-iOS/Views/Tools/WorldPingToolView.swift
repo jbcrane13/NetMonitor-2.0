@@ -142,6 +142,8 @@ struct WorldPingToolView: View {
                 }
             }
         }
+        // Without `.contain` this identifier replaces the identifiers of the views inside it.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("worldPing_section_results")
     }
 
