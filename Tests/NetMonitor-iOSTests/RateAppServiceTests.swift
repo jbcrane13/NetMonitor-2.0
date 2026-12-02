@@ -31,9 +31,31 @@ struct RateAppServiceTests {
 
     @Test("requestReview does not crash in test sandbox")
     func requestReviewDoesNotCrash() {
-        // In the test sandbox there is no foreground UIWindowScene, so
-        // requestReview() should silently no-op without throwing.
-        RateAppService.requestReview()
+        // The host app may or may not have a foreground scene;
+        // either way requestReview() must not throw or crash. Not a UI-test launch, so it reaches the presenter.
+        RateAppService.requestReview(isUITesting: false)
+    }
+
+    @Test("A UI-test launch never presents the review prompt (#523)")
+    func uiTestLaunchSuppressesTheReviewPrompt() {
+        var presented = false
+        let result = RateAppService.requestReview(isUITesting: true) {
+            presented = true
+            return true
+        }
+        #expect(!presented)
+        #expect(!result)
+    }
+
+    @Test("A normal launch still presents the review prompt (#523)")
+    func normalLaunchPresentsTheReviewPrompt() {
+        var presented = false
+        let result = RateAppService.requestReview(isUITesting: false) {
+            presented = true
+            return true
+        }
+        #expect(presented)
+        #expect(result)
     }
 
     @Test("openReviewPage does not crash when URL is valid")
