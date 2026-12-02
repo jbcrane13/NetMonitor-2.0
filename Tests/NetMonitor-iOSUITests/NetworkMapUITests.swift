@@ -51,10 +51,9 @@ final class NetworkMapUITests: IOSUITestCase {
         requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
         requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
 
-        let manualTab = app.segmentedControls.buttons["Manual"]
-        if manualTab.waitForExistence(timeout: 3) {
-            manualTab.tap()
-        }
+        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        requireExists(manualTab, message: "Manual tab should exist in the Add Network sheet").tap()
 
         let gatewayField = app.textFields["addNetwork_textfield_gateway"]
         let cidrField = app.textFields["addNetwork_textfield_subnet"]
@@ -249,10 +248,9 @@ final class NetworkMapUITests: IOSUITestCase {
         requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
         requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
 
-        let manualTab = app.segmentedControls.buttons["Manual"]
-        if manualTab.waitForExistence(timeout: 3) {
-            manualTab.tap()
-        }
+        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        requireExists(manualTab, message: "Manual tab should exist in the Add Network sheet").tap()
 
         let gatewayField = app.textFields["addNetwork_textfield_gateway"]
         if gatewayField.waitForExistence(timeout: 5) {
