@@ -65,6 +65,20 @@ public final class NetworkIdentityStore {
     /// (#648). Hold, as at commit (round 8).
     public struct Unreadable: Error {}
 
+    /// What a Start over did (#648 round 2).
+    public enum StartOverResult: Equatable, Sendable {
+        /// A valid file was there (repaired by another copy, or by restoring its read permission): loaded.
+        case loaded
+        /// Rebuilt from the v1 map and every known network over a missing or damaged file.
+        case rebuilt
+        /// The file couldn't be read even after the wait: it was moved aside, kept, and rebuilt.
+        case setAside
+    }
+
+    /// How long after the first refused Start over an unreadable file may be set aside: a momentary
+    /// failure never triggers it (#648 round 2).
+    nonisolated public static let setAsideWait: TimeInterval = 30
+
     public typealias Writer = (Data, URL) throws -> Void
 
     nonisolated public static let schemaVersion = 1
@@ -88,6 +102,8 @@ public final class NetworkIdentityStore {
     private let reservedIDs: @MainActor () -> Set<UUID>
     private let write: Writer
     private let now: () -> Date
+    /// When Start over first found the file unreadable (this launch), for `setAsideWait`.
+    private var firstUnreadableStartOver: Date?
     private static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
 
     /// - Parameters:
@@ -153,9 +169,14 @@ public final class NetworkIdentityStore {
     /// The file can't be used: keep it as it is, copy it for diagnosis, and stay damaged across launches.
     private func quarantine(_ data: Data) {
         Self.logger.error("Network identity file is damaged or unsupported: paused")
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        try? data.write(to: directory.appending(path: "\(Self.fileName).damaged-\(stamp)"))
+        try? data.write(to: asideURL())
         markDamaged()
+    }
+
+    /// Where a damaged file's copy, or an unreadable file itself, is kept: next to the file, dated.
+    private func asideURL(_ suffix: String = "") -> URL {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        return directory.appending(path: "\(Self.fileName).damaged-\(stamp)\(suffix)")
     }
 
     private func markDamaged() {
@@ -329,32 +350,75 @@ public final class NetworkIdentityStore {
     /// "Start over": the user chose to rebuild from the v1 map and every network the store has known.
     /// The new state is written first; only then are the tombstone and marker updated, so a failed
     /// write leaves the damaged state as it was. The damaged copy stays. Never for a newer build's file.
-    public func startOver() throws {
+    @discardableResult
+    public func startOver() throws -> StartOverResult {
         guard state == .damaged else { throw Paused() }
-        try withFileLock {
+        return try withFileLock {
             // Under the lock, what's there now (round 7): a newer build's file is refused; a valid file
             // another copy repaired is loaded rather than rebuilt over; a file that exists but can't be
-            // read is left alone (#648), so only a confirmed missing or damaged one is rebuilt.
-            if let data = try readUnlessMissing() {
+            // read is never rebuilt over (#648): it's repaired, refused, or after the wait set aside.
+            var setAside = false
+            if let data = try readForStartOver(setAside: &setAside) {
                 if Self.isNewer(data) {
                     state = .newer
                     throw Paused()
                 }
                 if let disk = try? JSONDecoder().decode(Contents.self, from: data), (try? validate(disk)) != nil {
                     contents = disk
-                    defaults.removeObject(forKey: Self.damagedKey)
-                    defaults.set(true, forKey: Self.markerKey)
-                    state = .ready
-                    return
+                    finishStartOver()
+                    return .loaded
                 }
             }
             let rebuilt = migration(includingKnown: true)
             try persist(rebuilt)
             contents = rebuilt
-            defaults.removeObject(forKey: Self.damagedKey)
-            defaults.set(true, forKey: Self.markerKey)
-            state = .ready
+            finishStartOver()
+            return setAside ? .setAside : .rebuilt
         }
+    }
+
+    private func finishStartOver() {
+        firstUnreadableStartOver = nil
+        defaults.removeObject(forKey: Self.damagedKey)
+        defaults.set(true, forKey: Self.markerKey)
+        state = .ready
+    }
+
+    /// The file as Start over finds it; nil when it's missing or was just set aside. One that can't be
+    /// read first gets its owner's read permission back (this app's own file, in its own container)
+    /// and is read again. Still unreadable, the first attempt and any within `setAsideWait` of it throw
+    /// `Unreadable`; a later one renames it aside, keeping it (a rename needn't read it), to rebuild.
+    private func readForStartOver(setAside: inout Bool) throws -> Data? {
+        do {
+            return try readUnlessMissing()
+        } catch {
+            if let data = repairReadPermission() {
+                // A repaired file that isn't valid is rebuilt over, as a damaged one is: keep a copy.
+                try? data.write(to: asideURL())
+                return data
+            }
+            let time = now()
+            guard let first = firstUnreadableStartOver, time.timeIntervalSince(first) >= Self.setAsideWait else {
+                firstUnreadableStartOver = firstUnreadableStartOver ?? time
+                throw Unreadable()
+            }
+            try FileManager.default.moveItem(at: fileURL, to: asideURL("-unreadable"))
+            Self.logger.error("Network identity file still unreadable at Start over: set aside, rebuilding")
+            setAside = true
+            return nil
+        }
+    }
+
+    /// Adds the owner's read permission to a regular file without it and reads it again; nil when that
+    /// isn't the problem or it still can't be read.
+    private func repairReadPermission() -> Data? {
+        let manager = FileManager.default
+        guard let attributes = try? manager.attributesOfItem(atPath: fileURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue, mode & 0o400 == 0,
+              (try? manager.setAttributes([.posixPermissions: mode | 0o400], ofItemAtPath: fileURL.path)) != nil else { return nil }
+        Self.logger.notice("Network identity file had no read permission: restored it")
+        return try? Data(contentsOf: fileURL)
     }
 
     /// The file's contents; nil only when it's confirmed missing. Any other read failure throws

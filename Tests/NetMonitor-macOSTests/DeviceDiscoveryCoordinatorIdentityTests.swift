@@ -318,8 +318,12 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
     /// #648: a Start over refused because the file can't be read right now says so and asks to try
     /// again; otherwise the paused card explains Start over.
     @Test func aRefusedStartOverAsksToTryAgain() {
-        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true)
-            == "Its saved file can't be read right now, so nothing was changed. Try again in a moment.")
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true).hasPrefix(
+            "Its saved file can't be read right now, so nothing was changed. Try again in a moment"
+        ))
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true).contains("kept aside"))
+        // Round 2: the attempt after the wait sets the file aside, and says so.
+        #expect(NetworkIdentityCard.rebuiltDetail.contains("the old file was kept aside and network recognition was rebuilt"))
         #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: false).hasPrefix("Its saved file couldn't be read"))
     }
 

@@ -51,6 +51,9 @@ public final class NetworkIdentityController {
     public private(set) var isDamaged = false
     /// The last Start over was refused because the file exists but can't be read right now (#648).
     public private(set) var startOverUnreadable = false
+    /// The last Start over found the file still unreadable after the wait: it was kept aside and network
+    /// recognition rebuilt from the known networks (#648 round 2). Shown until acknowledged.
+    public private(set) var rebuiltAfterSettingAside = false
     /// The store was written by a newer build: identification is paused for this launch.
     public private(set) var needsNewerBuild = false
     /// Called once a network held by a question, the probe or a router change is identified, so its
@@ -660,7 +663,7 @@ extension NetworkIdentityController {
     /// Starts over after damage: a fresh migration from the v1 map, then detection again.
     public func startOver() {
         do {
-            try store.startOver()
+            rebuiltAfterSettingAside = try store.startOver() == .setAside
             noteReadable()
             startOverUnreadable = false
             syncStoreState()
@@ -673,6 +676,11 @@ extension NetworkIdentityController {
         }
         detectionPending = false
         detectAgain()
+    }
+
+    /// The user read the notice that the file was set aside and recognition rebuilt.
+    public func acknowledgeRebuild() {
+        rebuiltAfterSettingAside = false
     }
 }
 

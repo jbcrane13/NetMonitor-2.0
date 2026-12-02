@@ -82,4 +82,28 @@ extension NetworkIdentityControllerTests {
         #expect(setup.other.contents == setup.store.contents, "the other copy reloaded the rebuilt file")
         #expect(try Data(contentsOf: file) == rebuilt)
     }
+
+    /// Through the controller: the refused attempt asks to try again; the one after the wait clears the
+    /// damaged state and raises the rebuilt notice until it's acknowledged.
+    @Test func theControllerReportsTheSetAsideRebuild() throws {
+        let clock = Clock()
+        let setup = try copies(clock)
+        let file = setup.dir.appending(path: NetworkIdentityStore.fileName)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        setup.store.pauseAsDamaged()
+        let identity = makeController(setup.store, Harness())
+
+        identity.startOver()
+        #expect(identity.isDamaged)
+        #expect(identity.startOverUnreadable)
+        #expect(!identity.rebuiltAfterSettingAside)
+        clock.now += NetworkIdentityStore.setAsideWait
+        identity.startOver()
+        #expect(!identity.isDamaged)
+        #expect(!identity.startOverUnreadable)
+        #expect(identity.rebuiltAfterSettingAside)
+        identity.acknowledgeRebuild()
+        #expect(!identity.rebuiltAfterSettingAside)
+    }
 }

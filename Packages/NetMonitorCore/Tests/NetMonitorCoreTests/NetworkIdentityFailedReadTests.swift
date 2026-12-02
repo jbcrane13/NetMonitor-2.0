@@ -24,18 +24,22 @@ extension NetworkIdentityControllerTests {
         return (copies, identity, written)
     }
 
-    /// Item 1: Start over while the file still can't be read changes nothing and stays damaged; once
-    /// it can be read, Start over loads the other copy's valid file.
+    /// Item 1: Start over while the file still can't be read (and can't be repaired: round 2 restores a
+    /// missing read permission itself) changes nothing and stays damaged; once it can be read, Start
+    /// over loads the other copy's valid file.
     @Test func startOverNeverRebuildsOverAnUnreadableFile() throws {
         let (copies, identity, written) = try damagedWhileBMovedKeyA()
-        defer { try? setReadable(copies.file, true) }
+        try setReadable(copies.file, true)
+        let kept = copies.file.deletingLastPathComponent().appending(path: "kept-elsewhere.json")
+        try FileManager.default.moveItem(at: copies.file, to: kept)
+        try FileManager.default.createDirectory(at: copies.file, withIntermediateDirectories: false)
 
         identity.startOver()
 
         #expect(identity.isDamaged)
         #expect(identity.startOverUnreadable, "the card asks to try again")
-        try setReadable(copies.file, true)
-        #expect(try Data(contentsOf: copies.file) == written, "the other copy's file is untouched")
+        try FileManager.default.removeItem(at: copies.file)
+        try FileManager.default.moveItem(at: kept, to: copies.file)
         identity.startOver()
         #expect(!identity.isDamaged)
         #expect(!identity.startOverUnreadable)
