@@ -47,6 +47,19 @@ fi
 staged_swift=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null \
     | grep '\.swift$' || true)
 
+# Accessibility identifiers (#263): audits the staged content, like the other checks.
+if echo "$staged_swift" | grep -qE '^NetMonitor-(macOS|iOS)/'; then
+    if command -v python3 &>/dev/null; then
+        if ! a11y_output=$(python3 scripts/accessibility/audit-identifiers.py --check --staged 2>&1); then
+            echo -e "${RED}Accessibility identifier audit failed:${NC}"
+            echo "$a11y_output"
+            overall_result=$FAIL
+        fi
+    else
+        echo -e "${YELLOW}warning:${NC} python3 not found — skipping the accessibility identifier audit"
+    fi
+fi
+
 if [[ -z "$staged_swift" ]]; then
     # No Swift files staged — nothing to lint
     if [[ $overall_result -eq $PASS ]]; then

@@ -10,6 +10,7 @@ Build and utility scripts for the project. Contains code coverage collection and
 | Directory | Purpose |
 |-----------|---------|
 | `coverage/` | Test coverage collection and threshold enforcement scripts |
+| `accessibility/` | `audit-identifiers.py` static accessibility-identifier audit and guard (`--check`), with `allowlist.txt` exceptions |
 | `hooks/` | Git hook installer (`install-hooks.sh`) — points `core.hooksPath` at `.githooks/` |
 
 ## For AI Agents

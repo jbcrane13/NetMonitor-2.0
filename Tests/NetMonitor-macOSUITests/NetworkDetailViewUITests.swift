@@ -14,7 +14,7 @@ import XCTest
 //   HealthGaugeCard:                "dashboard_card_healthGauge"
 //   ISPHealthCard:                  (set by ISPHealthCard internally — see note)
 //   LatencyAnalysisCard:            "networkDetail_card_latency"      (wrapper)
-//   ConnectivityCard:               "dashboard_card_connectivity"
+//   ConnectivityCard:               "networkDetail_card_connectivity" (wrapper; the card's own dashboard_card_connectivity is not exposed under it)
 //   NetworkDevicesPanel:            "networkDetail_section_devices"
 //   Health score text:              "healthGauge_label_score"
 //   NetworkDetailView outer wrap:   .accessibilityIdentifier("networkDetail_row_health")

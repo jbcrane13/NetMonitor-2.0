@@ -95,11 +95,8 @@ final class InteractionFlowUITests: IOSUITestCase {
         returnToDashboardFromSettings()
         openSettings()
 
-        let reloadedToggle = requireExists(
-            highLatencyToggleElement(),
-            message: "High latency toggle should still be present after reloading Settings"
-        )
-        scrollToElement(reloadedToggle)
+        // Below the fold, so it is in the tree only once scrolled into view.
+        let reloadedToggle = app.scrollSettings(to: highLatencyToggleElement())
         XCTAssertEqual(
             toggledOn,
             switchIsOn(reloadedToggle),

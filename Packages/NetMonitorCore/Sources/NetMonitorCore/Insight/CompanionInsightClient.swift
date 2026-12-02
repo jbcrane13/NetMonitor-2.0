@@ -9,7 +9,10 @@ import Synchronization
 /// when the link ends (`disconnected()`). A request ends `.failed` when it is too large or the
 /// Mac refuses it, and `.unreachable` when no capable Mac is connected, the send fails, the link
 /// drops, the Mac is busy or times out, or no answer comes within `timeout`: callers fall back
-/// to their path without the model, and ask again later only after `.unreachable`. Requests carry addresses and hostnames, so nothing is logged.
+/// to their path without the model, and ask again later only after `.unreachable`. A caller that
+/// stops waiting for a request that went out (its task cancelled, or consent withdrawn) sends
+/// `modelCancel`, so the Mac stops its model (#588). Requests carry addresses and hostnames, so
+/// nothing is logged.
 ///
 /// `isAvailable` is observable, so a view that reads it, directly or through
 /// `RoutedInsightService`, redraws when a capable Mac connects or goes away.
@@ -34,6 +37,8 @@ public final class CompanionInsightClient: Sendable, Observable {
     private struct State {
         var macOffersInsight = false
         var pending: [UUID: Pending] = [:]
+        /// Request sends and cancels still on their way.
+        var sendsUnderway = 0
     }
 
     private let send: SendIf
@@ -124,24 +129,46 @@ public final class CompanionInsightClient: Sendable, Observable {
                 continuation.finish()
                 return
             }
+            let send = send
+            let timeout = timeout
+            // Whether the request went out, and whether its caller stopped waiting before an
+            // answer, a failure or a drop ended it. Once both hold, the Mac is told to stop, so it
+            // frees its model (#588). Sent from a task of its own: the request's tasks are cancelled.
+            let progress = Mutex((delivered: false, abandoned: false))
+            let cancelOnMac: @Sendable () -> Void = { [weak self] in
+                self?.sendTask { _ = await send(.modelCancel(ModelCancelPayload(requestID: id))) { true } }
+            }
             // Set before the tasks start, so a consumer that stops at once still cancels them.
             let tasks = Mutex<[Task<Void, Never>]>([])
             continuation.onTermination = { [weak self] _ in
+                // Claimed before the tasks are cancelled: a woken deadline would otherwise finish
+                // the request first, and the Mac would never hear of it.
+                let claimed = self?.state.withLock { $0.pending.removeValue(forKey: id) } != nil
                 tasks.withLock { $0.forEach { $0.cancel() } }
-                self?.state.withLock { _ = $0.pending.removeValue(forKey: id) }
+                guard claimed else { return }
+                if progress.withLock({ progress in
+                    progress.abandoned = true
+                    return progress.delivered
+                }) {
+                    cancelOnMac()
+                }
             }
-            let send = send
-            let timeout = timeout
             // The deadline runs from now, not from the end of the send: a send that stalls on
             // the link must not hold the request open.
             let deadline = Task { [weak self] in
                 try? await Task.sleep(for: timeout)
                 self?.finish(id, with: .unreachable)
             }
-            let sending = Task { [weak self] in
+            let sending = sendTask { [weak self] in
                 guard isWanted(), await send(.insightRequest(payload), isWanted) else {
                     self?.finish(id, with: .unreachable)
                     return
+                }
+                if progress.withLock({ progress in
+                    progress.delivered = true
+                    return progress.abandoned
+                }) {
+                    cancelOnMac()
                 }
             }
             tasks.withLock { $0 = [deadline, sending] }
@@ -152,6 +179,20 @@ public final class CompanionInsightClient: Sendable, Observable {
             }
         }
     }
+
+    /// Starts `body`, which sends to the Mac, as a task counted until it ends.
+    @discardableResult
+    private func sendTask(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        state.withLock { $0.sendsUnderway += 1 }
+        return Task { [weak self] in
+            await body()
+            self?.state.withLock { $0.sendsUnderway -= 1 }
+        }
+    }
+
+    /// True once no request send or cancel is on its way, so nothing more goes out for requests
+    /// that have ended (tests).
+    var isSettled: Bool { state.withLock { $0.sendsUnderway == 0 } }
 
     /// The answer, or the failure as lasting (`.failed`) or for now (`.unreachable`).
     static func update(for response: InsightResponsePayload) -> InsightUpdate {

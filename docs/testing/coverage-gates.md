@@ -4,7 +4,9 @@ Coverage gates are enforced by `scripts/coverage/collect-and-gate.sh`.
 
 ## What It Collects
 
-- App coverage (`xccov`):
+- App coverage (`xccov`), from the unit-test targets only (`-only-testing:NetMonitor-iOSTests`,
+  `-only-testing:NetMonitor-macOSTests`, parallel testing off). UI test suites are not part of the
+  gate; they run on the automation node (mini-pro-2).
   - `NetMonitor-iOS.app`
   - `NetMonitor-macOS.app`
 - Package coverage (`swift test --enable-code-coverage` + LLVM JSON):
@@ -35,5 +37,6 @@ The script writes artifacts to `build/coverage/`:
 
 GitHub Actions workflow: `.github/workflows/coverage-gates.yml`
 
-- Runs on pushes to `main` and all pull requests
+- Runs on pushes to `main` and all pull requests, on `macos-26` with Xcode 26.6 (the newest hosted
+  Xcode; Xcode 16.4 can't build the apps)
 - Uploads coverage artifacts even when checks fail
