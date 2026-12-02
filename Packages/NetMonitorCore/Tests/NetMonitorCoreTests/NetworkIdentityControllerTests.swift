@@ -39,7 +39,7 @@ struct NetworkIdentityControllerTests {
     }
 
     func makeController(
-        _ store: NetworkIdentityStore, _ harness: Harness, clock: NetworkJoinClock = .forIdentityTests
+        _ store: NetworkIdentityStore, _ harness: Harness, clock: NetworkJoinClock = .forIdentityTests, retryDelay: Duration = .zero
     ) -> NetworkIdentityController {
         let controller = NetworkIdentityController(
             store: store, clock: clock,
@@ -57,7 +57,7 @@ struct NetworkIdentityControllerTests {
                 return harness.probeAnswer
             },
             requestDetection: { harness.detections += 1 },
-            retryDelay: .zero,
+            retryDelay: retryDelay,
             now: { harness.now },
             settleDelay: { _ in .zero }
         )
