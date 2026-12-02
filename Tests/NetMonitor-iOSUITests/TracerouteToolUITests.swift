@@ -101,7 +101,7 @@ final class TracerouteToolUITests: IOSUITestCase {
         XCTAssertTrue(firstHop.waitForExistence(timeout: 15), "First hop row should appear")
         // FUNCTIONAL: hop row should contain address or latency data
         XCTAssertTrue(
-            !firstHop.staticTexts.hasNoMatches || firstHop.exists,
+            !app.texts(carrying: "tracerouteTool_row_1").hasNoMatches,
             "First hop row should contain hop data (address/latency)"
         )
     }
@@ -157,7 +157,7 @@ final class TracerouteToolUITests: IOSUITestCase {
             )
             // FUNCTIONAL: hop row should have content
             XCTAssertTrue(
-                !firstHop.staticTexts.hasNoMatches,
+                !app.texts(carrying: "tracerouteTool_row_1").hasNoMatches,
                 "Hop row should contain hop number, address, or latency data"
             )
             captureScreenshot(named: "Traceroute_HopRows")
