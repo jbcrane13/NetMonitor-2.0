@@ -48,6 +48,7 @@ run_xcode_tests() {
     -destination "$MACOS_DESTINATION" \
     -only-testing:NetMonitor-macOSTests \
     -parallel-testing-enabled NO \
+    CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
     -enableCodeCoverage YES \
     -resultBundlePath "$MACOS_RESULT"
 }
