@@ -157,6 +157,10 @@ public struct AlertRuleEvent: Sendable, Equatable {
     /// For `wentOffline`: when the subject was last known up, if earlier than the event. A scan
     /// reports a device offline only after its grace period, so it has been down since then.
     public var offlineSince: Date?
+    /// For a monitoring target's `stillOffline`: the target's check was answered, but by another
+    /// device that took the subject's address, so the subject is still down and the target isn't
+    /// failing (#576).
+    public var addressTaken = false
 
     public init(kind: Kind, subject: AlertRuleSubject, offlineSince: Date? = nil) {
         self.kind = kind
@@ -263,6 +267,12 @@ public struct AlertRuleEvaluator: Sendable {
     /// rule, and scan reports about them are ignored, so one outage alerts once. A target's
     /// entries follow its latest check and end with it (`retainTargets`, monitoring stopping).
     private var targetTimed: Set<TargetTimed> = []
+    /// Monitoring targets whose latest check failed for their device: down, not answered by
+    /// another device that took its address (#576).
+    private var failingTargets: Set<UUID> = []
+    /// Outages a scan saw recover while a failing target held them (#576): when that target goes
+    /// away, no target recovery will come, so the scan's recovery ends them then.
+    private var heldRecoveries: Set<RuleDevice> = []
 
     /// Offline rules that already alerted for a device's current outage, by rule and device. A
     /// device's outage alerts once, whichever of a scan or a target reported it first, until the
@@ -298,6 +308,14 @@ public struct AlertRuleEvaluator: Sendable {
         resetChangedRules(rules)
         for target in Set(events.compactMap(\.subject.monitoredTargetID)) {
             targetTimed = targetTimed.filter { $0.target != target }
+            let failed = events.contains { event in
+                event.subject.monitoredTargetID == target && [.wentOffline, .stillOffline].contains(event.kind) && !event.addressTaken
+            }
+            if failed {
+                failingTargets.insert(target)
+            } else {
+                failingTargets.remove(target)
+            }
         }
         // Rows reported back online in this batch: interfaces of one device coming back together are
         // the device coming back (#615 review).
@@ -312,10 +330,16 @@ public struct AlertRuleEvaluator: Sendable {
         var recovered = Set<RuleDevice>()
         for event in events {
             if event.kind == .cameOnline {
-                // A scan's recovery a target covers isn't the end of the outage the target reports
-                // (#576): the target's own recovery is.
+                // The first sign the device is back ends its outage (#576): the target's recovery, or
+                // the scan seeing it, unless a target is failing for it right now (one service back
+                // while the target's check still fails is the same outage).
                 let identities = event.subject.identities
-                alertedOutages = alertedOutages.filter { $0.value.isDisjoint(with: identities) || isCoveredByTarget($0.key.rule, event) }
+                alertedOutages = alertedOutages.filter { outage in
+                    guard !outage.value.isDisjoint(with: identities) else { return true }
+                    guard isHeldByFailingTarget(outage.key.rule, event) else { return false }
+                    heldRecoveries.insert(outage.key)
+                    return true
+                }
             }
             for rule in rules where rule.isEnabled && AlertRuleEngine.conditionsMatch(rule.conditions, event, backOnline: backOnline) {
                 // One recovery alert per device per batch, however many of its interfaces came back.
@@ -335,9 +359,11 @@ public struct AlertRuleEvaluator: Sendable {
     /// checked. Their outages stop counting and scans report their devices again.
     public mutating func retainTargets(_ active: Set<UUID>) {
         targetTimed = targetTimed.filter { active.contains($0.target) }
+        failingTargets = failingTargets.filter(active.contains)
         conditionSince = conditionSince.filter { $0.key.target.map(active.contains) ?? true }
         firedEpisodes = firedEpisodes.filter { $0.target.map(active.contains) ?? true }
         aboveThreshold = aboveThreshold.filter { $0.target.map(active.contains) ?? true }
+        releaseHeldRecoveries()
     }
 
     /// Monitoring stopped: forgets the monitoring targets' duration timers, since time when
@@ -346,6 +372,20 @@ public struct AlertRuleEvaluator: Sendable {
         conditionSince = conditionSince.filter { $0.key.target == nil }
         firedEpisodes = firedEpisodes.filter { $0.target == nil }
         targetTimed = []
+        failingTargets = []
+        releaseHeldRecoveries()
+    }
+
+    /// Ends each held outage no failing target holds any more.
+    private mutating func releaseHeldRecoveries() {
+        for key in heldRecoveries {
+            let identities = alertedOutages[key] ?? []
+            let held = targetTimed.contains { $0.rule == key.rule && identities.contains($0.device) && failingTargets.contains($0.target) }
+            if !held {
+                alertedOutages[key] = nil
+                heldRecoveries.remove(key)
+            }
+        }
     }
 
     /// Forgets crossing and duration state for rules whose definition changed, or that were deleted.
@@ -360,6 +400,7 @@ public struct AlertRuleEvaluator: Sendable {
             conditionSince = conditionSince.filter { !changed.contains($0.key.rule) }
             firedEpisodes = firedEpisodes.filter { !changed.contains($0.rule) }
             alertedOutages = alertedOutages.filter { !changed.contains($0.key.rule) }
+            heldRecoveries = heldRecoveries.filter { !changed.contains($0.rule) }
             targetTimed = targetTimed.filter { !changed.contains($0.rule) }
         }
         definitions = current
@@ -371,23 +412,27 @@ public struct AlertRuleEvaluator: Sendable {
         let identities = event.subject.identities
         guard !alertedOutages.contains(where: { $0.key.rule == rule.id && !$0.value.isDisjoint(with: identities) }) else { return false }
         alertedOutages[RuleDevice(rule: rule.id, device: device)] = identities
+        heldRecoveries.remove(RuleDevice(rule: rule.id, device: device))
         return true
     }
 
     /// A scan's offline, still-offline or online report about a device a target covers for `rule`:
     /// the target reports that state change itself.
     private func isCoveredByTarget(_ rule: AlertRule, _ event: AlertRuleEvent) -> Bool {
-        isCoveredByTarget(rule.id, event)
-    }
-
-    private func isCoveredByTarget(_ rule: UUID, _ event: AlertRuleEvent) -> Bool {
         guard event.subject.monitoredTargetID == nil, let device = event.subject.deviceKey else { return false }
         switch event.kind {
         case .wentOffline, .stillOffline, .cameOnline:
-            return targetTimed.contains { $0.rule == rule && $0.device == device }
+            return targetTimed.contains { $0.rule == rule.id && $0.device == device }
         case .firstSeen, .latency:
             return false
         }
+    }
+
+    /// A scan's report about a device a target covers for `rule` while that target's check is
+    /// failing for the device.
+    private func isHeldByFailingTarget(_ rule: UUID, _ event: AlertRuleEvent) -> Bool {
+        guard event.subject.monitoredTargetID == nil, let device = event.subject.deviceKey else { return false }
+        return targetTimed.contains { $0.rule == rule && $0.device == device && failingTargets.contains($0.target) }
     }
 
     private mutating func shouldFire(_ rule: AlertRule, for event: AlertRuleEvent, now: Date) -> Bool {

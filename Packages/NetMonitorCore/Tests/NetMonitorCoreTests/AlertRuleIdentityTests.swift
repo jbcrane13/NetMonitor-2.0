@@ -314,29 +314,60 @@ struct AlertRuleIdentityTests {
 
     // MARK: - #576
 
-    /// "Tell me when the NAS goes offline" (no duration) with its target. The NAS goes down and
-    /// another device takes its address before the target's next check, so the target never fails:
-    /// it reports the NAS still offline. The scan's report is the target's to make, so the target's
-    /// report alerts, once.
+    /// "Tell me when the NAS goes offline" (no duration) with its target, as production reports it.
+    /// The NAS goes down and another device takes its address, so the target never fails: it
+    /// reports the NAS still offline (`addressTaken`). That alerts, once. The NAS comes back: the
+    /// scan sees it (the target never went down, so it reports no recovery). Its next outage is a
+    /// new one and alerts again (#576, PR #684 review).
     @Test func aRuleWithoutADurationAlertsWhenTheTargetOnlyEverReportsTheDeviceStillOffline() {
         var evaluator = AlertRuleEvaluator()
         let offline = AlertRule(name: "Offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: nasID))
         let target = targetSubject(UUID())
         var fired: [String] = []
-        func run(_ kind: AlertRuleEvent.Kind, _ subject: AlertRuleSubject, at time: TimeInterval, since: Date? = nil) {
-            fired += evaluator.evaluate([AlertRuleEvent(kind: kind, subject: subject, offlineSince: since)], rules: [offline], now: at(time))
+        func run(_ kind: AlertRuleEvent.Kind, _ subject: AlertRuleSubject, at time: TimeInterval, since: Date? = nil, taken: Bool = false) {
+            var event = AlertRuleEvent(kind: kind, subject: subject, offlineSince: since)
+            event.addressTaken = taken
+            fired += evaluator.evaluate([event], rules: [offline], now: at(time))
                 .map { "\($0.event.subject.monitoredTargetID == nil ? "scan" : "target")@\(Int(time))" }
         }
         run(.latency(milliseconds: 4), target, at: 0)
         run(.wentOffline, nas(named: "NAS"), at: 900, since: at(100))
-        run(.stillOffline, target, at: 960)
-        run(.stillOffline, target, at: 1020)
+        run(.stillOffline, target, at: 960, taken: true)
+        run(.stillOffline, target, at: 1020, taken: true)
         #expect(fired == ["target@960"])
-        // Back, then an ordinary outage: its down alerts and the checks after it don't.
-        run(.cameOnline, target, at: 1100)
+        // Back: the scan sees it and the target's check is answered by the NAS again.
+        run(.cameOnline, nas(named: "NAS"), at: 1100)
+        run(.latency(milliseconds: 4), target, at: 1110)
+        // Down again, for real: the target's check fails.
         run(.wentOffline, target, at: 1200)
         run(.stillOffline, target, at: 1260)
         #expect(fired == ["target@960", "target@1200"])
+    }
+
+    /// PR #684 review: a scan recovery held because the target was failing for the NAS, then the
+    /// target is deleted (or monitoring stops). No target recovery will ever come, so the held
+    /// recovery ends the outage then: the NAS's next outage alerts.
+    @Test func aHeldRecoveryEndsTheOutageWhenItsTargetGoesAway() {
+        for stop in ["retain", "end"] {
+            var evaluator = AlertRuleEvaluator()
+            let offline = AlertRule(name: "Offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: nasID))
+            let target = targetSubject(UUID())
+            var fired: [Int] = []
+            func run(_ kind: AlertRuleEvent.Kind, _ subject: AlertRuleSubject, at time: TimeInterval) {
+                fired += evaluator.evaluate([AlertRuleEvent(kind: kind, subject: subject)], rules: [offline], now: at(time)).map { _ in Int(time) }
+            }
+            run(.latency(milliseconds: 4), target, at: 0)
+            run(.wentOffline, target, at: 60)
+            run(.cameOnline, nas(named: "NAS"), at: 120)
+            #expect(fired == [60], "\(stop): the held recovery is the same outage")
+            if stop == "retain" {
+                evaluator.retainTargets([])
+            } else {
+                evaluator.endMonitoredTargetEpisodes()
+            }
+            run(.wentOffline, nas(named: "NAS"), at: 900)
+            #expect(fired == [60, 900], "\(stop): the next outage alerts")
+        }
     }
 
     /// The target times the outage; a scan sees the NAS back (one service answers) while the

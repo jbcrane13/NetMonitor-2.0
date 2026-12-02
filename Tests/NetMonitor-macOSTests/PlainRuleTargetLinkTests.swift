@@ -249,6 +249,77 @@ struct PlainRuleTargetLinkTests {
         #expect(poster.requests.first?.content.body == "uitest-nas went offline")
     }
 
+    private func scanOnline(_ device: LocalDevice) -> DeviceChangeEvent {
+        .cameOnline(DeviceObservation(ipAddress: device.ipAddress, macAddress: device.macAddress, name: device.hostname, deviceID: device.id))
+    }
+
+    /// PR #684 review, through the app's own emitters: the NAS's outage seen only as "address
+    /// taken" ends when the scan sees the NAS back (its target never went down, so it reports no
+    /// recovery). Off, on, off: one alert per outage.
+    @Test func aTakenAddressOutageEndsWhenTheScanSeesTheDeviceBack() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlertRuleStore(defaults: defaults)
+        let device = nas()
+        let phone = LocalDevice(ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:99", hostname: "phone", deviceType: .phone)
+        phone.status = .offline
+        store.add(AlertRule(name: "NAS offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device.id)))
+        let target = UUID()
+        store.link(target: target, to: device.id)
+        let poster = ReviewPoster()
+        let rules = alerts(store, defaults, poster, devices: [device, phone], active: [target])
+
+        check(rules, target, reachable: true)
+        device.status = .offline
+        phone.status = .online
+        rules.handle(deviceChanges: [scanOffline(device)], devices: [device, phone], networkID: nil)
+        check(rules, target, reachable: true)
+        // The phone at the NAS's address is seen by a scan: another device, so the NAS's outage goes on.
+        rules.handle(deviceChanges: [scanOnline(phone)], devices: [device, phone], networkID: nil)
+        check(rules, target, reachable: true)
+        #expect(poster.requests.count == 1, "Outage 1, seen as the address taken")
+
+        // The NAS is back: the scan sees it, and the target's check is answered by it.
+        device.status = .online
+        phone.status = .offline
+        rules.handle(deviceChanges: [scanOnline(device)], devices: [device, phone], networkID: nil)
+        check(rules, target, reachable: true)
+        // Outage 2: the target's check fails.
+        device.status = .offline
+        check(rules, target, reachable: false, down: true)
+        check(rules, target, reachable: false)
+
+        #expect(poster.requests.map(\.content.title) == ["NAS offline", "NAS offline"])
+    }
+
+    /// The other ordering: the target is failing for the NAS when a scan sees the NAS back (one
+    /// service answers). The target's next failed check is the same outage; the target's own
+    /// recovery ends it. Off, on, off: one alert per outage.
+    @Test func aScanRecoveryWhileTheTargetFailsIsTheSameOutage() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlertRuleStore(defaults: defaults)
+        let device = nas()
+        store.add(AlertRule(name: "NAS offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device.id)))
+        let target = UUID()
+        store.link(target: target, to: device.id)
+        let poster = ReviewPoster()
+        let rules = alerts(store, defaults, poster, devices: [device], active: [target])
+
+        check(rules, target, reachable: true)
+        device.status = .offline
+        check(rules, target, reachable: false, down: true)
+        device.status = .online
+        rules.handle(deviceChanges: [scanOnline(device)], devices: [device], networkID: nil)
+        check(rules, target, reachable: false)
+        #expect(poster.requests.count == 1, "Still the first outage")
+
+        check(rules, target, reachable: true, up: true)
+        device.status = .offline
+        check(rules, target, reachable: false, down: true)
+        #expect(poster.requests.map(\.content.title) == ["NAS offline", "NAS offline"])
+    }
+
     /// Editing a rule from the NAS to another device: the NAS's target stops following the NAS
     /// (#576). A rule on another interface of the device keeps the link.
     @Test func editingARuleOntoAnotherDeviceRemovesItsTargetsLink() throws {

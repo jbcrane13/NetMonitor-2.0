@@ -256,7 +256,11 @@ final class MacRuleAlerts {
                     && other.members.contains { $0.ipAddress == result.host && presence.freshness(of: $0) == .online }
             }
             if taken, let device, presence.freshness(of: device) == .offline {
-                fire([AlertRuleEvent(kind: .stillOffline, subject: subject(for: device, linked: linkedID, result: result, networkID: networkID))])
+                // The target isn't failing: its check was answered, by the other device (#576).
+                let still = subject(for: device, linked: linkedID, result: result, networkID: networkID)
+                var event = AlertRuleEvent(kind: .stillOffline, subject: still)
+                event.addressTaken = true
+                fire([event])
                 return
             }
             // On another network the device has no row here, so the check isn't known to be its.
