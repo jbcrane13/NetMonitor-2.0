@@ -545,6 +545,26 @@ extension UITestBootstrap {
 
     static let pastDeviceIP = "192.168.1.50"
 
+    /// With `UITEST_SEED_EARLIER_SCAN=1` (Debug builds, #515): the state a relaunch starts from. An
+    /// earlier launch's scan, an hour ago, found uitest-device-0…3 on the UI-test network: their
+    /// rows are saved and the scan is in the scan history, so the next scan isn't the baseline.
+    /// Saved without device events, as that launch's Timeline already had them. Never twice.
+    static func seedEarlierScanIfNeeded(in context: ModelContext) {
+        #if DEBUG
+        guard isUITesting, ProcessInfo.processInfo.environment["UITEST_SEED_EARLIER_SCAN"] == "1", !hasSeededEarlierScan else { return }
+        hasSeededEarlierScan = true
+        let earlier = Date().addingTimeInterval(-3600)
+        let scan = UITestFakeDeviceFeed().devices.filter { $0.hostname != "uitest-device-4" }
+        do {
+            try ScanReconciler(context: context).reconcile(scan, networkProfileID: networkProfileID, scanDate: earlier, now: earlier)
+        } catch {
+            Logger.data.error("UI-test earlier scan seed failed to save: \(error.localizedDescription, privacy: .public)")
+        }
+        #endif
+    }
+
+    private static var hasSeededEarlierScan = false
+
     /// With `UITEST_SEED_RULE_DEVICES=1` (Debug builds): a printer and a NAS on the UI-test
     /// network, for describing rules about "the printer". Never twice.
     static func seedRuleDevicesIfNeeded(in context: ModelContext) {

@@ -34,6 +34,8 @@ final class BackgroundTaskService {
     private let probe: MonitoringTargetProbe
     /// Posts the alerts of every applied reconcile's device events, from `notifyDeviceEvents(from:)` (#619).
     private var deviceEventNotifier: DeviceEventNotifier?
+    /// Saves the Timeline's events still waiting for the write debounce (#517).
+    private let flushEvents: @MainActor () -> Void
 
     init(
         registerTask: @escaping TaskRegistration = { identifier, queue, launchHandler in
@@ -48,9 +50,11 @@ final class BackgroundTaskService {
         notifications: NotificationService = .shared,
         insightService: any InsightServiceProtocol = PhoneInsight.shared,
         isScanning: @escaping @MainActor () -> Bool = { DeviceDiscoveryService.shared.isScanning },
-        probe: MonitoringTargetProbe = BackgroundTaskService.liveProbe
+        probe: MonitoringTargetProbe = BackgroundTaskService.liveProbe,
+        flushEvents: @escaping @MainActor () -> Void = { NetworkEventService.shared.flush() }
     ) {
         self.probe = probe
+        self.flushEvents = flushEvents
         self.registerTask = registerTask
         self.submitTask = submitTask
         self.cancelTask = cancelTask
@@ -160,6 +164,14 @@ final class BackgroundTaskService {
 
     // MARK: - Task Handlers
 
+    /// Ends a background task. The events it logged are saved first: iOS can suspend the app as
+    /// soon as the task completes, before the write debounce fires, and an app terminated while
+    /// suspended loses them (#517).
+    func finish(success: Bool, completing setTaskCompleted: (Bool) -> Void) {
+        flushEvents()
+        setTaskCompleted(success)
+    }
+
     private func handleRefreshTask(_ task: BGAppRefreshTask) async {
         let taskStartTime = Date()
         Self.logger.info("📱 Refresh task started")
@@ -178,7 +190,7 @@ final class BackgroundTaskService {
             if shouldComplete {
                 let duration = Date().timeIntervalSince(taskStartTime)
                 Self.logger.info("📱 Refresh task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(taskCancelled)")
-                task.setTaskCompleted(success: success)
+                finish(success: success) { task.setTaskCompleted(success: $0) }
             }
         }
 
@@ -264,7 +276,7 @@ final class BackgroundTaskService {
             if shouldComplete {
                 let duration = Date().timeIntervalSince(taskStartTime)
                 Self.logger.info("🔄 Sync task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(taskCancelled)")
-                task.setTaskCompleted(success: success)
+                finish(success: success) { task.setTaskCompleted(success: $0) }
             }
         }
 
@@ -356,7 +368,7 @@ final class BackgroundTaskService {
 
         guard (UserDefaults.standard.object(forKey: "scheduledScan_enabled") as? Bool) == true else {
             Self.logger.info("Network scan task disabled in settings")
-            task.setTaskCompleted(success: true)
+            finish(success: true) { task.setTaskCompleted(success: $0) }
             return
         }
 
@@ -371,7 +383,7 @@ final class BackgroundTaskService {
             if shouldComplete {
                 let duration = Date().timeIntervalSince(taskStartTime)
                 Self.logger.info("🔍 Network scan task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(taskCancelled)")
-                task.setTaskCompleted(success: success)
+                finish(success: success) { task.setTaskCompleted(success: $0) }
             }
         }
         defer { complete(!taskCancelled) }
