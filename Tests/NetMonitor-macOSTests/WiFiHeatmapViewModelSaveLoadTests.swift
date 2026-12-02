@@ -65,4 +65,42 @@ struct WiFiHeatmapViewModelSaveLoadTests {
         try vm.saveProject(to: tempURL)
         #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
     }
+
+    // MARK: - Opening from Finder (#553)
+
+    @Test("opening a .netmonsurvey loads the saved survey with its measurements")
+    func openFileLoadsSurvey() throws {
+        let source = WiFiHeatmapViewModel()
+        try source.importFloorPlan(imageData: makeTestPNGData(), name: "FinderSurvey")
+        source.measurementPoints = [MeasurementPoint(floorPlanX: 0.3, floorPlanY: 0.4, rssi: -55, ssid: "TestNet")]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-\(UUID().uuidString).netmonsurvey")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try source.saveProject(to: url)
+
+        let target = WiFiHeatmapViewModel()
+        try target.openFile(from: url)
+
+        #expect(target.surveyProject?.name == "FinderSurvey")
+        #expect(target.measurementPoints.map(\.rssi) == [-55])
+    }
+
+    @Test("opening a .netmonblueprint still imports it as a blueprint")
+    func openFileImportsBlueprint() throws {
+        let floor = BlueprintFloor(
+            svgData: SVGFloorPlanGenerator.generateSVG(walls: [], roomLabels: [], widthMeters: 8, heightMeters: 6),
+            widthMeters: 8, heightMeters: 6, roomLabels: [], wallSegments: []
+        )
+        let blueprint = BlueprintProject(name: "FinderBlueprint", floors: [floor], metadata: BlueprintMetadata())
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-\(UUID().uuidString).netmonblueprint")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try BlueprintSaveLoadManager().save(project: blueprint, to: url)
+
+        let vm = WiFiHeatmapViewModel()
+        try vm.openFile(from: url)
+
+        #expect(vm.surveyProject?.name == "FinderBlueprint")
+        #expect(vm.measurementPoints.isEmpty)
+    }
 }

@@ -454,6 +454,16 @@ final class WiFiHeatmapViewModel {
         try manager.save(project: project, to: url)
     }
 
+    /// Opens a file handed over by Finder or AirDrop: a blueprint imports as a new
+    /// survey, anything else is a saved survey (#553).
+    func openFile(from url: URL) throws {
+        if url.pathExtension == "netmonblueprint" {
+            try importBlueprint(from: url)
+        } else {
+            try loadProject(from: url)
+        }
+    }
+
     func loadProject(from url: URL) throws {
         let manager = ProjectSaveLoadManager()
         let project = try manager.load(from: url)

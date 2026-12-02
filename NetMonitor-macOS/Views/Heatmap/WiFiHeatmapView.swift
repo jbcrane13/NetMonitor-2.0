@@ -88,7 +88,7 @@ struct WiFiHeatmapView: View {
                 }
             }
             do {
-                try viewModel.importBlueprint(from: newURL)
+                try viewModel.openFile(from: newURL)
             } catch {
                 viewModel.errorMessage = error.localizedDescription
             }
@@ -103,7 +103,7 @@ struct WiFiHeatmapView: View {
                     }
                 }
                 do {
-                    try viewModel.importBlueprint(from: url)
+                    try viewModel.openFile(from: url)
                 } catch {
                     viewModel.errorMessage = error.localizedDescription
                 }

@@ -20,6 +20,7 @@ struct DeviceDetailView: View {
     @Environment(\.appAccentColor) private var accentColor
     @Environment(\.presence) private var presence
     @Environment(AlertRuleStore.self) private var ruleStore: AlertRuleStore?
+    @Environment(MonitoringSession.self) private var monitoringSession: MonitoringSession?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -584,8 +585,7 @@ struct DeviceDetailView: View {
                 timeout: TargetDefaults.timeout(),
                 isEnabled: true
             )
-            modelContext.insert(target)
-            try modelContext.save()
+            try TargetAdder.add(target, to: modelContext, session: monitoringSession)
 
             // Show success message
             addToTargetsMessage = "Successfully added \(device.displayName) to monitoring targets."
