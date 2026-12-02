@@ -16,11 +16,7 @@ struct NetworkIdentityCard: View {
                 EmptyView()
             }
         } else if identity.isDamaged {
-            card(
-                title: "Network recognition is paused",
-                detail: "Its saved file couldn't be read, so devices aren't saved. "
-                    + "Starting over keeps your devices and asks again which network this is."
-            ) {
+            card(title: "Network recognition is paused", detail: Self.pausedDetail(startOverUnreadable: identity.startOverUnreadable)) {
                 Button("Start over") { identity.startOver() }
                     .accessibilityIdentifier("devices_identity_startOver")
             }
@@ -110,6 +106,15 @@ struct NetworkIdentityCard: View {
 
     private func label(_ id: UUID) -> String {
         Self.describe(summary(id), now: .now)
+    }
+
+    /// The paused card's detail. After a Start over refused because the file exists but can't be read
+    /// right now (#648), nothing was changed and the user tries again.
+    static func pausedDetail(startOverUnreadable: Bool) -> String {
+        startOverUnreadable
+            ? "Its saved file can't be read right now, so nothing was changed. Try again in a moment."
+            : "Its saved file couldn't be read, so devices aren't saved. "
+            + "Starting over keeps your devices and asks again which network this is."
     }
 
     /// "Home office · 12 saved devices · last scanned 3 days ago" (#645): what tells two sites on one

@@ -33,10 +33,12 @@ extension NetworkIdentityControllerTests {
         identity.startOver()
 
         #expect(identity.isDamaged)
+        #expect(identity.startOverUnreadable, "the card asks to try again")
         try setReadable(copies.file, true)
         #expect(try Data(contentsOf: copies.file) == written, "the other copy's file is untouched")
         identity.startOver()
         #expect(!identity.isDamaged)
+        #expect(!identity.startOverUnreadable)
         #expect(identity.resolveID(group: home, defaultID: copies.homeL) == copies.siteN)
         #expect(try Data(contentsOf: copies.file) == written)
     }

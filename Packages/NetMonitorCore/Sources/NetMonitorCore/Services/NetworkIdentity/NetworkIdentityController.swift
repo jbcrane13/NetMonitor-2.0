@@ -49,6 +49,8 @@ public final class NetworkIdentityController {
     /// The store is damaged: identification is paused until the user starts over. Observable, so the
     /// paused card goes away after a start over.
     public private(set) var isDamaged = false
+    /// The last Start over was refused because the file exists but can't be read right now (#648).
+    public private(set) var startOverUnreadable = false
     /// The store was written by a newer build: identification is paused for this launch.
     public private(set) var needsNewerBuild = false
     /// Called once a network held by a question, the probe or a router change is identified, so its
@@ -121,9 +123,11 @@ public final class NetworkIdentityController {
     /// The generation the network was identified under: a failed read keeps it only within that one.
     @ObservationIgnored private var identifiedGeneration: UInt64?
     /// The last write conflicted with another copy of the app, for one automatic re-resolve.
-    @ObservationIgnored private var lastWriteConflicted = false
+    @ObservationIgnored var lastWriteConflicted = false
     /// Failed reads of the file, at commit (round 8) or in an update (#648), since a commit-time check last read it.
     @ObservationIgnored var unreadableChecks = 0
+    /// When the last counted failed read happened: the same blip seen again doesn't count twice.
+    @ObservationIgnored var lastUnreadableAt: Date?
     /// The running probe's identity and the token it started under: only it may end identifying.
     @ObservationIgnored private var probeID: UUID?
     @ObservationIgnored private var probeToken: JoinToken?
@@ -163,7 +167,7 @@ public final class NetworkIdentityController {
     /// after `retryDelay`.
     public static let failedHintRetries = 3
     @ObservationIgnored private var failedHintReads = 0
-    @ObservationIgnored private let retryDelay: Duration
+    @ObservationIgnored let retryDelay: Duration
     @ObservationIgnored let now: () -> Date
 
     /// Approvals kept per network, and in all; the least recently matched goes first.
@@ -419,6 +423,7 @@ public final class NetworkIdentityController {
     private func write(_ change: (inout NetworkIdentityStore.Contents) -> Void, retry: @escaping @MainActor () -> Void) -> Bool {
         do {
             try store.update { change(&$0) }
+            noteReadable()
             syncStoreState()
             if saveFailed {
                 saveFailed = false
@@ -426,6 +431,7 @@ public final class NetworkIdentityController {
             pendingRetry = nil
             return true
         } catch is NetworkIdentityStore.Conflict {
+            noteReadable()
             lastWriteConflicted = true
             // Another copy of the app saved first and the store reloaded what it saved: try again by
             // resolving against that, never by replaying this answer over it.
@@ -586,30 +592,6 @@ extension NetworkIdentityController {
             self?.requestDetection()
         }
     }
-
-    /// Stamps the approval that identified the network, at most hourly, for eviction. False when the
-    /// file couldn't be read (#648): what this copy has cached may be stale, so it isn't published.
-    func noteMatched(_ key: RouterKey, group: NetworkGroup) -> Bool {
-        let time = now()
-        guard let approval = store.contents.approvals.first(where: { $0.group == group && $0.key == key }),
-              (approval.lastMatched ?? .distantPast) < time.addingTimeInterval(-3600) else { return true }
-        do {
-            try store.update { contents in
-                if let index = contents.approvals.firstIndex(of: approval) {
-                    contents.approvals[index].lastMatched = time
-                }
-            }
-        } catch is NetworkIdentityStore.Conflict {
-            // Another copy changed the file: the resolution just made may be stale. Resolve again.
-            lastWriteConflicted = true
-        } catch is NetworkIdentityStore.Unreadable {
-            noteUnreadable()
-            return false
-        } catch {
-            Self.logger.error("Couldn't stamp the matched approval")
-        }
-        return true
-    }
 }
 
 // MARK: - Tentative networks
@@ -679,8 +661,12 @@ extension NetworkIdentityController {
     public func startOver() {
         do {
             try store.startOver()
+            noteReadable()
+            startOverUnreadable = false
             syncStoreState()
         } catch {
+            // A file that exists but can't be read is left alone: the card asks to try again (#648).
+            startOverUnreadable = error is NetworkIdentityStore.Unreadable
             Self.logger.error("Couldn't start network recognition over")
             syncStoreState()
             return

@@ -315,6 +315,14 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         #expect(setup.coordinator.lastScanTime(for: legacy) != nil)
     }
 
+    /// #648: a Start over refused because the file can't be read right now says so and asks to try
+    /// again; otherwise the paused card explains Start over.
+    @Test func aRefusedStartOverAsksToTryAgain() {
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: true)
+            == "Its saved file can't be read right now, so nothing was changed. Try again in a moment.")
+        #expect(NetworkIdentityCard.pausedDetail(startOverUnreadable: false).hasPrefix("Its saved file couldn't be read"))
+    }
+
     /// An option is named by what it holds, never by the generated name alone (#645).
     @Test func optionsAreNamedByTheirDevicesAndLastScan() {
         let now = Date(timeIntervalSince1970: 1_000_000)

@@ -330,8 +330,9 @@ public final class NetworkIdentityStore {
         guard state == .damaged else { throw Paused() }
         try withFileLock {
             // Under the lock, what's there now (round 7): a newer build's file is refused; a valid file
-            // another copy repaired is loaded rather than rebuilt over.
-            if let data = try? Data(contentsOf: fileURL) {
+            // another copy repaired is loaded rather than rebuilt over; a file that exists but can't be
+            // read is left alone (#648), so only a confirmed missing or damaged one is rebuilt.
+            if let data = try readUnlessMissing() {
                 if Self.isNewer(data) {
                     state = .newer
                     throw Paused()
@@ -350,6 +351,18 @@ public final class NetworkIdentityStore {
             defaults.removeObject(forKey: Self.damagedKey)
             defaults.set(true, forKey: Self.markerKey)
             state = .ready
+        }
+    }
+
+    /// The file's contents; nil only when it's confirmed missing. Any other read failure throws
+    /// `Unreadable` (#648).
+    private func readUnlessMissing() throws -> Data? {
+        do {
+            return try Data(contentsOf: fileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw Unreadable()
         }
     }
 
