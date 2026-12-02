@@ -401,9 +401,11 @@ extension SettingsView {
                     Button("Export as JSON") {
                         exportData(option: option, format: .json)
                     }
+                    .accessibilityIdentifier("settings_button_exportJSON_\(option.rawValue)")
                     Button("Export as CSV") {
                         exportData(option: option, format: .csv)
                     }
+                    .accessibilityIdentifier("settings_button_exportCSV_\(option.rawValue)")
                 } label: {
                     HStack {
                         Label(option.label, systemImage: option.icon)

@@ -154,8 +154,9 @@ cd Packages/NetworkScanKit && swift test --no-parallel
 | SwiftFormat | `swiftformat --lint .` (`swiftformat .` to auto-fix) | Formatting violations |
 | Periphery | `periphery scan --quiet` | Unused declarations (dead code) |
 | jscpd | `jscpd --languages swift .` | Duplicate code detection |
+| Accessibility ids | `python3 scripts/accessibility/audit-identifiers.py --check` (tests: `python3 -m unittest scripts/accessibility/test_audit.py`) | Interactive control or tappable row without its own `.accessibilityIdentifier`; on macOS, a container whose identifier hides its children's (needs `.accessibilityElement(children: .contain)`, then a label, then the identifier) |
 
-Config: `.swiftlint.yml`, `.swiftformat`. The pre-commit hook runs SwiftLint and `swiftformat --lint` on staged Swift files; their errors block the commit. CI runs all four on every PR via `lint.yml` and `code-quality.yml`; Periphery and jscpd are warning-only.
+Config: `.swiftlint.yml`, `.swiftformat`. The accessibility audit's exceptions are in `scripts/accessibility/allowlist.txt` (unique keys, a reason line above each group; a stale key fails the check; add an identifier before adding an exception). The pre-commit hook runs SwiftLint and `swiftformat --lint` on staged Swift files; their errors block the commit. The pre-commit hook and the `lint.yml` job `accessibility-ids` also run the accessibility audit and block on it. CI runs the four tools above on every PR via `lint.yml` and `code-quality.yml`; Periphery and jscpd are warning-only.
 
 ## Code Style
 

@@ -107,6 +107,7 @@ struct TargetsView: View {
                         }
                     }
                     .pickerStyle(.inline)
+                    .accessibilityIdentifier("targets_picker_sortBy")
                 } label: {
                     Label("Sort", systemImage: "arrow.up.arrow.down")
                 }

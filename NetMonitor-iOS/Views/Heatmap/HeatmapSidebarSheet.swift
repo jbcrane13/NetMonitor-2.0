@@ -20,6 +20,7 @@ struct HeatmapSidebarSheet: View {
                 .frame(width: 36, height: 5)
                 .padding(.top, 8)
                 .onTapGesture { isExpanded.toggle() }
+                .accessibilityIdentifier("heatmapSidebar_handle_toggle")
 
             VStack(spacing: 12) {
                 // The finished survey's advice (#455); hidden while surveying.
