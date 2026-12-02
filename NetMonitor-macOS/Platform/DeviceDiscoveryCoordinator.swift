@@ -88,8 +88,8 @@ final class DeviceDiscoveryCoordinator {
     /// Bumped once a scan is recorded in `scanHistory`, which isn't observable, so views reading
     /// `presence()` update.
     private var presenceRevision = 0
-    /// How the reconciler reads the rows; tests make it fail.
-    private let reconcilerFetch: @MainActor (ModelContext) throws -> [LocalDevice]
+    /// How the reconciler and the identification probe (#649) read the rows; tests make it fail.
+    let reconcilerFetch: @MainActor (ModelContext) throws -> [LocalDevice]
 
     private(set) var scanTask: Task<Void, Never>?
 

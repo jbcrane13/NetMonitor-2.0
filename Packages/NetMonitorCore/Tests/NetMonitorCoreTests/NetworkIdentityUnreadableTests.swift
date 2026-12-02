@@ -6,8 +6,16 @@ import Testing
 /// file can't be read, this copy can't know whether another copy changed it, so it never writes its
 /// cached contents over the file.
 extension NetworkIdentityControllerTests {
+    struct TwoCopies {
+        let store: NetworkIdentityStore
+        let other: NetworkIdentityStore
+        let homeL: UUID
+        let siteN: UUID
+        let file: URL
+    }
+
     /// L holds keyA and N holds keyB, in one store, with a second copy of it opened afterwards.
-    private func twoCopies() throws -> (store: NetworkIdentityStore, other: NetworkIdentityStore, homeL: UUID, siteN: UUID, file: URL) {
+    private func twoCopies() throws -> TwoCopies {
         let (store, dir, defaults) = try makeStore()
         let homeL = UUID()
         let siteN = UUID()
@@ -20,7 +28,7 @@ extension NetworkIdentityControllerTests {
             ]
         }
         let other = NetworkIdentityStore(directory: dir, defaults: defaults, legacyNetworks: { [:] }, reservedIDs: { [] })
-        return (store, other, homeL, siteN, dir.appending(path: NetworkIdentityStore.fileName))
+        return TwoCopies(store: store, other: other, homeL: homeL, siteN: siteN, file: dir.appending(path: NetworkIdentityStore.fileName))
     }
 
     private func moveKeyA(to id: UUID) -> (inout NetworkIdentityStore.Contents) -> Void {

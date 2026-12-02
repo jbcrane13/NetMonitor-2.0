@@ -122,7 +122,8 @@ extension DeviceDiscoveryCoordinator {
     /// The identification probe (#628 PR B): a scan of the current network with its own sink, for
     /// a legacy network's history. It compares what answers with the legacy network's saved devices
     /// (`LegacyOverlap`, anchored at the routed gateway) and never reconciles, records, publishes or
-    /// calls the scan-completed handlers. Nil when the gateway is unknown or the probe was cancelled.
+    /// calls the scan-completed handlers. Nil when the gateway is unknown, the probe was cancelled or the
+    /// saved devices couldn't be read (#649): a failed fetch is no evidence, never "no saved devices".
     func identificationProbe(legacy: UUID) async -> Bool? {
         probeRun += 1
         let run = probeRun
@@ -148,13 +149,17 @@ extension DeviceDiscoveryCoordinator {
         let observed = devices.filter { !$0.isCached }.map {
             LegacyOverlap.Observation(ipAddress: $0.ipAddress, macAddress: $0.macAddress, name: $0.hostname)
         }
-        let saved = fetchDevices(for: legacy).map {
+        guard let rows = try? reconcilerFetch(modelContext) else {
+            Logger.discovery.error("Identification probe couldn't read the saved devices: asking instead")
+            return nil
+        }
+        let saved = rows.filter { $0.networkProfileID == legacy }.map {
             LegacyOverlap.SavedDevice(
                 deviceID: $0.deviceGroupID ?? $0.id, ipAddress: $0.ipAddress, macAddress: $0.macAddress,
                 name: $0.hostname ?? $0.resolvedHostname
             )
         }
-        // No saved devices: no history to mix with.
+        // No saved devices (read successfully): no history to mix with.
         return saved.isEmpty || LegacyOverlap.isClear(gatewayIP: gateway, observed: observed, saved: saved)
     }
 }

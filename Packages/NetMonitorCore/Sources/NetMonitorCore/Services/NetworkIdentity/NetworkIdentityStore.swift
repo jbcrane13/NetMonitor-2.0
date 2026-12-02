@@ -61,6 +61,10 @@ public final class NetworkIdentityStore {
     /// Identification is paused (damaged); nothing was written.
     public struct Paused: Error {}
 
+    /// The file couldn't be read, so whether another copy changed it is unknown: nothing was written
+    /// (#648). Hold, as at commit (round 8).
+    public struct Unreadable: Error {}
+
     public typealias Writer = (Data, URL) throws -> Void
 
     nonisolated public static let schemaVersion = 1
@@ -204,7 +208,8 @@ public final class NetworkIdentityStore {
     }
 
     /// Applies `change`, validates it, writes it atomically and only then publishes it. Throws, and
-    /// changes nothing, when the store is damaged, the result is invalid or the write fails.
+    /// changes nothing, when the store is damaged, the file can't be read, the result is invalid or the
+    /// write fails.
     ///
     /// One writer across processes: each update holds an exclusive lock on `network-identity.lock` and
     /// first checks the file's revision. If another copy of the app wrote since this one read, the
@@ -299,9 +304,11 @@ public final class NetworkIdentityStore {
     }
 
     /// Throws `Conflict`, after reloading, if the file's revision isn't the one this copy last read
-    /// or wrote; pauses if what's there now can't be used.
+    /// or wrote; pauses if what's there now can't be used. Fails closed (#648): only a ready store
+    /// updates, and a ready store has always read or written the file, so one that can't be read now
+    /// throws `Unreadable` rather than letting this copy's cached contents replace it.
     private func reloadIfChangedElsewhere() throws {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
+        guard let data = try? Data(contentsOf: fileURL) else { throw Unreadable() }
         if Self.isNewer(data) {
             state = .newer
             throw Paused()

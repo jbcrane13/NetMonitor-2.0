@@ -122,7 +122,7 @@ public final class NetworkIdentityController {
     @ObservationIgnored private var identifiedGeneration: UInt64?
     /// The last write conflicted with another copy of the app, for one automatic re-resolve.
     @ObservationIgnored private var lastWriteConflicted = false
-    /// Commit-time checks in a row that found the file unreadable (round 8).
+    /// Reads of the file in a row that failed, at commit (round 8) or in an update (#648).
     @ObservationIgnored private var unreadableChecks = 0
     /// The running probe's identity and the token it started under: only it may end identifying.
     @ObservationIgnored private var probeID: UUID?
@@ -328,14 +328,19 @@ public final class NetworkIdentityController {
         switch resolution {
         case .use(let id):
             identifiedByNoHint = id == noHintApproval
+            var stamped = true
             if case .present(let key) = hint {
-                noteMatched(key, group: group)
+                stamped = noteMatched(key, group: group)
             } else if id == noHintApproval {
-                noteMatched(.noHint, group: group)
+                stamped = noteMatched(.noHint, group: group)
             }
             // A conflicted match stamp never publishes an identification: the resolution may be stale.
-            if lastWriteConflicted {
+            // Nor does one refused because the file couldn't be read (#648): hold and identify again.
+            if lastWriteConflicted || !stamped {
                 state = .held(id, nil)
+                if !stamped {
+                    scheduleDetection()
+                }
                 return id
             }
             state = .identified(id, group, hint)
@@ -429,6 +434,9 @@ public final class NetworkIdentityController {
             saveFailed = true
             return false
         } catch {
+            if error is NetworkIdentityStore.Unreadable {
+                _ = noteUnreadable()
+            }
             syncStoreState()
             Self.logger.error("Couldn't save network recognition: \(String(describing: type(of: error)), privacy: .public)")
             pendingRetry = retry
@@ -579,11 +587,12 @@ extension NetworkIdentityController {
         }
     }
 
-    /// Stamps the approval that identified the network, at most hourly, for eviction.
-    func noteMatched(_ key: RouterKey, group: NetworkGroup) {
+    /// Stamps the approval that identified the network, at most hourly, for eviction. False when the
+    /// file couldn't be read (#648): what this copy has cached may be stale, so it isn't published.
+    func noteMatched(_ key: RouterKey, group: NetworkGroup) -> Bool {
         let time = now()
         guard let approval = store.contents.approvals.first(where: { $0.group == group && $0.key == key }),
-              (approval.lastMatched ?? .distantPast) < time.addingTimeInterval(-3600) else { return }
+              (approval.lastMatched ?? .distantPast) < time.addingTimeInterval(-3600) else { return true }
         do {
             try store.update { contents in
                 if let index = contents.approvals.firstIndex(of: approval) {
@@ -593,9 +602,24 @@ extension NetworkIdentityController {
         } catch is NetworkIdentityStore.Conflict {
             // Another copy changed the file: the resolution just made may be stale. Resolve again.
             lastWriteConflicted = true
+        } catch is NetworkIdentityStore.Unreadable {
+            noteUnreadable()
+            return false
         } catch {
             Self.logger.error("Couldn't stamp the matched approval")
         }
+        return true
+    }
+
+    /// The file couldn't be read: fail closed (round 8, #648). A second failed read in a row moves to
+    /// the damaged state, with its recovery card; true when it did.
+    func noteUnreadable() -> Bool {
+        unreadableChecks += 1
+        guard unreadableChecks > 1 else { return false }
+        Self.logger.error("Network identity file unreadable twice in a row: paused")
+        store.pauseAsDamaged()
+        syncStoreState()
+        return true
     }
 }
 
@@ -636,13 +660,8 @@ extension NetworkIdentityController {
             return false
         case .unreadable:
             // Fail closed (round 8): hold; retry once on the next detection, then the damaged state.
-            unreadableChecks += 1
             state = .held(id, nil)
-            if unreadableChecks > 1 {
-                Self.logger.error("Network identity file unreadable at commit twice: paused")
-                store.pauseAsDamaged()
-                syncStoreState()
-            } else {
+            if !noteUnreadable() {
                 detectAgain()
             }
             return false
