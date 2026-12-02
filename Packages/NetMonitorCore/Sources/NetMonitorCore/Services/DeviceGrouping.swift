@@ -14,7 +14,11 @@ import NetworkScanKit
 ///   (`notSameAsIDs`);
 /// - the models and MAC-prefix makers of every row of the resulting group (a quiet member of an
 ///   existing group included) don't name different devices or companies;
-/// - they are in at most one existing group (two groups never merge automatically).
+/// - they are in at most one existing group (two groups never merge automatically);
+/// - no row of the resulting group excludes a row outside it whose last strong host is this host
+///   (#620): the user turned that evidence down. A device without a MAC that comes back at another
+///   address gets a new row with no exclusion; it is suggested instead (`DeviceGroups.suggestions`),
+///   so the user is asked again.
 ///
 /// The plan reads every claim before deciding anything, so it doesn't depend on the scan's order.
 public enum DeviceGrouping {
@@ -54,7 +58,7 @@ public enum DeviceGrouping {
             guard !conflicted else { continue }
             let ids = Set(addresses.compactMap { rowForAddress[$0] })
             let members = ids.compactMap { rowsByID[$0] }
-            guard members.count >= 2, isEligible(members, among: rows) else { continue }
+            guard members.count >= 2, isEligible(members, among: rows), !wasTurnedDown(host, for: members, among: rows) else { continue }
             groups.append(ids)
         }
         return groups
@@ -67,6 +71,14 @@ public enum DeviceGrouping {
         return Set(members.compactMap(\.deviceGroupID)).count <= 1
             && DeviceGroups.excludedPair(in: result) == nil
             && !hasConflictingIdentity(result)
+    }
+
+    /// Whether a row of the group `members` would form excludes a row outside it that last answered
+    /// for `host` (#620).
+    static func wasTurnedDown(_ host: String, for members: [LocalDevice], among rows: [LocalDevice]) -> Bool {
+        let group = DeviceGroups.withGroupMembers(members, among: rows)
+        let excluded = Set(group.flatMap { $0.notSameAsIDs ?? [] }).subtracting(group.map(\.id))
+        return rows.contains { excluded.contains($0.id) && $0.bonjourHost == host }
     }
 
     /// Whether `rows` name two different models, or makers from two different companies.

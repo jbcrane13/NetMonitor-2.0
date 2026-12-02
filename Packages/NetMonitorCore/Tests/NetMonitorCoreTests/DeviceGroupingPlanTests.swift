@@ -114,6 +114,31 @@ struct DeviceGroupingPlanTests {
         #expect(plan(scan, [apple, unidentified, samsung]).isEmpty, "models too")
     }
 
+    /// #620: the user said a row without a MAC isn't the same device as another. The device comes
+    /// back at another address, so it gets a new row with no exclusion. The host the old row last
+    /// answered for is the evidence the user already turned down, so the new row doesn't group with
+    /// the other device on it; it is asked about instead (`DeviceGroups.suggestions`).
+    @Test("A row the user excluded is re-created at a new address: no automatic group under the host the user turned down (#620)")
+    func anExclusionOutlivesTheExcludedRow() {
+        let old = row("10.0.0.10"), studio = row("10.0.0.40")
+        old.notSameAsIDs = [studio.id]
+        studio.notSameAsIDs = [old.id]
+        for excluded in [old, studio] {
+            excluded.bonjourHost = "studio.local"
+            excluded.bonjourHostSeenAt = Date()
+        }
+        let reborn = row("10.0.0.77")
+        let scan = [seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])]
+        #expect(plan(scan, [old, studio, reborn]).isEmpty)
+        // Either side: the other device is the one re-created.
+        let rebornStudio = row("10.0.0.78")
+        let either = [seen("10.0.0.10", hosts: ["studio.local"]), seen("10.0.0.78", hosts: ["studio.local"])]
+        #expect(plan(either, [old, studio, rebornStudio]).isEmpty)
+        // Another host is other evidence: the exclusion doesn't stop it.
+        old.bonjourHost = "office.local"
+        #expect(plan(scan, [old, studio, reborn]) == [[reborn.id, studio.id]])
+    }
+
     @Test("The plan doesn't depend on the scan's order (every permutation, repeated MACs and a conflicting claim)")
     func permutations() {
         let rows = [row("10.0.0.10"), row("10.0.0.40"), row("10.0.0.50"), row("10.0.0.60")]
