@@ -159,6 +159,8 @@ struct TroubleshootReportBuilderTests {
         // Still dropped: the healthy word is the signal's own.
         #expect(!weak.accepts("The router is slow, and the signal is fine."))
         #expect(!weak.accepts("A fine, strong signal reached the laptop."))
+        // (PR #684 review) "and" between two words for the signal starts no clause.
+        #expect(!weak.accepts("A strong and clear signal reaches your device."))
     }
 
     @Test func noLossToTheISPIsNotNoLossToTheRouter() throws {
@@ -167,6 +169,8 @@ struct TroubleshootReportBuilderTests {
         // Still dropped: no loss to the router, or with no place named.
         #expect(!lossy.accepts("There was no packet loss to your router or the ISP."))
         #expect(!lossy.accepts("There was no packet loss."))
+        // (PR #684 review) The ISP named in the advice, not as where the loss was measured.
+        #expect(!lossy.accepts("There was no packet loss, so contact your ISP."))
     }
 
     @Test func anAllClearMayNameAProblemItRulesOut() throws {

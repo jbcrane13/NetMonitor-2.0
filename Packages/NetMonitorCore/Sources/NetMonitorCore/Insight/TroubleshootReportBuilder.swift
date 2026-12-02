@@ -108,12 +108,16 @@ public enum TroubleshootReportBuilder {
     /// Words after which a healthy word is a goal, not a state: "to get a good signal" (#577).
     static let goals: Set<String> = ["get", "for", "need", "want", "keep"]
     /// Words that start another clause: a healthy word before one of them, ahead of the subject, is
-    /// about something else ("your Wi-Fi is fine, and the signal is weak"; #577).
+    /// about something else ("your Wi-Fi is fine, and the signal is weak"; #577). "And" starts one
+    /// only before one of `clauseOpeners`: "a strong and clear signal" is one clause.
     static let clauseStarts: Set<String> = ["and", "so", "while", "whereas", "although", "though", "yet"]
+    static let clauseOpeners: Set<String> = ["the", "your", "its", "it", "this", "that", "there", "my", "our"]
     /// Words that rule out the problem word after them in an all-clear: "nothing was slow" (#577).
     static let ruleOuts: Set<String> = negators.union(["nothing", "none", "neither", "nor"])
     /// Places other than the router: "no packet loss to the ISP" isn't about the router (#577).
     static let otherHops: Set<String> = ["isp", "provider"]
+    /// Words that tie packet loss to where it was measured: "loss to the ISP".
+    static let measuredAt: Set<String> = ["to", "from", "on", "at", "with"]
     /// Words before and after the subject that count as near it.
     static let window = (before: 3, after: 5)
 
@@ -122,7 +126,7 @@ public enum TroubleshootReportBuilder {
     /// healthy word for it that isn't negated ("packet loss was negligible", "the printer is
     /// awake"), negates the finding's state or cause ("not weak", "not the problem"), or calls the
     /// subject no problem ("no signal problem"). Advice ("check that …", "make sure …") is skipped,
-    /// and so is packet loss stated for the ISP alone. Words before the subject count only from the
+    /// and so is packet loss stated as measured to the ISP. Words before the subject count only from the
     /// subject's own clause (`clauseStarts`). For an all-clear, a part that names a problem it
     /// doesn't rule out ("nothing was slow") denies it.
     static func denies(_ text: String, top: TroubleshootFinding) -> Bool {
@@ -145,12 +149,14 @@ public enum TroubleshootReportBuilder {
         let healthy = healthyWords(for: top.kind)
         return parts.contains { part in
             guard !isAdvice(part) else { return false }
-            if top.kind == .gatewayLoss, !Set(part).isDisjoint(with: otherHops), Set(part).isDisjoint(with: ["router", "gateway"]) {
-                return false
-            }
             return occurrences(of: subjects, in: part).contains { range in
+                if top.kind == .gatewayLoss, isMeasuredAtAnotherHop(part[range.upperBound...]) {
+                    return false
+                }
                 let earliest = max(0, range.lowerBound - window.before)
-                let lower = (earliest..<range.lowerBound).last { clauseStarts.contains(part[$0]) }.map { $0 + 1 } ?? earliest
+                let lower = (earliest..<range.lowerBound).last { index in
+                    clauseStarts.contains(part[index]) && (part[index] != "and" || clauseOpeners.contains(part[index + 1]))
+                }.map { $0 + 1 } ?? earliest
                 let upper = min(part.count, range.upperBound + window.after)
                 let near = Array(part[lower..<upper])
                 for (index, word) in near.enumerated() {
@@ -190,6 +196,14 @@ public enum TroubleshootReportBuilder {
                 Array(words[start..<start + subject.count]) == subject ? start..<start + subject.count : nil
             }
         }
+    }
+
+    /// Whether the words after packet loss say it was measured to the ISP, not the router: "to the
+    /// ISP", "on your provider" (#577).
+    static func isMeasuredAtAnotherHop(_ following: ArraySlice<String>) -> Bool {
+        guard let first = following.first, measuredAt.contains(first) else { return false }
+        let place = following.dropFirst().prefix(2)
+        return !Set(place).isDisjoint(with: otherHops) && Set(place).isDisjoint(with: ["router", "gateway"])
     }
 
     /// Advice to the reader, not a claim about the network: "check that it is connected".
