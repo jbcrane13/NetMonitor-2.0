@@ -95,20 +95,27 @@ final class GeoTraceUITests: IOSUITestCase {
         clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
-        // Wait briefly for some outcome (running, results, or error)
-        RunLoop.current.run(until: Date().addingTimeInterval(3.0))
+        // A full trace can take minutes (30 hops, 3 probes each), and Clear shows only once it has
+        // stopped with hops, so wait for a located hop and then stop the trace.
+        let hopAnnotation = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
+        ).firstMatch
+        requireExists(hopAnnotation, timeout: 45, message: "A located hop should appear on the map")
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
+        ).firstMatch
+        if stopButton.exists {
+            stopButton.tap()
+        }
 
         // The results' Clear button, not the host field's clear button (both match "clear").
         let clearButton = app.buttons["geoTrace_button_clear"]
-        requireExists(clearButton, timeout: 60, message: "Clear button should appear once the trace finishes with hops").tap()
+        requireExists(clearButton, timeout: 10, message: "Clear button should appear once the trace has stopped with hops").tap()
 
         // After clear, results/hops should be gone and input should be empty or reset
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
 
         let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
-        let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
-        ).firstMatch
 
         XCTAssertFalse(resultsSection.exists, "Results should be removed after clear")
         XCTAssertFalse(hopAnnotation.exists, "Hop annotations should be removed after clear")
