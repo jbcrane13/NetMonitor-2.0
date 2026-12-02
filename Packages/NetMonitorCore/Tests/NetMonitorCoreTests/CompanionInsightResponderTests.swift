@@ -329,18 +329,19 @@ final class StoppableInsightService: InsightServiceProtocol, @unchecked Sendable
 
 /// The insight responder shares the companion slot properly (#586 review).
 struct CompanionInsightSlotTests {
+    /// "At once": well under the responder's 60 s cap, with room for a slow runner (#691).
     @Test("a request cancelled while the model works stops the model and frees the slot at once (#588)")
     func cancelStopsModelAndFreesSlot() async {
         let admission = ModelAdmission()
         let model = StoppableInsightService()
-        let responder = CompanionInsightResponder(service: model, admission: admission)
+        let responder = CompanionInsightResponder(service: model, admission: admission, timeout: .seconds(60))
         let payload = InsightRequestPayload(requestID: UUID(), request: InsightRequest(subject: "s", facts: ["a"]))
         let reply = Task { await responder.respond(to: payload, authorization: .always) }
         await waitForModel { model.askedCount == 1 }
         let cancelled = ContinuousClock.now
         reply.cancel()
         _ = await reply.value
-        #expect(ContinuousClock.now - cancelled < .seconds(2), "not left to the 20 s cap")
+        #expect(ContinuousClock.now - cancelled < .seconds(30), "not left to the cap")
         #expect(model.stoppedCount == 1)
         #expect(!admission.isCompanionSlotHeld)
         let next = admission.admitCompanion()

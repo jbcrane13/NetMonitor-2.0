@@ -102,6 +102,8 @@ public final class NetworkIdentityStore {
     private let reservedIDs: @MainActor () -> Set<UUID>
     private let write: Writer
     private let now: () -> Date
+    /// The pause between tries for the file lock (25 ms); tests count the tries instead (#691).
+    private let lockRetryPause: () -> Void
     /// When Start over first found the file unreadable (this launch), for `setAsideWait`.
     private var firstUnreadableStartOver: Date?
     private static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
@@ -111,9 +113,11 @@ public final class NetworkIdentityStore {
     ///   - reservedIDs: IDs already in use outside the store: saved profiles and the network IDs of
     ///     device rows.
     ///   - now: the clock for Start over's wait before it sets an unreadable file aside (#648).
+    ///   - lockRetryPause: the pause between tries for the file lock.
     public init(
         directory: URL, defaults: UserDefaults, legacyNetworks: @escaping () -> [String: UUID],
-        reservedIDs: @escaping @MainActor () -> Set<UUID>, write: Writer? = nil, now: @escaping () -> Date = Date.init
+        reservedIDs: @escaping @MainActor () -> Set<UUID>, write: Writer? = nil, now: @escaping () -> Date = Date.init,
+        lockRetryPause: @escaping () -> Void = { usleep(25000) }
     ) {
         self.directory = directory
         fileURL = directory.appending(path: Self.fileName)
@@ -122,6 +126,7 @@ public final class NetworkIdentityStore {
         self.reservedIDs = reservedIDs
         self.write = write ?? { data, url in try data.write(to: url, options: .atomic) }
         self.now = now
+        self.lockRetryPause = lockRetryPause
         lockURL = directory.appending(path: "network-identity.lock")
         contents = Contents(revision: 0, records: [], legacyIDs: [])
         state = .damaged
@@ -271,7 +276,7 @@ public final class NetworkIdentityStore {
                 throw Conflict()
             }
             guard attempts < 20 else { throw Conflict() }
-            usleep(25000)
+            lockRetryPause()
         }
         return try body()
     }
