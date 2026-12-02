@@ -443,9 +443,25 @@ public extension ModelContext {
             }
             return result
         } catch {
-            rollback()
+            rollbackShowingStoredValues()
             throw error
         }
+    }
+
+    /// Discards this context's unsaved changes, and has every model it had changed show its stored
+    /// values again. Before iOS 27 / macOS 27, `rollback()` drops the changes but a changed model
+    /// keeps showing them until it is fetched again (#535): a failed save left the edits on screen.
+    func rollbackShowingStoredValues() {
+        let changed = changedModelsArray
+        rollback()
+        for model in changed {
+            refetch(model)
+        }
+    }
+
+    private func refetch<Model: PersistentModel>(_ model: Model) {
+        let id = model.persistentModelID
+        _ = try? fetch(FetchDescriptor<Model>(predicate: #Predicate { $0.persistentModelID == id }))
     }
 }
 

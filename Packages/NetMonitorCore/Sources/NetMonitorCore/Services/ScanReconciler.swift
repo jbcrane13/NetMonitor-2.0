@@ -195,7 +195,7 @@ public struct ScanReconciler {
             try save(context)
         } catch {
             // Nothing half-applied stays in the context for the next save to write.
-            context.rollback()
+            context.rollbackShowingStoredValues()
             Self.logger.error("Saving a scan's devices failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
