@@ -8,12 +8,20 @@ on:
 
 jobs:
   coverage:
-    runs-on: macos-15
+    # macos-26 for an iOS 26 / macOS 26 SDK: the app uses iOS 26 APIs, and Xcode 16.4 on
+    # macos-15 can't build it (#535). Xcode 27 isn't offered on hosted runners yet.
+    runs-on: macos-26
     timeout-minutes: 120
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Select Xcode 26.6
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+          swift --version
 
       - name: Run coverage collection and gate checks
         run: scripts/coverage/collect-and-gate.sh

@@ -10,7 +10,7 @@ public enum AskModel {
     public static let shared: any AskModelProtocol = make()
 
     static func make() -> any AskModelProtocol {
-        #if canImport(FoundationModels)
+        #if canImport(FoundationModels) && compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
             return SystemAskModel()
         }
@@ -30,7 +30,7 @@ public struct UnavailableAskModel: AskModelProtocol {
     }
 }
 
-#if canImport(FoundationModels)
+#if canImport(FoundationModels) && compiler(>=6.4)
 /// Answers with the system language model calling `AskToolbox`'s tools. Everything stays on the
 /// device; questions and tool results carry device names and addresses, so nothing is logged.
 ///
