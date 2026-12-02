@@ -1,17 +1,17 @@
-// Measures contrast on pixels (#540). Usage: sidebar-contrast <window.png> <x> <y> <w> <h>
+// Measures contrast on pixels (#540). Usage: sidebar-contrast <window.png> <x> <y> <w> <h> <window width in points>
 // x y w h: the row's icon frame in window points (axdrive frame). The row's fill is the most common
 // color around it; the marker (3 pt wide, left of the icon) is the pixel farthest from the fill in
 // its columns, the icon the pixel farthest from the fill in the icon frame (an antialiased edge reads
-// lower, so the ratio is conservative). Window captures are Retina (2x).
+// lower, so the ratio is conservative). The scale (1x or 2x) is the PNG's width over the window's.
 // Prints: fill=#RRGGBB marker=#RRGGBB:ratio icon=#RRGGBB:ratio
 import CoreGraphics
 import Foundation
 import ImageIO
 
-guard CommandLine.arguments.count == 6,
+guard CommandLine.arguments.count == 7,
       let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-    print("usage: sidebar-contrast <window.png> <x> <y> <w> <h>")
+    print("usage: sidebar-contrast <window.png> <x> <y> <w> <h> <window width pt>")
     exit(2)
 }
 
@@ -40,7 +40,7 @@ func ratio(_ a: RGB, _ b: RGB) -> Double {
 
 func hex(_ c: RGB) -> String { String(format: "#%02X%02X%02X", c.r, c.g, c.b) }
 
-let scale = 2.0
+let scale = Double(width) / (Double(CommandLine.arguments[6]) ?? 1)
 let frameValues = CommandLine.arguments[2...5].compactMap(Double.init)
 guard frameValues.count == 4 else { exit(2) }
 let (fx, fy, fw, fh) = (frameValues[0], frameValues[1], frameValues[2], frameValues[3])

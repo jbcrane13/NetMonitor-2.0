@@ -26,12 +26,12 @@ launch() { # <theme> <accent hex>
   "$AX" resize 1300 800 > /dev/null
   sleep 2
 }
-quit() { kill $PID 2>/dev/null; wait $PID 2>/dev/null; sleep 2 }
+quit() { [[ $("$AX" quit) == quit ]] || kill $PID 2>/dev/null; wait $PID 2>/dev/null; sleep 2 }
 
 # <label> <row id> <window png>   (fails when the marker or icon is below 3:1; an unselected row has no
 # marker, so only its icon counts)
 check() {
-  local line=$("$OUT/sidebar-contrast" "$3" $("$AX" frame "$2"))
+  local line=$("$OUT/sidebar-contrast" "$3" $("$AX" frame "$2") 1300)
   echo "$1: $line"
   local m=${${line#*marker=*:}%% *} i=${line##*icon=*:}
   [[ $1 == *unselected* ]] && m=3.2

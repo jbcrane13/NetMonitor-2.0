@@ -44,6 +44,8 @@ for theme in light dark; do
   "$AX" key k cmd; sleep 1
   if "$AX" ids | grep -qi quickjump; then echo "  ok   ⌘K opens quick jump"
   else echo "  FAIL ⌘K did not open quick jump"; failed=1; fi
-  kill $PID 2>/dev/null; wait $PID 2>/dev/null; sleep 2
+  "$AX" key esc; sleep 1  # close quick jump
+  [[ $("$AX" quit) == quit ]] || kill $PID 2>/dev/null
+  wait $PID 2>/dev/null; sleep 2
 done
 exit $failed

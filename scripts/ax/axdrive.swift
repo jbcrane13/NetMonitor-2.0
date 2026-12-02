@@ -11,7 +11,8 @@ import ApplicationServices
 //                                            carrying <id> and their descendants, such as one card)
 //   axdrive capture-element <id> <file.png>  (only that element's frame on screen)
 //   axdrive pressin <id> <title>  (presses the descendant of <id> titled <title>, such as a picker segment)
-//   axdrive key down|up|left|right|1-4|k [cmd] | selected <id>  (a key press; the AX selected state of a row)
+//   axdrive key down|up|left|right|esc|1-4|k [cmd] | selected <id>  (a key press; the AX selected state of a row)
+//   axdrive quit  (⌘Q-style quit; wait reopens the app when it launched without a window)
 //   axdrive frame <id>  (x y width height in points, relative to the app window)
 //   axdrive capture-in <id> <file.png>  (the app window only, cropped to that element; no other window shows)
 //   axdrive capture-union <file.png> <id>...  (the app window only, cropped to every element carrying any of
@@ -229,6 +230,19 @@ func waitFor(_ id: String, _ seconds: Double, present: Bool) -> Bool {
     return false
 }
 
+/// A SwiftUI app relaunched after a quit with no window open (macOS restores that) shows only its
+/// menu-bar item. If no window appears within a few seconds, reopen the app (as a Dock click does),
+/// which opens one. The app has no File > New Window.
+func ensureWindow() {
+    for _ in 0..<20 where windowID() == nil { usleep(300_000) }
+    guard windowID() == nil, let bundle = app()?.bundleURL else { return }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = [bundle.path]
+    try? task.run()
+    task.waitUntilExit()
+}
+
 func windowID() -> CGWindowID? {
     guard let pid = app()?.processIdentifier,
           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -314,7 +328,16 @@ case "clickat":
     mouseClick(point)
     print("clicked \(args[2]) at \(point) in \(rect)")
 case "wait":
+    ensureWindow()
     print(waitFor(args[2], Double(args[3]) ?? 10, present: true) ? "found \(args[2])" : "TIMEOUT \(args[2])")
+case "quit":
+    // Quits the app the way ⌘Q does, with its window open, so the next launch restores the window.
+    guard let running = app() else { print("NOTRUNNING")
+        exit(0)
+    }
+    running.terminate()
+    for _ in 0..<50 where !running.isTerminated { usleep(200_000) }
+    print(running.isTerminated ? "quit" : "STILLRUNNING")
 case "gone":
     print(waitFor(args[2], Double(args[3]) ?? 10, present: false) ? "gone \(args[2])" : "STILL \(args[2])")
 case "value":
@@ -386,7 +409,7 @@ case "pressin":
     print("pressed \(args[3]) in \(args[2])")
 case "key":
     // key down|up|left|right|<digit>|k [cmd]  presses an arrow key, or a character key with ⌘.
-    let codes = ["down": 125, "up": 126, "left": 123, "right": 124, "1": 18, "2": 19, "3": 20, "4": 21, "k": 40]
+    let codes = ["down": 125, "up": 126, "left": 123, "right": 124, "1": 18, "2": 19, "3": 20, "4": 21, "k": 40, "esc": 53]
     guard let code = codes[args[2]] else { print("unknown key")
         exit(2)
     }
