@@ -458,6 +458,30 @@ extension DeviceGroupWriterTests {
     }
 }
 
+// MARK: - A failed save shows the stored values again (#535)
+
+extension DeviceGroupWriterTests {
+    @Test("A failed commit rolls back the edits on the models the context changed, not only in the store")
+    func aFailedCommitShowsTheStoredValuesAgain() throws {
+        let saved = try row("10.0.0.10", notes: "Ethernet behind the desk")
+        saved.customName = "Studio Mac"
+        try context.save()
+        let edits = ModelContext(container)
+        let shown = try #require(edits.fetch(FetchDescriptor<LocalDevice>()).first)
+        struct SaveFailed: Error {}
+
+        #expect(throws: SaveFailed.self) {
+            try edits.commitOrRollback(save: { _ in throw SaveFailed() }) {
+                shown.customName = "Renamed"
+                shown.notes = nil
+            }
+        }
+        #expect(shown.customName == "Studio Mac")
+        #expect(shown.notes == "Ethernet behind the desk")
+        #expect(!edits.hasChanges)
+    }
+}
+
 private struct Move: Equatable {
     let from: UUID
     let to: UUID
