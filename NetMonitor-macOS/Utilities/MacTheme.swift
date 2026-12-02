@@ -361,9 +361,11 @@ enum MacTheme {
 
         /// WCAG 2.1 contrast ratio of an sRGB color against an sRGB background.
         private static func contrast(_ color: NSColor, _ background: (r: Double, g: Double, b: Double)) -> Double {
-            func luminance(_ r: Double, _ g: Double, _ b: Double) -> Double {
-                func linear(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-                return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            func luminance(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+                func linear(_ channel: Double) -> Double {
+                    channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+                }
+                return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
             }
             let fg = luminance(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
             let bg = luminance(background.r, background.g, background.b)

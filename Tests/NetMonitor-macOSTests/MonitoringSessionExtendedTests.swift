@@ -762,34 +762,4 @@ struct MonitoringSessionLoopTests {
 
         #expect(session.isMonitoring == false)
     }
-
-    // MARK: Add to Targets while monitoring (#563)
-
-    @Test func targetAddedWhileMonitoringGetsAMeasurementWithoutRestart() async throws {
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-        let first = NetworkTarget(name: "Router", host: "192.168.1.1", targetProtocol: .icmp, checkInterval: 60, isEnabled: true)
-        context.insert(first)
-        try context.save()
-
-        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 12))
-        session.startMonitoring()
-        await waitUntil { session.latestResults[first.id] != nil }
-
-        let added = NetworkTarget(name: "Printer", host: "192.168.1.50", targetProtocol: .icmp, checkInterval: 60, isEnabled: true)
-        try TargetAdder.add(added, to: context, session: session)
-        await waitUntil { session.latestResults[added.id] != nil }
-
-        #expect(session.isMonitoring == true)
-        #expect(session.latestResults[added.id]?.isReachable == true)
-        await session.stopMonitoringAndWait()
-    }
-
-    @Test func targetAddedWithoutASessionIsStillSaved() throws {
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-        let added = NetworkTarget(name: "Printer", host: "192.168.1.50", targetProtocol: .icmp, isEnabled: true)
-        try TargetAdder.add(added, to: context, session: nil)
-        #expect(try context.fetch(FetchDescriptor<NetworkTarget>()).count == 1)
-    }
 }

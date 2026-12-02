@@ -328,8 +328,8 @@ struct MacThemeContrastTests {
     func sidebarAccentKeepsHue() {
         let base = resolveColor(Color(hex: "#3B82F6"), appearance: .aqua)
         let out = resolveColor(MacTheme.Colors.sidebarAccent(Color(hex: "#3B82F6"), isDark: false), appearance: .aqua)
-        func hue(_ c: (r: Double, g: Double, b: Double, a: Double)) -> CGFloat {
-            NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1).hueComponent
+        func hue(_ color: (r: Double, g: Double, b: Double, a: Double)) -> CGFloat {
+            NSColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: 1).hueComponent
         }
         #expect(abs(hue(base) - hue(out)) < 0.03)
     }
