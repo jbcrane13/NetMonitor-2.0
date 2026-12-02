@@ -454,6 +454,19 @@ final class WiFiHeatmapViewModel {
         try manager.save(project: project, to: url)
     }
 
+    func loadProject(from url: URL) throws {
+        let manager = ProjectSaveLoadManager()
+        let project = try manager.load(from: url)
+        state.setProject(project)
+        if !state.measurementPoints.isEmpty {
+            generateHeatmap()
+        }
+    }
+}
+
+// MARK: - Opening files from Finder (#553)
+
+extension WiFiHeatmapViewModel {
     /// Opens a file handed over by Finder or AirDrop: a blueprint imports as a new
     /// survey, anything else is a saved survey (#553).
     func openFile(from url: URL) throws {
@@ -464,12 +477,21 @@ final class WiFiHeatmapViewModel {
         }
     }
 
-    func loadProject(from url: URL) throws {
-        let manager = ProjectSaveLoadManager()
-        let project = try manager.load(from: url)
-        state.setProject(project)
-        if !state.measurementPoints.isEmpty {
-            generateHeatmap()
+    /// Opens the file Finder handed over and clears it, so the same file opened again is handled
+    /// again and coming back to the heatmap doesn't reload it (#553).
+    func openPendingFile(_ pending: inout URL?) {
+        guard let url = pending else { return }
+        pending = nil
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            try openFile(from: url)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

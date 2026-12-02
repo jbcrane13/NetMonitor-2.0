@@ -103,4 +103,42 @@ struct WiFiHeatmapViewModelSaveLoadTests {
         #expect(vm.surveyProject?.name == "FinderBlueprint")
         #expect(vm.measurementPoints.isEmpty)
     }
+
+    @Test("a handled pending file is cleared, and the same file opened again is handled again")
+    func pendingFileIsClearedAndReopens() throws {
+        let source = WiFiHeatmapViewModel()
+        try source.importFloorPlan(imageData: makeTestPNGData(), name: "Twice")
+        source.measurementPoints = [MeasurementPoint(floorPlanX: 0.3, floorPlanY: 0.4, rssi: -55, ssid: "TestNet")]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("twice-\(UUID().uuidString).netmonsurvey")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try source.saveProject(to: url)
+
+        let vm = WiFiHeatmapViewModel()
+        var pending: URL? = url
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.surveyProject?.name == "Twice")
+
+        // The user works on, then opens the same file again: it is handled again.
+        vm.measurementPoints = []
+        pending = url
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.measurementPoints.map(\.rssi) == [-55])
+
+        // Nothing pending: nothing reloads from disk.
+        vm.measurementPoints = []
+        vm.openPendingFile(&pending)
+        #expect(vm.measurementPoints.isEmpty)
+    }
+
+    @Test("a pending file that can't be opened is cleared and reports the error")
+    func unreadablePendingFileReportsError() {
+        let vm = WiFiHeatmapViewModel()
+        var pending: URL? = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).netmonsurvey")
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.errorMessage != nil)
+    }
 }

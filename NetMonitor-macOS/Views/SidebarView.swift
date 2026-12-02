@@ -36,7 +36,14 @@ struct SidebarView: View {
         // Devices, not rows (#594): a device of several interfaces counts once.
         // `devices` (the query) only triggers the recount.
         let deviceCounts = devices.isEmpty ? [:] : Self.deviceCounts(LocalDeviceQueries.recentDevices(in: .allNetworks, in: modelContext))
-        List(selection: $selection) {
+        // Light mode draws the selected row's fill itself (SidebarRow), so the List is not told what is
+        // selected: its native selection blue would sit under the marker, and the marker's contrast
+        // could not be known (#540). Clicks and keys still set `selection`. Dark keeps the native look.
+        let listSelection = Binding<SidebarSelection?>(
+            get: { colorScheme == .dark ? selection : nil },
+            set: { selection = $0 }
+        )
+        List(selection: listSelection) {
                 Section {
                     ForEach(profileManager.profiles) { profile in
                         let isActive = profileManager.activeProfile?.id == profile.id
@@ -229,10 +236,15 @@ struct SidebarRow: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
         .background(
-            isSelected ? MacTheme.Colors.sidebarActive.opacity(0.5) : Color.clear,
+            isSelected && colorScheme == .dark ? MacTheme.Colors.sidebarActive.opacity(0.5) : Color.clear,
             in: RoundedRectangle(cornerRadius: 6)
         )
         .contentShape(Rectangle())
+        // Light mode draws the selected row's fill itself, so the marker's contrast is measured on
+        // the fill that shows, not on the system's selection blue (#540).
+        .listRowBackground(
+            isSelected && colorScheme == .light ? MacTheme.Colors.sidebarActive : nil
+        )
     }
 }
 

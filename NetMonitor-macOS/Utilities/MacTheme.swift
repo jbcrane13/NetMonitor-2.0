@@ -336,27 +336,35 @@ enum MacTheme {
 
         // MARK: — Sidebar accent (#540)
 
-        /// The sidebar's light-mode fill under a selected row, in sRGB: `backgroundGradientStart`
-        /// with `sidebarActive` at 0.5 over it, the lightest the marker and icon sit on.
-        static let sidebarSelectedFillLight: (r: Double, g: Double, b: Double) = (
-            r: (205 + 0.5 * (215 - 205)) / 255,
-            g: (208 + 0.5 * (217 - 208)) / 255,
-            b: (215 + 0.5 * (222 - 215)) / 255
-        )
-
         /// The accent to draw the sidebar's selection marker and icon with. Dark mode keeps the
         /// user's accent. Light mode keeps its hue and saturation and darkens it until it meets
-        /// 3:1 against the selected row's fill (WCAG UI minimum).
+        /// `sidebarAccentContrast` against both fills it sits on: the selected row's
+        /// (`sidebarActive`, which `SidebarView` draws itself) and the sidebar base
+        /// (`backgroundGradientStart`).
         static func sidebarAccent(_ accent: Color, isDark: Bool) -> Color {
             guard !isDark, let base = NSColor(accent).usingColorSpace(.sRGB) else { return accent }
+            let fills = [sidebarActive, backgroundGradientStart].map(lightRGB)
             var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
             base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
             var candidate = base
-            while brightness > 0, contrast(candidate, sidebarSelectedFillLight) < 3.0 {
+            while brightness > 0, fills.contains(where: { contrast(candidate, $0) < sidebarAccentContrast }) {
                 brightness = max(0, brightness - 0.01)
                 candidate = NSColor(hue: hue, saturation: saturation, brightness: brightness, alpha: alpha)
             }
             return Color(nsColor: candidate)
+        }
+
+        /// WCAG's 3:1 for UI elements, plus margin for antialiasing.
+        static let sidebarAccentContrast = 3.2
+
+        /// A token's light-mode sRGB value (the tokens used here are opaque).
+        private static func lightRGB(_ color: Color) -> (r: Double, g: Double, b: Double) {
+            var rgb: (Double, Double, Double) = (0, 0, 0)
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+                let srgb = NSColor(color).usingColorSpace(.sRGB) ?? NSColor(color)
+                rgb = (Double(srgb.redComponent), Double(srgb.greenComponent), Double(srgb.blueComponent))
+            }
+            return rgb
         }
 
         /// WCAG 2.1 contrast ratio of an sRGB color against an sRGB background.

@@ -11,6 +11,7 @@ import ApplicationServices
 //                                            carrying <id> and their descendants, such as one card)
 //   axdrive capture-element <id> <file.png>  (only that element's frame on screen)
 //   axdrive pressin <id> <title>  (presses the descendant of <id> titled <title>, such as a picker segment)
+//   axdrive frame <id>  (x y width height in points, relative to the app window)
 //   axdrive capture-in <id> <file.png>  (the app window only, cropped to that element; no other window shows)
 //   axdrive capture-union <file.png> <id>...  (the app window only, cropped to every element carrying any of
 //                                            the ids, for content macOS 27 stamps one identifier across)
@@ -239,7 +240,11 @@ func windowID() -> CGWindowID? {
     return (biggest?[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
 }
 
-app()?.activate()
+// AX_NOACTIVATE=1 leaves the app in the background, such as to capture its unfocused window.
+if ProcessInfo.processInfo.environment["AX_NOACTIVATE"] == nil {
+    app()?.activate()
+}
+
 usleep(200_000)
 switch args[1] {
 case "press":
@@ -378,6 +383,15 @@ case "pressin":
         mouseClick(point)
     }
     print("pressed \(args[3]) in \(args[2])")
+case "frame":
+    // Prints the element's frame in points relative to the app window: x y width height.
+    guard let el = find(args[2]), let rect = frame(of: el), let wid = windowID(),
+          let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]])?.first,
+          let bounds = info[kCGWindowBounds as String] as? [String: CGFloat]
+    else { print("NOTFOUND \(args[2])")
+        exit(1)
+    }
+    print(Int(rect.origin.x - (bounds["X"] ?? 0)), Int(rect.origin.y - (bounds["Y"] ?? 0)), Int(rect.width), Int(rect.height))
 case "capture-in":
     guard let el = find(args[2]), let posValue = attr(el, kAXPositionAttribute), let sizeValue = attr(el, kAXSizeAttribute),
           CFGetTypeID(posValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID(), let wid = windowID(),

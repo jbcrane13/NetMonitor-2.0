@@ -306,13 +306,17 @@ struct MacThemeContrastTests {
 
     // MARK: Sidebar accent (#540)
 
-    @Test("every selectable accent, as the sidebar draws it in light mode, meets 3:1 on the selected row",
+    @Test("every selectable accent, as the sidebar draws it in light mode, meets 3.2:1 on the selected fill and the sidebar base",
           arguments: AppearanceSettingsView.presetColors.map(\.hex))
     @MainActor
     func sidebarAccentMeetsContrastInLightMode(hex: String) {
         let drawn = resolveColor(MacTheme.Colors.sidebarAccent(Color(hex: hex), isDark: false), appearance: .aqua)
-        let ratio = contrastRatio(foreground: (drawn.r, drawn.g, drawn.b), background: MacTheme.Colors.sidebarSelectedFillLight)
-        #expect(ratio >= 3.0, "Light: sidebar accent \(hex) on the selected row = \(String(format: "%.2f", ratio)):1 (need 3:1)")
+        // The fills SidebarView draws: the selected row's (sidebarActive) and the sidebar's base.
+        for (name, token) in [("selected row", MacTheme.Colors.sidebarActive), ("sidebar base", MacTheme.Colors.backgroundGradientStart)] {
+            let fill = resolveColor(token, appearance: .aqua)
+            let ratio = contrastRatio(foreground: (drawn.r, drawn.g, drawn.b), background: (fill.r, fill.g, fill.b))
+            #expect(ratio >= 3.2, "Light: sidebar accent \(hex) on the \(name) = \(String(format: "%.2f", ratio)):1 (need 3.2:1)")
+        }
     }
 
     @Test("the sidebar keeps the user's accent in dark mode")

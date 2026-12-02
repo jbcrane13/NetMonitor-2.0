@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 // MARK: - WiFiHeatmapView
 
 struct WiFiHeatmapView: View {
-    var pendingSurveyURL: URL? = nil
+    /// A file Finder opened; cleared once handled.
+    @Binding var pendingSurveyURL: URL?
 
     /// Names access points in the heatmap advisor; a renamed device refreshes it.
     @Query private var devices: [LocalDevice]
@@ -79,35 +80,12 @@ struct WiFiHeatmapView: View {
                 }
             }
         }
-        .onChange(of: pendingSurveyURL) { _, newURL in
-            guard let newURL else { return }
-            let didAccess = newURL.startAccessingSecurityScopedResource()
-            defer {
-                if didAccess {
-                    newURL.stopAccessingSecurityScopedResource()
-                }
-            }
-            do {
-                try viewModel.openFile(from: newURL)
-            } catch {
-                viewModel.errorMessage = error.localizedDescription
-            }
+        .onChange(of: pendingSurveyURL) { _, _ in
+            viewModel.openPendingFile(&pendingSurveyURL)
         }
         .onAppear {
-            // Handle pendingSurveyURL passed from ContentView on first appear
-            if let url = pendingSurveyURL {
-                let didAccess = url.startAccessingSecurityScopedResource()
-                defer {
-                    if didAccess {
-                        url.stopAccessingSecurityScopedResource()
-                    }
-                }
-                do {
-                    try viewModel.openFile(from: url)
-                } catch {
-                    viewModel.errorMessage = error.localizedDescription
-                }
-            }
+            // A file ContentView passed before this view appeared.
+            viewModel.openPendingFile(&pendingSurveyURL)
             viewModel.onAppear()
         }
         // Each finished survey state gets advice; measuring or surveying hides it (#455).
