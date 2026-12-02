@@ -174,19 +174,22 @@ final class SettingsUITests: XCTestCase {
     // MARK: - Data & Privacy Section
 
     func testDataRetentionPickerExistsAndShowsValue() throws {
-        app.swipeUp()
-        app.swipeUp()
-        let pickerElement = app.byID("settings_picker_dataRetention")
-        let pickerButton = app.buttons["settings_picker_dataRetention"]
+        let picker = app.buttons["settings_picker_dataRetention"]
+        scrollTo(picker)
+        // The picker's label carries its row title and current value, e.g. "Data Retention, 30 days".
         XCTAssertTrue(
-            pickerElement.waitForExistence(timeout: 5) ||
-            pickerButton.waitForExistence(timeout: 3),
-            "Data retention picker should exist"
+            picker.label.range(of: #"^Data Retention, \d+ days$"#, options: .regularExpression) != nil,
+            "Data retention picker should show its current value, got '\(picker.label)'"
         )
-        // FUNCTIONAL: picker should display a current value
-        let activePicker = pickerElement.exists ? pickerElement : pickerButton
-        let hasValue = activePicker.staticTexts.firstMatch.exists || !activePicker.label.isEmpty
-        XCTAssertTrue(hasValue, "Data retention picker should display a current value")
+        // FUNCTIONAL: choosing another retention changes what the picker shows.
+        picker.tap()
+        let sevenDays = app.buttons["7 days"]
+        XCTAssertTrue(sevenDays.waitForExistence(timeout: 3), "The retention menu should offer 7 days")
+        sevenDays.tap()
+        XCTAssertTrue(
+            waitUntil(picker, matches: "label == 'Data Retention, 7 days'"),
+            "Data retention picker should show 7 days after choosing it, got '\(picker.label)'"
+        )
     }
 
     func testShowDetailedResultsToggleExistsAndIsTogglable() throws {
@@ -202,46 +205,32 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testClearHistoryButtonTriggersAlert() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearButton = app.buttons["settings_button_clearHistory"]
-        XCTAssertTrue(
-            clearButton.waitForExistence(timeout: 5),
-            "Clear history button should exist"
-        )
+        scrollTo(clearButton)
         // FUNCTIONAL: tapping should show a confirmation alert
         clearButton.tap()
+        let alert = app.alerts["Clear History"]
         XCTAssertTrue(
-            app.alerts["Clear History"].waitForExistence(timeout: 3),
+            alert.waitForExistence(timeout: 3),
             "Clear History confirmation alert should appear after tapping button"
         )
-        // Dismiss alert
-        app.alerts.buttons["Cancel"].tap()
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitUntilGone(alert), "Clear History alert should dismiss after Cancel")
     }
 
     func testClearCacheButtonTriggersResponse() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearCacheButton = app.buttons["settings_button_clearCache"]
-        XCTAssertTrue(
-            clearCacheButton.waitForExistence(timeout: 5),
-            "Clear cache button should exist"
-        )
-        // FUNCTIONAL: tapping should show a confirmation or success indicator
+        scrollTo(clearCacheButton)
+        // FUNCTIONAL: tapping should ask for confirmation before deleting everything
         clearCacheButton.tap()
-        let hasResponse = app.alerts.firstMatch.waitForExistence(timeout: 3)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'cleared'")
-            ).firstMatch.waitForExistence(timeout: 3)
-            || app.byID("screen_settings").exists
+        let alert = app.alerts["Clear All Cached Data"]
         XCTAssertTrue(
-            hasResponse,
-            "Clear cache should show confirmation alert, success message, or remain on settings"
+            alert.waitForExistence(timeout: 3),
+            "Clear All Cached Data confirmation alert should appear after tapping button"
         )
-        // Dismiss any alert
-        if app.alerts.firstMatch.exists {
-            app.alerts.buttons.firstMatch.tap()
-        }
+        XCTAssertTrue(alert.buttons["Clear All"].exists, "The alert should offer Clear All")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitUntilGone(alert), "Clear All Cached Data alert should dismiss after Cancel")
     }
 
     // MARK: - About Section
@@ -265,10 +254,8 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testAcknowledgementsLinkNavigatesToScreen() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let link = app.buttons["settings_link_acknowledgements"]
+        scrollTo(link)
         XCTAssertTrue(
             link.waitForExistence(timeout: 5),
             "Acknowledgements link should exist"
@@ -288,11 +275,9 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testSupportLinkIsAccessible() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let supportButton = app.buttons["settings_link_support"]
         let supportLink = app.links["settings_link_support"]
+        scrollTo(element("settings_link_support"))
         XCTAssertTrue(
             supportButton.waitForExistence(timeout: 5) ||
             supportLink.waitForExistence(timeout: 3),
@@ -304,10 +289,8 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testRateAppButtonIsAccessible() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let rateButton = app.buttons["settings_button_rateApp"]
+        scrollTo(rateButton)
         XCTAssertTrue(
             rateButton.waitForExistence(timeout: 5),
             "Rate app button should exist"
@@ -332,50 +315,40 @@ final class SettingsUITests: XCTestCase {
     // MARK: - Navigation
 
     func testAcknowledgementsNavigation() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let link = app.buttons["settings_link_acknowledgements"]
-        if link.waitForExistence(timeout: 5) {
-            link.tap()
-            // Should navigate to acknowledgements view
-            XCTAssertTrue(app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5) ||
-                          app.navigationBars.firstMatch.exists)
-        }
+        scrollTo(link)
+        link.tap()
+        XCTAssertTrue(
+            app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5),
+            "Tapping Acknowledgements should open the Acknowledgements screen"
+        )
     }
 
     // MARK: - Clear History Alert
 
     func testClearHistoryShowsAlert() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearButton = app.buttons["settings_button_clearHistory"]
-        if clearButton.waitForExistence(timeout: 5) {
-            clearButton.tap()
-            // Alert should appear
-            XCTAssertTrue(app.alerts["Clear History"].waitForExistence(timeout: 3))
-            // Dismiss alert
-            app.alerts.buttons["Cancel"].tap()
-        }
+        scrollTo(clearButton)
+        clearButton.tap()
+        XCTAssertTrue(app.alerts["Clear History"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
     }
 
     // MARK: - Functional: Toggle state changes
 
     func testNewDeviceAlertToggleChangesState() throws {
-        // Scroll to reveal the notification section
-        app.swipeUp()
         let toggle = app.switches["settings_toggle_newDeviceAlert"]
-        guard toggle.waitForExistence(timeout: 5) else { return }
+        scrollTo(toggle)
 
         let before = toggle.value as? String ?? ""
-        toggle.tap()
+        toggle.flipSwitch()
         let after = toggle.value as? String ?? ""
 
         // FUNCTIONAL: state must change after tap
         XCTAssertNotEqual(before, after, "New Device Alert toggle value must change after tap")
 
         // Restore original state
-        toggle.tap()
+        toggle.flipSwitch()
     }
 
     func testHighLatencyToggleRevealsThresholdStepper() throws {
@@ -403,24 +376,22 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testPingCountStepperChangesValue() throws {
-        let stepper = app.byID("settings_stepper_pingCount")
-        guard stepper.waitForExistence(timeout: 5) else { return }
+        let stepper = app.settingsStepper("settings_stepper_pingCount")
+        scrollTo(stepper.control)
+        let before = stepper.shownValue
+        XCTAssertFalse(before.isEmpty, "The ping count stepper should show a value")
 
-        // Get initial value from the associated label near the stepper
-        let initialText = stepper.staticTexts.firstMatch.value as? String ?? ""
-
-        // Tap increment button
-        let incrementButton = stepper.buttons["+"]
-        guard incrementButton.waitForExistence(timeout: 3) else { return }
-        incrementButton.tap()
-
-        // FUNCTIONAL: value should change after increment
-        let newText = stepper.staticTexts.firstMatch.value as? String ?? ""
-        XCTAssertNotEqual(initialText, newText,
-                         "Ping count value should change after tapping the increment button")
+        // FUNCTIONAL: the shown value goes up by one after tapping increment
+        stepper.increment.tap()
+        XCTAssertEqual(
+            Int(stepper.shownValue),
+            (Int(before) ?? 0) + 1,
+            "Ping count should go from \(before) to one more after tapping Increment"
+        )
 
         // Restore by tapping decrement
-        stepper.buttons["-"].tap()
+        stepper.decrement.tap()
+        XCTAssertEqual(stepper.shownValue, before, "Ping count should return to \(before) after tapping Decrement")
     }
 
     // MARK: - Helpers
@@ -442,6 +413,16 @@ final class SettingsUITests: XCTestCase {
             target.waitForExistence(timeout: 3) && target.isHittable,
             "\(target) should be on screen and hittable after scrolling"
         )
+    }
+
+    private func waitUntil(_ element: XCUIElement, matches format: String, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     private func clearAndTypeText(_ text: String, into element: XCUIElement) {

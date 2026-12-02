@@ -36,6 +36,28 @@ struct RateAppServiceTests {
         RateAppService.requestReview()
     }
 
+    @Test("A UI-test launch never presents the review prompt (#523)")
+    func uiTestLaunchSuppressesTheReviewPrompt() {
+        var presented = false
+        let result = RateAppService.requestReview(isUITesting: true) {
+            presented = true
+            return true
+        }
+        #expect(!presented)
+        #expect(!result)
+    }
+
+    @Test("A normal launch still presents the review prompt (#523)")
+    func normalLaunchPresentsTheReviewPrompt() {
+        var presented = false
+        let result = RateAppService.requestReview(isUITesting: false) {
+            presented = true
+            return true
+        }
+        #expect(presented)
+        #expect(result)
+    }
+
     @Test("openReviewPage does not crash when URL is valid")
     func openReviewPageDoesNotCrash() {
         // URL is valid (itms-apps:// scheme). In test sandbox UIApplication.open()

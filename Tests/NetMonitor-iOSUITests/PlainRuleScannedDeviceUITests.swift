@@ -20,11 +20,6 @@ final class PlainRuleScannedDeviceUITests: IOSUITestCase {
         let spinner = app.activityIndicators.firstMatch
         _ = spinner.waitForExistence(timeout: 3)
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 20), "The scan should finish")
-        // A finished scan can bring up the system's "Enjoying Netmonitor?" rating prompt over the tabs.
-        let notNow = app.buttons["Not Now"]
-        if notNow.waitForExistence(timeout: 2) {
-            notNow.tap()
-        }
         app.tabBars.buttons["Dashboard"].tap()
     }
 

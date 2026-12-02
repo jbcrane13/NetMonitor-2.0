@@ -58,30 +58,16 @@ final class NewFeaturesUITests: IOSUITestCase {
         let deviceRow = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
             .firstMatch
-        guard deviceRow.waitForExistence(timeout: 10) else {
-            // No devices discovered — skip navigation portion but note the gap
-            XCTAssertTrue(true, "No devices in network map; share button test skipped (no data in simulator)")
-            return
-        }
+        requireExists(deviceRow, timeout: 10, message: "The Network Map should list a device row to open")
         deviceRow.tap()
 
-        let shareButton = app.buttons["deviceDetail_button_share"]
-        requireExists(shareButton, timeout: 8,
+        requireExists(app.byID("deviceDetail_button_share"), timeout: 8,
                       message: "Share button should appear in the device detail toolbar")
     }
 
-    // MARK: - Settings Color Scheme Picker (#80)
-
-    func testColorSchemePickerExistsInSettings() {
-        requireExists(app.buttons["dashboard_button_settings"],
-                      message: "Settings button should exist").tap()
-        requireExists(app.byID("screen_settings"), timeout: 8,
-                      message: "Settings screen should appear")
-
-        let picker = app.descendants(matching: .any)["settings_picker_colorScheme"]
-        scrollToElement(picker)
-        requireExists(picker, message: "Color Scheme picker should exist in Settings")
-    }
+    // The Color Scheme picker test (#80) was removed with the control: iOS has no colour-scheme picker
+    // (5bf2f2ed: "The color scheme picker (light/dark mode) is only on macOS"; `git grep settings_picker_colorScheme
+    // -- NetMonitor-iOS` finds nothing).
 
     // MARK: - New Device Alert Toggle (#67)
 
@@ -92,29 +78,18 @@ final class NewFeaturesUITests: IOSUITestCase {
                       message: "Settings screen should appear")
 
         let toggle = app.switches["settings_toggle_newDeviceAlert"]
-        scrollToElement(toggle)
-        requireExists(toggle, message: "New Device Alert toggle should exist in Settings")
+        app.scrollSettings(to: toggle)
 
         // FUNCTIONAL: toggle it and verify state changes
         let initialValue = toggle.value as? String
-        toggle.tap()
+        toggle.flipSwitch()
         let newValue = toggle.value as? String
         XCTAssertNotEqual(initialValue, newValue,
                           "New Device Alert toggle state should change after tap")
     }
 
-    // MARK: - Network Map Topology (#76)
-
-    func testTopologyMapRendersInNetworkMap() {
-        app.tabBars.buttons["Map"].tap()
-        requireExists(app.byID("screen_networkMap"), timeout: 8,
-                      message: "Network Map screen should appear after tapping Map tab")
-
-        let topology = app.descendants(matching: .any)["networkMap_topology"]
-        scrollToElement(topology)
-        requireExists(topology, timeout: 10,
-                      message: "networkMap_topology view should render in the Network Map screen")
-    }
+    // The Network Map topology test (#76) was removed with the view: d8d3f193 ("remove topology map visual from
+    // NetworkMapView") deleted it, and `git grep networkMap_topology -- NetMonitor-iOS` finds nothing.
 
     // MARK: - Network Profile Menu (#78)
 

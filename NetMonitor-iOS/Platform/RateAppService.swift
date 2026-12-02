@@ -18,9 +18,19 @@ import SwiftUI
 
     /// Request in-app rating. Apple may or may not show the prompt
     /// (respects user settings and system limits). Safe to call every time.
-    /// Returns `false` when there is no foreground scene to show it in.
+    /// Returns `false` when nothing was shown: there is no foreground scene to show it in, or the
+    /// app was launched by a UI test, where the system's rating alert would cover the screen the
+    /// test is driving (#523).
     @discardableResult
-    static func requestReview() -> Bool {
+    static func requestReview(
+        isUITesting: Bool = UITestBootstrap.isUITesting,
+        present: (() -> Bool)? = nil
+    ) -> Bool {
+        guard !isUITesting else { return false }
+        return present?() ?? presentSystemReview()
+    }
+
+    private static func presentSystemReview() -> Bool {
         if let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene {
             SKStoreReviewController.requestReview(in: scene)

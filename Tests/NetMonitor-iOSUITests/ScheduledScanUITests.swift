@@ -4,226 +4,124 @@ import XCTest
 final class ScheduledScanUITests: IOSUITestCase {
 
     func testScheduledScanSettingsIsAccessibleFromSettings() {
-        openSettings()
+        openScheduledScan()
 
-        // Look for the scheduled scan navigation link
-        let settingsScreen = app.byID("screen_settings")
-        if !settingsScreen.waitForExistence(timeout: 3) {
-            // Try navigating to Settings tab
-            let settingsTab = app.tabBars.buttons["Settings"]
-            if settingsTab.waitForExistence(timeout: 3) {
-                settingsTab.tap()
-            }
-        }
-
-        // Check that the Settings screen is visible
         XCTAssertTrue(
-            app.navigationBars.firstMatch.waitForExistence(timeout: 5),
-            "Settings navigation should be visible"
+            app.navigationBars["Scheduled Scans"].exists,
+            "The Scheduled Scans link in Settings should open the Scheduled Scans screen"
         )
     }
 
     func testScheduledScanViewHasRequiredControls() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        XCTAssertTrue(
-            app.byID("screen_scheduledScan").waitForExistence(timeout: 5) ||
-            app.navigationBars.firstMatch.waitForExistence(timeout: 3),
-            "Scheduled scan settings screen should be visible"
-        )
+        requireExists(app.switches["settings_toggle_scheduledScan"], message: "Enable scheduled scan toggle should exist")
+        requireExists(app.switches["settings_toggle_notifyNew"], message: "Alert on new devices toggle should exist")
+        requireExists(app.switches["settings_toggle_notifyMissing"], message: "Alert on missing devices toggle should exist")
+        requireExists(app.buttons["settings_button_scanNow"], message: "Scan Now button should exist")
     }
 
     func testScheduledScanToggleExists() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let toggle = app.switches["settings_toggle_scheduledScan"]
-        XCTAssertTrue(
-            toggle.waitForExistence(timeout: 5),
-            "Enable scheduled scan toggle should exist"
-        )
+        requireExists(app.switches["settings_toggle_scheduledScan"], message: "Enable scheduled scan toggle should exist")
     }
 
     func testScanNowButtonExists() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let button = app.buttons["settings_button_scanNow"]
-        XCTAssertTrue(
-            button.waitForExistence(timeout: 5),
-            "Scan Now button should exist"
-        )
+        requireExists(app.buttons["settings_button_scanNow"], message: "Scan Now button should exist")
     }
 
     func testNotificationTogglesExist() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        XCTAssertTrue(
-            app.switches["settings_toggle_notifyNew"].waitForExistence(timeout: 5),
-            "Notify on new devices toggle should exist"
-        )
-        XCTAssertTrue(
-            app.switches["settings_toggle_notifyMissing"].waitForExistence(timeout: 3),
-            "Notify on missing devices toggle should exist"
-        )
+        requireExists(app.switches["settings_toggle_notifyNew"], message: "Notify on new devices toggle should exist")
+        requireExists(app.switches["settings_toggle_notifyMissing"], message: "Notify on missing devices toggle should exist")
     }
 
     // MARK: - Functional Tests
 
-    @MainActor
     func testScheduledScanToggleChangesState() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let toggle = app.switches["settings_toggle_scheduledScan"]
-        guard toggle.waitForExistence(timeout: 5) else {
-            XCTFail("Scheduled scan toggle must exist to test state change")
-            return
-        }
-
+        let toggle = requireExists(app.switches["settings_toggle_scheduledScan"], message: "Scheduled scan toggle must exist")
         let valueBefore = toggle.value as? String ?? ""
-        toggle.tap()
-
-        // Give the UI a moment to update
+        toggle.flipSwitch()
         let valueAfter = toggle.value as? String ?? ""
-        XCTAssertNotEqual(
-            valueBefore,
-            valueAfter,
-            "Scheduled scan toggle value should change after tap (was '\(valueBefore)', now '\(valueAfter)')"
-        )
+        XCTAssertNotEqual(valueBefore, valueAfter, "Scheduled scan toggle value should change after tap")
+
+        // Turning scanning on reveals the interval picker.
+        if valueAfter == "1" {
+            requireExists(app.byID("settings_picker_scanInterval"), message: "Scan interval picker should appear once scanning is on")
+        }
     }
 
-    @MainActor
     func testScanNowButtonTriggersVisibleOutcome() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let button = app.buttons["settings_button_scanNow"]
-        guard button.waitForExistence(timeout: 5) else {
-            XCTFail("Scan Now button must exist to test its outcome")
-            return
-        }
+        let button = requireExists(app.buttons["settings_button_scanNow"], message: "Scan Now button must exist")
+        let lastScan = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last scan:'")).firstMatch
+        XCTAssertFalse(lastScan.exists, "No scan result should be shown before the first scan")
 
         button.tap()
 
-        // Valid outcomes on simulator:
-        // a) A progress indicator appears while scanning runs
-        // b) An alert or toast appears with a result or error message
-        // c) The button briefly becomes disabled then re-enables
-        // d) The scan status label updates
-        let progressAppeared = app.activityIndicators.firstMatch.waitForExistence(timeout: 3)
-        let alertAppeared    = app.alerts.firstMatch.waitForExistence(timeout: 3)
-        let toastAppeared    = app.descendants(matching: .any)
-                                    .matching(NSPredicate(format: "identifier CONTAINS[c] 'toast' OR identifier CONTAINS[c] 'status'"))
-                                    .firstMatch.waitForExistence(timeout: 3)
-        let buttonStillExists = button.waitForExistence(timeout: 5)
-
-        // Dismiss any alert so teardown is clean
-        if alertAppeared {
-            app.alerts.firstMatch.buttons.firstMatch.tap()
-        }
-
-        XCTAssertTrue(
-            progressAppeared || alertAppeared || toastAppeared || buttonStillExists,
-            "After tapping Scan Now, some visible outcome should occur and the screen should remain stable"
-        )
+        // The user sees the scan's result summary appear under the button; a scan takes about 30 s here.
+        requireExists(lastScan, timeout: 120, message: "A 'Last scan:' summary should appear once Scan Now finishes")
+        XCTAssertTrue(button.isEnabled, "Scan Now should be usable again after the scan")
     }
 
-    @MainActor
     func testNotificationToggleChangesState() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let toggle = app.switches["settings_toggle_notifyNew"]
-        guard toggle.waitForExistence(timeout: 5) else {
-            XCTFail("Notify-new-devices toggle must exist to test state change")
-            return
-        }
-
+        let toggle = requireExists(app.switches["settings_toggle_notifyNew"], message: "Notify-new-devices toggle must exist")
         let valueBefore = toggle.value as? String ?? ""
-        toggle.tap()
+        toggle.flipSwitch()
 
         let valueAfter = toggle.value as? String ?? ""
-        XCTAssertNotEqual(
-            valueBefore,
-            valueAfter,
-            "Notify new devices toggle value should change after tap (was '\(valueBefore)', now '\(valueAfter)')"
-        )
+        XCTAssertNotEqual(valueBefore, valueAfter, "Notify new devices toggle value should change after tap")
     }
 
-    @MainActor
     func testToggleStatePersistsAfterNavigatingAway() {
-        navigateToScheduledScan()
+        openScheduledScan()
 
-        let toggle = app.switches["settings_toggle_scheduledScan"]
-        guard toggle.waitForExistence(timeout: 5) else {
-            XCTFail("Scheduled scan toggle must exist to test state persistence")
-            return
-        }
-
-        // Record the state before toggling
+        let toggle = requireExists(app.switches["settings_toggle_scheduledScan"], message: "Scheduled scan toggle must exist")
         let stateBefore = toggle.value as? String ?? ""
-        toggle.tap()
+        toggle.flipSwitch()
         let stateAfterToggle = toggle.value as? String ?? ""
         XCTAssertNotEqual(stateBefore, stateAfterToggle, "Toggle state should change immediately after tap")
 
-        // Navigate away — go back to the Settings root
-        let backButton = app.navigationBars.buttons.firstMatch
-        if backButton.waitForExistence(timeout: 3) {
-            backButton.tap()
-        }
+        // Navigate away — back to the Settings root
+        requireExists(app.navigationBars.buttons.firstMatch, message: "Back button should exist").tap()
+        requireExists(app.byID("screen_settings"), message: "Settings should show after going back")
 
-        // Return to Scheduled Scan screen
-        navigateToScheduledScan()
+        // Return to the Scheduled Scans screen
+        openScheduledScan()
 
-        let toggleAfterReturn = app.switches["settings_toggle_scheduledScan"]
-        guard toggleAfterReturn.waitForExistence(timeout: 5) else {
-            XCTFail("Scheduled scan toggle should still exist after navigating back")
-            return
-        }
-
-        let stateAfterReturn = toggleAfterReturn.value as? String ?? ""
+        let toggleAfterReturn = requireExists(
+            app.switches["settings_toggle_scheduledScan"],
+            message: "Scheduled scan toggle should still exist after navigating back"
+        )
         XCTAssertEqual(
             stateAfterToggle,
-            stateAfterReturn,
-            "Toggle state '\(stateAfterToggle)' should persist after navigating away and returning (got '\(stateAfterReturn)')"
+            toggleAfterReturn.value as? String ?? "",
+            "Toggle state '\(stateAfterToggle)' should persist after navigating away and returning"
         )
     }
 
     // MARK: - Helpers
 
-    private func openSettings() {
-        requireExists(app.tabBars.buttons["Dashboard"], message: "Dashboard tab should exist").tap()
-
-        let settingsButton = app.buttons["dashboard_button_settings"]
-        if settingsButton.waitForExistence(timeout: 3) {
-            settingsButton.tap()
-        } else {
-            requireExists(app.navigationBars.buttons.firstMatch, message: "A navigation bar button should exist for settings").tap()
+    /// Settings, scrolled to the Scheduled Scans link, opened. From Settings already open, just opens it.
+    private func openScheduledScan() {
+        let settingsScreen = app.byID("screen_settings")
+        if !settingsScreen.exists {
+            requireExists(app.buttons["dashboard_button_settings"], message: "Dashboard settings button should exist").tap()
+            requireExists(settingsScreen, timeout: 8, message: "Settings screen should open")
         }
 
-        requireExists(app.byID("screen_settings"), timeout: 8, message: "Settings screen should open")
-    }
-
-    private func navigateToScheduledScan() {
-        openSettings()
-
-        // Look for a "Scheduled Scans" or "Scheduled" cell and tap it
-        let scheduledCell = app.cells.containing(.staticText, identifier: "Scheduled Scans").firstMatch
-        if scheduledCell.waitForExistence(timeout: 3) {
-            scheduledCell.tap()
-            return
-        }
-
-        // Try scrolling to find it
-        let tableView = app.tables.firstMatch
-        if tableView.exists {
-            tableView.swipeUp()
-            if scheduledCell.waitForExistence(timeout: 2) {
-                scheduledCell.tap()
-                return
-            }
-        }
-
-        // Fallback: look for any element with "Scheduled" text
-        let anyScheduled = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Scheduled'")).firstMatch
-        if anyScheduled.waitForExistence(timeout: 2) {
-            anyScheduled.tap()
-        }
+        let link = app.buttons["settings_link_scheduledScan"]
+        app.scrollSettings(to: link)
+        link.tap()
+        requireExists(app.byID("screen_scheduledScan"), timeout: 8, message: "Scheduled Scans screen should open")
     }
 }
