@@ -3,50 +3,46 @@ import XCTest
 @MainActor
 final class GeoFenceSettingsUITests: IOSUITestCase {
     func testCanNavigateFromSettingsToGeoFenceScreen() {
-        openSettings()
+        openGeoFence()
 
-        let geofenceLink = ui("settings_link_geoFence")
-        scrollToElement(geofenceLink)
-        requireExists(geofenceLink, timeout: 8, message: "GeoFence settings link should exist").tap()
-
-        requireExists(ui("screen_geoFence"), timeout: 8, message: "GeoFence screen should open")
-        requireExists(ui("geofence_toggle_enable_alerts"), message: "GeoFence alerts toggle should be visible")
+        // A fresh install has no GeoFences: the screen says so and offers the add button.
+        requireExists(ui("geoFence_label_emptyState"), message: "GeoFence screen should show its empty state")
+        requireExists(ui("geoFence_button_add"), message: "GeoFence screen should offer the add button")
     }
 
     func testGeoFenceAuthorizationActionIsVisibleWhenNotAuthorized() {
-        openSettings()
+        openGeoFence()
 
-        let geofenceLink = ui("settings_link_geoFence")
-        scrollToElement(geofenceLink)
-        requireExists(geofenceLink, timeout: 8, message: "GeoFence settings link should exist").tap()
-        requireExists(ui("screen_geoFence"), timeout: 8, message: "GeoFence screen should open")
-
-        XCTAssertTrue(
-            waitForEither([
-                app.buttons["geofence_button_request_permission"],
-                app.buttons["geofence_button_open_settings"],
-                ui("geofence_toggle_enable_alerts")
-            ], timeout: 8),
-            "GeoFence screen should expose either authorization action or alert toggle"
+        // The simulator has not been granted location access, so the screen asks for it.
+        let grant = requireExists(
+            app.buttons["geoFence_button_requestPermission"],
+            message: "Grant Permission button should be visible when location access isn't granted"
         )
+        XCTAssertEqual(grant.label, "Grant Permission")
     }
 
-    func testGeoFenceEventHistorySection() {
+    func testAddGeoFenceSheetOpensAndCancels() {
+        openGeoFence()
+
+        ui("geoFence_button_add").tap()
+        requireExists(ui("geoFence_textfield_name"), timeout: 8, message: "The add sheet should have a name field")
+        requireExists(ui("geoFence_button_save"), message: "The add sheet should have a Save button")
+        requireExists(ui("geoFence_button_cancel"), message: "The add sheet should have a Cancel button").tap()
+
+        XCTAssertTrue(
+            waitForDisappearance(ui("geoFence_textfield_name"), timeout: 5),
+            "The add sheet should close after Cancel"
+        )
+        requireExists(ui("geoFence_label_emptyState"), message: "No GeoFence should have been added by cancelling")
+    }
+
+    private func openGeoFence() {
         openSettings()
 
         let geofenceLink = ui("settings_link_geoFence")
-        scrollToElement(geofenceLink)
-        requireExists(geofenceLink, timeout: 8, message: "GeoFence settings link should exist").tap()
+        app.scrollSettings(to: geofenceLink)
+        geofenceLink.tap()
         requireExists(ui("screen_geoFence"), timeout: 8, message: "GeoFence screen should open")
-
-        scrollToElement(app.descendants(matching: .any)["geofence_section_eventHistory"])
-        XCTAssertTrue(
-            waitForEither([
-                app.descendants(matching: .any)["geofence_section_eventHistory"],
-                app.descendants(matching: .any)["geofence_empty_eventHistory"]
-            ], timeout: 8),
-            "GeoFence screen should show event history section or empty state"
-        )
     }
 
     private func openSettings() {
@@ -64,7 +60,7 @@ final class GeoFenceSettingsUITests: IOSUITestCase {
     }
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
 }

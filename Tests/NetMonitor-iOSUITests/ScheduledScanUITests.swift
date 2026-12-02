@@ -1,5 +1,7 @@
 import XCTest
 
+// Seven of these nine tests stay red on main until ticket 687 decides whether the Scheduled Scans screen
+// (ScheduledScanSettingsView) is exposed in Settings: nothing links to it, so its toggles and Scan Now can't be reached.
 @MainActor
 final class ScheduledScanUITests: IOSUITestCase {
 
