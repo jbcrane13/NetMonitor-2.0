@@ -256,10 +256,21 @@ public struct DeviceGroupWriter {
         rows.contains { $0.id == pair.first && ($0.notSameAsIDs ?? []).contains(pair.second) }
     }
 
-    /// Records that the two rows aren't the same device, on both.
+    /// Records that the two rows aren't the same device, on both. Declining a suggestion: it also
+    /// forgets their exclusions of rows that no longer exist, which until then kept them from being
+    /// grouped automatically (#620). Grouping by the user keeps those, so its Undo stays protected.
     public func exclude(_ first: UUID, _ second: UUID) throws {
         try committing { context in
-            try addExclusion(row(first, in: context), row(second, in: context))
+            let pair = try [row(first, in: context), row(second, in: context)]
+            addExclusion(pair[0], pair[1])
+            for row in pair {
+                let named = Set(row.notSameAsIDs ?? [])
+                let existing = try Set(rows(named, in: context).map(\.id))
+                if existing != named {
+                    let kept = (row.notSameAsIDs ?? []).filter(existing.contains)
+                    row.notSameAsIDs = kept.isEmpty ? nil : kept
+                }
+            }
         }
     }
 

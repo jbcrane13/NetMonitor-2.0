@@ -139,6 +139,33 @@ struct DeviceGroupingPlanTests {
         #expect(plan(scan, [old, studio, reborn]) == [[reborn.id, studio.id]])
     }
 
+    /// PR #684 review: cleanup removes the evidence. A row that still excludes a row which no
+    /// longer exists (deleted, cleared) is never grouped automatically, only suggested.
+    @Test("A row whose excluded row was deleted is never grouped automatically (#620)")
+    func aDanglingExclusionBlocksAutomaticGrouping() {
+        let studio = row("10.0.0.40"), reborn = row("10.0.0.77")
+        studio.notSameAsIDs = [UUID()]
+        let scan = [seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])]
+        #expect(plan(scan, [studio, reborn]).isEmpty)
+        // Either side carries it.
+        studio.notSameAsIDs = nil
+        reborn.notSameAsIDs = [UUID()]
+        #expect(plan(scan, [studio, reborn]).isEmpty)
+    }
+
+    /// PR #684 review: an mDNS rename ("studio-2.local") is the host the user turned down.
+    @Test("A renamed host is still the host the user turned down (#620)")
+    func aRenamedHostIsStillTurnedDown() {
+        let old = row("10.0.0.10"), studio = row("10.0.0.40"), reborn = row("10.0.0.77")
+        old.notSameAsIDs = [studio.id]
+        studio.notSameAsIDs = [old.id]
+        old.bonjourHost = "studio.local"
+        let scan = [seen("10.0.0.77", hosts: ["studio-2.local"]), seen("10.0.0.40", hosts: ["studio-2.local"])]
+        #expect(plan(scan, [old, studio, reborn]).isEmpty)
+        old.bonjourHost = "studio (2).local"
+        #expect(plan([seen("10.0.0.77", hosts: ["studio.local"]), seen("10.0.0.40", hosts: ["studio.local"])], [old, studio, reborn]).isEmpty)
+    }
+
     @Test("The plan doesn't depend on the scan's order (every permutation, repeated MACs and a conflicting claim)")
     func permutations() {
         let rows = [row("10.0.0.10"), row("10.0.0.40"), row("10.0.0.50"), row("10.0.0.60")]

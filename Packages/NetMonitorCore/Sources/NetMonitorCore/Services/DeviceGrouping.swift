@@ -15,10 +15,13 @@ import NetworkScanKit
 /// - the models and MAC-prefix makers of every row of the resulting group (a quiet member of an
 ///   existing group included) don't name different devices or companies;
 /// - they are in at most one existing group (two groups never merge automatically);
-/// - no row of the resulting group excludes a row outside it whose last strong host is this host
-///   (#620): the user turned that evidence down. A device without a MAC that comes back at another
-///   address gets a new row with no exclusion; it is suggested instead (`DeviceGroups.suggestions`),
-///   so the user is asked again.
+/// - no row of the resulting group excludes a row outside it whose last strong host is this host,
+///   a rename suffix ignored (#620): the user turned that evidence down. A device without a MAC
+///   that comes back at another address gets a new row with no exclusion; it is suggested instead
+///   (`DeviceGroups.suggestions`), so the user is asked again;
+/// - no row of the resulting group excludes a row that no longer exists (PR #684 review): the user
+///   once split it from a device that can't be identified now, and a split beats a wrong merge. It
+///   is only suggested, until the user declines a suggestion for it (`DeviceGroupWriter.exclude`).
 ///
 /// The plan reads every claim before deciding anything, so it doesn't depend on the scan's order.
 public enum DeviceGrouping {
@@ -74,11 +77,21 @@ public enum DeviceGrouping {
     }
 
     /// Whether a row of the group `members` would form excludes a row outside it that last answered
-    /// for `host` (#620).
+    /// for `host`, or a row that no longer exists (#620).
     static func wasTurnedDown(_ host: String, for members: [LocalDevice], among rows: [LocalDevice]) -> Bool {
         let group = DeviceGroups.withGroupMembers(members, among: rows)
         let excluded = Set(group.flatMap { $0.notSameAsIDs ?? [] }).subtracting(group.map(\.id))
-        return rows.contains { excluded.contains($0.id) && $0.bonjourHost == host }
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return excluded.contains { id in
+            guard let row = byID[id] else { return true }
+            return row.bonjourHost.map { withoutRenameSuffix($0) == withoutRenameSuffix(host) } ?? false
+        }
+    }
+
+    /// A host without the suffix an mDNS rename adds: "studio-2.local" and "studio (2).local" are
+    /// "studio.local".
+    static func withoutRenameSuffix(_ host: String) -> String {
+        host.lowercased().replacingOccurrences(of: #"(-\d+|\s*\(\d+\))(\.local)?$"#, with: "$2", options: .regularExpression)
     }
 
     /// Whether `rows` name two different models, or makers from two different companies.
