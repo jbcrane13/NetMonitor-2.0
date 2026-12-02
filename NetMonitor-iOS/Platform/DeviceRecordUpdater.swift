@@ -54,7 +54,7 @@ final class DeviceRecordUpdater {
         discoveryService: any DeviceDiscoveryServiceProtocol,
         reconciler: ScanReconciler,
         currentNetworkProfileID: @escaping @MainActor () -> UUID?,
-        clock: @escaping @MainActor () -> Date = Date.init,
+        clock: @escaping @MainActor () -> Date = { Date() },
         joinClock: NetworkJoinClock = .shared,
         onSaved: @escaping @MainActor (Set<UUID>, [DiscoveredDevice]) -> Void = { _, _ in }
     ) {

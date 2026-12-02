@@ -65,7 +65,7 @@ final class DashboardViewModel {
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil,
         deviceSummaries: SavedDeviceSummaryModel = .shared,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.networkMonitor = networkMonitor
         self.wifiService = wifiService

@@ -35,7 +35,7 @@ final class ChangeBriefMacViewModel {
         eventService: any NetworkEventServiceProtocol,
         speedTests: @escaping @MainActor () -> [SpeedTestHistoryEntry],
         timeout: Duration = ChangeBriefState.timeout,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         state = ChangeBriefState(service: service, timeout: timeout)
         self.eventService = eventService

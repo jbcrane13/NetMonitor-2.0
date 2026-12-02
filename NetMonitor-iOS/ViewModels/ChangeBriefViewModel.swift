@@ -34,7 +34,7 @@ final class ChangeBriefViewModel {
         service: any InsightServiceProtocol,
         eventService: any NetworkEventServiceProtocol,
         timeout: Duration = ChangeBriefViewModel.timeout,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         state = ChangeBriefState(service: service, timeout: timeout)
         self.eventService = eventService

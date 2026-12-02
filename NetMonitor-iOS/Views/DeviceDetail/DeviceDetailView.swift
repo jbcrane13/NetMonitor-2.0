@@ -15,9 +15,7 @@ struct DeviceDetailView: View {
     }
 
     let entry: Entry
-    /// Made in `init` rather than in a property initializer: Swift 6.1 (CI's Xcode 16.4) crashes in
-    /// SILGen on that initializer (#535).
-    @State private var viewModel: DeviceDetailViewModel
+    @State private var viewModel = DeviceDetailViewModel(dispatcher: DeviceEventDispatcher.shared)
     @State private var showsLabelCapture = false
     /// The member "Remove this interface" asked about, while its confirmation is up (#594).
     @State private var removingInterface: LocalDevice?
@@ -29,13 +27,11 @@ struct DeviceDetailView: View {
 
     init(ipAddress: String, networkID: UUID? = nil, macAddress: String? = nil) {
         entry = .scanned(ipAddress: ipAddress, networkID: networkID, macAddress: macAddress)
-        _viewModel = State(initialValue: DeviceDetailViewModel(dispatcher: DeviceEventDispatcher.shared))
     }
 
     /// Opens the saved row with this `LocalDevice.id` (#584).
     init(deviceID: UUID) {
         entry = .saved(id: deviceID)
-        _viewModel = State(initialValue: DeviceDetailViewModel(dispatcher: DeviceEventDispatcher.shared))
     }
 
     /// The address the entry names, for the title and "not found" while nothing is loaded.
