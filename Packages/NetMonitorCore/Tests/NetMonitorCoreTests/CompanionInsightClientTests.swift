@@ -149,6 +149,56 @@ struct CompanionInsightClientTests {
         #expect(link.sent.isEmpty)
     }
 
+    // MARK: - Cancel (#588)
+
+    @Test("a caller that stops waiting after the request went out tells the Mac to cancel it (#588)")
+    func callerStopsSendsCancel() async throws {
+        let link = FakeLink()
+        let client = CompanionInsightClient(send: link.send, timeout: .seconds(60))
+        client.received(heartbeat: Self.insightHeartbeat)
+
+        let collected = Task { await Self.updates(client.explain(Self.request)) }
+        await waitUntil { link.sent.count == 1 }
+        let sent = try #require(link.sentRequests.first)
+        collected.cancel()
+        _ = await collected.value
+
+        await waitUntil { link.cancelledIDs == [sent.requestID] }
+        #expect(link.cancelledIDs == [sent.requestID])
+    }
+
+    @Test("an answered request, or one the link dropped, sends no cancel (#588)")
+    func noCancelAfterAnswerOrDrop() async throws {
+        let link = FakeLink()
+        let client = CompanionInsightClient(send: link.send, timeout: .seconds(60))
+        client.received(heartbeat: Self.insightHeartbeat)
+
+        let answered = Task { await Self.updates(client.explain(Self.request)) }
+        await waitUntil { link.sent.count == 1 }
+        let sent = try #require(link.sentRequests.first)
+        client.received(InsightResponsePayload(requestID: sent.requestID, answer: "SSH is open."))
+        #expect(await answered.value == [.finished("SSH is open.")])
+
+        let dropped = Task { await Self.updates(client.explain(Self.request)) }
+        await waitUntil { link.sent.count == 2 }
+        client.disconnected()
+        #expect(await dropped.value == [.unreachable])
+
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(link.cancelledIDs.isEmpty)
+    }
+
+    @Test("a request that never went out sends no cancel (#588)")
+    func noCancelWhenNeverSent() async {
+        let link = FakeLink(delivers: false)
+        let client = CompanionInsightClient(send: link.send, timeout: .seconds(60))
+        client.received(heartbeat: Self.insightHeartbeat)
+
+        #expect(await Self.updates(client.explain(Self.request)) == [.unreachable])
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(link.cancelledIDs.isEmpty)
+    }
+
     // MARK: - Routing
 
     @Test("the local model is used whenever it is available, even with a Mac connected")
@@ -213,6 +263,16 @@ final class FakeLink: @unchecked Sendable {
         sent.compactMap {
             if case let .insightRequest(payload) = $0 {
                 return payload
+            }
+            return nil
+        }
+    }
+
+    /// The request IDs of the `modelCancel`s sent (#588).
+    var cancelledIDs: [UUID] {
+        sent.compactMap {
+            if case let .modelCancel(payload) = $0 {
+                return payload.requestID
             }
             return nil
         }
