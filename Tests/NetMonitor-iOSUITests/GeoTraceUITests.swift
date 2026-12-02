@@ -59,35 +59,17 @@ final class GeoTraceUITests: IOSUITestCase {
         clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
-        // After tap, verify either:
-        // - Stop button appears (trace is running)
-        // - Hop annotations appear on map
-        // - Error message appears (network unavailable on simulator)
-        // - Results section appears
+        // The trace button turns into Stop while the trace runs, and located hops appear on the map.
         let stopButton = app.buttons.matching(
             NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
         ).firstMatch
         let hopAnnotation = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
-        let errorLabel = app.descendants(matching: .any)["geoTrace_error"]
-        let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
-        let anyOutcome = app.staticTexts.matching(NSPredicate(format:
-            "label CONTAINS[c] 'hop' OR label CONTAINS[c] 'error' OR label CONTAINS[c] 'unreachable' OR label CONTAINS[c] 'timeout'"
-        )).firstMatch
-
-        let deadline = Date().addingTimeInterval(15)
-        var outcomeFound = false
-        while Date() < deadline {
-            if stopButton.exists || hopAnnotation.exists || errorLabel.exists ||
-               resultsSection.exists || anyOutcome.exists {
-                outcomeFound = true
-                break
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        }
-
-        XCTAssertTrue(outcomeFound, "Geo trace should produce a visible outcome after tapping Trace")
+        XCTAssertTrue(
+            waitForEither([stopButton, hopAnnotation], timeout: 15),
+            "Tapping Trace should start the trace (Stop) or put a located hop on the map"
+        )
     }
 
     func testGeoTraceClearRemovesResults() {
@@ -112,12 +94,8 @@ final class GeoTraceUITests: IOSUITestCase {
         let clearButton = app.buttons["geoTrace_button_clear"]
         requireExists(clearButton, timeout: 10, message: "Clear button should appear once the trace has stopped with hops").tap()
 
-        // After clear, results/hops should be gone and input should be empty or reset
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-
-        let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
-
-        XCTAssertFalse(resultsSection.exists, "Results should be removed after clear")
+        // Clear empties the hop list, so its own button and the map's hop annotations go away.
+        XCTAssertTrue(waitForDisappearance(clearButton, timeout: 5), "Clear button should go once the hops are cleared")
         XCTAssertFalse(hopAnnotation.exists, "Hop annotations should be removed after clear")
     }
 
