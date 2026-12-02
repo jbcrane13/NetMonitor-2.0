@@ -184,7 +184,9 @@ struct CompanionInsightClientTests {
         client.disconnected()
         #expect(await dropped.value == [.unreachable])
 
-        try? await Task.sleep(for: .milliseconds(100))
+        // Every send the client started has ended, so no cancel can still go out.
+        await waitUntil { client.isSettled }
+        #expect(client.isSettled)
         #expect(link.cancelledIDs.isEmpty)
     }
 
@@ -195,7 +197,8 @@ struct CompanionInsightClientTests {
         client.received(heartbeat: Self.insightHeartbeat)
 
         #expect(await Self.updates(client.explain(Self.request)) == [.unreachable])
-        try? await Task.sleep(for: .milliseconds(100))
+        await waitUntil { client.isSettled }
+        #expect(client.isSettled)
         #expect(link.cancelledIDs.isEmpty)
     }
 

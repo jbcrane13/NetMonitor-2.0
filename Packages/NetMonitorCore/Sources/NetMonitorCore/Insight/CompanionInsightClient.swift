@@ -37,6 +37,8 @@ public final class CompanionInsightClient: Sendable, Observable {
     private struct State {
         var macOffersInsight = false
         var pending: [UUID: Pending] = [:]
+        /// Request sends and cancels still on their way.
+        var sendsUnderway = 0
     }
 
     private let send: SendIf
@@ -133,8 +135,8 @@ public final class CompanionInsightClient: Sendable, Observable {
             // answer, a failure or a drop ended it. Once both hold, the Mac is told to stop, so it
             // frees its model (#588). Sent from a task of its own: the request's tasks are cancelled.
             let progress = Mutex((delivered: false, abandoned: false))
-            let cancelOnMac: @Sendable () -> Void = {
-                Task { _ = await send(.modelCancel(ModelCancelPayload(requestID: id))) { true } }
+            let cancelOnMac: @Sendable () -> Void = { [weak self] in
+                self?.sendTask { _ = await send(.modelCancel(ModelCancelPayload(requestID: id))) { true } }
             }
             // Set before the tasks start, so a consumer that stops at once still cancels them.
             let tasks = Mutex<[Task<Void, Never>]>([])
@@ -157,7 +159,7 @@ public final class CompanionInsightClient: Sendable, Observable {
                 try? await Task.sleep(for: timeout)
                 self?.finish(id, with: .unreachable)
             }
-            let sending = Task { [weak self] in
+            let sending = sendTask { [weak self] in
                 guard isWanted(), await send(.insightRequest(payload), isWanted) else {
                     self?.finish(id, with: .unreachable)
                     return
@@ -177,6 +179,20 @@ public final class CompanionInsightClient: Sendable, Observable {
             }
         }
     }
+
+    /// Starts `body`, which sends to the Mac, as a task counted until it ends.
+    @discardableResult
+    private func sendTask(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        state.withLock { $0.sendsUnderway += 1 }
+        return Task { [weak self] in
+            await body()
+            self?.state.withLock { $0.sendsUnderway -= 1 }
+        }
+    }
+
+    /// True once no request send or cancel is on its way, so nothing more goes out for requests
+    /// that have ended (tests).
+    var isSettled: Bool { state.withLock { $0.sendsUnderway == 0 } }
 
     /// The answer, or the failure as lasting (`.failed`) or for now (`.unreachable`).
     static func update(for response: InsightResponsePayload) -> InsightUpdate {

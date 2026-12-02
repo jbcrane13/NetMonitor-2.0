@@ -163,6 +163,49 @@ struct CompanionInsightResponderTests {
     }
 }
 
+/// Cancelled while it waits on the setting or the scan check, a request spends nothing (#677 review).
+struct CompanionInsightCancelBeforeAdmissionTests {
+    private static func payload() -> InsightRequestPayload {
+        InsightRequestPayload(requestID: UUID(), request: InsightRequest(subject: "s", facts: ["a"]))
+    }
+
+    @Test("cancelled while waiting on isAllowed or isScanning: no budget spent, no model stream opened", arguments: [true, false])
+    func cancelledBeforeAdmission(duringAllowedCheck: Bool) async {
+        let service = GatedInsightService()
+        let admission = ModelAdmission(companionBudget: 1)
+        let paused = AsyncSignal()
+        let resume = AsyncSignal()
+        let wait: @Sendable () async -> Void = {
+            await paused.fire()
+            await resume.wait()
+        }
+        let responder = CompanionInsightResponder(
+            service: service, admission: admission,
+            isAllowed: {
+                if duringAllowedCheck {
+                    await wait()
+                }
+                return true
+            },
+            isScanning: {
+                if !duringAllowedCheck {
+                    await wait()
+                }
+                return false
+            }
+        )
+        let reply = Task { await responder.respond(to: Self.payload(), authorization: .always) }
+        await paused.wait()
+        reply.cancel()
+        await resume.fire()
+        #expect(await reply.value.failureReason == .unavailable)
+        #expect(service.askedCount == 0, "no model stream was opened")
+        let next = admission.admitCompanion()
+        #expect(next != nil, "the one request of the budget is still unspent")
+        next.map(admission.release)
+    }
+}
+
 /// A one-shot signal: `wait` returns once `fire` has been called, before or after.
 actor AsyncSignal {
     private var fired = false
