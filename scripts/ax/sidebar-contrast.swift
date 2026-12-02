@@ -17,8 +17,9 @@ guard CommandLine.arguments.count == 7,
 
 let width = image.width, height = image.height
 var pixels = [UInt8](repeating: 0, count: width * height * 4)
-let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+      let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { exit(2) }
 context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
 typealias RGB = (r: Int, g: Int, b: Int)
@@ -26,19 +27,20 @@ func pixel(_ x: Int, _ y: Int) -> RGB { let i = (y * width + x) * 4
     return (Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2]))
 }
 
-func luminance(_ c: RGB) -> Double {
-    func lin(_ v: Int) -> Double { let s = Double(v) / 255
-        return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+func luminance(_ color: RGB) -> Double {
+    func linear(_ value: Int) -> Double {
+        let unit = Double(value) / 255
+        return unit <= 0.03928 ? unit / 12.92 : pow((unit + 0.055) / 1.055, 2.4)
     }
-    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
-func ratio(_ a: RGB, _ b: RGB) -> Double {
-    let la = luminance(a), lb = luminance(b)
-    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+func ratio(_ first: RGB, _ second: RGB) -> Double {
+    let lumFirst = luminance(first), lumSecond = luminance(second)
+    return (max(lumFirst, lumSecond) + 0.05) / (min(lumFirst, lumSecond) + 0.05)
 }
 
-func hex(_ c: RGB) -> String { String(format: "#%02X%02X%02X", c.r, c.g, c.b) }
+func hex(_ color: RGB) -> String { String(format: "#%02X%02X%02X", color.r, color.g, color.b) }
 
 let scale = Double(width) / (Double(CommandLine.arguments[6]) ?? 1)
 let frameValues = CommandLine.arguments[2...5].compactMap(Double.init)
@@ -48,19 +50,19 @@ let (fx, fy, fw, fh) = (frameValues[0], frameValues[1], frameValues[2], frameVal
 let rows = Int((fy - 3) * scale)..<Int((fy + fh + 3) * scale)
 let bandColumns = Int((fx - 22) * scale)..<Int((fx + fw + 2) * scale)
 var counts: [Int: Int] = [:]
-for y in rows { for x in bandColumns { let c = pixel(x, y)
-    counts[(c.r << 16) | (c.g << 8) | c.b, default: 0] += 1
+for y in rows { for x in bandColumns { let color = pixel(x, y)
+    counts[(color.r << 16) | (color.g << 8) | color.b, default: 0] += 1
 } }
-let modal = counts.max { $0.value < $1.value }!.key
+guard let modal = counts.max(by: { $0.value < $1.value })?.key else { exit(2) }
 let fill: RGB = (modal >> 16, (modal >> 8) & 255, modal & 255)
 
 func farthest(columns: Range<Int>) -> RGB {
     var best = fill, bestDistance = -1
-    for y in rows { for x in columns { let c = pixel(x, y)
-        let d = abs(c.r - fill.r) + abs(c.g - fill.g) + abs(c.b - fill.b)
-        if d > bestDistance {
-            bestDistance = d
-            best = c
+    for y in rows { for x in columns { let color = pixel(x, y)
+        let distance = abs(color.r - fill.r) + abs(color.g - fill.g) + abs(color.b - fill.b)
+        if distance > bestDistance {
+            bestDistance = distance
+            best = color
         }
     } }
     return best
