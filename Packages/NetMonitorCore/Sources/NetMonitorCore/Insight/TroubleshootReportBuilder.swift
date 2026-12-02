@@ -79,14 +79,14 @@ public enum TroubleshootReportBuilder {
 
     // MARK: - Denials (#451 review)
 
-    /// Words that say a finding's subject is fine, checked only near the subject. Deliberately no
-    /// "good": "move closer to get a good signal" is advice, not a denial. "Working" counts only for
+    /// Words that say a finding's subject is fine, checked only near the subject. A healthy word
+    /// after a goal ("move closer to get a good signal") is advice, not a denial (`goals`). "Working" counts only for
     /// a device or site ("example.com is working"); "check it is powered on and working" is advice,
     /// which is skipped. A failed lookup has no healthy words beyond "fine/fast/…": "DNS is not
     /// resolving" describes the failure itself.
     static func healthyWords(for kind: TroubleshootFinding.Kind) -> Set<String> {
         switch kind {
-        case .weakSignal: ["fine", "strong", "excellent", "healthy", "solid"]
+        case .weakSignal: ["fine", "good", "strong", "excellent", "healthy", "solid"]
         case .gatewayLoss: ["negligible", "minimal", "0%", "zero", "none", "no"]
         case .unstableRouterLink: ["stable", "steady", "smooth", "negligible", "minimal", "fine"]
         case .dnsFailed, .dnsSlow: ["fine", "fast", "quick", "normal", "healthy"]
@@ -105,6 +105,15 @@ public enum TroubleshootReportBuilder {
     static let negators: Set<String> = ["not", "no", "never", "isn't", "wasn't", "aren't", "doesn't", "didn't", "stopped", "longer"]
     /// An all-clear denied by naming a problem.
     static let problemWords: Set<String> = ["weak", "loss", "slow", "slower", "offline", "unstable", "failed", "failing", "down"]
+    /// Words after which a healthy word is a goal, not a state: "to get a good signal" (#577).
+    static let goals: Set<String> = ["get", "for", "need", "want", "keep"]
+    /// Words that start another clause: a healthy word before one of them, ahead of the subject, is
+    /// about something else ("your Wi-Fi is fine, and the signal is weak"; #577).
+    static let clauseStarts: Set<String> = ["and", "so", "while", "whereas", "although", "though", "yet"]
+    /// Words that rule out the problem word after them in an all-clear: "nothing was slow" (#577).
+    static let ruleOuts: Set<String> = negators.union(["nothing", "none", "neither", "nor"])
+    /// Places other than the router: "no packet loss to the ISP" isn't about the router (#577).
+    static let otherHops: Set<String> = ["isp", "provider"]
     /// Words before and after the subject that count as near it.
     static let window = (before: 3, after: 5)
 
@@ -112,8 +121,10 @@ public enum TroubleshootReportBuilder {
     /// judged alone. Near an occurrence of the subject, a part denies the finding when it has a
     /// healthy word for it that isn't negated ("packet loss was negligible", "the printer is
     /// awake"), negates the finding's state or cause ("not weak", "not the problem"), or calls the
-    /// subject no problem ("no signal problem"). Advice ("check that …", "make sure …") is skipped.
-    /// For an all-clear, a part that names a problem denies it.
+    /// subject no problem ("no signal problem"). Advice ("check that …", "make sure …") is skipped,
+    /// and so is packet loss stated for the ISP alone. Words before the subject count only from the
+    /// subject's own clause (`clauseStarts`). For an all-clear, a part that names a problem it
+    /// doesn't rule out ("nothing was slow") denies it.
     static func denies(_ text: String, top: TroubleshootFinding) -> Bool {
         // The finding's own name stays whole: the dots in "example.com" don't end a sentence.
         let name = top.subject?.lowercased() ?? ""
@@ -124,18 +135,30 @@ public enum TroubleshootReportBuilder {
             .map { tokens($0.replacingOccurrences(of: placeholder, with: name)) }
         if top.kind == .noProblem {
             return text.range(of: #"\b(found|there\s+(is|are|was|were))\s+(a|an|some|several)\s+(problem|issue)"#, options: .regularExpression) != nil
-                || parts.contains { !Set($0).isDisjoint(with: problemWords) }
+                || parts.contains { part in
+                    part.indices.contains { index in
+                        problemWords.contains(part[index]) && part[max(0, index - 2)..<index].allSatisfy { !ruleOuts.contains($0) }
+                    }
+                }
         }
         let subjects = subjectWords(for: top).map(tokens)
         let healthy = healthyWords(for: top.kind)
         return parts.contains { part in
             guard !isAdvice(part) else { return false }
+            if top.kind == .gatewayLoss, !Set(part).isDisjoint(with: otherHops), Set(part).isDisjoint(with: ["router", "gateway"]) {
+                return false
+            }
             return occurrences(of: subjects, in: part).contains { range in
-                let lower = max(0, range.lowerBound - window.before), upper = min(part.count, range.upperBound + window.after)
+                let earliest = max(0, range.lowerBound - window.before)
+                let lower = (earliest..<range.lowerBound).last { clauseStarts.contains(part[$0]) }.map { $0 + 1 } ?? earliest
+                let upper = min(part.count, range.upperBound + window.after)
                 let near = Array(part[lower..<upper])
                 for (index, word) in near.enumerated() {
                     let previous = index > 0 ? near[index - 1] : nil
-                    if healthy.contains(word), !(previous.map(negators.contains) ?? false), !negators.contains(word) || top.kind == .gatewayLoss {
+                    let goal = index > 0 && (goals.contains(near[index - 1])
+                        || (index > 1 && ["a", "an"].contains(near[index - 1]) && goals.contains(near[index - 2])))
+                    if healthy.contains(word), !goal, !(previous.map(negators.contains) ?? false),
+                       !negators.contains(word) || top.kind == .gatewayLoss {
                         return true
                     }
                     if negators.contains(word), word != "stopped", index + 1 < near.count {

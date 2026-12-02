@@ -141,6 +141,52 @@ struct TroubleshootReportBuilderTests {
         #expect(!silent.accepts("The site example.com is working, so check your browser."))
     }
 
+    // MARK: - #577
+
+    @Test func callingAWeakSignalGoodIsDropped() throws {
+        let weak = try report(.slowOrUnstableInternet, Self.weakAndLossy)
+        #expect(!weak.accepts("The signal is good."))
+        #expect(!weak.accepts("Your Wi-Fi signal looks good, so restart the router."))
+        #expect(!weak.accepts("You have a good signal."))
+        // Advice to get a good signal still passes.
+        #expect(weak.accepts("Your Wi-Fi signal is weak. Move closer to the router for a good signal."))
+    }
+
+    @Test func aHealthyWordInTheClauseBeforeTheSubjectIsAboutSomethingElse() throws {
+        let weak = try report(.slowOrUnstableInternet, Self.weakAndLossy)
+        #expect(weak.accepts("Your Wi-Fi is fine, and the signal is weak."))
+        #expect(weak.accepts("The router is fine and the signal is weak."))
+        // Still dropped: the healthy word is the signal's own.
+        #expect(!weak.accepts("The router is slow, and the signal is fine."))
+        #expect(!weak.accepts("A fine, strong signal reached the laptop."))
+    }
+
+    @Test func noLossToTheISPIsNotNoLossToTheRouter() throws {
+        let lossy = try report(.slowOrUnstableInternet, Self.lossy)
+        #expect(lossy.accepts("There was no packet loss to the ISP, but 20% packet loss to your router."))
+        // Still dropped: no loss to the router, or with no place named.
+        #expect(!lossy.accepts("There was no packet loss to your router or the ISP."))
+        #expect(!lossy.accepts("There was no packet loss."))
+    }
+
+    @Test func anAllClearMayNameAProblemItRulesOut() throws {
+        let clear = try report(.weakWiFi, Self.allClear)
+        #expect(clear.accepts("No problem found; nothing was slow."))
+        #expect(clear.accepts("No problem found. The signal wasn't weak."))
+        // Still dropped: a problem that isn't ruled out.
+        #expect(!clear.accepts("No problem found; nothing was slow, but the signal is weak."))
+        #expect(!clear.accepts("No problem found; the connection was slow."))
+    }
+
+    @Test func callingTheWiFiSignalFineIsADenialNotJustAMissingSubject() {
+        // (#577) "Your Wi-Fi is fine" is dropped only because it never says "signal"; this pins the
+        // denial check itself.
+        let top = Self.weakAndLossy[0]
+        #expect(top.kind == .weakSignal)
+        #expect(TroubleshootReportBuilder.denies("your wi-fi signal is fine.", top: top))
+        #expect(!TroubleshootReportBuilder.denies("your wi-fi is fine.", top: top))
+    }
+
     @Test func aLookedUpNameIsStatedWholeSoTheAnswerMayRepeatIt() {
         let findings = TroubleshootRules.findings(for: [
             .dns(host: "apple.com", milliseconds: 640), .speed(downloadMbps: 12.4, baselineMbps: 210)
