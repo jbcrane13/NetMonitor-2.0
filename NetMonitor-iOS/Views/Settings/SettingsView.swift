@@ -5,7 +5,6 @@ import NetMonitorCore
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
-    @Environment(AppEnvironment.self) private var env: AppEnvironment?
     @State private var viewModel = SettingsViewModel()
     // Observe ThemeManager so accent color changes re-render this view
     private var themeManager = ThemeManager.shared
@@ -129,13 +128,6 @@ struct SettingsView: View {
 
             // MARK: - Notification Settings Section
             Section {
-                Toggle(isOn: $viewModel.newDeviceAlertEnabled) {
-                    Text("New Device Alerts")
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                }
-                .tint(Theme.Colors.accent)
-                .accessibilityIdentifier("settings_toggle_newDeviceAlert")
-
                 Toggle(isOn: $highLatencyAlertEnabled) {
                     Text("High Latency Alerts")
                         .foregroundStyle(Theme.Colors.textPrimary)
@@ -196,8 +188,6 @@ struct SettingsView: View {
 
             // MARK: - Automation Section
             Section {
-                scheduledScansLink
-
                 NavigationLink {
                     GeoFenceSettingsView()
                 } label: {
@@ -402,20 +392,6 @@ struct SettingsView: View {
 
 // Kept out of the struct body to stay under SwiftLint's type_body_length.
 extension SettingsView {
-    // MARK: Scheduled scans
-
-    @ViewBuilder var scheduledScansLink: some View {
-        if let env {
-            NavigationLink {
-                ScheduledScanSettingsView(env: env)
-            } label: {
-                Label("Scheduled Scans", systemImage: "clock.arrow.circlepath")
-                    .foregroundStyle(Theme.Colors.textPrimary)
-            }
-            .accessibilityIdentifier("settings_link_scheduledScan")
-        }
-    }
-
     // MARK: Data Export
 
     var dataExportSection: some View {

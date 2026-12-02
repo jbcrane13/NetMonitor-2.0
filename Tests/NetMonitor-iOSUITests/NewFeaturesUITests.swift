@@ -65,28 +65,13 @@ final class NewFeaturesUITests: IOSUITestCase {
                       message: "Share button should appear in the device detail toolbar")
     }
 
-    // The Color Scheme picker test (#80) was removed with the control: iOS has no colour-scheme picker
-    // (5bf2f2ed: "The color scheme picker (light/dark mode) is only on macOS"; `git grep settings_picker_colorScheme
-    // -- NetMonitor-iOS` finds nothing).
+    // The Color Scheme picker test (#80) was removed with the control: iOS has no colour-scheme picker. 8dd770c8 added it,
+    // merge 4abf6da3 dropped it, and NetMonitor-iOS/App/AGENTS.md locks iOS to dark mode
+    // (`git grep settings_picker_colorScheme -- NetMonitor-iOS` finds nothing).
 
-    // MARK: - New Device Alert Toggle (#67)
-
-    func testNewDeviceAlertToggleExistsAndToggles() {
-        requireExists(app.buttons["dashboard_button_settings"],
-                      message: "Settings button should exist").tap()
-        requireExists(app.byID("screen_settings"), timeout: 8,
-                      message: "Settings screen should appear")
-
-        let toggle = app.switches["settings_toggle_newDeviceAlert"]
-        app.scrollSettings(to: toggle)
-
-        // FUNCTIONAL: toggle it and verify state changes
-        let initialValue = toggle.value as? String
-        toggle.flipSwitch()
-        let newValue = toggle.value as? String
-        XCTAssertNotEqual(initialValue, newValue,
-                          "New Device Alert toggle state should change after tap")
-    }
+    // The New Device Alert toggle test (#67) was removed with the control: merge 4abf6da3 dropped the toggle from iOS
+    // Settings (4468ca3f added it). Its only consumer is scheduled-scan alerting, so it returns, if at all, with the
+    // Scheduled Scans screen: ticket 687.
 
     // The Network Map topology test (#76) was removed with the view: d8d3f193 ("remove topology map visual from
     // NetworkMapView") deleted it, and `git grep networkMap_topology -- NetMonitor-iOS` finds nothing.

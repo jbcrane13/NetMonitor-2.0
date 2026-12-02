@@ -250,29 +250,10 @@ final class SettingsFunctionalUITests: IOSUITestCase {
         captureScreenshot(named: "Settings_DNSServerField")
     }
 
-    // MARK: - 8. New Device Alert Toggle Changes State
-
-    func testNewDeviceAlertToggleChangesState() {
-        navigateToSettings()
-
-        let toggle = app.switches["settings_toggle_newDeviceAlert"]
-        app.scrollSettings(to: toggle)
-
-        let before = toggle.value as? String ?? ""
-        toggle.flipSwitch()
-        let after = toggle.value as? String ?? ""
-
-        XCTAssertNotEqual(before, after,
-                         "New device alert toggle should change state after tap")
-
-        // Restore
-        toggle.flipSwitch()
-
-        captureScreenshot(named: "Settings_NewDeviceAlert")
-    }
-
-    // The "Color Scheme" picker test was removed with the control: iOS has no colour-scheme picker (5bf2f2ed made
-    // it macOS-only); its Accent Color picker is covered by SettingsUITests.testAccentColorPickerExistsAndIsTappable.
+    // The New Device Alert toggle test was removed with the control (merge 4abf6da3 dropped it; ticket 687), and so was the
+    // "Color Scheme" picker test: iOS has no colour-scheme picker (8dd770c8 added it, merge 4abf6da3 dropped it, and
+    // NetMonitor-iOS/App/AGENTS.md locks iOS to dark mode). The Accent Color picker is covered by
+    // SettingsUITests.testAccentColorPickerExistsAndIsTappable.
 
     // MARK: - 10. Clear Cache Button Interaction
 
