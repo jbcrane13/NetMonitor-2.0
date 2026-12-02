@@ -22,6 +22,10 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
     /// Ports found open by a quick TCP port scan. Additive/optional so older
     /// JSON caches (`UserDefaults`) that predate this field decode as `nil`.
     public let openPorts: [Int]?
+    /// Ports a quick TCP port scan finished probing on this device this scan (#548): the open ones
+    /// are in `openPorts`, the rest got no connection. `nil` when no port scan finished for it, so
+    /// saved ports say nothing new. Additive: older JSON caches decode as `nil`.
+    public let probedPorts: [Int]?
     /// `true` when the device is only known from the ARP cache and gave no answer
     /// during the scan that produced it, so it may have left the network (#378).
     /// Older JSON caches without this field decode as `false`.
@@ -53,6 +57,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
         self.source = .local
         self.networkProfileID = networkProfileID
         self.openPorts = nil
+        self.probedPorts = nil
         self.isCached = false
         self.identity = DeviceIdentity()
         self.bonjourClaims = []
@@ -71,6 +76,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
         source: DeviceSource,
         networkProfileID: UUID? = nil,
         openPorts: [Int]? = nil,
+        probedPorts: [Int]? = nil,
         isCached: Bool = false,
         identity: DeviceIdentity = DeviceIdentity(),
         bonjourClaims: [HostClaim] = []
@@ -85,13 +91,14 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
         self.source = source
         self.networkProfileID = networkProfileID
         self.openPorts = openPorts
+        self.probedPorts = probedPorts
         self.isCached = isCached
         self.identity = identity
         self.bonjourClaims = bonjourClaims
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ipAddress, hostname, vendor, macAddress, latency, discoveredAt, source, networkProfileID, openPorts, isCached
+        case id, ipAddress, hostname, vendor, macAddress, latency, discoveredAt, source, networkProfileID, openPorts, probedPorts, isCached
         case friendlyName, manufacturer, modelName
         case friendlyNameSource, makerSource, modelSource
         case bonjourClaims
@@ -109,6 +116,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
         source = try container.decode(DeviceSource.self, forKey: .source)
         networkProfileID = try container.decodeIfPresent(UUID.self, forKey: .networkProfileID)
         openPorts = try container.decodeIfPresent([Int].self, forKey: .openPorts)
+        probedPorts = try container.decodeIfPresent([Int].self, forKey: .probedPorts)
         isCached = try container.decodeIfPresent(Bool.self, forKey: .isCached) ?? false
         func value(_ key: CodingKeys, _ sourceKey: CodingKeys) throws -> IdentityValue? {
             try IdentityValue(
@@ -136,6 +144,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
         try container.encode(source, forKey: .source)
         try container.encodeIfPresent(networkProfileID, forKey: .networkProfileID)
         try container.encodeIfPresent(openPorts, forKey: .openPorts)
+        try container.encodeIfPresent(probedPorts, forKey: .probedPorts)
         try container.encode(isCached, forKey: .isCached)
         try container.encodeIfPresent(identity.friendlyName?.value, forKey: .friendlyName)
         try container.encodeIfPresent(identity.friendlyName?.source, forKey: .friendlyNameSource)
@@ -161,6 +170,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
             source: source,
             networkProfileID: networkProfileID,
             openPorts: openPorts,
+            probedPorts: probedPorts,
             isCached: isCached,
             identity: identity,
             bonjourClaims: bonjourClaims
@@ -180,6 +190,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
             source: source,
             networkProfileID: networkProfileID,
             openPorts: openPorts,
+            probedPorts: probedPorts,
             isCached: isCached,
             identity: identity,
             bonjourClaims: bonjourClaims
@@ -199,6 +210,7 @@ public struct DiscoveredDevice: Identifiable, Codable, Sendable {
             source: source,
             networkProfileID: networkProfileID,
             openPorts: openPorts,
+            probedPorts: probedPorts,
             isCached: isCached,
             identity: identity,
             bonjourClaims: bonjourClaims

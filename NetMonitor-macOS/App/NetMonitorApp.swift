@@ -526,7 +526,7 @@ enum UITestScanFixture {
         let group = ProcessInfo.processInfo.arguments.contains("--seed-device-group") ? [groupMemberScan] : []
         // UITEST_SCAN_BONJOUR_PAIR=1: two addresses answer for one strong Bonjour host (#594 PR2).
         let pair = ProcessInfo.processInfo.environment["UITEST_SCAN_BONJOUR_PAIR"] == "1" ? bonjourPairScan : []
-        return scan + group + pair
+        return scan + group + pair + securityCameraScan
     }
 
     static let workstationHost = "uitest-workstation.local"
