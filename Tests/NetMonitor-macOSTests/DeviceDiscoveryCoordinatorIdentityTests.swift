@@ -7,7 +7,7 @@ import Testing
 
 /// #628 PR B: on the Mac, a scan is saved to device rows only once the same-subnet network it ran on
 /// is identified by its router hint; while it isn't, the network's saved rows read as history.
-@Suite("DeviceDiscoveryCoordinator network identity (#628 PR B)", .serialized)
+@Suite("DeviceDiscoveryCoordinator network identity (#628 PR B)", .serialized, .drainsScans)
 @MainActor
 struct DeviceDiscoveryCoordinatorIdentityTests {
     let keyA = RouterKey(["aaaa"])
@@ -130,7 +130,9 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         coordinator.identity = identity
         manager.localNetworkIdentity = { identity.resolveID(group: $0, defaultID: $1) }
         manager.detectLocalNetwork()
-        return Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store)
+        let setup = Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store)
+        ScanDrainScope.current?.add(setup)
+        return setup
     }
 
     private func row(_ setup: Setup, _ ip: String, _ name: String) throws -> LocalDevice {
@@ -386,4 +388,68 @@ private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool
     while !condition(), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(10))
     }
+}
+
+// MARK: - No scan outlives its test (#673)
+
+/// The setups a test made, so its scans and probes end before the test returns: a scan that
+/// reconciles after the test's in-memory store is freed traps in SwiftData (#673).
+enum ScanDrainScope {
+    /// The running test's drain; nonisolated, so the trait can bind it outside the main actor.
+    @TaskLocal static var current: ScanDrain?
+}
+
+@MainActor
+final class ScanDrain {
+    private var setups: [DeviceDiscoveryCoordinatorIdentityTests.Setup] = []
+
+    func add(_ setup: DeviceDiscoveryCoordinatorIdentityTests.Setup) {
+        setups.append(setup)
+    }
+
+    /// Cancels and awaits every probe and scan, until none is left (a probe's end can start a scan).
+    func drain() async {
+        for setup in setups {
+            for _ in 0 ..< 20 {
+                let probe = setup.identity.probeTask
+                let scan = setup.coordinator.scanTask
+                guard probe != nil || scan != nil || setup.coordinator.isScanning else { break }
+                probe?.cancel()
+                await probe?.value
+                setup.coordinator.stopScan()
+                await scan?.value
+                await Task.yield()
+            }
+        }
+        setups = []
+    }
+}
+
+/// Runs each test with a ``ScanDrain`` and drains it when the test ends, whether it passed or threw.
+struct DrainsScansTrait: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(
+        for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
+    ) async throws {
+        guard testCase != nil else {
+            try await function()
+            return
+        }
+        let drain = await ScanDrain()
+        try await ScanDrainScope.$current.withValue(drain) {
+            do {
+                try await function()
+            } catch {
+                await drain.drain()
+                throw error
+            }
+            await drain.drain()
+        }
+    }
+}
+
+extension Trait where Self == DrainsScansTrait {
+    /// Ends every scan and probe a test's setups started before the test returns (#673).
+    static var drainsScans: Self { Self() }
 }
