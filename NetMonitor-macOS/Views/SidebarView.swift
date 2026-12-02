@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import NetMonitorCore
 import SwiftData
@@ -36,14 +37,7 @@ struct SidebarView: View {
         // Devices, not rows (#594): a device of several interfaces counts once.
         // `devices` (the query) only triggers the recount.
         let deviceCounts = devices.isEmpty ? [:] : Self.deviceCounts(LocalDeviceQueries.recentDevices(in: .allNetworks, in: modelContext))
-        // Light mode draws the selected row's fill itself (SidebarRow), so the List is not told what is
-        // selected: its native selection blue would sit under the marker, and the marker's contrast
-        // could not be known (#540). Clicks and keys still set `selection`. Dark keeps the native look.
-        let listSelection = Binding<SidebarSelection?>(
-            get: { colorScheme == .dark ? selection : nil },
-            set: { selection = $0 }
-        )
-        List(selection: listSelection) {
+        List(selection: $selection) {
                 Section {
                     ForEach(profileManager.profiles) { profile in
                         let isActive = profileManager.activeProfile?.id == profile.id
@@ -99,6 +93,10 @@ struct SidebarView: View {
                 }
         }
         .scrollContentBackground(.hidden)
+        // Light mode draws the selected row's fill itself (SidebarRow), so the system's selection
+        // highlight must not show under the marker (#540). The selection stays real: keys, ⌘ shortcuts
+        // and VoiceOver work as in dark mode.
+        .background(NativeSelectionHighlight(isHidden: colorScheme == .light))
         .background(
             ZStack {
                 MacTheme.Colors.backgroundGradientStart
@@ -263,4 +261,86 @@ extension SidebarView {
 
     SidebarView(selection: $selection)
         .environment(NetworkProfileManager())
+}
+
+/// Hides the sidebar table's native selection highlight (selection itself is untouched). The table
+/// may reset its style when rows reload or the selection changes, so it is applied again on each.
+private struct NativeSelectionHighlight: NSViewRepresentable {
+    let isHidden: Bool
+
+    @MainActor
+    final class Coordinator {
+        /// The style the table had before light mode hid its highlight.
+        var original: NSTableView.SelectionHighlightStyle?
+        weak var table: NSTableView?
+        var observer: (any NSObjectProtocol)?
+        var windowObservers: [any NSObjectProtocol] = []
+        var hidden = false
+
+        func observe(_ table: NSTableView) {
+            observer = NotificationCenter.default.addObserver(
+                forName: NSTableView.selectionDidChangeNotification, object: table, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.apply() }
+            }
+            // Focus changes redraw the selection too.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                windowObservers.append(NotificationCenter.default.addObserver(
+                    forName: name, object: table.window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.apply() }
+                })
+            }
+        }
+
+        func apply() {
+            guard let table else { return }
+            if hidden {
+                if table.selectionHighlightStyle != .none {
+                    original = table.selectionHighlightStyle
+                }
+                table.selectionHighlightStyle = .none
+            } else if let original {
+                table.selectionHighlightStyle = original
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.hidden = isHidden
+        Self.attach(view, coordinator, attemptsLeft: 20)
+        // Once more after the first layout, which can reset the style.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { coordinator.apply() }
+    }
+
+    /// Finds the sidebar's table (the nearest one above this view's background, not the content
+    /// panes') and watches it. The table may not be in the hierarchy yet, so it retries.
+    private static func attach(_ view: NSView, _ coordinator: Coordinator, attemptsLeft: Int) {
+        DispatchQueue.main.async {
+            if coordinator.table == nil {
+                var ancestor = view.superview
+                while let current = ancestor, tables(in: current).isEmpty {
+                    ancestor = current.superview
+                }
+                coordinator.table = ancestor.flatMap { tables(in: $0).first }
+                if let table = coordinator.table {
+                    coordinator.observe(table)
+                } else if attemptsLeft > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        attach(view, coordinator, attemptsLeft: attemptsLeft - 1)
+                    }
+                }
+            }
+            coordinator.apply()
+        }
+    }
+
+    private static func tables(in view: NSView) -> [NSTableView] {
+        (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables(in:))
+    }
 }
