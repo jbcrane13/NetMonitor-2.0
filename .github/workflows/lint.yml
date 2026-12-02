@@ -37,6 +37,21 @@ jobs:
       - name: Check formatting
         run: swiftformat --lint . 2>&1
 
+  accessibility-ids:
+    name: Accessibility identifiers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Audit script tests
+        run: python3 -m unittest scripts/accessibility/test_audit.py
+
+      - name: Every interactive control has an identifier
+        run: python3 scripts/accessibility/audit-identifiers.py --check
+
   bare-todos:
     name: TODO ticket enforcement
     runs-on: ubuntu-latest

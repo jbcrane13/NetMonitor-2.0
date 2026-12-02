@@ -1,0 +1,38 @@
+# Exceptions to scripts/accessibility/audit-identifiers.py. Key: path::KIND::enclosing symbol::first 60 chars#occurrence.
+# A reason line above each group. Prefer an identifier to an entry; a key that matches nothing is stale and fails the check.
+
+# Main-menu commands (CommandMenu items): drawn by the system menu bar, they take no identifier.
+NetMonitor-macOS/MenuBar/MenuBarCommands.swift::UNIDENTIFIED::body::Button("Scan Network") { (scanFocusedNetwork ?? scanNetwork)#1
+NetMonitor-macOS/MenuBar/MenuBarCommands.swift::UNIDENTIFIED::body::Button(isMonitoring ? "Stop Monitoring" : "Start Monitoring"#1
+# Shared helper button: every call site applies the identifier.
+NetMonitor-macOS/MenuBar/MenuBarPopoverView.swift::UNIDENTIFIED::popoverQuickAction::Button(action: action) { VStack(spacing: 3) { Image(systemNa#1
+NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::actionButton::Button(action: action) { VStack(spacing: 4) { Image(systemNa#1
+NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::quickActionIcon::Button(action: action) { VStack(spacing: 4) { Image(systemNa#1
+# View not instantiated anywhere (only a #Preview), so it isn't worth editing. #641 tracks deleting InternetActivityCard; ConnectionInfoCard, GatewayInfoCard, ISPInfoCard, VPNInfoView and NetworkHealthScoreView are untracked.
+NetMonitor-macOS/Views/ConnectionInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Image(sy#1
+NetMonitor-macOS/Views/Dashboard/InternetActivityCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 8) { HStack { Circle()#1
+NetMonitor-macOS/Views/GatewayInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Image(sy#1
+NetMonitor-macOS/Views/ISPInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("P#1
+NetMonitor-macOS/Views/NetworkHealthScoreView.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("N#1
+NetMonitor-macOS/Views/VPNInfoView.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("V#1
+# The search field inside carries the same identifier (devices_textfield_search), so the container replacing it changes nothing; macOS tests resolve it with .firstMatch.
+NetMonitor-macOS/Views/DevicesView.swift::CONTAINER::topBar::HStack(spacing: 6) { Image(systemName: "magnifyingglass") .f#1
+# A role-bearing scroll view / list: the AX dump (networkDevicesPanel_list_devices on the running app) lists its row ids beside its own, and macOS UI tests query it by type (app.scrollViews[...]); .contain would change that role.
+NetMonitor-macOS/Views/NetworkDevicesPanel.swift::CONTAINER::body::ScrollView { LazyVStack(spacing: 1) { ForEach(filteredDevice#1
+NetMonitor-macOS/Views/SettingsView.swift::CONTAINER::body::List(SettingsTab.allCases, selection: $selectedTab) { tab in#1
+NetMonitor-macOS/Views/Tools/SSLCertificateMonitorView.swift::CONTAINER::watchListArea::List(trackedDomains) { status in watchListRow(status) .acces#1
+NetMonitor-macOS/Views/Tools/SecurityReadoutView.swift::CONTAINER::content::ScrollView { VStack(alignment: .leading, spacing: 10) { if l#1
+NetMonitor-macOS/Views/Tools/WorldPingToolView.swift::CONTAINER::resultsList::ScrollView { VStack(spacing: 0) { ForEach(viewModel.results)#1
+# The enclosing GeometryReader carries the identifier (heatmap_canvas_container); the gestures act on that view.
+NetMonitor-iOS/Views/Heatmap/HeatmapCanvasView.swift::UNIDENTIFIED::body::.gesture(magnificationGesture)#1
+NetMonitor-iOS/Views/Heatmap/HeatmapCanvasView.swift::UNIDENTIFIED::body::.gesture(tapGesture(geometry: geometry, imageSize: imageSize#1
+# The enclosing HStack carries the stepper's identifier (settings_stepper_*); tests query that id.
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::body::Stepper("\(Int(viewModel.pingTimeout))s", value: $viewModel.#1
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::body::Stepper("\(viewModel.defaultPingCount)", value: $viewModel.d#1
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::body::Stepper(String(format: "%.1fs", viewModel.portScanTimeout),#1
+# Alert action: drawn by the system alert.
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::body::Button("Clear All", role: .destructive) { Task { await viewM#1
+NetMonitor-iOS/Views/Settings/SettingsView.swift::UNIDENTIFIED::body::Button("Clear", role: .destructive) { viewModel.clearAllHist#1
+# The identifier sits on the label content's outer view (tools_card_* / webBrowser_bookmark_*), which is the button's element.
+NetMonitor-iOS/Views/Tools/ToolsView.swift::UNIDENTIFIED::body::NavigationLink(value: tool.destination) { VStack(alignment:#1
+NetMonitor-iOS/Views/Tools/WebBrowserToolView.swift::UNIDENTIFIED::body::Button(action: action) { HStack(spacing: 12) { Image(systemN#1
