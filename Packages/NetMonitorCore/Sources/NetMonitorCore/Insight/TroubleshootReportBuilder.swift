@@ -80,7 +80,7 @@ public enum TroubleshootReportBuilder {
     // MARK: - Denials (#451 review)
 
     /// Words that say a finding's subject is fine, checked only near the subject. A healthy word
-    /// after a goal ("move closer to get a good signal") is advice, not a denial (`goals`). "Working" counts only for
+    /// after a goal ("move closer to get a good signal") is advice, not a denial (`isGoal`). "Working" counts only for
     /// a device or site ("example.com is working"); "check it is powered on and working" is advice,
     /// which is skipped. A failed lookup has no healthy words beyond "fine/fast/…": "DNS is not
     /// resolving" describes the failure itself.
@@ -105,8 +105,8 @@ public enum TroubleshootReportBuilder {
     static let negators: Set<String> = ["not", "no", "never", "isn't", "wasn't", "aren't", "doesn't", "didn't", "stopped", "longer"]
     /// An all-clear denied by naming a problem.
     static let problemWords: Set<String> = ["weak", "loss", "slow", "slower", "offline", "unstable", "failed", "failing", "down"]
-    /// Words after which a healthy word is a goal, not a state: "to get a good signal" (#577).
-    static let goals: Set<String> = ["get", "for", "need", "want", "keep"]
+    /// Words that, after "to", make a healthy word a goal, not a state: "to get a good signal" (#577).
+    static let goals: Set<String> = ["get", "keep", "have"]
     /// Words that start another clause: a healthy word before one of them, ahead of the subject, is
     /// about something else ("your Wi-Fi is fine, and the signal is weak"; #577). "And" starts one
     /// only before one of `clauseOpeners`: "a strong and clear signal" is one clause.
@@ -161,9 +161,7 @@ public enum TroubleshootReportBuilder {
                 let near = Array(part[lower..<upper])
                 for (index, word) in near.enumerated() {
                     let previous = index > 0 ? near[index - 1] : nil
-                    let goal = index > 0 && (goals.contains(near[index - 1])
-                        || (index > 1 && ["a", "an"].contains(near[index - 1]) && goals.contains(near[index - 2])))
-                    if healthy.contains(word), !goal, !(previous.map(negators.contains) ?? false),
+                    if healthy.contains(word), !isGoal(part, at: lower + index), !(previous.map(negators.contains) ?? false),
                        !negators.contains(word) || top.kind == .gatewayLoss {
                         return true
                     }
@@ -198,12 +196,22 @@ public enum TroubleshootReportBuilder {
         }
     }
 
-    /// Whether the words after packet loss say it was measured to the ISP, not the router: "to the
-    /// ISP", "on your provider" (#577).
+    /// Whether the words after packet loss say it was measured to the ISP, and not also to the router:
+    /// "to the ISP", "on your provider", but not "to your ISP or router" (#577).
     static func isMeasuredAtAnotherHop(_ following: ArraySlice<String>) -> Bool {
         guard let first = following.first, measuredAt.contains(first) else { return false }
-        let place = following.dropFirst().prefix(2)
-        return !Set(place).isDisjoint(with: otherHops) && Set(place).isDisjoint(with: ["router", "gateway"])
+        return !Set(following.dropFirst().prefix(2)).isDisjoint(with: otherHops) && Set(following).isDisjoint(with: ["router", "gateway"])
+    }
+
+    /// Whether the word at `position` is a purpose, not a state: "for a good signal", "to get a
+    /// good signal" (#577). "You get a good signal" is a state.
+    static func isGoal(_ words: [String], at position: Int) -> Bool {
+        var before = position - 1
+        if before >= 0, ["a", "an"].contains(words[before]) {
+            before -= 1
+        }
+        guard before >= 0 else { return false }
+        return words[before] == "for" || (goals.contains(words[before]) && before > 0 && words[before - 1] == "to")
     }
 
     /// Advice to the reader, not a claim about the network: "check that it is connected".

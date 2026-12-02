@@ -339,6 +339,27 @@ struct AlertRuleIdentityTests {
         #expect(fired == ["target@960", "target@1200"])
     }
 
+    /// The target times the outage; a scan sees the NAS back (one service answers) while the
+    /// target still fails. The target's next still-offline check is the same outage: no second
+    /// alert. The outage ends with the target's own recovery.
+    @Test func aScanRecoveryTheTargetCoversDoesNotEndItsOutage() {
+        var evaluator = AlertRuleEvaluator()
+        let offline = AlertRule(name: "Offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: nasID))
+        let target = targetSubject(UUID())
+        var fired: [String] = []
+        func run(_ kind: AlertRuleEvent.Kind, _ subject: AlertRuleSubject, at time: TimeInterval) {
+            fired += evaluator.evaluate([AlertRuleEvent(kind: kind, subject: subject)], rules: [offline], now: at(time))
+                .map { "\($0.event.subject.monitoredTargetID == nil ? "scan" : "target")@\(Int(time))" }
+        }
+        run(.wentOffline, target, at: 0)
+        run(.cameOnline, nas(named: "NAS"), at: 60)
+        run(.stillOffline, target, at: 120)
+        #expect(fired == ["target@0"])
+        run(.cameOnline, target, at: 180)
+        run(.wentOffline, target, at: 240)
+        #expect(fired == ["target@0", "target@240"])
+    }
+
     /// A target with no device row has no outage to remember, so its still-offline checks never
     /// alert a rule without a duration (its down already did).
     @Test func aStillOfflineCheckOfATargetWithoutADeviceNeverFiresARuleWithoutADuration() {

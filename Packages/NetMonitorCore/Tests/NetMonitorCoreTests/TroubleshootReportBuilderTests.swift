@@ -148,6 +148,7 @@ struct TroubleshootReportBuilderTests {
         #expect(!weak.accepts("The signal is good."))
         #expect(!weak.accepts("Your Wi-Fi signal looks good, so restart the router."))
         #expect(!weak.accepts("You have a good signal."))
+        #expect(!weak.accepts("You get a good signal here."))
         // Advice to get a good signal still passes.
         #expect(weak.accepts("Your Wi-Fi signal is weak. Move closer to the router for a good signal."))
     }
@@ -171,6 +172,7 @@ struct TroubleshootReportBuilderTests {
         #expect(!lossy.accepts("There was no packet loss."))
         // (PR #684 review) The ISP named in the advice, not as where the loss was measured.
         #expect(!lossy.accepts("There was no packet loss, so contact your ISP."))
+        #expect(!lossy.accepts("There was no packet loss to your ISP or router."))
     }
 
     @Test func anAllClearMayNameAProblemItRulesOut() throws {

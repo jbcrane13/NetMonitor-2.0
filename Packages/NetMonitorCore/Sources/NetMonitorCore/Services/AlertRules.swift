@@ -312,8 +312,10 @@ public struct AlertRuleEvaluator: Sendable {
         var recovered = Set<RuleDevice>()
         for event in events {
             if event.kind == .cameOnline {
+                // A scan's recovery a target covers isn't the end of the outage the target reports
+                // (#576): the target's own recovery is.
                 let identities = event.subject.identities
-                alertedOutages = alertedOutages.filter { $0.value.isDisjoint(with: identities) }
+                alertedOutages = alertedOutages.filter { $0.value.isDisjoint(with: identities) || isCoveredByTarget($0.key.rule, event) }
             }
             for rule in rules where rule.isEnabled && AlertRuleEngine.conditionsMatch(rule.conditions, event, backOnline: backOnline) {
                 // One recovery alert per device per batch, however many of its interfaces came back.
@@ -375,10 +377,14 @@ public struct AlertRuleEvaluator: Sendable {
     /// A scan's offline, still-offline or online report about a device a target covers for `rule`:
     /// the target reports that state change itself.
     private func isCoveredByTarget(_ rule: AlertRule, _ event: AlertRuleEvent) -> Bool {
+        isCoveredByTarget(rule.id, event)
+    }
+
+    private func isCoveredByTarget(_ rule: UUID, _ event: AlertRuleEvent) -> Bool {
         guard event.subject.monitoredTargetID == nil, let device = event.subject.deviceKey else { return false }
         switch event.kind {
         case .wentOffline, .stillOffline, .cameOnline:
-            return targetTimed.contains { $0.rule == rule.id && $0.device == device }
+            return targetTimed.contains { $0.rule == rule && $0.device == device }
         case .firstSeen, .latency:
             return false
         }
