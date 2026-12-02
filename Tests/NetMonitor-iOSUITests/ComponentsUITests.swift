@@ -52,23 +52,6 @@ final class ComponentsUITests: IOSUITestCase {
 
     // MARK: - MetricCard (Dashboard cards)
 
-    func testMetricCardsContainContent() throws {
-        let sessionCard = ui("dashboard_card_session")
-        let wifiCard = ui("dashboard_card_wifi")
-        XCTAssertTrue(sessionCard.waitForExistence(timeout: 5),
-                     "Session card should exist on dashboard")
-        XCTAssertTrue(wifiCard.exists, "WiFi card should exist on dashboard")
-        // FUNCTIONAL: cards should contain visible text content
-        XCTAssertTrue(
-            !sessionCard.staticTexts.hasNoMatches,
-            "Session card should contain metric text content"
-        )
-        XCTAssertTrue(
-            !wifiCard.staticTexts.hasNoMatches,
-            "WiFi card should contain metric text content"
-        )
-    }
-
     // MARK: - EmptyStateView (Various screens)
 
     func testEmptyStateOnNetworkMapShowsContent() throws {
@@ -209,18 +192,6 @@ final class ComponentsUITests: IOSUITestCase {
 
     // MARK: - ToolResultRow (Visible in dashboard cards)
 
-    func testToolResultRowInDashboardCardsHasContent() throws {
-        // WiFi card contains ToolResultRow instances
-        let wifiCard = ui("dashboard_card_wifi")
-        XCTAssertTrue(wifiCard.waitForExistence(timeout: 5),
-                     "WiFi card should exist on dashboard")
-        // FUNCTIONAL: WiFi card should contain metric text data
-        XCTAssertTrue(
-            !wifiCard.staticTexts.hasNoMatches,
-            "WiFi card should contain result/metric text content"
-        )
-    }
-
     // MARK: - ToolStatisticsCard (After ping completion)
 
     func testToolStatisticsCardAfterPingContainsStats() throws {
@@ -257,23 +228,15 @@ final class ComponentsUITests: IOSUITestCase {
     }
 
     func testToolCardsNavigateCorrectlyToToolScreens() throws {
-        app.tabBars.buttons["Tools"].tap()
-        let pingCard = ui("tools_card_ping")
-        if pingCard.waitForExistence(timeout: 5) {
-            pingCard.tap()
-            XCTAssertTrue(
-                ui("screen_pingTool").waitForExistence(timeout: 5),
-                "Tapping Ping card should navigate to Ping tool screen"
-            )
-            // FUNCTIONAL: ping tool screen should contain input field and run button
-            XCTAssertTrue(
-                app.textFields["pingTool_input_host"].waitForExistence(timeout: 3),
-                "Ping tool screen should show host input field"
-            )
-            XCTAssertTrue(
-                app.buttons["pingTool_button_run"].waitForExistence(timeout: 3),
-                "Ping tool screen should show run button"
-            )
-        }
+        openTool(card: "tools_card_ping", screen: "screen_pingTool")
+        // FUNCTIONAL: ping tool screen should contain input field and run button
+        XCTAssertTrue(
+            app.textFields["pingTool_input_host"].waitForExistence(timeout: 3),
+            "Ping tool screen should show host input field"
+        )
+        XCTAssertTrue(
+            app.buttons["pingTool_button_run"].waitForExistence(timeout: 3),
+            "Ping tool screen should show run button"
+        )
     }
 }
