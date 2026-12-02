@@ -10,6 +10,7 @@ struct InsightConsentGenerationTests {
     /// only while the request's condition holds when the send itself runs; `beforeSend` runs first.
     final class Link: Sendable {
         private let sent = Mutex<[UUID]>([])
+        private let cancels = Mutex<[UUID]>([])
         private let beforeSend: (@Sendable () -> Void)?
 
         init(beforeSend: (@Sendable () -> Void)? = nil) {
@@ -17,8 +18,14 @@ struct InsightConsentGenerationTests {
         }
 
         var requestIDs: [UUID] { sent.withLock { $0 } }
+        /// The request IDs of the `modelCancel`s sent (#588).
+        var cancelledIDs: [UUID] { cancels.withLock { $0 } }
 
         func send(_ message: CompanionMessage, _ isWanted: @Sendable () -> Bool) -> Bool {
+            if case .modelCancel(let cancel) = message, isWanted() {
+                cancels.withLock { $0.append(cancel.requestID) }
+                return true
+            }
             beforeSend?()
             guard isWanted(), case .insightRequest(let payload) = message else { return false }
             sent.withLock { $0.append(payload.requestID) }
@@ -62,6 +69,20 @@ struct InsightConsentGenerationTests {
         consent.setAllowed(false)
         #expect(await updates.value == [.unreachable])
         #expect(ContinuousClock.now - started < .seconds(3), "not left to its 30 s timeout")
+    }
+
+    @Test("withdrawing consent mid-request tells the Mac to cancel it (#588)")
+    func withdrawalCancelsOnMac() async throws {
+        let consent = MacInsightConsent(defaults: nil, decision: true)
+        let link = Link()
+        let (service, _) = Self.routed(link, consent: consent)
+        let updates = Task { await Self.collect(service.explain(Self.request)) }
+        await waitForModel { !link.requestIDs.isEmpty }
+        let id = try #require(link.requestIDs.first)
+        consent.setAllowed(false)
+        #expect(await updates.value == [.unreachable])
+        await waitForModel { link.cancelledIDs == [id] }
+        #expect(link.cancelledIDs == [id])
     }
 
     @Test("withdrawn and given again before the answer: the late answer is dropped")

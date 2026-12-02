@@ -7,6 +7,10 @@ final class SettingsUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
+        // The reset flags give a throwaway store and fresh defaults, so a test that changes a setting leaves nothing behind.
+        app.launchArguments += ["--uitesting", "--uitesting-reset"]
+        app.launchEnvironment["UITEST_MODE"] = "1"
+        app.launchEnvironment["XCUITest"] = "1"
         app.launch()
         // Navigate to Settings via Dashboard gear button
         let settingsButton = app.buttons["dashboard_button_settings"]
@@ -57,8 +61,8 @@ final class SettingsUITests: XCTestCase {
         let incrementButton = app.buttons["settings_stepper_pingCount-Increment"]
         let decrementButton = app.buttons["settings_stepper_pingCount-Decrement"]
         XCTAssertTrue(
-            incrementButton.exists || decrementButton.exists,
-            "Ping count stepper should have + or - buttons for interaction"
+            incrementButton.exists && decrementButton.exists,
+            "Ping count stepper should have increment and decrement buttons for interaction"
         )
     }
 
@@ -81,7 +85,7 @@ final class SettingsUITests: XCTestCase {
         )
         // FUNCTIONAL: verify stepper has interactive controls
         let hasButtons = app.buttons["settings_stepper_portScanTimeout-Increment"].exists
-            || app.buttons["settings_stepper_portScanTimeout-Decrement"].exists
+            && app.buttons["settings_stepper_portScanTimeout-Decrement"].exists
         XCTAssertTrue(hasButtons, "Port scan timeout stepper should have increment/decrement buttons")
     }
 
@@ -124,7 +128,7 @@ final class SettingsUITests: XCTestCase {
 
     func testBackgroundRefreshToggleExistsAndIsTogglable() throws {
         let toggle = app.switches["settings_toggle_backgroundRefresh"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
         // FUNCTIONAL: toggle should change state when tapped
         let before = toggle.value as? String ?? ""
         toggle.flipSwitch()
@@ -138,7 +142,7 @@ final class SettingsUITests: XCTestCase {
 
     func testHighLatencyAlertToggleExistsAndRevealsThreshold() throws {
         let toggle = app.switches["settings_toggle_highLatencyAlert"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
         // FUNCTIONAL: turning on the toggle should reveal the threshold stepper
         let wasOff = (toggle.value as? String) == "0"
         if wasOff {
@@ -160,38 +164,46 @@ final class SettingsUITests: XCTestCase {
     // MARK: - Appearance Section
 
     func testAccentColorPickerExistsAndIsTappable() throws {
-        let picker = element("settings_picker_accentColor")
-        scrollTo(picker)
-        // FUNCTIONAL: picker should be tappable and present options
+        let picker = app.buttons["settings_picker_accentColor"]
+        app.scrollSettings(to: picker)
+        XCTAssertTrue(picker.label.hasPrefix("Accent Color, "), "Accent color picker should show its value, got '\(picker.label)'")
+        let before = picker.label
+        // FUNCTIONAL: choosing another colour changes what the picker shows
+        let other = before.hasSuffix("Blue") ? "Green" : "Blue"
         picker.tap()
-        // After tapping, either options appear or picker is still visible
+        let option = app.buttons[other]
+        XCTAssertTrue(option.waitForExistence(timeout: 3), "The accent menu should offer \(other)")
+        option.tap()
         XCTAssertTrue(
-            picker.waitForExistence(timeout: 3),
-            "Accent color picker should remain accessible after tap"
+            waitUntil(picker, matches: "label == 'Accent Color, \(other)'"),
+            "Accent color picker should show \(other) after choosing it, got '\(picker.label)'"
         )
     }
 
     // MARK: - Data & Privacy Section
 
     func testDataRetentionPickerExistsAndShowsValue() throws {
-        app.swipeUp()
-        app.swipeUp()
-        let pickerElement = app.byID("settings_picker_dataRetention")
-        let pickerButton = app.buttons["settings_picker_dataRetention"]
+        let picker = app.buttons["settings_picker_dataRetention"]
+        app.scrollSettings(to: picker)
+        // The picker's label carries its row title and current value, e.g. "Data Retention, 30 days".
         XCTAssertTrue(
-            pickerElement.waitForExistence(timeout: 5) ||
-            pickerButton.waitForExistence(timeout: 3),
-            "Data retention picker should exist"
+            picker.label.range(of: #"^Data Retention, \d+ days$"#, options: .regularExpression) != nil,
+            "Data retention picker should show its current value, got '\(picker.label)'"
         )
-        // FUNCTIONAL: picker should display a current value
-        let activePicker = pickerElement.exists ? pickerElement : pickerButton
-        let hasValue = activePicker.staticTexts.firstMatch.exists || !activePicker.label.isEmpty
-        XCTAssertTrue(hasValue, "Data retention picker should display a current value")
+        // FUNCTIONAL: choosing another retention changes what the picker shows.
+        picker.tap()
+        let sevenDays = app.buttons["7 days"]
+        XCTAssertTrue(sevenDays.waitForExistence(timeout: 3), "The retention menu should offer 7 days")
+        sevenDays.tap()
+        XCTAssertTrue(
+            waitUntil(picker, matches: "label == 'Data Retention, 7 days'"),
+            "Data retention picker should show 7 days after choosing it, got '\(picker.label)'"
+        )
     }
 
     func testShowDetailedResultsToggleExistsAndIsTogglable() throws {
         let toggle = app.switches["settings_toggle_showDetailedResults"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
         // FUNCTIONAL: toggle should change state
         let before = toggle.value as? String ?? ""
         toggle.flipSwitch()
@@ -202,46 +214,32 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testClearHistoryButtonTriggersAlert() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearButton = app.buttons["settings_button_clearHistory"]
-        XCTAssertTrue(
-            clearButton.waitForExistence(timeout: 5),
-            "Clear history button should exist"
-        )
+        app.scrollSettings(to: clearButton)
         // FUNCTIONAL: tapping should show a confirmation alert
         clearButton.tap()
+        let alert = app.alerts["Clear History"]
         XCTAssertTrue(
-            app.alerts["Clear History"].waitForExistence(timeout: 3),
+            alert.waitForExistence(timeout: 3),
             "Clear History confirmation alert should appear after tapping button"
         )
-        // Dismiss alert
-        app.alerts.buttons["Cancel"].tap()
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitUntilGone(alert), "Clear History alert should dismiss after Cancel")
     }
 
     func testClearCacheButtonTriggersResponse() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearCacheButton = app.buttons["settings_button_clearCache"]
-        XCTAssertTrue(
-            clearCacheButton.waitForExistence(timeout: 5),
-            "Clear cache button should exist"
-        )
-        // FUNCTIONAL: tapping should show a confirmation or success indicator
+        app.scrollSettings(to: clearCacheButton)
+        // FUNCTIONAL: tapping should ask for confirmation before deleting everything
         clearCacheButton.tap()
-        let hasResponse = app.alerts.firstMatch.waitForExistence(timeout: 3)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'cleared'")
-            ).firstMatch.waitForExistence(timeout: 3)
-            || app.byID("screen_settings").exists
+        let alert = app.alerts["Clear All Cached Data"]
         XCTAssertTrue(
-            hasResponse,
-            "Clear cache should show confirmation alert, success message, or remain on settings"
+            alert.waitForExistence(timeout: 3),
+            "Clear All Cached Data confirmation alert should appear after tapping button"
         )
-        // Dismiss any alert
-        if app.alerts.firstMatch.exists {
-            app.alerts.buttons.firstMatch.tap()
-        }
+        XCTAssertTrue(alert.buttons["Clear All"].exists, "The alert should offer Clear All")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitUntilGone(alert), "Clear All Cached Data alert should dismiss after Cancel")
     }
 
     // MARK: - About Section
@@ -249,7 +247,7 @@ final class SettingsUITests: XCTestCase {
     func testAppVersionRowExistsAndShowsValue() throws {
         // The row's identifier lands on its two texts: the title and the value.
         let rowTexts = app.staticTexts.matching(identifier: "settings_row_appVersion")
-        scrollTo(rowTexts.firstMatch)
+        app.scrollSettings(to: rowTexts.firstMatch)
         // FUNCTIONAL: the row should display a version string next to its title
         XCTAssertGreaterThanOrEqual(rowTexts.count, 2, "App version row should display a version string")
         XCTAssertFalse(rowTexts.element(boundBy: 1).label.isEmpty, "App version row value should not be empty")
@@ -258,17 +256,15 @@ final class SettingsUITests: XCTestCase {
     func testBuildNumberRowExistsAndShowsValue() throws {
         // The row's identifier lands on its two texts: the title and the value.
         let rowTexts = app.staticTexts.matching(identifier: "settings_row_buildNumber")
-        scrollTo(rowTexts.firstMatch)
+        app.scrollSettings(to: rowTexts.firstMatch)
         // FUNCTIONAL: the row should display a build string next to its title
         XCTAssertGreaterThanOrEqual(rowTexts.count, 2, "Build number row should display a build string")
         XCTAssertFalse(rowTexts.element(boundBy: 1).label.isEmpty, "Build number row value should not be empty")
     }
 
     func testAcknowledgementsLinkNavigatesToScreen() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let link = app.buttons["settings_link_acknowledgements"]
+        app.scrollSettings(to: link)
         XCTAssertTrue(
             link.waitForExistence(timeout: 5),
             "Acknowledgements link should exist"
@@ -276,8 +272,7 @@ final class SettingsUITests: XCTestCase {
         // FUNCTIONAL: tapping should navigate to acknowledgements
         link.tap()
         XCTAssertTrue(
-            app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5) ||
-            app.navigationBars.firstMatch.exists,
+            app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5),
             "Acknowledgements screen should appear after tapping the link"
         )
         // Verify content exists
@@ -288,26 +283,15 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testSupportLinkIsAccessible() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
-        let supportButton = app.buttons["settings_link_support"]
-        let supportLink = app.links["settings_link_support"]
-        XCTAssertTrue(
-            supportButton.waitForExistence(timeout: 5) ||
-            supportLink.waitForExistence(timeout: 3),
-            "Support link should exist"
-        )
+        let supportElement = element("settings_link_support")
+        app.scrollSettings(to: supportElement)
         // FUNCTIONAL: support element should be tappable
-        let supportElement = supportButton.exists ? supportButton : supportLink
         XCTAssertTrue(supportElement.isEnabled, "Support link should be tappable")
     }
 
     func testRateAppButtonIsAccessible() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let rateButton = app.buttons["settings_button_rateApp"]
+        app.scrollSettings(to: rateButton)
         XCTAssertTrue(
             rateButton.waitForExistence(timeout: 5),
             "Rate app button should exist"
@@ -320,7 +304,7 @@ final class SettingsUITests: XCTestCase {
 
     func testToggleBackgroundRefresh() throws {
         let toggle = app.switches["settings_toggle_backgroundRefresh"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
         let initialValue = toggle.value as? String
         toggle.flipSwitch()
         let newValue = toggle.value as? String
@@ -332,55 +316,33 @@ final class SettingsUITests: XCTestCase {
     // MARK: - Navigation
 
     func testAcknowledgementsNavigation() throws {
-        app.swipeUp()
-        app.swipeUp()
-        app.swipeUp()
         let link = app.buttons["settings_link_acknowledgements"]
-        if link.waitForExistence(timeout: 5) {
-            link.tap()
-            // Should navigate to acknowledgements view
-            XCTAssertTrue(app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5) ||
-                          app.navigationBars.firstMatch.exists)
-        }
+        app.scrollSettings(to: link)
+        link.tap()
+        XCTAssertTrue(
+            app.navigationBars["Acknowledgements"].waitForExistence(timeout: 5),
+            "Tapping Acknowledgements should open the Acknowledgements screen"
+        )
     }
 
     // MARK: - Clear History Alert
 
     func testClearHistoryShowsAlert() throws {
-        app.swipeUp()
-        app.swipeUp()
         let clearButton = app.buttons["settings_button_clearHistory"]
-        if clearButton.waitForExistence(timeout: 5) {
-            clearButton.tap()
-            // Alert should appear
-            XCTAssertTrue(app.alerts["Clear History"].waitForExistence(timeout: 3))
-            // Dismiss alert
-            app.alerts.buttons["Cancel"].tap()
-        }
+        app.scrollSettings(to: clearButton)
+        clearButton.tap()
+        XCTAssertTrue(app.alerts["Clear History"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
     }
 
     // MARK: - Functional: Toggle state changes
 
-    func testNewDeviceAlertToggleChangesState() throws {
-        // Scroll to reveal the notification section
-        app.swipeUp()
-        let toggle = app.switches["settings_toggle_newDeviceAlert"]
-        guard toggle.waitForExistence(timeout: 5) else { return }
-
-        let before = toggle.value as? String ?? ""
-        toggle.tap()
-        let after = toggle.value as? String ?? ""
-
-        // FUNCTIONAL: state must change after tap
-        XCTAssertNotEqual(before, after, "New Device Alert toggle value must change after tap")
-
-        // Restore original state
-        toggle.tap()
-    }
+    // The New Device Alerts toggle test was removed with the control: merge 4abf6da3 dropped the toggle from iOS Settings
+    // (it came in with 4468ca3f). Whether it returns, with the Scheduled Scans screen it belongs to, is ticket 687.
 
     func testHighLatencyToggleRevealsThresholdStepper() throws {
         let toggle = app.switches["settings_toggle_highLatencyAlert"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
 
         // If currently off, turn on and verify threshold stepper appears
         let wasOff = (toggle.value as? String) == "0"
@@ -403,24 +365,22 @@ final class SettingsUITests: XCTestCase {
     }
 
     func testPingCountStepperChangesValue() throws {
-        let stepper = app.byID("settings_stepper_pingCount")
-        guard stepper.waitForExistence(timeout: 5) else { return }
+        let stepper = app.settingsStepper("settings_stepper_pingCount")
+        app.scrollSettings(to: stepper.control)
+        let before = stepper.shownValue
+        XCTAssertFalse(before.isEmpty, "The ping count stepper should show a value")
 
-        // Get initial value from the associated label near the stepper
-        let initialText = stepper.staticTexts.firstMatch.value as? String ?? ""
-
-        // Tap increment button
-        let incrementButton = stepper.buttons["+"]
-        guard incrementButton.waitForExistence(timeout: 3) else { return }
-        incrementButton.tap()
-
-        // FUNCTIONAL: value should change after increment
-        let newText = stepper.staticTexts.firstMatch.value as? String ?? ""
-        XCTAssertNotEqual(initialText, newText,
-                         "Ping count value should change after tapping the increment button")
+        // FUNCTIONAL: the shown value goes up by one after tapping increment
+        stepper.increment.tap()
+        XCTAssertEqual(
+            Int(stepper.shownValue),
+            (Int(before) ?? 0) + 1,
+            "Ping count should go from \(before) to one more after tapping Increment"
+        )
 
         // Restore by tapping decrement
-        stepper.buttons["-"].tap()
+        stepper.decrement.tap()
+        XCTAssertEqual(stepper.shownValue, before, "Ping count should return to \(before) after tapping Decrement")
     }
 
     // MARK: - Helpers
@@ -431,17 +391,14 @@ final class SettingsUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// Scrolls the settings list until the element is on screen. Rows below the fold aren't in the tree
-    /// until the lazy list renders them.
-    private func scrollTo(_ target: XCUIElement, maxSwipes: Int = 8) {
-        let list = element("screen_settings")
-        for _ in 0..<maxSwipes where !(target.exists && target.isHittable) {
-            list.swipeUp(velocity: .slow)
-        }
-        XCTAssertTrue(
-            target.waitForExistence(timeout: 3) && target.isHittable,
-            "\(target) should be on screen and hittable after scrolling"
-        )
+    private func waitUntil(_ element: XCUIElement, matches format: String, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval = 3) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     private func clearAndTypeText(_ text: String, into element: XCUIElement) {
@@ -461,7 +418,7 @@ extension SettingsUITests {
 
     func testClearHistoryShowsConfirmationAlertAndCanBeCancelled() throws {
         let clearButton = app.buttons["settings_button_clearHistory"]
-        scrollTo(clearButton)
+        app.scrollSettings(to: clearButton)
         clearButton.tap()
 
         // FUNCTIONAL: confirmation alert must appear
@@ -483,7 +440,7 @@ extension SettingsUITests {
 
     func testBackgroundRefreshTogglePersistsAfterNavigation() throws {
         let toggle = app.switches["settings_toggle_backgroundRefresh"]
-        scrollTo(toggle)
+        app.scrollSettings(to: toggle)
 
         let before = toggle.value as? String ?? ""
         toggle.flipSwitch()
@@ -500,7 +457,7 @@ extension SettingsUITests {
 
         // FUNCTIONAL: verify toggle state persisted
         let toggleAfterReturn = app.switches["settings_toggle_backgroundRefresh"]
-        scrollTo(toggleAfterReturn)
+        app.scrollSettings(to: toggleAfterReturn)
         let persistedValue = toggleAfterReturn.value as? String ?? ""
         XCTAssertEqual(afterToggle, persistedValue,
                        "Background refresh toggle state should persist after navigation round-trip")

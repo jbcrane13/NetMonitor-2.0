@@ -1,7 +1,8 @@
 import Foundation
 import NetMonitorCore
 
-/// One link's `modelRequest`s (#586): which task runs each request ID, and the last spent IDs.
+/// One link's `modelRequest`s (#586) and `insightRequest`s (#588): which task runs each request
+/// ID, and the last spent IDs.
 /// A request whose ID is running or spent is dropped, so a duplicate ID, or a request whose
 /// `modelCancel` arrived first, never runs.
 struct CompanionModelRequestLedger {
@@ -72,11 +73,13 @@ extension CompanionService {
         }
     }
 
-    /// The request ID of a `modelRequest`, which the link's ledger tracks.
+    /// The request ID of a `modelRequest` or an `insightRequest`, which the link's ledger tracks,
+    /// so a `modelCancel` stops either (#588).
     static func modelRequestID(of message: CompanionMessage) -> UUID? {
-        if case .modelRequest(let request) = message {
-            return request.requestID
+        switch message {
+        case .modelRequest(let request): request.requestID
+        case .insightRequest(let request): request.requestID
+        default: nil
         }
-        return nil
     }
 }

@@ -136,4 +136,157 @@ struct CompanionServiceModelRequestTests {
         #expect(answered != nil)
         #expect(mac.handled.filter { $0 == "modelRequest" }.count == 1)
     }
+
+    // MARK: - Insight work when the phone goes (#588)
+
+    private static func insightRequest(_ id: UUID = UUID()) -> CompanionMessage {
+        .insightRequest(InsightRequestPayload(requestID: id, request: InsightRequest(subject: "s", facts: ["a"])))
+    }
+
+    private static func insightResponse(_ phone: TestCompanionPhone, timeout: Duration = .seconds(3)) async -> InsightResponsePayload? {
+        guard case .insightResponse(let response)? = await phone.message(timeout: timeout, where: {
+            if case .insightResponse = $0 {
+                true
+            } else {
+                false
+            }
+        }) else { return nil }
+        return response
+    }
+
+    /// A Mac whose insight requests go to a real responder with its own admission control, and
+    /// whose handler records whether its task was cancelled once the responder returned: a
+    /// cancelled task sends nothing.
+    private static func insightMac(
+        paired pins: [Data], model: StoppingInsightService, admission: ModelAdmission,
+        timeout: Duration = CompanionInsightResponder.defaultTimeout, cancelled: Locked<[Bool]>
+    ) async throws -> TestMac {
+        let responder = CompanionInsightResponder(service: model, admission: admission, timeout: timeout)
+        return try await TestMac.start(paired: pins) { message, authorization in
+            guard case .insightRequest(let payload) = message else { return nil }
+            let response = await responder.respond(to: payload, authorization: authorization)
+            let wasCancelled = Task.isCancelled
+            cancelled.with { $0.append(wasCancelled) }
+            return .insightResponse(response)
+        }
+    }
+
+    @Test("a phone that drops mid-insight stops the Mac's model at once, frees the slot, and gets nothing sent (#588)")
+    func dropStopsInsight() async throws {
+        let identity = CompanionIdentity()
+        let model = StoppingInsightService()
+        let admission = ModelAdmission()
+        let cancelled = Locked<[Bool]>([])
+        let mac = try await Self.insightMac(paired: [identity.pin], model: model, admission: admission, cancelled: cancelled)
+        defer { mac.stop() }
+        let phone = await Self.connect(mac, identity: identity)
+        phone.send(Self.insightRequest())
+        #expect(await poll { model.askedCount == 1 })
+        #expect(admission.isCompanionSlotHeld)
+
+        phone.disconnect()
+
+        #expect(await poll(timeout: .seconds(2)) { model.stoppedCount == 1 }, "the model stops, not after the 20 s cap")
+        #expect(await poll(timeout: .seconds(2)) { !admission.isCompanionSlotHeld })
+        let next = admission.admitCompanion()
+        #expect(next != nil, "the next request is admitted at once")
+        next.map(admission.release)
+        #expect(await poll { cancelled.with { $0 } == [true] }, "the handler's task was cancelled, so its reply is never sent")
+    }
+
+    @Test("phone A dropping doesn't cancel phone B's insight request (#588)")
+    func dropLeavesOtherPhone() async throws {
+        let phoneA = CompanionIdentity(), phoneB = CompanionIdentity()
+        let release = AsyncGate()
+        let outcomes = Locked<[UUID: Bool]>([:])
+        let mac = try await TestMac.start(paired: [phoneA.pin, phoneB.pin]) { message, _ in
+            guard case .insightRequest(let payload) = message else { return nil }
+            await release.wait()
+            let wasCancelled = Task.isCancelled
+            outcomes.with { $0[payload.requestID] = wasCancelled }
+            return .insightResponse(InsightResponsePayload(requestID: payload.requestID, answer: "SSH is open."))
+        }
+        defer { mac.stop() }
+        let first = await Self.connect(mac, identity: phoneA)
+        let second = await Self.connect(mac, identity: phoneB)
+        let idA = UUID(), idB = UUID()
+        first.send(Self.insightRequest(idA))
+        second.send(Self.insightRequest(idB))
+        #expect(await poll { await release.waiters == 2 })
+
+        first.disconnect()
+        #expect(await poll { await mac.service.linkCountForTesting == 1 })
+        await release.open()
+
+        #expect(await Self.insightResponse(second)?.requestID == idB)
+        #expect(await poll { outcomes.with { $0.count } == 2 })
+        #expect(outcomes.with { $0[idA] } == true)
+        #expect(outcomes.with { $0[idB] } == false)
+    }
+
+    @Test("a modelCancel for an insight request stops the Mac's model, frees the slot, and nothing is sent (#588)")
+    func cancelStopsInsight() async throws {
+        let identity = CompanionIdentity()
+        let model = StoppingInsightService()
+        let admission = ModelAdmission()
+        let cancelled = Locked<[Bool]>([])
+        let mac = try await Self.insightMac(paired: [identity.pin], model: model, admission: admission, cancelled: cancelled)
+        defer { mac.stop() }
+        let phone = await Self.connect(mac, identity: identity)
+        let id = UUID()
+        phone.send(Self.insightRequest(id))
+        #expect(await poll { model.askedCount == 1 })
+
+        phone.send(.modelCancel(ModelCancelPayload(requestID: id)))
+
+        #expect(await poll(timeout: .seconds(2)) { model.stoppedCount == 1 }, "the model stops, not after the 20 s cap")
+        #expect(await poll(timeout: .seconds(2)) { !admission.isCompanionSlotHeld })
+        #expect(await poll { cancelled.with { $0 } == [true] })
+        #expect(await Self.insightResponse(phone, timeout: .milliseconds(600)) == nil, "a cancelled request gets no reply")
+        phone.send(Self.insightRequest(id))
+        await Self.drain(phone, mac)
+        #expect(model.askedCount == 1, "a spent ID is dropped")
+    }
+
+    @Test("a phone that stays connected still gets the timeout reply at the Mac's cap (#588)")
+    func capStillBounds() async throws {
+        let identity = CompanionIdentity()
+        let model = StoppingInsightService()
+        let admission = ModelAdmission()
+        let cancelled = Locked<[Bool]>([])
+        let mac = try await Self.insightMac(
+            paired: [identity.pin], model: model, admission: admission, timeout: .milliseconds(300), cancelled: cancelled
+        )
+        defer { mac.stop() }
+        let phone = await Self.connect(mac, identity: identity)
+        let id = UUID()
+        phone.send(Self.insightRequest(id))
+
+        let reply = await Self.insightResponse(phone)
+        #expect(reply?.requestID == id)
+        #expect(reply?.failureReason == .timeout)
+        #expect(await poll { model.stoppedCount == 1 && !admission.isCompanionSlotHeld })
+    }
+}
+
+/// A model that answers nothing and stops when its stream is cancelled, recording that it was (#588).
+final class StoppingInsightService: InsightServiceProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked = 0
+    private var stopped = 0
+
+    var isAvailable: Bool { true }
+    var askedCount: Int { lock.withLock { asked } }
+    var stoppedCount: Int { lock.withLock { stopped } }
+
+    func explain(_ request: InsightRequest) -> AsyncStream<InsightUpdate> {
+        AsyncStream { continuation in
+            lock.withLock { asked += 1 }
+            continuation.onTermination = { [weak self] _ in
+                self?.lock.withLock { self?.stopped += 1 }
+            }
+        }
+    }
+
+    func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? { nil }
 }

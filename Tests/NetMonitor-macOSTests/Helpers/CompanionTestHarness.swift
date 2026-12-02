@@ -216,6 +216,11 @@ final class TestCompanionPhone: @unchecked Sendable {
         }
     }
 
+    /// Drops the link from the phone's end, as a phone that leaves or loses the network does.
+    func disconnect() {
+        connection.cancel()
+    }
+
     func waitUntilClosed(timeout: Duration = .seconds(5)) async -> Bool {
         await poll(timeout: timeout) { [closed] in closed.with { $0 } ? true : nil } ?? false
     }
