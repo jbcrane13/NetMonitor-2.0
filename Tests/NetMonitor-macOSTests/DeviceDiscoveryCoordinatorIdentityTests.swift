@@ -130,7 +130,9 @@ struct DeviceDiscoveryCoordinatorIdentityTests {
         coordinator.identity = identity
         manager.localNetworkIdentity = { identity.resolveID(group: $0, defaultID: $1) }
         manager.detectLocalNetwork()
-        let setup = Setup(coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store)
+        let setup = Setup(
+            coordinator: coordinator, identity: identity, manager: manager, join: join, context: context, container: container, store: store
+        )
         ScanDrainScope.current?.add(setup)
         return setup
     }
