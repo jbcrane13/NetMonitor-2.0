@@ -98,13 +98,9 @@ final class GeoTraceUITests: IOSUITestCase {
         // Wait briefly for some outcome (running, results, or error)
         RunLoop.current.run(until: Date().addingTimeInterval(3.0))
 
-        // Look for clear button and tap it
-        let clearButton = app.buttons.matching(NSPredicate(format:
-            "identifier CONTAINS 'clear' OR label CONTAINS[c] 'Clear'"
-        )).firstMatch
-
-        guard clearButton.waitForExistence(timeout: 5) else { return }
-        clearButton.tap()
+        // The results' Clear button, not the host field's clear button (both match "clear").
+        let clearButton = app.buttons["geoTrace_button_clear"]
+        requireExists(clearButton, timeout: 60, message: "Clear button should appear once the trace finishes with hops").tap()
 
         // After clear, results/hops should be gone and input should be empty or reset
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))

@@ -120,6 +120,8 @@ struct HeatmapSurveyView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
+        // Without `.contain` the screen identifier replaces every start button's own (#554).
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen_heatmapSurvey")
         .onAppear {
             // Check if a .netmonsurvey file was opened via deep link

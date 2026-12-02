@@ -194,6 +194,6 @@ final class WebBrowserToolUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 }

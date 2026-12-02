@@ -11,7 +11,7 @@ final class SSLCertificateMonitorUITests: IOSUITestCase {
         )
         XCTAssertFalse(queryButton.isEnabled, "Query button should be disabled with empty domain")
 
-        clearAndTypeText("example.com", into: app.textFields["sslMonitor_textfield_domain"])
+        clearAndTypeText("example.com", into: app.textFields["ssl_monitor_input_domain"])
         XCTAssertTrue(queryButton.isEnabled, "Query button should be enabled with a domain")
 
         queryButton.tap()
@@ -63,7 +63,7 @@ final class SSLCertificateMonitorUITests: IOSUITestCase {
 
     func testSSLQueryResultShowsCertificateDetails() {
         openSSLMonitor()
-        clearAndTypeText("google.com", into: app.textFields["sslMonitor_textfield_domain"])
+        clearAndTypeText("google.com", into: app.textFields["ssl_monitor_input_domain"])
         app.buttons["sslMonitor_button_query"].tap()
 
         // Wait for result — either SSL card with details or error
@@ -92,7 +92,7 @@ final class SSLCertificateMonitorUITests: IOSUITestCase {
         openSSLMonitor()
 
         // Start on Query tab — verify query input visible
-        let queryInput = app.textFields["sslMonitor_textfield_domain"]
+        let queryInput = app.textFields["ssl_monitor_input_domain"]
         requireExists(queryInput, message: "Query input should be visible on Query tab")
 
         // Switch to Watch List tab
@@ -114,7 +114,7 @@ final class SSLCertificateMonitorUITests: IOSUITestCase {
     }
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 
 }

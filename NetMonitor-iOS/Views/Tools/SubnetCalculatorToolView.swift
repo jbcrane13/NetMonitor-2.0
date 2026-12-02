@@ -137,6 +137,8 @@ struct SubnetCalculatorToolView: View {
                 }
             }
         }
+        // Without `.contain` the section's identifier replaces every result row's own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("subnetTool_section_results")
     }
 

@@ -368,7 +368,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(runButton.isEnabled, "World Ping: run should be disabled without a host")
 
-        clearAndTypeText("google.com", into: app.textFields["worldPing_textfield_host"])
+        clearAndTypeText("google.com", into: app.textFields["worldPing_input_host"])
         XCTAssertTrue(runButton.isEnabled, "World Ping: run should be enabled after entering a host")
 
         runButton.tap()
@@ -454,7 +454,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
         XCTAssertFalse(queryButton.isEnabled, "SSL Monitor: query should be disabled with empty domain")
 
-        clearAndTypeText("example.com", into: app.textFields["sslMonitor_textfield_domain"])
+        clearAndTypeText("example.com", into: app.textFields["ssl_monitor_input_domain"])
         XCTAssertTrue(queryButton.isEnabled, "SSL Monitor: query should be enabled after entering a domain")
 
         queryButton.tap()
@@ -482,6 +482,6 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.byID(identifier)
     }
 }

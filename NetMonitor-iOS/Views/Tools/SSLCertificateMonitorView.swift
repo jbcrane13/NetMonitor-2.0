@@ -289,6 +289,8 @@ struct SSLCertificateMonitorView: View {
                 .foregroundStyle(Theme.Colors.accent)
                 .accessibilityIdentifier("sslMonitor_button_refreshAll")
             }
+            // Without `.contain` the header's identifier replaces the Refresh All button's own.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sslMonitor_section_watchlist")
 
             if viewModel.trackedDomains.isEmpty {
