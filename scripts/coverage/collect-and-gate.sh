@@ -33,15 +33,21 @@ mkdir -p "$BUILD_DIR"
 run_xcode_tests() {
   rm -rf "$IOS_RESULT" "$MACOS_RESULT"
 
+  # Unit-test targets only: the floors measure unit-test coverage. UI suites run on the
+  # automation node and can't finish in the job's time on a hosted runner (#535).
   xcodebuild test \
     -scheme "$IOS_SCHEME" \
     -destination "$IOS_DESTINATION" \
+    -only-testing:NetMonitor-iOSTests \
+    -parallel-testing-enabled NO \
     -enableCodeCoverage YES \
     -resultBundlePath "$IOS_RESULT"
 
   xcodebuild test \
     -scheme "$MACOS_SCHEME" \
     -destination "$MACOS_DESTINATION" \
+    -only-testing:NetMonitor-macOSTests \
+    -parallel-testing-enabled NO \
     -enableCodeCoverage YES \
     -resultBundlePath "$MACOS_RESULT"
 }
