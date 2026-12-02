@@ -69,9 +69,9 @@ final class ToolEvidenceUITests: IOSUITestCase {
         openTool("tools_card_world_ping", screen: "screen_worldPingTool")
         type("google.com", into: app.textFields["worldPing_input_host"])
         app.buttons["worldPing_button_run"].tap()
-        // On iOS 27 the results section's identifier is stamped over its rows, so match a row's latency text.
+        // A row's texts carry its id (`worldPing_row_<id>`) on iOS 27, so match a row's latency text.
         let latency = app.staticTexts.matching(NSPredicate(
-            format: "identifier IN %@ AND label MATCHES %@", ["worldPing_row", "worldPing_section_results"], "[0-9]+ ms"
+            format: "identifier BEGINSWITH 'worldPing_row_' AND label MATCHES %@", "[0-9.]+ ms"
         )).firstMatch
         XCTAssertTrue(latency.waitForExistence(timeout: 60), "World ping should list locations")
         settle(10)
