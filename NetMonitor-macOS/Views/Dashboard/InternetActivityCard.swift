@@ -86,7 +86,6 @@ struct InternetActivityCard: View {
             }
         }
         .macGlassCard(cornerRadius: 14, padding: 12)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard_card_internetActivity")
         .task(priority: .utility) { await bandwidth.start() }
     }

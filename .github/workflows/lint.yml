@@ -46,6 +46,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Audit script tests
+        run: python3 -m unittest scripts/accessibility/test_audit.py
+
       - name: Every interactive control has an identifier
         run: python3 scripts/accessibility/audit-identifiers.py --check
 

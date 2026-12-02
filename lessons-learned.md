@@ -126,7 +126,7 @@ Project-specific notes for agents. Global lessons live in `~/.claude/lessons-lea
 - **`MonitoringSession.startMonitoring()` reads targets once.** A target added later wasn't checked until monitoring restarted, which affects Add to Targets too. `monitorAddedTarget(_:)` starts one mid-session.
 - **A `.sheet` on a `Section` inside an iOS `List` is applied to every row,** so it is dismissed as soon as a row changes. Present from the screen and pass a binding down.
 - **A `ModelContext` whose `ModelContainer` was released crashes the test host** ("Restarting after unexpected exit"). Have helpers return the container.
-- **macOS 27 stamps a card's identifier over its text field** (device detail's name field reads as `deviceDetail_card_header`). `axdrive typefield <id> <text>` types into the first text field that has the identifier or sits inside it.
+- **macOS 27 stamps a card's identifier over its children's** unless the card uses `.accessibilityElement(children: .contain)` before the identifier (#263 audits this; device detail's header has it now). For a card that doesn't (the name field once read as `deviceDetail_card_header`), `axdrive typefield <id> <text>` types into the first text field that has the identifier or sits inside it.
 
 ## 2026-11-24 — iOS scans keep saved devices current (#582, #584)
 - **Grace without a schema field.** Counting a device's missed scans needs per-row state; a `LocalDevice` field would mean a new macOS schema version. `ScanHistory` keeps each network's recent reconciled scans in UserDefaults, and a row's misses are the scans reconciled after its `lastSeen`.

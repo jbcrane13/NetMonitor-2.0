@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
 """Static audit of accessibility-identifier coverage (#263).
 
-Reports, for NetMonitor-macOS and NetMonitor-iOS:
-  UNIDENTIFIED  an interactive control with no .accessibilityIdentifier in its modifier chain
-  (alert actions `Button("OK")` / `Button("Cancel")` are system-drawn and skipped)
-  CONTAINER     (macOS only) an identifier on a stack/ForEach over identified children
-                without .accessibilityElement(children: .contain) before it
-                (Group is skipped: it hands its identifier to each child, it doesn't replace theirs)
+Findings, for NetMonitor-macOS and NetMonitor-iOS (the widget is skipped):
+  UNIDENTIFIED  an interactive control, or a tappable row (.onTapGesture / .gesture), that doesn't carry its OWN
+                .accessibilityIdentifier. An id inside a closure attached to it (.toolbar, .sheet, .popover,
+                .contextMenu, .alert, ...) belongs to other views and doesn't count.
+  CONTAINER     (macOS only) a container (stack, ForEach, ScrollView, List, Form, Section, DisclosureGroup) with its own
+                identifier over identified children that doesn't use .accessibilityElement(children: .contain) before
+                the identifier. macOS 27 lets a container's identifier replace its children's. .combine and .ignore
+                hide the children too, so they are reported.
+                (On iOS an identifier on a container sits beside its children's; .contain there broke UI tests.)
 
 Usage:
-  audit-identifiers.py                 print findings and per-file counts
-  audit-identifiers.py --check         exit 1 if a finding is not in the allowlist
-  audit-identifiers.py --counts        print only the totals
+  audit-identifiers.py                print counts, per-file counts and every finding
+  audit-identifiers.py --counts       print only the counts
+  audit-identifiers.py --check        exit 1 on a finding that isn't allowlisted, a duplicate allowlist key, or a stale one
+  audit-identifiers.py --check --staged   the same, on the staged (index) content of staged app files only (pre-commit)
 
-Exceptions live in scripts/accessibility/allowlist.txt, one `path::Kind::snippet` per line
-(snippet = first 60 chars of the control, whitespace collapsed). `# ...` lines are comments.
-A source line may also carry `// a11y-exempt: reason` on the control's first line.
+Allowlist: scripts/accessibility/allowlist.txt, one key per line, a `# reason` line above each group:
+  path::KIND::enclosing symbol::first 60 chars of the control#occurrence
+The enclosing symbol and occurrence index keep two look-alike controls distinct. A key that matches nothing is stale
+and fails the check. A source line may carry `// a11y-exempt: reason` on the control's first line.
+Tests: python3 -m unittest scripts/accessibility/test_audit.py
 """
 import re
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -25,27 +32,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = ["NetMonitor-macOS", "NetMonitor-iOS"]
 ALLOWLIST = Path(__file__).with_name("allowlist.txt")
-CONTROLS = ("Button", "Toggle", "Picker", "TextField", "SecureField", "Slider", "Stepper", "Menu", "NavigationLink", "DatePicker", "ColorPicker", "TextEditor", "Link", "ShareLink")
-CONTAINERS = ("VStack", "HStack", "ZStack", "LazyVStack", "LazyHStack", "ForEach", "LazyVGrid", "LazyHGrid", "Grid")
-CTRL_RE = re.compile(r"(?<![\w.])(" + "|".join(c for c in CONTROLS if c != "Link") + r")\s*[({]|(?<![\w.])(Link)\s*\(\s*(?:\"|destination)")
+CONTROLS = ("Button", "Toggle", "Picker", "TextField", "SecureField", "Slider", "Stepper", "Menu", "NavigationLink",
+            "DatePicker", "ColorPicker", "TextEditor", "ShareLink", "PhotosPicker", "DisclosureGroup")
+CONTAINERS = ("VStack", "HStack", "ZStack", "LazyVStack", "LazyHStack", "ForEach", "LazyVGrid", "LazyHGrid", "Grid",
+              "ScrollView", "List", "Form", "Section")
+GESTURES = ("onTapGesture", "gesture")
+CTRL_RE = re.compile(r"(?<![\w.])(" + "|".join(CONTROLS) + r")\s*[({]|(?<![\w.])(Link)\s*\(\s*(?:\"|destination)")
 CONT_RE = re.compile(r"(?<![\w.])(" + "|".join(CONTAINERS) + r")\s*[({]")
+GESTURE_RE = re.compile(r"\.(?:" + "|".join(GESTURES) + r")\b")
 NAMED_CLOSURE = re.compile(r"\w+\s*:\s*\{")
-TAP_RE = re.compile(r"\.onTapGesture\b")
 ID_RE = re.compile(r"\.accessibilityIdentifier\(")
+ALERT_ACTION_RE = re.compile(r'Button\(\s*"(?:OK|Cancel)"\s*(?:,\s*role:\s*\.cancel\s*)?\)')
+SYMBOL_RE = re.compile(r"^(\s*)(?:@\w+\s+)*(?:(?:private|fileprivate|static|final|override)\s+)*(?:func|var|let|struct|extension)\s+(\w+)")
 
 
 def skip_balanced(s, i, open_c, close_c):
-    """s[i] == open_c; return index after matching close, honouring strings."""
-    depth = 0
-    n = len(s)
+    """s[i] == open_c; return the index after its match, honouring strings."""
+    depth, n = 0, len(s)
     while i < n:
         c = s[i]
         if c == '"':
             i += 1
             while i < n and s[i] != '"':
-                if s[i] == "\\":
-                    i += 1
-                i += 1
+                i += 2 if s[i] == "\\" else 1
         elif c == open_c:
             depth += 1
         elif c == close_c:
@@ -56,14 +65,13 @@ def skip_balanced(s, i, open_c, close_c):
     return n
 
 
-def chain_end(s, i):
-    """From the index of the control's name, return the end of its statement chain
-    (arguments, trailing closures, and .modifier(...) / .modifier { } continuations)."""
+def parse_chain(s, i):
+    """From a view's name at s[i]: (head_end, end, mods). head_end is where the arguments and trailing closures stop;
+    mods is a list of (name, start, end) for the top-level `.modifier(...)` / `.modifier { }` that follow."""
     n = len(s)
     while i < n and (s[i].isalnum() or s[i] == "_"):
         i += 1
-    global MOD_START
-    MOD_START = None
+    head_end, mods = None, []
     while True:
         j = i
         while j < n and s[j] in " \t\n":
@@ -73,146 +81,187 @@ def chain_end(s, i):
         elif j < n and s[j] == "{":
             i = skip_balanced(s, j, "{", "}")
         elif NAMED_CLOSURE.match(s, j):
-            i = NAMED_CLOSURE.match(s, j).end() - 1
-            i = skip_balanced(s, i, "{", "}")
-        elif j < n and s[j] == "." and j + 1 < n and (s[j + 1].isalpha()):
-            if MOD_START is None:
-                MOD_START = j
+            i = skip_balanced(s, NAMED_CLOSURE.match(s, j).end() - 1, "{", "}")
+        elif j < n and s[j] == "." and j + 1 < n and s[j + 1].isalpha():
+            if head_end is None:
+                head_end = i
             k = j + 1
             while k < n and (s[k].isalnum() or s[k] == "_"):
                 k += 1
+            name = s[j + 1:k]
+            m = re.compile(r"\s*").match(s, k).end()
+            if m < n and s[m] == "(":
+                k = skip_balanced(s, m, "(", ")")
+                m = re.compile(r"[ \t]*").match(s, k).end()
+            if m < n and s[m] == "{":  # a trailing closure on the modifier
+                k = skip_balanced(s, m, "{", "}")
             i = k
+            mods.append((name, j, i))
         else:
-            return i
+            return (i if head_end is None else head_end), i, mods
 
 
 def line_of(s, idx):
     return s.count("\n", 0, idx) + 1
 
 
-def snippet(s, idx):
-    return re.sub(r"\s+", " ", s[idx:idx + 90]).strip()[:60].strip()
+def snippet(s, start, end):
+    """The view's own head (name, arguments, closures), whitespace collapsed, cut at 60 characters."""
+    return re.sub(r"\s+", " ", s[start:end]).strip()[:60].strip()
 
 
 def strip_comments(s):
-    # keep offsets: blank out // comments (but not inside strings crudely) and /* */
     out = []
     for line in s.split("\n"):
         k = line.find("//")
-        if k >= 0 and line.count('"', 0, k) % 2 == 0:
-            out.append(line[:k] + " " * (len(line) - k))
-        else:
-            out.append(line)
+        out.append(line[:k] + " " * (len(line) - k) if k >= 0 and line.count('"', 0, k) % 2 == 0 else line)
     return "\n".join(out)
 
 
-def audit_file(path):
-    raw = path.read_text()
+def enclosing(lines, ln):
+    """Name of the nearest enclosing func/var/struct that is indented less than line `ln` (1-based)."""
+    indent = len(lines[ln - 1]) - len(lines[ln - 1].lstrip())
+    for k in range(ln - 2, -1, -1):
+        m = SYMBOL_RE.match(lines[k])
+        if m and len(m.group(1)) < indent:
+            return m.group(2)
+    return "-"
+
+
+def own(s, mods, name):
+    return [m for m in mods if m[0] == name]
+
+
+def contain_state(s, mods):
+    """'ok' if the container's own id has .contain before it, 'hides' for .combine/.ignore, 'missing' otherwise."""
+    ids = [k for k, m in enumerate(mods) if m[0] == "accessibilityIdentifier"]
+    if not ids:
+        return None
+    before = [s[m[1]:m[2]] for m in mods[:ids[0]] if m[0] == "accessibilityElement"]
+    if any(".contain" in t for t in before):
+        return "ok"
+    return "hides" if before else "missing"
+
+
+def audit_source(raw, macos):
+    """Findings for one file's text: a list of (kind, line, view name, snippet, enclosing)."""
     s = strip_comments(raw)
-    rawlines = raw.split("\n")
-    findings = []
+    rawlines, lines = raw.split("\n"), s.split("\n")
+    out = []
+
+    def exempt(ln):
+        return "a11y-exempt" in rawlines[ln - 1]
+
     for m in CTRL_RE.finditer(s):
-        end = chain_end(s, m.start())
-        chain = s[m.start():end]
         ln = line_of(s, m.start())
-        if "a11y-exempt" in rawlines[ln - 1]:
+        if exempt(ln) or re.search(r"(struct|func|class|enum|case|typealias)\s+$", s[max(0, m.start() - 12):m.start()]):
             continue
-        # skip declarations like `struct Button`/`func Button` and enum cases
-        prefix = s[max(0, m.start() - 12):m.start()]
-        if re.search(r"(struct|func|class|enum|case|typealias)\s+$", prefix):
-            continue
-        # Alert / dialog actions ("OK", role: .cancel) are drawn by the system.
-        if m.group(1) == "Button" and re.match(r'Button\(\s*"(?:OK|Cancel)"\s*(?:,\s*role:\s*\.cancel\s*)?\)', chain):
-            continue
-        # Only modifiers on the control count, not identifiers on views inside its label.
-        mods = s[MOD_START:end] if MOD_START is not None else ""
-        if not ID_RE.search(mods):
-            findings.append(("UNIDENTIFIED", ln, m.group(1) or m.group(2), snippet(s, m.start())))
-    # Tappable rows: .onTapGesture needs an identifier on the same modifier chain,
-    # after it or in the contiguous modifier lines above it.
-    lines = s.split("\n")
-    for m in TAP_RE.finditer(s):
+        head_end, end, mods = parse_chain(s, m.start())
+        if m.group(1) == "Button" and ALERT_ACTION_RE.match(s[m.start():head_end]):
+            continue  # a system alert action
+        if not own(s, mods, "accessibilityIdentifier"):
+            out.append(("UNIDENTIFIED", ln, m.group(1) or m.group(2), snippet(s, m.start(), head_end), enclosing(lines, ln)))
+    # Tappable rows: the gesture's own chain (modifiers after it, and contiguous modifier lines above it) needs an id.
+    for m in GESTURE_RE.finditer(s):
         ln = line_of(s, m.start())
-        if "a11y-exempt" in rawlines[ln - 1]:
+        if exempt(ln):
             continue
-        end = chain_end(s, m.start() + 1)
-        if ID_RE.search(s[m.start():end]):
+        head_end, end, mods = parse_chain(s, m.start() + 1)
+        if own(s, mods, "accessibilityIdentifier"):
             continue
         indent = len(lines[ln - 1]) - len(lines[ln - 1].lstrip())
         k, found = ln - 2, False
         while k >= 0 and lines[k].lstrip().startswith(".") and len(lines[k]) - len(lines[k].lstrip()) == indent:
-            found = found or bool(ID_RE.search(lines[k]))
+            found = found or bool(re.match(r"\s*\.accessibilityIdentifier\(", lines[k]))
             k -= 1
         if not found:
-            findings.append(("UNIDENTIFIED", ln, "onTapGesture", snippet(s, m.start())))
-    # macOS 27 only: on iOS an identifier on a container sits beside its children's, and adding .contain there
-    # changes how UI tests resolve elements (tools_card_* matched twice).
-    for m in (CONT_RE.finditer(s) if "NetMonitor-macOS" in path.as_posix() else ()):
-        end = chain_end(s, m.start())
-        chain = s[m.start():end]
-        im = ID_RE.search(chain)
-        if not im:
-            continue
-        # only the id applied directly to the container: take modifier chain after the body
-        body_end = m.start()
-        # find the body end: first balanced (...) then {...}
-        i = m.end() - 1
-        if s[i] == "(":
-            i = skip_balanced(s, i, "(", ")")
-            while i < len(s) and s[i] in " \t\n":
-                i += 1
-        if i < len(s) and s[i] == "{":
-            i = skip_balanced(s, i, "{", "}")
-        body = s[m.start():i]
-        mods = s[i:end]
-        if not ID_RE.search(mods):
-            continue
-        if ID_RE.search(body) and "accessibilityElement(children: .contain)" not in mods.split(".accessibilityIdentifier")[0]:
-            if "accessibilityElement(children:" not in mods.split(".accessibilityIdentifier")[0]:
-                findings.append(("CONTAINER", line_of(s, m.start()), m.group(1), snippet(s, m.start())))
-    return findings
+            out.append(("UNIDENTIFIED", ln, s[m.start() + 1:m.end()], snippet(s, m.start(), head_end), enclosing(lines, ln)))
+    if macos:
+        for m in CONT_RE.finditer(s):
+            ln = line_of(s, m.start())
+            if exempt(ln):
+                continue
+            head_end, end, mods = parse_chain(s, m.start())
+            state = contain_state(s, mods)
+            if state in ("missing", "hides") and ID_RE.search(s[m.start():head_end]):
+                out.append(("CONTAINER", ln, m.group(1), snippet(s, m.start(), head_end), enclosing(lines, ln)))
+    return out
+
+
+def keyed(rel, findings):
+    """(key, finding) pairs; the key is unique within a file through an occurrence index."""
+    seen, rows = Counter(), []
+    for f in sorted(findings, key=lambda f: f[1]):
+        base = f"{rel}::{f[0]}::{f[4]}::{f[3]}"
+        seen[base] += 1
+        rows.append((f"{base}#{seen[base]}", f))
+    return rows
 
 
 def load_allowlist():
-    if not ALLOWLIST.exists():
-        return set()
-    return {l.strip() for l in ALLOWLIST.read_text().splitlines() if l.strip() and not l.startswith("#")}
+    keys = [l.strip() for l in ALLOWLIST.read_text().splitlines() if l.strip() and not l.startswith("#")] if ALLOWLIST.exists() else []
+    return keys
+
+
+def staged_files():
+    names = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"], cwd=ROOT, capture_output=True, text=True).stdout
+    return [n for n in names.split("\n") if n.endswith(".swift") and n.split("/")[0] in TARGETS]
+
+
+def collect(staged):
+    rows = []
+    if staged:
+        sources = [(n, subprocess.run(["git", "show", f":{n}"], cwd=ROOT, capture_output=True, text=True).stdout) for n in staged_files()]
+    else:
+        sources = [(p.relative_to(ROOT).as_posix(), p.read_text()) for t in TARGETS for p in sorted((ROOT / t).rglob("*.swift"))]
+    for rel, text in sources:
+        if "/Widget/" in rel:  # widgets have no UI-test or AX surface
+            continue
+        rows += [(rel, key, f) for key, f in keyed(rel, audit_source(text, rel.startswith("NetMonitor-macOS")))]
+    return rows
+
+
+def compare(rows, allow, staged=False):
+    """(open findings, duplicate allowlist keys, stale allowlist keys). `rows` are (path, key, finding)."""
+    allowed = set(allow)
+    dupes = sorted(k for k, c in Counter(allow).items() if c > 1)
+    open_rows = [r for r in rows if r[1] not in allowed]
+    stale = [] if staged else sorted(allowed - {r[1] for r in rows})
+    return open_rows, dupes, stale
 
 
 def main():
     args = set(sys.argv[1:])
-    allow = load_allowlist()
-    rows = []
-    for t in TARGETS:
-        for p in sorted((ROOT / t).rglob("*.swift")):
-            rel = p.relative_to(ROOT).as_posix()
-            if "/Widget/" in rel:  # widgets have no UI-test or AX surface
-                continue
-            for kind, ln, name, snip in audit_file(p):
-                key = f"{rel}::{kind}::{snip}"
-                rows.append((rel, ln, kind, name, snip, key in allow))
-    open_rows = [r for r in rows if not r[5]]
-    if "--counts" in args or "--check" not in args:
-        per = Counter((r[0].split("/")[0], r[2]) for r in open_rows)
+    staged = "--staged" in args
+    open_rows, dupes, stale = compare(collect(staged), load_allowlist(), staged)
+    total_rows = len(collect(staged)) if "--check" not in args or "--counts" in args else 0
+    if "--check" not in args or "--counts" in args:
+        per = Counter((r[0].split("/")[0], r[2][0]) for r in open_rows)
         for (t, k), c in sorted(per.items()):
             print(f"{t} {k}: {c}")
-        print(f"total: {len(open_rows)} (allowlisted: {len(rows) - len(open_rows)})")
-    if "--counts" not in args and "--check" not in args:
-        per_file = Counter(r[0] for r in open_rows)
-        for f, c in per_file.most_common():
+        print(f"total: {len(open_rows)} (allowlisted: {total_rows - len(open_rows)})")
+    if "--check" not in args and "--counts" not in args:
+        for f, c in Counter(r[0] for r in open_rows).most_common():
             print(f"{c:4d} {f}")
-        for r in open_rows:
-            print(f"{r[0]}:{r[1]}: {r[2]} {r[3]}: {r[4]}")
+        for rel, key, f in open_rows:
+            print(f"{rel}:{f[1]}: {f[0]} {f[2]}: {f[3]}")
     if "--check" in args:
-        for r in open_rows:
-            print(f"{r[0]}:{r[1]}: {r[2]} {r[3]} lacks an accessibility identifier: {r[4]}")
-        if open_rows:
-            print(f"\n{len(open_rows)} control(s) without an identifier. Add .accessibilityIdentifier(\"{{screen}}_{{element}}_{{descriptor}}\"), "
-                  "or list a system-drawn exception in scripts/accessibility/allowlist.txt.")
+        for rel, key, f in open_rows:
+            if f[0] == "CONTAINER":
+                print(f"{rel}:{f[1]}: {f[2]} container hides its children's identifiers: add .accessibilityElement(children: .contain) "
+                      f"(then an .accessibilityLabel) before its .accessibilityIdentifier: {f[3]}")
+            else:
+                print(f"{rel}:{f[1]}: {f[2]} lacks its own accessibility identifier "
+                      f"(.accessibilityIdentifier(\"{{screen}}_{{element}}_{{descriptor}}\")): {f[3]}")
+        for k in dupes:
+            print(f"allowlist.txt: duplicate key: {k}")
+        for k in stale:
+            print(f"allowlist.txt: stale key (matches nothing; remove it): {k}")
+        if open_rows or dupes or stale:
+            print(f"\n{len(open_rows)} finding(s), {len(dupes)} duplicate and {len(stale)} stale allowlist key(s). "
+                  "Fix the code before adding to scripts/accessibility/allowlist.txt (a reason line above each entry).")
             sys.exit(1)
         print("accessibility identifier audit: ok")
-    if "--emit-key" in args:
-        pass
 
 
 if __name__ == "__main__":

@@ -304,6 +304,7 @@ private struct RuleEditorView: View {
                         .accessibilityIdentifier("rules_button_clearDuration")
                 }
                 .accessibilityElement(children: .contain)
+                .accessibilityLabel("Lasts at least \(PlainRuleBuilder.spoken(duration))")
                 .accessibilityIdentifier("rules_label_duration")
                 if let warning = RuleDescription.durationWarning(rule, trigger: triggerKind == .wentOffline, hasTarget: deviceHasTarget) {
                     Label(warning, systemImage: "exclamationmark.triangle")
@@ -323,6 +324,7 @@ private struct RuleEditorView: View {
                             .accessibilityIdentifier("rules_button_clearDeviceID")
                     }
                     .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Device: \(deviceName ?? "a removed device")")
                     .accessibilityIdentifier("rules_label_deviceID")
                 } else {
                     TextField("Device", text: optionalText(\.device), prompt: Text("IP, MAC or name"))

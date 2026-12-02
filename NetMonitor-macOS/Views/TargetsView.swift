@@ -87,7 +87,6 @@ struct TargetsView: View {
                 Button(action: { showingAddSheet = true }) {
                     Label("Add Target", systemImage: "plus")
                 }
-                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("targets_button_add")
             }
             ToolbarItem(placement: .automatic) {

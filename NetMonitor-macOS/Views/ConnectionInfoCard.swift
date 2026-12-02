@@ -109,7 +109,6 @@ struct ConnectionInfoCard: View {
             }
         }
         .macGlassCard()
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("connectionCard_card_info")
         .task {
             await loadConnectionInfo()

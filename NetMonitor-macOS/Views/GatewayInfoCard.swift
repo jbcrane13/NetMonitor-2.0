@@ -149,7 +149,6 @@ struct GatewayInfoCard: View {
             }
         }
         .macGlassCard()
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen_gatewayCard")
         .task {
             await refreshGatewayInfo()

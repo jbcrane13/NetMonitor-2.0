@@ -390,6 +390,7 @@ struct MenuBarPopoverView: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quick actions")
         .accessibilityIdentifier("menubar_section_quickActions")
     }
 

@@ -96,3 +96,7 @@ beads/
 
 # LLVM coverage output
 *.profraw
+
+# Python
+__pycache__/
+*.pyc
