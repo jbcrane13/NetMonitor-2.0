@@ -589,7 +589,7 @@ The phone sends requests only after the user agrees, once, to "Use your Mac for 
 - withdrawing ends the explanation at once;
 - an answer that arrives after a withdrawal is dropped, even if the user agreed again.
 
-There's no cancel message for insight, so the Mac finishes its answer (#588 item 3).
+**Stopping (#588).** When the link closes, the Mac cancels the request's work at once: its model stops, its slot is free for the next request, and nothing is sent. A phone that stops waiting for a request that went out (the feature's task is cancelled, or the user withdraws consent) sends `modelCancel` with the insight request's ID; the Mac then stops it the same way and sends no `insightResponse`. No new capability: every Mac that offers `insight.v1` (2.3.0 and later) decodes `modelCancel`. A 2.3.0 Mac ignores a cancel for an insight ID and sends its answer, which the phone drops because it no longer waits for it. Insight request IDs share the link's spent-ID memory with `modelRequest`s, so a repeated ID, or one cancelled before it arrived, is dropped.
 
 ### 10. modelRequest
 
@@ -675,11 +675,11 @@ Suggestions run in the background, never prompt, and go to the Mac only once the
 
 ### 12. modelCancel
 
-The phone gave up on a request: its 13 s timeout, or the user left. It is sent only after the request itself went out.
+The phone gave up on a request: its 13 s timeout, or the user left. It is sent only after the request itself went out. Since #588 it also cancels an `insightRequest` (its `requestID`): sent when the caller stops waiting or consent is withdrawn, never after an answer or a drop.
 
 **Direction:** Companion → macOS. **Payload:** `{ "requestID": UUID }`.
 
-The Mac cancels the request's task, so nothing is sent for it, and cancels the model. It remembers the last 32 spent IDs per link, so a cancel that arrives before its request drops the request.
+The Mac cancels the request's task, so nothing is sent for it, and cancels the model. It remembers the last 32 spent IDs per link (`modelRequest` and `insightRequest` IDs alike), so a cancel that arrives before its request drops the request.
 
 **Limits and gates on the Mac:**
 - **Per link:** model requests count with `insightRequest`s against the per-link cap of 2. Over the cap the reply is `busy`, sent in the receive batch rather than on a task of its own.
@@ -760,7 +760,8 @@ Companion                              macOS
 Companion                              macOS
     |<------- [heartbeat: insight.v1] ---|
     |-------- [insightRequest] -------->|
-    |<------- [insightResponse] --------|
+    |<------- [insightResponse] --------|   (or, once the phone stops waiting:)
+    |-------- [modelCancel] ----------->|
 ```
 
 ### Typed text (#586)
@@ -856,3 +857,4 @@ UnpairPayload             // The phone forgot this Mac (#590)
 | 2 | 2026-11-26 | `inventory.v1`: optional `deviceList.network` (always sent by such a Mac, with its routed gateway), `DeviceInfo.lastSeenAge`, `lastChangedAge` and `identity`; the Mac pushes the list after each scan, capped to one frame (#585, #427). Wire version unchanged. |
 | 2 | 2026-11-26 | `rules.v1` and `symptoms.v1`: `modelRequest`, `modelResponse` and `modelCancel`, for a phone that can't run the model; the phone checks the Mac's unchecked answer itself (#586). Wire version unchanged. |
 | 2 | 2026-11-27 | `identity.v1`: a device's bounded evidence projection in, an unchecked identity answer out, under a background budget; insight requests honour consent withdrawal (#586 PR 2, #635). Wire version unchanged. |
+| 2 | 2026-12-02 | `modelCancel` also cancels an `insightRequest`; the Mac stops insight work when the link closes (#588). No new capability: a 2.3.0 Mac ignores such a cancel. Wire version unchanged. |
