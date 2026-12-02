@@ -548,21 +548,40 @@ extension UITestBootstrap {
     /// With `UITEST_SEED_EARLIER_SCAN=1` (Debug builds, #515): the state a relaunch starts from. An
     /// earlier launch's scan, an hour ago, found uitest-device-0…3 on the UI-test network: their
     /// rows are saved and the scan is in the scan history, so the next scan isn't the baseline.
-    /// Saved without device events, as that launch's Timeline already had them. Never twice.
-    static func seedEarlierScanIfNeeded(in context: ModelContext) {
+    /// Saved without device events, as that launch's Timeline already had them. Never twice. A
+    /// later UI-test launch without it clears the scan history it left.
+    static func seedEarlierScanIfNeeded(
+        in context: ModelContext,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        defaults: UserDefaults = .standard
+    ) {
         #if DEBUG
-        guard isUITesting, ProcessInfo.processInfo.environment["UITEST_SEED_EARLIER_SCAN"] == "1", !hasSeededEarlierScan else { return }
+        guard isUITesting else { return }
+        guard environment["UITEST_SEED_EARLIER_SCAN"] == "1" else {
+            // A later UI-test launch without the seed, which may not reset: forget the seeded scan,
+            // so that launch's first scan is a baseline again.
+            if defaults.bool(forKey: earlierScanSeedKey) {
+                ScanHistory(defaults: defaults).clearAll()
+                defaults.removeObject(forKey: earlierScanSeedKey)
+            }
+            return
+        }
+        guard !hasSeededEarlierScan else { return }
         hasSeededEarlierScan = true
         let earlier = Date().addingTimeInterval(-3600)
         let scan = UITestFakeDeviceFeed().devices.filter { $0.hostname != "uitest-device-4" }
         do {
-            try ScanReconciler(context: context).reconcile(scan, networkProfileID: networkProfileID, scanDate: earlier, now: earlier)
+            try ScanReconciler(context: context, history: ScanHistory(defaults: defaults))
+                .reconcile(scan, networkProfileID: networkProfileID, scanDate: earlier, now: earlier)
+            defaults.set(true, forKey: earlierScanSeedKey)
         } catch {
             Logger.data.error("UI-test earlier scan seed failed to save: \(error.localizedDescription, privacy: .public)")
         }
         #endif
     }
 
+    /// Set while the scan history holds the earlier-scan seed.
+    static let earlierScanSeedKey = "uitest.earlierScanSeeded"
     private static var hasSeededEarlierScan = false
 
     /// With `UITEST_SEED_RULE_DEVICES=1` (Debug builds): a printer and a NAS on the UI-test
