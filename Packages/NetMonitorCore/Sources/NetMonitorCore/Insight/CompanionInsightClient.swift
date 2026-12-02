@@ -139,8 +139,11 @@ public final class CompanionInsightClient: Sendable, Observable {
             // Set before the tasks start, so a consumer that stops at once still cancels them.
             let tasks = Mutex<[Task<Void, Never>]>([])
             continuation.onTermination = { [weak self] _ in
+                // Claimed before the tasks are cancelled: a woken deadline would otherwise finish
+                // the request first, and the Mac would never hear of it.
+                let claimed = self?.state.withLock { $0.pending.removeValue(forKey: id) } != nil
                 tasks.withLock { $0.forEach { $0.cancel() } }
-                guard self?.state.withLock({ $0.pending.removeValue(forKey: id) }) != nil else { return }
+                guard claimed else { return }
                 if progress.withLock({ progress in
                     progress.abandoned = true
                     return progress.delivered
