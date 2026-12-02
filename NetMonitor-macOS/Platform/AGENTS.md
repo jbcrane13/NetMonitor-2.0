@@ -48,7 +48,7 @@ Which same-subnet network the Mac is on comes from the IPv6 default router's lin
 - **The held commit:** `commitScan` returns `.held`, saving nothing and scheduling no replacement, unless `identity.authorizes(profileID)`. That call re-reads the router hint, so a change with no path update holds the rows at once and asks for one detection. Detail probes go through `mayWrite(token)`.
 - **Held rows are history:** `presence()` applies `withHeld(identity.heldNetworkIDs)`. Every device-row reader goes through it: Ask's `presentedLastScan(for:)`, the Change Brief's counts, the menu bar, alerts and the companion.
 - **No scan while identifying:** `rescan` refuses a scan, and one runs (`ScanReason.identified`) once the network settles. The identification probe (`identificationProbe(legacy:)`) scans with its own sink and never writes.
-- **The store:** `network-identity.json` in Application Support. Each update holds a `flock` and checks the file's revision, so two copies of the app never drop each other's identities. Under `--uitesting` and the unit-test host it's a throwaway (`MacNetworkIdentity.Location`).
+- **The store:** `network-identity.json` in Application Support. Each update holds a `flock` and checks the file's revision, so two copies of the app never drop each other's identities. A file it can't read refuses the update and holds identification (#648); a second failed read moves to the damaged state. Under `--uitesting` and the unit-test host it's a throwaway (`MacNetworkIdentity.Location`).
 
 ### Shell Command Pattern
 ```swift

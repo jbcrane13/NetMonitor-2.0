@@ -102,4 +102,32 @@ extension NetworkIdentityControllerTests {
         #expect(!identity.authorizes(copies.homeL))
         #expect(copies.store.contents.approvals.first { $0.key == keyA }?.recordID == copies.siteN)
     }
+
+    /// One refused match stamp alone holds without damage; once reads recover, the next detection
+    /// reloads the other copy's file (a conflict) and resolves N, with no Start over and L never rewritten.
+    @Test func oneRefusedMatchStampHoldsThenRecoversToTheOtherCopysNetwork() throws {
+        let copies = try twoCopies()
+        let harness = Harness()
+        harness.hint = .present(keyA)
+        let identity = makeController(copies.store, harness)
+        #expect(identity.resolveID(group: home, defaultID: copies.homeL) == copies.homeL)
+        do { try copies.other.update(moveKeyA(to: copies.siteN)) } catch is NetworkIdentityStore.Conflict {
+            try copies.other.update(moveKeyA(to: copies.siteN))
+        }
+        let written = try Data(contentsOf: copies.file)
+        harness.now += 2 * 3600
+        try setReadable(copies.file, false)
+        defer { try? setReadable(copies.file, true) }
+
+        _ = identity.resolveID(group: home, defaultID: copies.homeL)
+        #expect(identity.heldNetworkIDs.contains(copies.homeL))
+        #expect(!identity.authorizes(copies.homeL))
+        #expect(!identity.isDamaged)
+        try setReadable(copies.file, true)
+
+        #expect(identity.resolveID(group: home, defaultID: copies.homeL) == copies.siteN)
+        #expect(identity.authorizes(copies.siteN))
+        #expect(!identity.isDamaged)
+        #expect(try Data(contentsOf: copies.file) == written, "L was never rewritten")
+    }
 }

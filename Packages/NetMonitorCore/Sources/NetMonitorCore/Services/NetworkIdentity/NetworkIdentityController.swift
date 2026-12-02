@@ -122,7 +122,7 @@ public final class NetworkIdentityController {
     @ObservationIgnored private var identifiedGeneration: UInt64?
     /// The last write conflicted with another copy of the app, for one automatic re-resolve.
     @ObservationIgnored private var lastWriteConflicted = false
-    /// Reads of the file in a row that failed, at commit (round 8) or in an update (#648).
+    /// Failed reads of the file, at commit (round 8) or in an update (#648), since a commit-time check last read it.
     @ObservationIgnored private var unreadableChecks = 0
     /// The running probe's identity and the token it started under: only it may end identifying.
     @ObservationIgnored private var probeID: UUID?
@@ -611,12 +611,12 @@ extension NetworkIdentityController {
         return true
     }
 
-    /// The file couldn't be read: fail closed (round 8, #648). A second failed read in a row moves to
-    /// the damaged state, with its recovery card; true when it did.
+    /// The file couldn't be read: fail closed (round 8, #648). A second failed read before a commit-time
+    /// check reads it again moves to the damaged state, with its recovery card; true when it did.
     func noteUnreadable() -> Bool {
         unreadableChecks += 1
         guard unreadableChecks > 1 else { return false }
-        Self.logger.error("Network identity file unreadable twice in a row: paused")
+        Self.logger.error("Network identity file unreadable twice: paused")
         store.pauseAsDamaged()
         syncStoreState()
         return true
