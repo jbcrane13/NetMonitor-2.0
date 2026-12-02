@@ -4,7 +4,7 @@
 Reports, for NetMonitor-macOS and NetMonitor-iOS:
   UNIDENTIFIED  an interactive control with no .accessibilityIdentifier in its modifier chain
   (alert actions `Button("OK")` / `Button("Cancel")` are system-drawn and skipped)
-  CONTAINER     an identifier on a stack/ForEach over identified children
+  CONTAINER     (macOS only) an identifier on a stack/ForEach over identified children
                 without .accessibilityElement(children: .contain) before it
                 (Group is skipped: it hands its identifier to each child, it doesn't replace theirs)
 
@@ -145,7 +145,9 @@ def audit_file(path):
             k -= 1
         if not found:
             findings.append(("UNIDENTIFIED", ln, "onTapGesture", snippet(s, m.start())))
-    for m in CONT_RE.finditer(s):
+    # macOS 27 only: on iOS an identifier on a container sits beside its children's, and adding .contain there
+    # changes how UI tests resolve elements (tools_card_* matched twice).
+    for m in (CONT_RE.finditer(s) if "NetMonitor-macOS" in path.as_posix() else ()):
         end = chain_end(s, m.start())
         chain = s[m.start():end]
         im = ID_RE.search(chain)

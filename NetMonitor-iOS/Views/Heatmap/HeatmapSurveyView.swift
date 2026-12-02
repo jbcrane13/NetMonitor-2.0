@@ -349,7 +349,6 @@ extension HeatmapSurveyView {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .glassCard(cornerRadius: 24, padding: 0)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_hud_signal")
     }
 

@@ -156,7 +156,6 @@ private struct GeoFenceRow: View {
             .labelsHidden()
             .accessibilityIdentifier("geoFence_toggle_\(fence.id.uuidString)")
         }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("geoFence_row_\(fence.id.uuidString)")
     }
 }
@@ -296,7 +295,6 @@ struct GeoFenceAddSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
                         .foregroundStyle(Theme.Colors.textSecondary)
-                        .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("geoFence_button_cancel")
                 }
                 ToolbarItem(placement: .topBarTrailing) {

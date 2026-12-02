@@ -150,7 +150,6 @@ struct WebBrowserToolView: View {
                 }
             }
         }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("webBrowser_section_recent")
     }
 

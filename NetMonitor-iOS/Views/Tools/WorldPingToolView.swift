@@ -105,7 +105,6 @@ struct WorldPingToolView: View {
             }
         }
         .padding(.horizontal, 4)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("worldPing_section_statsBar")
     }
 

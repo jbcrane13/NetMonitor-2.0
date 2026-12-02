@@ -54,7 +54,6 @@ struct EmptyStateView: View {
         }
         .padding()
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("emptyState_image_\(icon)")
     }
 }

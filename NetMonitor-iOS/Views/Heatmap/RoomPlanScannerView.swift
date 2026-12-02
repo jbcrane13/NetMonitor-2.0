@@ -423,7 +423,6 @@ private struct RoomScanErrorView: View {
             .accessibilityIdentifier("roomScanner_button_retry")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("roomScanner_label_error")
     }
 }
