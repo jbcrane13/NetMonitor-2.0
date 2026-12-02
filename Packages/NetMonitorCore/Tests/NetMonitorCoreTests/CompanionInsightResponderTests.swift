@@ -164,7 +164,7 @@ struct CompanionInsightResponderTests {
 }
 
 /// Cancelled while it waits on the setting or the scan check, a request spends nothing (#677 review).
-struct CompanionInsightCancelBeforeAdmissionTests {
+struct InsightCancelBeforeAdmissionTests {
     private static func payload() -> InsightRequestPayload {
         InsightRequestPayload(requestID: UUID(), request: InsightRequest(subject: "s", facts: ["a"]))
     }
