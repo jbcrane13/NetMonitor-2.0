@@ -232,8 +232,8 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         // Sheet should contain input fields
         let hasFields = waitForEither([
             app.segmentedControls.firstMatch,
-            app.textFields["networkSheet_field_gateway"],
-            app.textFields["networkSheet_field_name"]
+            app.textFields["addNetwork_textfield_gateway"],
+            app.textFields["addNetwork_textfield_name"]
         ], timeout: 5)
 
         XCTAssertTrue(hasFields,

@@ -265,7 +265,7 @@ final class DashboardFunctionalUITests: IOSUITestCase {
                           "Save button should be disabled with empty gateway field")
 
             // Fill gateway and verify save becomes enabled
-            let gatewayField = app.textFields["networkSheet_field_gateway"]
+            let gatewayField = app.textFields["addNetwork_textfield_gateway"]
             if gatewayField.waitForExistence(timeout: 3) {
                 clearAndTypeText("192.168.1.1", into: gatewayField)
                 XCTAssertTrue(saveButton.isEnabled,

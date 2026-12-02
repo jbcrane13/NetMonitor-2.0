@@ -56,9 +56,9 @@ final class NetworkMapUITests: IOSUITestCase {
             manualTab.tap()
         }
 
-        let gatewayField = app.textFields["networkSheet_field_gateway"]
-        let cidrField = app.textFields["networkSheet_field_cidr"]
-        let nameField = app.textFields["networkSheet_field_name"]
+        let gatewayField = app.textFields["addNetwork_textfield_gateway"]
+        let cidrField = app.textFields["addNetwork_textfield_subnet"]
+        let nameField = app.textFields["addNetwork_textfield_name"]
 
         XCTAssertTrue(gatewayField.waitForExistence(timeout: 5),
                      "Gateway field should exist in Manual tab")
@@ -254,12 +254,12 @@ final class NetworkMapUITests: IOSUITestCase {
             manualTab.tap()
         }
 
-        let gatewayField = app.textFields["networkSheet_field_gateway"]
+        let gatewayField = app.textFields["addNetwork_textfield_gateway"]
         if gatewayField.waitForExistence(timeout: 5) {
             clearAndTypeText("192.168.1.1", into: gatewayField)
         }
 
-        let cidrField = app.textFields["networkSheet_field_cidr"]
+        let cidrField = app.textFields["addNetwork_textfield_subnet"]
         if cidrField.waitForExistence(timeout: 3) {
             clearAndTypeText("24", into: cidrField)
         }

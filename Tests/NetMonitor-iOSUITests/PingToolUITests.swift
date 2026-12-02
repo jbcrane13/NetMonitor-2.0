@@ -81,7 +81,7 @@ final class PingToolUITests: IOSUITestCase {
             clearButton.tap()
             // iOS 27 reports an empty field's value as its placeholder.
             let value = hostField.value as? String
-            XCTAssertTrue(value == "" || value == hostField.placeholderValue, "Field should be cleared, got \(value ?? "nil")")
+            XCTAssertTrue(value?.isEmpty == true || value == hostField.placeholderValue, "Field should be cleared, got \(value ?? "nil")")
         }
     }
 
