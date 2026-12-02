@@ -30,7 +30,8 @@ extension NetworkIdentityController {
     }
 
     /// Stamps the approval that identified the network, at most hourly, for eviction. False when the
-    /// file couldn't be read (#648): what this copy has cached may be stale, so it isn't published.
+    /// file couldn't be read or the store paused (#648): what this copy has cached may be stale, so it
+    /// isn't published.
     func noteMatched(_ key: RouterKey, group: NetworkGroup) -> Bool {
         let time = now()
         guard let approval = store.contents.approvals.first(where: { $0.group == group && $0.key == key }),
