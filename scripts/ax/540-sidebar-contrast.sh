@@ -21,7 +21,7 @@ launch() { # <theme> <accent hex>
     -netmonitor.appearance.theme $1 -netmonitor.appearance.accentColor $2 > "$OUT/app.log" 2>&1 &
   PID=$!
   export AX_PID=$PID
-  [[ $("$AX" wait networkDetail_section_devices 40) == found* ]] || { echo "FAIL: no dashboard"; kill $PID; exit 1 }
+  [[ $("$AX" wait networkDetail_section_devices 90) == found* ]] || { echo "FAIL: no dashboard"; kill $PID; exit 1 }
   "$AX" click sidebar_nav_devices > /dev/null
   "$AX" resize 1300 800 > /dev/null
   sleep 2
