@@ -77,7 +77,7 @@ struct TroubleshootReportBuilderTests {
 
     @Test func correctAnswersThatUsePositiveWordsElsewherePass() throws {
         #expect(try report(.slowOrUnstableInternet, Self.weakAndLossy)
-            .accepts("Your Wi-Fi signal is weak. Move closer to the router to get a good signal."))
+            .accepts("Your Wi-Fi signal is weak. Move closer to the router for a stronger connection."))
         #expect(try report(.deviceUnreachable, Self.printerOffline)
             .accepts("The Office Printer is offline. Check the Office Printer is powered on and working."))
         #expect(try report(.deviceUnreachable, Self.printerOffline).accepts("The Office Printer stopped responding."))
@@ -88,8 +88,12 @@ struct TroubleshootReportBuilderTests {
     @Test func realModelAnswersStillPass() throws {
         // Real answers from mini-pro-1 (#451 probe), one per kind of top finding.
         let weak = try #require(TroubleshootReportBuilder.report(for: .slowOrUnstableInternet, findings: Self.weakAndLossy))
-        #expect(weak.accepts("The network showed a Wi-Fi signal averaging -80 dBm, which is below -75 dBm, indicating a weak signal. "
-            + "The next step is to move closer to the router or use the Wi-Fi Heatmap tool to find where the signal drops."))
+        // Its second sentence names the signal without "weak", so the answer is now dropped (#577,
+        // PR #684 review; `knownFalseRejectionsStayRejected`); the first still passes.
+        #expect(weak.accepts("The network showed a Wi-Fi signal averaging -80 dBm, which is below -75 dBm, indicating a weak signal."))
+        // `TroubleshootUITestFixture.answer`, which the iOS UI test expects to be shown.
+        #expect(weak.accepts("Your Wi-Fi signal is weak, which is the most likely reason Zoom keeps freezing. "
+            + "Move closer to the router, or survey your Wi-Fi with the Heatmap tool."))
         let offline = try #require(TroubleshootReportBuilder.report(for: .deviceUnreachable, findings: TroubleshootRules.findings(for: [
             .ping(PingSummary(target: .device("Office Printer", "10.0.0.3"), sent: 5, received: 0, averageMs: nil, jitterMs: nil)),
             .ping(PingSummary(target: .gateway, sent: 5, received: 5, averageMs: 3, jitterMs: 1))
@@ -143,45 +147,49 @@ struct TroubleshootReportBuilderTests {
 
     // MARK: - #577
 
-    @Test func callingAWeakSignalGoodIsDropped() throws {
+    /// Model text that contradicts the app's verdict is dropped; when unsure, the check rejects and
+    /// the user sees the app's own text (PR #684 review). Each of these was accepted before.
+    @Test(arguments: [
+        "The signal is good.",
+        "Your Wi-Fi signal looks good, so restart the router.",
+        "You have a good signal.",
+        "You get a good signal here.",
+        "Your device appears to have a strong signal.",
+        "The Wi-Fi is strong and its signal is too.",
+        "A strong and clear signal reaches your device.",
+        "Your signal is great.",
+        "Your signal is okay.",
+        "Your signal is not bad.",
+        "There is nothing weak about your signal."
+    ])
+    func anAnswerThatCallsAWeakSignalHealthyIsDropped(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.weakAndLossy).accepts(answer))
+    }
+
+    @Test(arguments: [
+        "There was no packet loss with your provider.",
+        "There was no packet loss to your ISP or router.",
+        "There was no packet loss, so contact your ISP."
+    ])
+    func anAnswerThatDeniesPacketLossAnywhereIsDropped(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.lossy).accepts(answer))
+    }
+
+    /// Known false rejections, kept on purpose (#577, PR #684 review): these are correct, but the
+    /// check can't tell them from a contradiction without parsing more English, so the user sees
+    /// the app's own text. Don't loosen the check to accept them.
+    @Test func knownFalseRejectionsStayRejected() throws {
         let weak = try report(.slowOrUnstableInternet, Self.weakAndLossy)
-        #expect(!weak.accepts("The signal is good."))
-        #expect(!weak.accepts("Your Wi-Fi signal looks good, so restart the router."))
-        #expect(!weak.accepts("You have a good signal."))
-        #expect(!weak.accepts("You get a good signal here."))
-        // Advice to get a good signal still passes.
-        #expect(weak.accepts("Your Wi-Fi signal is weak. Move closer to the router for a good signal."))
-    }
-
-    @Test func aHealthyWordInTheClauseBeforeTheSubjectIsAboutSomethingElse() throws {
-        let weak = try report(.slowOrUnstableInternet, Self.weakAndLossy)
-        #expect(weak.accepts("Your Wi-Fi is fine, and the signal is weak."))
-        #expect(weak.accepts("The router is fine and the signal is weak."))
-        // Still dropped: the healthy word is the signal's own.
-        #expect(!weak.accepts("The router is slow, and the signal is fine."))
-        #expect(!weak.accepts("A fine, strong signal reached the laptop."))
-        // (PR #684 review) "and" between two words for the signal starts no clause.
-        #expect(!weak.accepts("A strong and clear signal reaches your device."))
-    }
-
-    @Test func noLossToTheISPIsNotNoLossToTheRouter() throws {
-        let lossy = try report(.slowOrUnstableInternet, Self.lossy)
-        #expect(lossy.accepts("There was no packet loss to the ISP, but 20% packet loss to your router."))
-        // Still dropped: no loss to the router, or with no place named.
-        #expect(!lossy.accepts("There was no packet loss to your router or the ISP."))
-        #expect(!lossy.accepts("There was no packet loss."))
-        // (PR #684 review) The ISP named in the advice, not as where the loss was measured.
-        #expect(!lossy.accepts("There was no packet loss, so contact your ISP."))
-        #expect(!lossy.accepts("There was no packet loss to your ISP or router."))
-    }
-
-    @Test func anAllClearMayNameAProblemItRulesOut() throws {
+        #expect(!weak.accepts("Your Wi-Fi is fine, and the signal is weak."))
+        #expect(!weak.accepts("Move closer to the router to get a good signal."))
+        // A real model answer (#451 probe): the app's own next step says "find where it drops".
+        #expect(!weak.accepts("The network showed a Wi-Fi signal averaging -80 dBm, which is below -75 dBm, indicating a weak signal. "
+            + "The next step is to move closer to the router or use the Wi-Fi Heatmap tool to find where the signal drops."))
+        #expect(try !report(.slowOrUnstableInternet, Self.lossy)
+            .accepts("There was no packet loss to the ISP, but 20% packet loss to your router."))
         let clear = try report(.weakWiFi, Self.allClear)
-        #expect(clear.accepts("No problem found; nothing was slow."))
-        #expect(clear.accepts("No problem found. The signal wasn't weak."))
-        // Still dropped: a problem that isn't ruled out.
-        #expect(!clear.accepts("No problem found; nothing was slow, but the signal is weak."))
-        #expect(!clear.accepts("No problem found; the connection was slow."))
+        #expect(!clear.accepts("No problem found; nothing was slow."))
+        #expect(!clear.accepts("No problem found. The signal wasn't weak."))
     }
 
     @Test func callingTheWiFiSignalFineIsADenialNotJustAMissingSubject() {
