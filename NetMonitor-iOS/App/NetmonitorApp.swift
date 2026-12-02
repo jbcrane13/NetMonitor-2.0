@@ -206,6 +206,7 @@ struct NetmonitorApp: App {
                     UITestBootstrap.seedTimelineDeviceIfNeeded(in: sharedModelContainer.mainContext)
                     UITestBootstrap.seedRuleDevicesIfNeeded(in: sharedModelContainer.mainContext)
                     UITestBootstrap.seedPastDeviceIfNeeded(in: sharedModelContainer.mainContext)
+                    UITestBootstrap.seedEarlierScanIfNeeded(in: sharedModelContainer.mainContext)
                     UITestBootstrap.seedDeviceGroupIfNeeded(in: sharedModelContainer.mainContext)
                     UITestBootstrap.seedGroupSuggestionIfNeeded(in: sharedModelContainer.mainContext)
                     // Ask your network (#452)
