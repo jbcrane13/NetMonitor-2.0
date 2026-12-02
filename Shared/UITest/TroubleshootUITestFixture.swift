@@ -29,7 +29,7 @@ enum TroubleshootUITestFixture {
     /// What the stand-in model answers. It names the weak signal and states no number, so it passes
     /// `InsightSummarizer`'s checks and `TroubleshootReport.accepts`.
     static let answer = "Your Wi-Fi signal is weak, which is the most likely reason Zoom keeps freezing. "
-        + "Move closer to the router, or survey the signal with the Wi-Fi Heatmap tool."
+        + "Move closer to the router, or survey your Wi-Fi with the Heatmap tool."
 
     /// The stand-in answers for the modem modes: one agrees with the red Internet light, one denies
     /// it. Neither is asked for while a modem finding stands.
