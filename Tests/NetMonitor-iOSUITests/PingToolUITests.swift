@@ -172,21 +172,19 @@ final class PingToolUITests: IOSUITestCase {
 
     func testCountPickerChangesValue() throws {
         navigateToPingTool()
+        selectPingCount("4")
+    }
+
+    /// Picks a count from the Ping Count menu (4, 10, 20, 50, 100) and checks the picker shows it.
+    private func selectPingCount(_ count: String, file: StaticString = #filePath, line: UInt = #line) {
         let picker = app.buttons["pingTool_picker_count"]
-        let pickerAlt = app.byID("pingTool_picker_count")
-        let pickerExists = picker.waitForExistence(timeout: 5) || pickerAlt.waitForExistence(timeout: 3)
-        XCTAssertTrue(pickerExists, "Ping count picker should exist")
-
-        if picker.exists {
-            picker.tap()
-        } else {
-            pickerAlt.tap()
-        }
-
-        let option = app.buttons["5"]
-        if option.waitForExistence(timeout: 5) {
-            option.tap()
-        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "Ping count picker should exist", file: file, line: line)
+        picker.tap()
+        let option = app.buttons.matching(NSPredicate(format: "label == %@", count)).firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "Ping count \(count) should be offered", file: file, line: line)
+        option.tap()
+        let shown = "\(picker.label) \(picker.value as? String ?? "")"
+        XCTAssertTrue(shown.contains(count), "Picker should show \(count), shows \(shown)", file: file, line: line)
     }
 
     // MARK: - Enhanced Ping: Stats Card After Completion
@@ -195,17 +193,7 @@ final class PingToolUITests: IOSUITestCase {
         navigateToPingTool()
         clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
 
-        let picker = app.buttons["pingTool_picker_count"]
-        let pickerAlt = app.byID("pingTool_picker_count")
-        if picker.waitForExistence(timeout: 3) {
-            picker.tap()
-        } else if pickerAlt.waitForExistence(timeout: 3) {
-            pickerAlt.tap()
-        }
-        let fiveOption = app.buttons["5"]
-        if fiveOption.waitForExistence(timeout: 3) {
-            fiveOption.tap()
-        }
+        selectPingCount("4")
 
         app.buttons["pingTool_button_run"].tap()
         let statsCard = app.byID("pingTool_card_statistics")
@@ -274,17 +262,7 @@ final class PingToolUITests: IOSUITestCase {
         navigateToPingTool()
         clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
 
-        let pickerButton = app.buttons["pingTool_picker_count"]
-        let pickerElement = app.byID("pingTool_picker_count")
-        if pickerButton.waitForExistence(timeout: 3) {
-            pickerButton.tap()
-        } else if pickerElement.waitForExistence(timeout: 3) {
-            pickerElement.tap()
-        }
-        let fiveOption = app.buttons["5"]
-        if fiveOption.waitForExistence(timeout: 3) {
-            fiveOption.tap()
-        }
+        selectPingCount("4")
 
         app.buttons["pingTool_button_run"].tap()
 

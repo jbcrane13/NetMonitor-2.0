@@ -106,12 +106,11 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
             "DNS Lookup: should enter loading state or show results/error"
         )
 
-        // FUNCTIONAL: verify DNS lookup produced query info or error
-        let hasQueryInfo = ui("dnsLookup_section_queryInfo").exists
-        let hasError = ui("dnsLookup_label_error").exists
-        let hasClearButton = app.buttons["dnsLookup_button_clear"].exists
+        // FUNCTIONAL: the loading state above also ends that wait, so wait for the outcome itself.
         XCTAssertTrue(
-            hasQueryInfo || hasError || hasClearButton,
+            waitForEither([
+                ui("dnsLookup_section_queryInfo"), ui("dnsLookup_label_error"), app.buttons["dnsLookup_button_clear"]
+            ], timeout: 30),
             "DNS Lookup: should produce query results, error, or clear button after execution"
         )
     }
