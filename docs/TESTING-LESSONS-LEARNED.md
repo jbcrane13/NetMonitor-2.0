@@ -243,6 +243,21 @@ When writing tests for any feature, ask these questions:
 
 ---
 
+## UI tests: never navigate in an `async setUp()` (#689)
+
+An assertion failure recorded in an `async setUp()` override with `continueAfterFailure = false` doesn't end the test: XCTest stalls after "Tear Down" until the xcodebuild timeout. One iOS class (`WebBrowserToolUITests`) held a triage run for 45 minutes this way. Measured on the iOS 27.2 simulator:
+
+| Where the failure is | Result |
+|---|---|
+| `XCTAssert…` in `override func setUp() async throws` | hangs until the timeout |
+| `XCTAssert…` in `override func setUpWithError() throws` | fails in 8 s |
+| an error thrown from `setUp` | fails in 10 s |
+| `XCTAssert…` in the test body | fails in 14 s |
+
+Do per-test navigation in `setUpWithError()` or in the test. The shared `IOSUITestCase.setUp()` launches the app and throws, rather than asserting, if the app doesn't reach the foreground.
+
+---
+
 ## Key Takeaway
 
 > **A passing mock test proves the plumbing works. It does NOT prove the feature works.**

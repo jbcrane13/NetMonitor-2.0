@@ -4,12 +4,7 @@ import XCTest
 final class SpeedTestToolUITests: IOSUITestCase {
 
     private func navigateToSpeedTestTool() {
-        app.tabBars.buttons["Tools"].tap()
-        let speedTestCard = app.byID("tools_card_speed_test")
-        scrollToElement(speedTestCard)
-        requireExists(speedTestCard, timeout: 8, message: "Speed test tool card should exist")
-        speedTestCard.tap()
-        requireExists(app.byID("screen_speedTestTool"), timeout: 8, message: "Speed test tool screen should appear")
+        openTool(card: "tools_card_speed_test", screen: "screen_speedTestTool")
     }
 
     // MARK: - Screen Existence

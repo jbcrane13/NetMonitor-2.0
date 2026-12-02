@@ -46,39 +46,6 @@ final class FunctionalSmokeTests: IOSUITestCase {
         return false
     }
 
-    /// The tappable card button. On iOS 26 the `NavigationLink` button carries a synthesized
-    /// identifier made of its children's (`tools_card_ping-tools_card_ping-…`), while the plain
-    /// identifier lands on non-hittable images and texts inside it.
-    private func toolCard(_ cardID: String) -> XCUIElement {
-        app.buttons.matching(
-            NSPredicate(format: "identifier == %@ OR identifier BEGINSWITH %@", cardID, cardID + "-")
-        ).firstMatch
-    }
-
-    /// True when the card's upper part is on screen and clear of the floating tab bar, so a tap
-    /// there reaches the card. iOS 26 reports partially covered cards as hittable.
-    private func canTap(_ card: XCUIElement) -> Bool {
-        guard card.exists, card.isHittable else { return false }
-        let tapY = card.frame.minY + card.frame.height * 0.3
-        return card.frame.minY >= 0 && tapY < app.tabBars.firstMatch.frame.minY - 8
-    }
-
-    /// Opens a tool from the Tools tab grid and verifies the screen appears.
-    private func openTool(card cardID: String, screen screenID: String) {
-        app.tabBars.buttons["Tools"].tap()
-        requireExists(ui("screen_tools"), timeout: 5, message: "Tools screen should appear")
-        let card = toolCard(cardID)
-        // On iOS 26 a slow flick moves this SwiftUI grid by ~50pt and a fast one jumps to the end,
-        // so creep down until the card is tappable rather than swiping past it.
-        let grid = app.scrollViews.matching(identifier: "screen_tools").firstMatch
-        for _ in 0..<16 where !canTap(card) {
-            grid.swipeUp(velocity: .slow)
-        }
-        XCTAssertTrue(canTap(card), "\(cardID) should be visible")
-        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-        requireExists(ui(screenID), timeout: 8, message: "\(screenID) should appear")
-    }
-
     /// Navigates back from a pushed tool view to the Tools grid.
     private func goBackToTools() {
         if app.navigationBars.buttons.element(boundBy: 0).exists {

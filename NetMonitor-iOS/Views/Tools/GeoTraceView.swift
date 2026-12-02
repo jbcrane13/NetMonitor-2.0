@@ -24,6 +24,9 @@ struct GeoTraceView: View {
         .navigationTitle("Geo Trace")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        // Without `.contain` the screen identifier replaces every control's own (the Trace button and the
+        // host field both read as `screen_geoTrace`), so nothing on the screen can be found by its ID.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen_geoTrace")
         .onAppear {
             if let host = initialHost, viewModel.host.isEmpty {

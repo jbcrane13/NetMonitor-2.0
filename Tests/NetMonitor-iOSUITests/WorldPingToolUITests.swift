@@ -4,32 +4,13 @@ import XCTest
 final class WorldPingToolUITests: IOSUITestCase {
 
     private func openWorldPing() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should open")
-
-        let card = ui("tools_card_world_ping")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "World Ping card should exist").tap()
-
-        requireExists(
-            ui("screen_worldPingTool"),
-            timeout: 8,
-            message: "World Ping screen should open"
-        )
+        openTool(card: "tools_card_world_ping", screen: "screen_worldPingTool")
     }
 
     func testWorldPingCardExistsInGridAndShowsLabel() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(ui("screen_tools"), timeout: 8, message: "Tools screen should open")
-
-        let card = ui("tools_card_world_ping")
-        scrollToElement(card)
-        XCTAssertTrue(card.waitForExistence(timeout: 8), "World Ping card should exist in tools grid")
+        let card = revealToolCard("tools_card_world_ping")
         // FUNCTIONAL: card should have a visible label
-        XCTAssertTrue(
-            card.staticTexts.count > 0 || card.label.contains("World Ping") || card.label.contains("Ping"),
-            "World Ping card should display a label identifying the tool"
-        )
+        XCTAssertTrue(card.label.contains("World Ping"), "World Ping card should display a label identifying the tool")
         captureScreenshot(named: "WorldPing_CardInGrid")
     }
 
@@ -38,7 +19,7 @@ final class WorldPingToolUITests: IOSUITestCase {
 
         // FUNCTIONAL: screen should contain host input field and run button
         XCTAssertTrue(
-            app.textFields["worldPing_textfield_host"].waitForExistence(timeout: 3),
+            app.textFields["worldPing_input_host"].waitForExistence(timeout: 3),
             "Host text field should be visible on World Ping screen"
         )
         XCTAssertTrue(
@@ -60,7 +41,7 @@ final class WorldPingToolUITests: IOSUITestCase {
     func testRunButtonEnabledAfterInput() {
         openWorldPing()
 
-        clearAndTypeText("google.com", into: app.textFields["worldPing_textfield_host"])
+        clearAndTypeText("google.com", into: app.textFields["worldPing_input_host"])
 
         let runButton = requireExists(
             app.buttons["worldPing_button_run"],
@@ -73,7 +54,7 @@ final class WorldPingToolUITests: IOSUITestCase {
         openWorldPing()
 
         let hostField = requireExists(
-            app.textFields["worldPing_textfield_host"],
+            app.textFields["worldPing_input_host"],
             message: "Host text field should exist"
         )
         clearAndTypeText("example.com", into: hostField)
@@ -82,7 +63,7 @@ final class WorldPingToolUITests: IOSUITestCase {
 
     func testRunWorldPingProducesResultsOrTimeout() {
         openWorldPing()
-        clearAndTypeText("google.com", into: app.textFields["worldPing_textfield_host"])
+        clearAndTypeText("google.com", into: app.textFields["worldPing_input_host"])
         app.buttons["worldPing_button_run"].tap()
 
         // Wait for results or timeout after ~30s (real network call)
@@ -106,7 +87,7 @@ final class WorldPingToolUITests: IOSUITestCase {
 
     func testClearButtonAppearsAfterResultsAndRemovesThem() {
         openWorldPing()
-        clearAndTypeText("google.com", into: app.textFields["worldPing_textfield_host"])
+        clearAndTypeText("google.com", into: app.textFields["worldPing_input_host"])
         app.buttons["worldPing_button_run"].tap()
 
         // Wait for results or timeout after ~30s (real network call)
@@ -133,6 +114,6 @@ final class WorldPingToolUITests: IOSUITestCase {
     // MARK: - Helpers
 
     private func ui(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any)[id]
+        app.byID(id)
     }
 }

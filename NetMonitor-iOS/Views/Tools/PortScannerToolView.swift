@@ -209,6 +209,8 @@ struct PortScannerToolView: View {
                     }
                 }
             }
+            // Without `.contain` this identifier replaces the identifiers of the views inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("portScanner_section_results")
         }
     }

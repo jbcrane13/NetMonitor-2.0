@@ -16,7 +16,7 @@ final class GeoTraceUITests: IOSUITestCase {
         openGeoTrace()
 
         requireExists(
-            app.textFields["geoTrace_textfield_host"],
+            app.textFields["geoTrace_input_host"],
             message: "Host input field should be visible"
         )
 
@@ -30,7 +30,7 @@ final class GeoTraceUITests: IOSUITestCase {
         openGeoTrace()
 
         requireExists(
-            app.descendants(matching: .any)["geoTrace_map"],
+            app.descendants(matching: .any)["geoTrace_label_map"],
             timeout: 8,
             message: "Map view should be visible"
         )
@@ -48,7 +48,7 @@ final class GeoTraceUITests: IOSUITestCase {
     func testGeoTraceButtonEnabledAfterHostEntry() {
         openGeoTrace()
 
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
 
         let traceButton = app.buttons["geoTrace_button_trace"]
         XCTAssertTrue(traceButton.isEnabled, "Trace button should be enabled with a host")
@@ -56,78 +56,52 @@ final class GeoTraceUITests: IOSUITestCase {
 
     func testGeoTraceTriggersTraceAndShowsOutcome() {
         openGeoTrace()
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
-        // After tap, verify either:
-        // - Stop button appears (trace is running)
-        // - Hop annotations appear on map
-        // - Error message appears (network unavailable on simulator)
-        // - Results section appears
-        let stopButton = app.buttons["geoTrace_button_stop"]
-        let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+        // The trace button turns into Stop while the trace runs, and located hops appear on the map.
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
         ).firstMatch
-        let errorLabel = app.descendants(matching: .any)["geoTrace_error"]
-        let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
-        let anyOutcome = app.staticTexts.matching(NSPredicate(format:
-            "label CONTAINS[c] 'hop' OR label CONTAINS[c] 'error' OR label CONTAINS[c] 'unreachable' OR label CONTAINS[c] 'timeout'"
-        )).firstMatch
-
-        let deadline = Date().addingTimeInterval(15)
-        var outcomeFound = false
-        while Date() < deadline {
-            if stopButton.exists || hopAnnotation.exists || errorLabel.exists ||
-               resultsSection.exists || anyOutcome.exists {
-                outcomeFound = true
-                break
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        }
-
-        XCTAssertTrue(outcomeFound, "Geo trace should produce a visible outcome after tapping Trace")
+        let hopAnnotation = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
+        ).firstMatch
+        XCTAssertTrue(
+            waitForEither([stopButton, hopAnnotation], timeout: 15),
+            "Tapping Trace should start the trace (Stop) or put a located hop on the map"
+        )
     }
 
     func testGeoTraceClearRemovesResults() {
         openGeoTrace()
-        clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_textfield_host"])
+        clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_input_host"])
         app.buttons["geoTrace_button_trace"].tap()
 
-        // Wait briefly for some outcome (running, results, or error)
-        RunLoop.current.run(until: Date().addingTimeInterval(3.0))
-
-        // Look for clear button and tap it
-        let clearButton = app.buttons.matching(NSPredicate(format:
-            "identifier CONTAINS 'clear' OR label CONTAINS[c] 'Clear'"
-        )).firstMatch
-
-        guard clearButton.waitForExistence(timeout: 5) else { return }
-        clearButton.tap()
-
-        // After clear, results/hops should be gone and input should be empty or reset
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-
-        let resultsSection = app.descendants(matching: .any)["geoTrace_results"]
+        // A full trace can take minutes (30 hops, 3 probes each), and Clear shows only once it has
+        // stopped with hops, so wait for a located hop and then stop the trace.
         let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_hop_'")
+            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
         ).firstMatch
+        requireExists(hopAnnotation, timeout: 45, message: "A located hop should appear on the map")
+        let stopButton = app.buttons.matching(
+            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
+        ).firstMatch
+        if stopButton.exists {
+            stopButton.tap()
+        }
 
-        XCTAssertFalse(resultsSection.exists, "Results should be removed after clear")
+        // The results' Clear button, not the host field's clear button (both match "clear").
+        let clearButton = app.buttons["geoTrace_button_clear"]
+        requireExists(clearButton, timeout: 10, message: "Clear button should appear once the trace has stopped with hops").tap()
+
+        // Clear empties the hop list, so its own button and the map's hop annotations go away.
+        XCTAssertTrue(waitForDisappearance(clearButton, timeout: 5), "Clear button should go once the hops are cleared")
         XCTAssertFalse(hopAnnotation.exists, "Hop annotations should be removed after clear")
     }
 
     // MARK: - Helpers
 
     private func openGeoTrace() {
-        requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
-        requireExists(
-            app.byID("screen_tools"),
-            timeout: 8,
-            message: "Tools root should be visible"
-        )
-
-        let card = app.byID("tools_card_geo_trace")
-        scrollToElement(card)
-        requireExists(card, timeout: 8, message: "Geo Trace tool card should exist").tap()
+        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
     }
 }
