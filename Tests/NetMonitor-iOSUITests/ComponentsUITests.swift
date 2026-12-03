@@ -56,21 +56,14 @@ final class ComponentsUITests: IOSUITestCase {
 
     func testEmptyStateOnNetworkMapShowsContent() throws {
         app.tabBars.buttons["Map"].tap()
-        // If no devices, empty state should show; otherwise device list
-        let emptyState = ui("networkMap_label_empty")
-        let deviceRow = app.otherElements.matching(
+        // No devices: the empty state's title. Devices: their rows (NavigationLink buttons). A scan can
+        // replace one with the other, so wait for either and don't read the empty state again.
+        let emptyTitle = app.staticTexts["No Nodes Active"]
+        let deviceRow = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")
         ).firstMatch
-        let scanButton = app.buttons["networkMap_button_scan"]
-        XCTAssertTrue(emptyState.exists || deviceRow.exists || scanButton.exists,
-                     "Network map should show empty state, device rows, or scan button")
-        // FUNCTIONAL: if empty state is shown, it should contain instructional text
-        if emptyState.exists {
-            XCTAssertTrue(
-                !emptyState.staticTexts.hasNoMatches || !emptyState.label.isEmpty,
-                "Empty state view should contain instructional text"
-            )
-        }
+        XCTAssertTrue(waitForEither([emptyTitle, deviceRow], timeout: 8),
+                      "Network map should show \"No Nodes Active\" or device rows")
     }
 
     // MARK: - ToolRunButton (All tool screens)

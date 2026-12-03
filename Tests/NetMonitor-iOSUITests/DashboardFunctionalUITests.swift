@@ -208,13 +208,8 @@ final class DashboardFunctionalUITests: IOSUITestCase {
 
     /// The dashboard has no Add Network entry; the sheet opens from the Map's networks menu.
     func testAddNetworkSheetValidatesGatewayInput() {
-        app.tabBars.buttons["Map"].tap()
-        requireExists(app.buttons["networkMap_menu_networks"], timeout: 8, message: "Networks menu should exist").tap()
-        requireExists(app.buttons.matching(
-            NSPredicate(format: "identifier == 'networkMap_button_addNetwork' OR label == 'Add Network'")
-        ).firstMatch, message: "Add Network should be in the networks menu").tap()
+        openAddNetworkSheetFromMap()
         let sheet = app.navigationBars["Add Network"]
-        requireExists(sheet, timeout: 8, message: "Add Network sheet should appear")
 
         // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
         requireExists(
