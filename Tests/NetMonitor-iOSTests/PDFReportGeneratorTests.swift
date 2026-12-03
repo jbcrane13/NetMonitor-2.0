@@ -108,11 +108,28 @@ final class PDFReportGeneratorTests: XCTestCase {
         return (devices, results, [SpeedTestResult(downloadSpeed: 412, uploadSpeed: 38, latency: 14)])
     }
 
-    /// The fixture's network (no profile) was scanned a minute ago, so "Printer" is offline as of
+    /// The report time for every export here: noon UTC on 18 November 2026, the 17th to the 19th in
+    /// any time zone. The summary's facts include the report date, and the grounding check accepts a
+    /// number found anywhere in them (#494), so a date taken from the clock made these tests depend on
+    /// the day they ran: "Three devices are offline." passed on the 3rd of a month.
+    private static let reportDate = Date(timeIntervalSince1970: 1_795_003_200)
+
+    /// The fixture's network (no profile) was scanned a minute before `now`, so "Printer" is offline as of
     /// that scan; with no scan at all the report says nothing about offline devices (#583, #611).
-    private func freshlyScanned() -> PresenceSnapshot {
-        let now = Date()
-        return PresenceSnapshot(lastScans: [nil: now.addingTimeInterval(-60)], now: now)
+    private func freshlyScanned(now: Date = PDFReportGeneratorTests.reportDate) -> PresenceSnapshot {
+        PresenceSnapshot(lastScans: [nil: now.addingTimeInterval(-60)], now: now)
+    }
+
+    /// Exports `records()` as of `now`, with the model answering `answer`.
+    @MainActor
+    private func export(answer: String, now: Date = PDFReportGeneratorTests.reportDate) async -> (data: Data?, service: ReportInsightService) {
+        let (devices, results, tests) = records()
+        let service = ReportInsightService(isAvailable: true, answer: answer)
+        let data = await DataExportService.exportFullReportAsPDF(
+            devices: devices, toolResults: results, speedTests: tests, insightService: service,
+            now: now, presence: freshlyScanned(now: now)
+        )
+        return (data, service)
     }
 
     func testExecutiveSummaryAddsOnePageWithTheKeyPointsAndText() {
@@ -145,7 +162,7 @@ final class PDFReportGeneratorTests: XCTestCase {
         let service = ReportInsightService(isAvailable: false, answer: "1 device is offline.")
         let data = await DataExportService.exportFullReportAsPDF(
             devices: devices, toolResults: results, speedTests: tests, insightService: service,
-            presence: freshlyScanned()
+            now: Self.reportDate, presence: freshlyScanned()
         )
         let plain = PDFReportGenerator.generateNetworkReport(devices: devices, toolResults: results, speedTests: tests)
 
@@ -157,11 +174,7 @@ final class PDFReportGeneratorTests: XCTestCase {
     @MainActor
     func testExportWithTheModelAnsweringStartsWithTheSummaryPage() async {
         let (devices, results, tests) = records()
-        let service = ReportInsightService(isAvailable: true, answer: "One of the 2 devices is offline; the latest download was 412.0 Mbps.")
-        let data = await DataExportService.exportFullReportAsPDF(
-            devices: devices, toolResults: results, speedTests: tests, insightService: service,
-            presence: freshlyScanned()
-        )
+        let (data, service) = await export(answer: "One of the 2 devices is offline; the latest download was 412.0 Mbps.")
         let plain = PDFReportGenerator.generateNetworkReport(devices: devices, toolResults: results, speedTests: tests)
 
         XCTAssertEqual(service.requests.count, 1)
@@ -175,14 +188,33 @@ final class PDFReportGeneratorTests: XCTestCase {
 
     @MainActor
     func testExportDropsAnAnswerWithANumberNotInTheReport() async {
-        let (devices, results, tests) = records()
-        let service = ReportInsightService(isAvailable: true, answer: "Three devices are offline.")
-        let data = await DataExportService.exportFullReportAsPDF(
-            devices: devices, toolResults: results, speedTests: tests, insightService: service,
-            presence: freshlyScanned()
-        )
+        let (data, service) = await export(answer: "Three devices are offline.")
         XCTAssertEqual(service.requests.count, 1)
         XCTAssertFalse(text(data).contains("Executive Summary"))
+    }
+
+    /// Every day of a month: a grounded answer is always used, and "Three devices are offline."
+    /// (the report has 2) is dropped on every day but the 3rd. On the 3rd it is used, because "3"
+    /// is in the report date: today's grounding accepts a number from any fact (#494). When #494
+    /// ties each number to its fact, the 3rd drops it too and this test's `day == 3` case flips.
+    @MainActor
+    func testAnswersOnEveryDayOfTheMonthAndTheDateDigitGap() async {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        for day in 1 ... 31 {
+            // Noon UTC: the same day of the month in the simulator's time zone, wherever it runs.
+            guard let now = utc.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) else {
+                return XCTFail("no date for day \(day)")
+            }
+            let grounded = await export(answer: "One of the 2 devices is offline; the latest download was 412.0 Mbps.", now: now)
+            XCTAssertTrue(text(grounded.data).contains("Executive Summary"), "grounded answer dropped on day \(day)")
+
+            let invented = await export(answer: "Three devices are offline.", now: now)
+            XCTAssertEqual(
+                text(invented.data).contains("Executive Summary"), day == 3,
+                "day \(day): an invented count is used only when the report date supplies it (#494)"
+            )
+        }
     }
 
     // MARK: - Capped tables (#493)
