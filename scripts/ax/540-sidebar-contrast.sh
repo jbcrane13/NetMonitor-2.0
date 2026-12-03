@@ -3,7 +3,9 @@
 # selectable accent, in light mode, it launches the app on fixture data, selects Devices, captures
 # the selected row (window only, cropped to the row) and the unselected Tools row, and prints the
 # measured contrast of the marker and icon against the fill behind them. It fails below 3:1.
-# Also captures one dark-mode window, and the selected row with the window unfocused.
+# Also captures one dark-mode window, and the selected row with the window unfocused. Then, with
+# --uitest-increase-contrast standing in for Increase Contrast, it fails unless the selected row's
+# outline is 3:1 against both the row's fill and the sidebar (the fill itself is about 1.09:1).
 #   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/540-sidebar-contrast.sh <Debug NetMonitor-macOS.app> <out-dir>
 # Launch arguments set the preferences for that process only; no defaults key is written.
 set -uo pipefail
@@ -16,9 +18,9 @@ swiftc -O "${0:A:h}/axdrive.swift" -o "$AX" 2>/dev/null
 swiftc -O "${0:A:h}/sidebar-contrast.swift" -o "$OUT/sidebar-contrast" 2>/dev/null
 failed=0
 
-launch() { # <theme> <accent hex>
+launch() { # <theme> <accent hex> [extra argument]
   "$APP/Contents/MacOS/NetMonitor-macOS" --uitesting --in-memory-store --reset-history-files --seed-test-device \
-    -netmonitor.appearance.theme $1 -netmonitor.appearance.accentColor $2 > "$OUT/app.log" 2>&1 &
+    -netmonitor.appearance.theme $1 -netmonitor.appearance.accentColor $2 ${3:+$3} > "$OUT/app.log" 2>&1 &
   PID=$!
   export AX_PID=$PID
   [[ $("$AX" wait networkDetail_section_devices 90) == found* ]] || { echo "FAIL: no dashboard"; kill $PID; exit 1 }
@@ -53,5 +55,16 @@ for hex in '#06B6D4' '#3B82F6' '#8B5CF6' '#EC4899' '#22C55E' '#F97316'; do
 done
 launch dark '#06B6D4'
 "$AX" capture "$OUT/540-dark-window.png" > /dev/null
+quit
+
+launch light '#3B82F6' --uitest-increase-contrast
+"$AX" capture "$OUT/540-light-increase-contrast.png" > /dev/null
+check "increase contrast, selected (Devices)" sidebar_nav_devices "$OUT/540-light-increase-contrast.png"
+base=$("$OUT/sidebar-contrast" "$OUT/540-light-increase-contrast.png" $("$AX" frame sidebar_nav_tools) 1300)
+base=${${base#fill=}%% *}
+line=$("$OUT/sidebar-contrast" "$OUT/540-light-increase-contrast.png" $("$AX" frame sidebar_nav_devices) 1300 "$base")
+echo "increase contrast, outline: $line"
+edge=${line##*edge=\#??????:}
+(( ${edge%%:*} >= 3.0 && ${edge##*:} >= 3.0 )) || { echo "FAIL: increase contrast outline below 3:1"; failed=1 }
 quit
 exit $failed
