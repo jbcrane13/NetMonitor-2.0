@@ -26,13 +26,19 @@ public final class NetworkIdentityStore {
         public var connectionAnswers: [ConnectionAnswer]
         /// The IDs the v1 map had at migration: the only ones a `legacyUnverified` record may have.
         public var legacyIDs: [UUID]
+        /// New with every migration or rebuild, kept by updates (#695). A rebuild may reuse a revision
+        /// another copy cached, so freshness compares this with the revision. Nil in files from before
+        /// it; older builds ignore it (an extra key), so the file stays readable to them.
+        public var generation: UUID?
 
         public init(
             schemaVersion: Int = NetworkIdentityStore.schemaVersion, revision: Int, records: [IdentityRecord],
-            approvals: [IdentityApproval] = [], connectionAnswers: [ConnectionAnswer] = [], legacyIDs: [UUID]
+            approvals: [IdentityApproval] = [], connectionAnswers: [ConnectionAnswer] = [], legacyIDs: [UUID],
+            generation: UUID? = nil
         ) {
             self.schemaVersion = schemaVersion
             self.revision = revision
+            self.generation = generation
             self.records = records
             self.approvals = approvals
             self.connectionAnswers = connectionAnswers
@@ -104,8 +110,9 @@ public final class NetworkIdentityStore {
     private let now: () -> Date
     /// The pause between tries for the file lock (25 ms); tests count the tries instead (#691).
     private let lockRetryPause: () -> Void
-    /// When Start over first found the file unreadable (this launch), for `setAsideWait`.
-    private var firstUnreadableStartOver: Date?
+    /// When Start over first found the file unreadable (this launch), and which file it was, for
+    /// `setAsideWait`: the wait starts again when another file is in its place (#695).
+    private var firstUnreadableStartOver: (time: Date, file: FileIdentity?)?
     private static let logger = Logger(subsystem: "com.netmonitor", category: "networkIdentity")
 
     /// - Parameters:
@@ -232,7 +239,8 @@ public final class NetworkIdentityStore {
         }
         let revision = max(1, defaults.integer(forKey: Self.revisionKey) + 1)
         return Contents(
-            revision: revision, records: records, legacyIDs: records.filter { $0.recordClass == .legacyUnverified }.map(\.id)
+            revision: revision, records: records, legacyIDs: records.filter { $0.recordClass == .legacyUnverified }.map(\.id),
+            generation: UUID()
         )
     }
 
@@ -303,9 +311,10 @@ public final class NetworkIdentityStore {
         }
         struct Revision: Decodable {
             let revision: Int
+            let generation: UUID?
         }
         guard let header = try? JSONDecoder().decode(Revision.self, from: data) else { return .unreadable }
-        guard header.revision != contents.revision else { return .unchanged }
+        guard header.revision != contents.revision || header.generation != contents.generation else { return .unchanged }
         // Another revision: publish it if valid, or move to the damaged state (with its recovery
         // card), never report a reload that was rejected.
         if let disk = try? JSONDecoder().decode(Contents.self, from: data), (try? validate(disk)) != nil {
@@ -346,7 +355,7 @@ public final class NetworkIdentityStore {
             quarantine(data)
             throw Paused()
         }
-        guard disk.revision != contents.revision else { return }
+        guard disk.revision != contents.revision || disk.generation != contents.generation else { return }
         Self.logger.notice("Network identity changed in another copy of the app: reloaded")
         contents = disk
         throw Conflict()
@@ -392,7 +401,9 @@ public final class NetworkIdentityStore {
     /// The file as Start over finds it; nil when it's missing or was just set aside. One that can't be
     /// read first gets its owner's read permission back (this app's own file, in its own container)
     /// and is read again. Still unreadable, the first attempt and any within `setAsideWait` of it throw
-    /// `Unreadable`; a later one renames it aside, keeping it (a rename needn't read it), to rebuild.
+    /// `Unreadable`; a later one, on the same file, reads it once more and only then renames it aside,
+    /// keeping it (a rename needn't read it), to rebuild. Another file in its place (another copy
+    /// replaced it) starts the wait again (#695).
     private func readForStartOver(setAside: inout Bool) throws -> Data? {
         do {
             return try readUnlessMissing()
@@ -402,39 +413,20 @@ public final class NetworkIdentityStore {
                 try? data.write(to: asideURL())
                 return data
             }
-            let time = now()
-            guard let first = firstUnreadableStartOver, time.timeIntervalSince(first) >= Self.setAsideWait else {
-                firstUnreadableStartOver = firstUnreadableStartOver ?? time
+            let time = now(), file = fileIdentity()
+            guard let first = firstUnreadableStartOver, first.file == file, time.timeIntervalSince(first.time) >= Self.setAsideWait else {
+                if firstUnreadableStartOver?.file != file {
+                    firstUnreadableStartOver = (time, file)
+                }
                 throw Unreadable()
+            }
+            if let data = try? Data(contentsOf: fileURL) {
+                return data
             }
             try FileManager.default.moveItem(at: fileURL, to: asideURL("-unreadable"))
             Self.logger.error("Network identity file still unreadable at Start over: set aside, rebuilding")
             setAside = true
             return nil
-        }
-    }
-
-    /// Adds the owner's read permission to a regular file without it and reads it again; nil when that
-    /// isn't the problem or it still can't be read.
-    private func repairReadPermission() -> Data? {
-        let manager = FileManager.default
-        guard let attributes = try? manager.attributesOfItem(atPath: fileURL.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue, mode & 0o400 == 0,
-              (try? manager.setAttributes([.posixPermissions: mode | 0o400], ofItemAtPath: fileURL.path)) != nil else { return nil }
-        Self.logger.notice("Network identity file had no read permission: restored it")
-        return try? Data(contentsOf: fileURL)
-    }
-
-    /// The file's contents; nil only when it's confirmed missing. Any other read failure throws
-    /// `Unreadable` (#648).
-    private func readUnlessMissing() throws -> Data? {
-        do {
-            return try Data(contentsOf: fileURL)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return nil
-        } catch {
-            throw Unreadable()
         }
     }
 
@@ -481,6 +473,45 @@ public final class NetworkIdentityStore {
         }
         for record in contents.records where record.recordClass == .legacyUnverified {
             guard contents.legacyIDs.contains(record.id) else { throw fail("legacy record not from the v1 map") }
+        }
+    }
+}
+
+extension NetworkIdentityStore {
+    /// Which file is at the file's path (device and inode), read without reading the file (#695).
+    struct FileIdentity: Equatable {
+        let device: Int
+        let inode: Int
+    }
+
+    private func fileIdentity() -> FileIdentity? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let device = (attributes[.systemNumber] as? NSNumber)?.intValue,
+              let inode = (attributes[.systemFileNumber] as? NSNumber)?.intValue else { return nil }
+        return FileIdentity(device: device, inode: inode)
+    }
+
+    /// Adds the owner's read permission to a regular file without it and reads it again; nil when that
+    /// isn't the problem or it still can't be read.
+    private func repairReadPermission() -> Data? {
+        let manager = FileManager.default
+        guard let attributes = try? manager.attributesOfItem(atPath: fileURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue, mode & 0o400 == 0,
+              (try? manager.setAttributes([.posixPermissions: mode | 0o400], ofItemAtPath: fileURL.path)) != nil else { return nil }
+        Self.logger.notice("Network identity file had no read permission: restored it")
+        return try? Data(contentsOf: fileURL)
+    }
+
+    /// The file's contents; nil only when it's confirmed missing. Any other read failure throws
+    /// `Unreadable` (#648).
+    private func readUnlessMissing() throws -> Data? {
+        do {
+            return try Data(contentsOf: fileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw Unreadable()
         }
     }
 }
