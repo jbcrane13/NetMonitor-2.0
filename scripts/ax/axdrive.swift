@@ -73,6 +73,20 @@ func checkSingleInstance() {
     }
 }
 
+/// Where a search starts: the app's windows, then its other children. The application element's
+/// children sometimes include an application element again (seen on macOS 27 under load), which a
+/// breadth-first walk follows until its budget runs out without reaching the window, so nested
+/// application elements are skipped.
+func roots(_ pid: pid_t) -> [AXUIElement] {
+    let root = AXUIElementCreateApplication(pid)
+    let windows = attr(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let others = (attr(root, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
+        let role = attr($0, kAXRoleAttribute) as? String
+        return role != kAXApplicationRole && role != kAXWindowRole
+    }
+    return windows + others
+}
+
 func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
     var value: AnyObject?
     return AXUIElementCopyAttributeValue(el, name as CFString, &value) == .success ? value : nil
@@ -80,7 +94,7 @@ func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
 
 func find(_ id: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let el = queue.removeFirst()
@@ -98,7 +112,7 @@ func find(_ id: String) -> AXUIElement? {
 /// Every element whose identifier is in `ids`.
 func findAll(_ ids: Set<String>) -> [AXUIElement] {
     guard let pid = app()?.processIdentifier else { return [] }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var found: [AXUIElement] = []
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
@@ -129,7 +143,7 @@ func frame(of el: AXUIElement) -> CGRect? {
 
 func menuItem(titled title: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     while !queue.isEmpty {
         let el = queue.removeFirst()
         if attr(el, kAXRoleAttribute) as? String == kAXMenuItemRole, attr(el, kAXTitleAttribute) as? String == title {
@@ -144,7 +158,7 @@ func menuItem(titled title: String) -> AXUIElement? {
 
 func allIDs() -> [String] {
     guard let pid = app()?.processIdentifier else { return [] }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var ids: [String] = []
     while !queue.isEmpty {
         let el = queue.removeFirst()
@@ -162,7 +176,7 @@ func allIDs() -> [String] {
 /// identifier is stamped over its children's on macOS 27.
 func hasText(_ text: String) -> Bool {
     guard let pid = app()?.processIdentifier else { return false }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let el = queue.removeFirst()
@@ -220,7 +234,7 @@ func descendant(of root: AXUIElement, titled title: String) -> AXUIElement? {
 /// container's identifier over its children's, so the field may carry the container's.
 func textField(_ id: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    var queue: [(AXUIElement, Bool)] = [(AXUIElementCreateApplication(pid), false)]
+    var queue: [(AXUIElement, Bool)] = roots(pid).map { ($0, false) }
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let (el, insideID) = queue.removeFirst()
