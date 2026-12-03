@@ -65,4 +65,80 @@ struct WiFiHeatmapViewModelSaveLoadTests {
         try vm.saveProject(to: tempURL)
         #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
     }
+
+    // MARK: - Opening from Finder (#553)
+
+    @Test("opening a .netmonsurvey loads the saved survey with its measurements")
+    func openFileLoadsSurvey() throws {
+        let source = WiFiHeatmapViewModel()
+        try source.importFloorPlan(imageData: makeTestPNGData(), name: "FinderSurvey")
+        source.measurementPoints = [MeasurementPoint(floorPlanX: 0.3, floorPlanY: 0.4, rssi: -55, ssid: "TestNet")]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-\(UUID().uuidString).netmonsurvey")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try source.saveProject(to: url)
+
+        let target = WiFiHeatmapViewModel()
+        try target.openFile(from: url)
+
+        #expect(target.surveyProject?.name == "FinderSurvey")
+        #expect(target.measurementPoints.map(\.rssi) == [-55])
+    }
+
+    @Test("opening a .netmonblueprint still imports it as a blueprint")
+    func openFileImportsBlueprint() throws {
+        let floor = BlueprintFloor(
+            svgData: SVGFloorPlanGenerator.generateSVG(walls: [], roomLabels: [], widthMeters: 8, heightMeters: 6),
+            widthMeters: 8, heightMeters: 6, roomLabels: [], wallSegments: []
+        )
+        let blueprint = BlueprintProject(name: "FinderBlueprint", floors: [floor], metadata: BlueprintMetadata())
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-\(UUID().uuidString).netmonblueprint")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try BlueprintSaveLoadManager().save(project: blueprint, to: url)
+
+        let vm = WiFiHeatmapViewModel()
+        try vm.openFile(from: url)
+
+        #expect(vm.surveyProject?.name == "FinderBlueprint")
+        #expect(vm.measurementPoints.isEmpty)
+    }
+
+    @Test("a handled pending file is cleared, and the same file opened again is handled again")
+    func pendingFileIsClearedAndReopens() throws {
+        let source = WiFiHeatmapViewModel()
+        try source.importFloorPlan(imageData: makeTestPNGData(), name: "Twice")
+        source.measurementPoints = [MeasurementPoint(floorPlanX: 0.3, floorPlanY: 0.4, rssi: -55, ssid: "TestNet")]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("twice-\(UUID().uuidString).netmonsurvey")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try source.saveProject(to: url)
+
+        let vm = WiFiHeatmapViewModel()
+        var pending: URL? = url
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.surveyProject?.name == "Twice")
+
+        // The user works on, then opens the same file again: it is handled again.
+        vm.measurementPoints = []
+        pending = url
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.measurementPoints.map(\.rssi) == [-55])
+
+        // Nothing pending: nothing reloads from disk.
+        vm.measurementPoints = []
+        vm.openPendingFile(&pending)
+        #expect(vm.measurementPoints.isEmpty)
+    }
+
+    @Test("a pending file that can't be opened is cleared and reports the error")
+    func unreadablePendingFileReportsError() {
+        let vm = WiFiHeatmapViewModel()
+        var pending: URL? = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).netmonsurvey")
+        vm.openPendingFile(&pending)
+        #expect(pending == nil)
+        #expect(vm.errorMessage != nil)
+    }
 }

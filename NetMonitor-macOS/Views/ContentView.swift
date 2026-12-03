@@ -204,7 +204,7 @@ struct ContentView: View {
             case .worldPing: WorldPingToolView()
             case .geoTrace: GeoTraceView()
             case .sslMonitor: SSLCertificateMonitorView()
-            case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: pendingSurveyURL)
+            case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: $pendingSurveyURL)
             case .portForwards: PortForwardsToolView()
             case .timeline: TimelineView()
             case .securityReadout: SecurityReadoutView()

@@ -11,6 +11,9 @@ import ApplicationServices
 //                                            carrying <id> and their descendants, such as one card)
 //   axdrive capture-element <id> <file.png>  (only that element's frame on screen)
 //   axdrive pressin <id> <title>  (presses the descendant of <id> titled <title>, such as a picker segment)
+//   axdrive key down|up|left|right|esc|1-4|k [cmd] | selected <id>  (a key press; the AX selected state of a row)
+//   axdrive quit  (⌘Q-style quit; wait reopens the app when it launched without a window)
+//   axdrive frame <id>  (x y width height in points, relative to the app window)
 //   axdrive capture-in <id> <file.png>  (the app window only, cropped to that element; no other window shows)
 //   axdrive capture-union <file.png> <id>...  (the app window only, cropped to every element carrying any of
 //                                            the ids, for content macOS 27 stamps one identifier across)
@@ -227,6 +230,19 @@ func waitFor(_ id: String, _ seconds: Double, present: Bool) -> Bool {
     return false
 }
 
+/// A SwiftUI app relaunched after a quit with no window open (macOS restores that) shows only its
+/// menu-bar item. If no window appears within a few seconds, reopen the app (as a Dock click does),
+/// which opens one. The app has no File > New Window.
+func ensureWindow() {
+    for _ in 0..<20 where windowID() == nil { usleep(300_000) }
+    guard windowID() == nil, let bundle = app()?.bundleURL else { return }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = [bundle.path]
+    try? task.run()
+    task.waitUntilExit()
+}
+
 func windowID() -> CGWindowID? {
     guard let pid = app()?.processIdentifier,
           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -239,7 +255,11 @@ func windowID() -> CGWindowID? {
     return (biggest?[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
 }
 
-app()?.activate()
+// AX_NOACTIVATE=1 leaves the app in the background, such as to capture its unfocused window.
+if ProcessInfo.processInfo.environment["AX_NOACTIVATE"] == nil {
+    app()?.activate()
+}
+
 usleep(200_000)
 switch args[1] {
 case "press":
@@ -308,7 +328,16 @@ case "clickat":
     mouseClick(point)
     print("clicked \(args[2]) at \(point) in \(rect)")
 case "wait":
+    ensureWindow()
     print(waitFor(args[2], Double(args[3]) ?? 10, present: true) ? "found \(args[2])" : "TIMEOUT \(args[2])")
+case "quit":
+    // Quits the app the way ⌘Q does, with its window open, so the next launch restores the window.
+    guard let running = app() else { print("NOTRUNNING")
+        exit(0)
+    }
+    running.terminate()
+    for _ in 0..<50 where !running.isTerminated { usleep(200_000) }
+    print(running.isTerminated ? "quit" : "STILLRUNNING")
 case "gone":
     print(waitFor(args[2], Double(args[3]) ?? 10, present: false) ? "gone \(args[2])" : "STILL \(args[2])")
 case "value":
@@ -378,6 +407,45 @@ case "pressin":
         mouseClick(point)
     }
     print("pressed \(args[3]) in \(args[2])")
+case "key":
+    // key down|up|left|right|<digit>|k [cmd]  presses an arrow key, or a character key with ⌘.
+    let codes = ["down": 125, "up": 126, "left": 123, "right": 124, "1": 18, "2": 19, "3": 20, "4": 21, "k": 40, "esc": 53]
+    guard let code = codes[args[2]] else { print("unknown key")
+        exit(2)
+    }
+    let source = CGEventSource(stateID: .hidSystemState)
+    usleep(600_000) // let the activation above finish, so the key reaches the app
+    for down in [true, false] {
+        usleep(80_000)
+        let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
+        if args.count > 3, args[3] == "cmd" {
+            event?.flags = .maskCommand
+        }
+        event?.post(tap: .cghidEventTap)
+    }
+case "selected":
+    // Prints the AX selected state of <id> or the nearest ancestor that has one (the row).
+    guard var el = find(args[2]) else { print("NOTFOUND \(args[2])")
+        exit(1)
+    }
+    for _ in 0..<8 {
+        if let value = attr(el, kAXSelectedAttribute) as? Bool {
+            print("selected=\(value)")
+            exit(0)
+        }
+        guard let parent = attr(el, kAXParentAttribute) else { break }
+        el = parent as! AXUIElement // swiftlint:disable:this force_cast
+    }
+    print("no selected attribute")
+case "frame":
+    // Prints the element's frame in points relative to the app window: x y width height.
+    guard let el = find(args[2]), let rect = frame(of: el), let wid = windowID(),
+          let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]])?.first,
+          let bounds = info[kCGWindowBounds as String] as? [String: CGFloat]
+    else { print("NOTFOUND \(args[2])")
+        exit(1)
+    }
+    print(Int(rect.origin.x - (bounds["X"] ?? 0)), Int(rect.origin.y - (bounds["Y"] ?? 0)), Int(rect.width), Int(rect.height))
 case "capture-in":
     guard let el = find(args[2]), let posValue = attr(el, kAXPositionAttribute), let sizeValue = attr(el, kAXSizeAttribute),
           CFGetTypeID(posValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID(), let wid = windowID(),

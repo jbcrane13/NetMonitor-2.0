@@ -334,6 +334,52 @@ enum MacTheme {
             accent.opacity(0.15)
         }
 
+        // MARK: — Sidebar accent (#540)
+
+        /// The accent to draw the sidebar's selection marker and icon with. Dark mode keeps the
+        /// user's accent. Light mode keeps its hue and saturation and darkens it until it meets
+        /// `sidebarAccentContrast` against both fills it sits on: the selected row's
+        /// (`sidebarActive`, which `SidebarView` draws itself) and the sidebar base
+        /// (`backgroundGradientStart`).
+        static func sidebarAccent(_ accent: Color, isDark: Bool) -> Color {
+            guard !isDark, let base = NSColor(accent).usingColorSpace(.sRGB) else { return accent }
+            let fills = [sidebarActive, backgroundGradientStart].map(lightRGB)
+            var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+            base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+            var candidate = base
+            while brightness > 0, fills.contains(where: { contrast(candidate, $0) < sidebarAccentContrast }) {
+                brightness = max(0, brightness - 0.01)
+                candidate = NSColor(hue: hue, saturation: saturation, brightness: brightness, alpha: alpha)
+            }
+            return Color(nsColor: candidate)
+        }
+
+        /// WCAG's 3:1 for UI elements, plus margin for antialiasing.
+        static let sidebarAccentContrast = 3.2
+
+        /// A token's light-mode sRGB value (the tokens used here are opaque).
+        private static func lightRGB(_ color: Color) -> (r: Double, g: Double, b: Double) {
+            var rgb: (Double, Double, Double) = (0, 0, 0)
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+                let srgb = NSColor(color).usingColorSpace(.sRGB) ?? NSColor(color)
+                rgb = (Double(srgb.redComponent), Double(srgb.greenComponent), Double(srgb.blueComponent))
+            }
+            return rgb
+        }
+
+        /// WCAG 2.1 contrast ratio of an sRGB color against an sRGB background.
+        private static func contrast(_ color: NSColor, _ background: (r: Double, g: Double, b: Double)) -> Double {
+            func luminance(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+                func linear(_ channel: Double) -> Double {
+                    channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+                }
+                return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+            }
+            let fg = luminance(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
+            let bg = luminance(background.r, background.g, background.b)
+            return (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)
+        }
+
         // MARK: — Latency color — matches iOS exactly (3 tiers)
 
         static func latencyColor(ms: Double) -> Color {

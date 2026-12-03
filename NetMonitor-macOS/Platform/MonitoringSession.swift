@@ -393,3 +393,13 @@ final class MonitoringSession {
         healthHistory.removeSamples(olderThan: cutoffDate)
     }
 }
+
+/// Saves a target the user added and, while monitoring runs, starts checking it at once (#563).
+@MainActor
+enum TargetAdder {
+    static func add(_ target: NetworkTarget, to context: ModelContext, session: MonitoringSession?) throws {
+        context.insert(target)
+        try context.save()
+        session?.monitorAddedTarget(target)
+    }
+}

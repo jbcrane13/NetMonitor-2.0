@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import NetMonitorCore
 import SwiftData
@@ -92,6 +93,10 @@ struct SidebarView: View {
                 }
         }
         .scrollContentBackground(.hidden)
+        // Light mode draws the selected row's fill itself (SidebarRow), so the system's selection
+        // highlight must not show under the marker (#540). The selection stays real: keys, ⌘ shortcuts
+        // and VoiceOver work as in dark mode.
+        .background(NativeSelectionHighlight(isHidden: colorScheme == .light))
         .background(
             ZStack {
                 MacTheme.Colors.backgroundGradientStart
@@ -174,21 +179,26 @@ struct SidebarRow: View {
         colorScheme == .dark ? .white : Color(red: 51/255, green: 65/255, blue: 85/255)
     }
 
+    /// The user's accent, darkened in light mode to meet 3:1 on the sidebar (#540).
+    private var markerColor: Color {
+        MacTheme.Colors.sidebarAccent(accentColor, isDark: colorScheme == .dark)
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             // Active Indicator
             if isSelected {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(accentColor)
+                    .fill(markerColor)
                     .frame(width: 3, height: 16)
-                    .shadow(color: accentColor.opacity(0.5), radius: 4)
+                    .shadow(color: markerColor.opacity(0.5), radius: 4)
             } else {
                 Spacer().frame(width: 3)
             }
 
             Image(systemName: icon)
                 .font(.system(size: 14, weight: isSelected ? .bold : .medium))
-                .foregroundColor(isSelected ? accentColor : secondaryText)
+                .foregroundColor(isSelected ? markerColor : secondaryText)
                 .frame(width: 20)
 
             Text(title)
@@ -224,10 +234,15 @@ struct SidebarRow: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
         .background(
-            isSelected ? MacTheme.Colors.sidebarActive.opacity(0.5) : Color.clear,
+            isSelected && colorScheme == .dark ? MacTheme.Colors.sidebarActive.opacity(0.5) : Color.clear,
             in: RoundedRectangle(cornerRadius: 6)
         )
         .contentShape(Rectangle())
+        // Light mode draws the selected row's fill itself, so the marker's contrast is measured on
+        // the fill that shows, not on the system's selection blue (#540).
+        .listRowBackground(
+            isSelected && colorScheme == .light ? MacTheme.Colors.sidebarActive : nil
+        )
     }
 }
 
@@ -246,4 +261,86 @@ extension SidebarView {
 
     SidebarView(selection: $selection)
         .environment(NetworkProfileManager())
+}
+
+/// Hides the sidebar table's native selection highlight (selection itself is untouched). The table
+/// may reset its style when rows reload or the selection changes, so it is applied again on each.
+private struct NativeSelectionHighlight: NSViewRepresentable {
+    let isHidden: Bool
+
+    @MainActor
+    final class Coordinator {
+        /// The style the table had before light mode hid its highlight.
+        var original: NSTableView.SelectionHighlightStyle?
+        weak var table: NSTableView?
+        var observer: (any NSObjectProtocol)?
+        var windowObservers: [any NSObjectProtocol] = []
+        var hidden = false
+
+        func observe(_ table: NSTableView) {
+            observer = NotificationCenter.default.addObserver(
+                forName: NSTableView.selectionDidChangeNotification, object: table, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.apply() }
+            }
+            // Focus changes redraw the selection too.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                windowObservers.append(NotificationCenter.default.addObserver(
+                    forName: name, object: table.window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.apply() }
+                })
+            }
+        }
+
+        func apply() {
+            guard let table else { return }
+            if hidden {
+                if table.selectionHighlightStyle != .none {
+                    original = table.selectionHighlightStyle
+                }
+                table.selectionHighlightStyle = .none
+            } else if let original {
+                table.selectionHighlightStyle = original
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.hidden = isHidden
+        Self.attach(view, coordinator, attemptsLeft: 20)
+        // Once more after the first layout, which can reset the style.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { coordinator.apply() }
+    }
+
+    /// Finds the sidebar's table (the nearest one above this view's background, not the content
+    /// panes') and watches it. The table may not be in the hierarchy yet, so it retries.
+    private static func attach(_ view: NSView, _ coordinator: Coordinator, attemptsLeft: Int) {
+        DispatchQueue.main.async {
+            if coordinator.table == nil {
+                var ancestor = view.superview
+                while let current = ancestor, tables(in: current).isEmpty {
+                    ancestor = current.superview
+                }
+                coordinator.table = ancestor.flatMap { tables(in: $0).first }
+                if let table = coordinator.table {
+                    coordinator.observe(table)
+                } else if attemptsLeft > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        attach(view, coordinator, attemptsLeft: attemptsLeft - 1)
+                    }
+                }
+            }
+            coordinator.apply()
+        }
+    }
+
+    private static func tables(in view: NSView) -> [NSTableView] {
+        (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables(in:))
+    }
 }

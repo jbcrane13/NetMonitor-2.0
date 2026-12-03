@@ -464,6 +464,38 @@ final class WiFiHeatmapViewModel {
     }
 }
 
+// MARK: - Opening files from Finder (#553)
+
+extension WiFiHeatmapViewModel {
+    /// Opens a file handed over by Finder or AirDrop: a blueprint imports as a new
+    /// survey, anything else is a saved survey (#553).
+    func openFile(from url: URL) throws {
+        if url.pathExtension == "netmonblueprint" {
+            try importBlueprint(from: url)
+        } else {
+            try loadProject(from: url)
+        }
+    }
+
+    /// Opens the file Finder handed over and clears it, so the same file opened again is handled
+    /// again and coming back to the heatmap doesn't reload it (#553).
+    func openPendingFile(_ pending: inout URL?) {
+        guard let url = pending else { return }
+        pending = nil
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            try openFile(from: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
 // MARK: - HeatmapError
 
 enum HeatmapError: Error, LocalizedError {
