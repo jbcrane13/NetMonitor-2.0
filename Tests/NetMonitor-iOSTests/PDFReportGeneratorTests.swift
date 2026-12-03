@@ -199,9 +199,11 @@ final class PDFReportGeneratorTests: XCTestCase {
     /// ties each number to its fact, the 3rd drops it too and this test's `day == 3` case flips.
     @MainActor
     func testAnswersOnEveryDayOfTheMonthAndTheDateDigitGap() async {
+        // The export writes the report date with `Calendar.current`, so the days are built with it too:
+        // noon UTC is already the next day in a zone at UTC+12 or later.
+        let calendar = Calendar.current
         for day in 1 ... 31 {
-            // Noon in the current time zone, the one the report date is written in.
-            guard let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) else {
+            guard let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) else {
                 return XCTFail("no date for day \(day)")
             }
             let grounded = await export(answer: "One of the 2 devices is offline; the latest download was 412.0 Mbps.", now: now)
