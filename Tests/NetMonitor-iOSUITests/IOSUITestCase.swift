@@ -78,6 +78,26 @@ class IOSUITestCase: XCTestCase {
         return result == .completed
     }
 
+    /// Opens the Map's networks menu and taps Add Network once the menu has finished appearing: a tap
+    /// while the menu animates in can be lost, leaving the menu open and no sheet.
+    func openAddNetworkSheetFromMap(file: StaticString = #filePath, line: UInt = #line) {
+        app.tabBars.buttons["Map"].tap()
+        let menu = app.buttons["networkMap_menu_networks"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8), "Networks menu should exist", file: file, line: line)
+        menu.tap()
+        let item = app.buttons["networkMap_button_addNetwork"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
+        let shown = XCTWaiter().wait(for: [hittable], timeout: 5)
+        XCTAssertEqual(shown, .completed, "Add Network should be in the networks menu", file: file, line: line)
+        item.tap()
+        XCTAssertTrue(
+            app.navigationBars["Add Network"].waitForExistence(timeout: 8),
+            "Add Network sheet should appear",
+            file: file,
+            line: line
+        )
+    }
+
     func clearAndTypeText(_ text: String, into element: XCUIElement) {
         requireExists(element, timeout: 5, message: "Expected text input before typing")
         element.tap()
