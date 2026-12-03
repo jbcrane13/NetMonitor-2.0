@@ -199,11 +199,9 @@ final class PDFReportGeneratorTests: XCTestCase {
     /// ties each number to its fact, the 3rd drops it too and this test's `day == 3` case flips.
     @MainActor
     func testAnswersOnEveryDayOfTheMonthAndTheDateDigitGap() async {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         for day in 1 ... 31 {
-            // Noon UTC: the same day of the month in the simulator's time zone, wherever it runs.
-            guard let now = utc.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) else {
+            // Noon in the current time zone, the one the report date is written in.
+            guard let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12)) else {
                 return XCTFail("no date for day \(day)")
             }
             let grounded = await export(answer: "One of the 2 devices is offline; the latest download was 412.0 Mbps.", now: now)
