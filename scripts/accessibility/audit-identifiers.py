@@ -11,9 +11,10 @@ Findings, for NetMonitor-macOS and NetMonitor-iOS (the widget is skipped):
                 hide the children too, so they are reported.
                 On iOS 27 the same is true: a container's identifier replaces those of identified controls inside it
                 unless it uses .contain, and children with no identifier get the container's stamped on them (read
-                their texts by it). The rule isn't enforced on iOS because .contain there isn't always safe: on a
-                Tools-grid card inside a NavigationLink it made tools_card_* match twice, and on a Settings Form row
-                it hid the high-latency stepper's id (#676). Use it on an iOS stack or section whose identified
+                their texts by it). The rule isn't enforced on iOS because .contain there isn't always safe: on the
+                Tools grid's section (tools_section_grid, around the ToolCard NavigationLinks) it made tools_card_*
+                match twice, and on the Settings high-latency row (an HStack in a Form around a Stepper with its own
+                id) it hid the stepper's id (#676). Use it on an iOS stack or section whose identified
                 controls a UI test needs, and run that test (#689).
 
 Usage:

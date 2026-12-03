@@ -48,8 +48,7 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 
     func testAddNetworkSheetShowsManualFields() throws {
-        requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
-        requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
+        openAddNetworkSheetFromMap()
 
         // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
         let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
@@ -221,8 +220,7 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 
     func testAddNetworkManualTabFieldsAcceptInputAndCancelDismisses() {
-        requireExists(addNetworkMenuItem(), message: "Add Network button should exist").tap()
-        requireExists(app.navigationBars["Add Network"], timeout: 8, message: "Add Network sheet should appear")
+        openAddNetworkSheetFromMap()
 
         // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
         let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
