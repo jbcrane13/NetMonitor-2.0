@@ -160,7 +160,14 @@ struct TroubleshootReportBuilderTests {
         "Your signal is great.",
         "Your signal is okay.",
         "Your signal is not bad.",
-        "There is nothing weak about your signal."
+        "There is nothing weak about your signal.",
+        // A negation anywhere earlier in the clause, across modifiers (PR #684 post-merge review).
+        "Your Wi-Fi signal is not at all weak.",
+        "Your signal is nowhere near weak.",
+        "Your signal is hardly weak.",
+        "Your signal is far from weak.",
+        "Your signal isn't really weak.",
+        "The signal is not, in this case, particularly weak."
     ])
     func anAnswerThatCallsAWeakSignalHealthyIsDropped(answer: String) throws {
         #expect(try !report(.slowOrUnstableInternet, Self.weakAndLossy).accepts(answer))

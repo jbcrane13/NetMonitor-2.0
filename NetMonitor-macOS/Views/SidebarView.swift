@@ -168,6 +168,12 @@ struct SidebarRow: View {
 
     @Environment(\.appAccentColor) private var accentColor
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    /// `--uitest-increase-contrast` under `--uitesting` stands in for the system-wide Increase Contrast
+    /// setting, so the outline can be measured without changing the Mac's settings.
+    private static let forcesIncreasedContrast = ProcessInfo.processInfo.arguments.contains("--uitesting")
+        && ProcessInfo.processInfo.arguments.contains("--uitest-increase-contrast")
 
     // Picked in SwiftUI space so we bypass NSAppearance vibrancy and List's
     // sidebar-row foreground override — both of which were dimming the text.
@@ -239,9 +245,17 @@ struct SidebarRow: View {
         )
         .contentShape(Rectangle())
         // Light mode draws the selected row's fill itself, so the marker's contrast is measured on
-        // the fill that shows, not on the system's selection blue (#540).
+        // the fill that shows, not on the system's selection blue (#540). The fill is barely darker
+        // than the sidebar (1.09:1), so with Increase Contrast the row also gets an outline in the
+        // secondary text colour, over 3:1 against both the fill and the sidebar.
         .listRowBackground(
-            isSelected && colorScheme == .light ? MacTheme.Colors.sidebarActive : nil
+            isSelected && colorScheme == .light
+                ? MacTheme.Colors.sidebarActive.overlay {
+                    if colorSchemeContrast == .increased || Self.forcesIncreasedContrast {
+                        Rectangle().strokeBorder(secondaryText, lineWidth: 2)
+                    }
+                }
+                : nil
         )
     }
 }
@@ -264,7 +278,9 @@ extension SidebarView {
 }
 
 /// Hides the sidebar table's native selection highlight (selection itself is untouched). The table
-/// may reset its style when rows reload or the selection changes, so it is applied again on each.
+/// may reset its style when rows reload, resize or the selection changes, so it is applied again on
+/// each. Only the sidebar's own table is touched: the search never leaves the sidebar's split-view
+/// pane, so a detail pane's table (Targets, Port Forwards) keeps its highlight.
 private struct NativeSelectionHighlight: NSViewRepresentable {
     let isHidden: Bool
 
@@ -273,23 +289,27 @@ private struct NativeSelectionHighlight: NSViewRepresentable {
         /// The style the table had before light mode hid its highlight.
         var original: NSTableView.SelectionHighlightStyle?
         weak var table: NSTableView?
-        var observer: (any NSObjectProtocol)?
-        var windowObservers: [any NSObjectProtocol] = []
+        var observers: [any NSObjectProtocol] = []
+        var styleObservation: NSKeyValueObservation?
         var hidden = false
 
         func observe(_ table: NSTableView) {
-            observer = NotificationCenter.default.addObserver(
-                forName: NSTableView.selectionDidChangeNotification, object: table, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.apply() }
-            }
-            // Focus changes redraw the selection too.
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-                windowObservers.append(NotificationCenter.default.addObserver(
-                    forName: name, object: table.window, queue: .main
-                ) { [weak self] _ in
+            let center = NotificationCenter.default
+            // Selection, focus and size changes (a reload of rows resizes the table) redraw the selection.
+            let sources: [(Notification.Name, AnyObject?)] = [
+                (NSTableView.selectionDidChangeNotification, table),
+                (NSView.frameDidChangeNotification, table),
+                (NSWindow.didBecomeKeyNotification, table.window),
+                (NSWindow.didResignKeyNotification, table.window)
+            ]
+            observers = sources.map { name, object in
+                center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.apply() }
-                })
+                }
+            }
+            // And whenever the table's own style is set back.
+            styleObservation = table.observe(\.selectionHighlightStyle) { [weak self] _, _ in
+                Task { @MainActor in self?.apply() }
             }
         }
 
@@ -298,11 +318,21 @@ private struct NativeSelectionHighlight: NSViewRepresentable {
             if hidden {
                 if table.selectionHighlightStyle != .none {
                     original = table.selectionHighlightStyle
+                    table.selectionHighlightStyle = .none
                 }
-                table.selectionHighlightStyle = .none
-            } else if let original {
+            } else if let original, table.selectionHighlightStyle != original {
                 table.selectionHighlightStyle = original
             }
+        }
+
+        /// Stops watching and gives the table its own style back.
+        func detach() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            styleObservation = nil
+            hidden = false
+            apply()
+            table = nil
         }
     }
 
@@ -311,20 +341,22 @@ private struct NativeSelectionHighlight: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ view: NSView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.hidden = isHidden
-        Self.attach(view, coordinator, attemptsLeft: 20)
-        // Once more after the first layout, which can reset the style.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { coordinator.apply() }
+        context.coordinator.hidden = isHidden
+        Self.attach(view, context.coordinator, attemptsLeft: 20)
     }
 
-    /// Finds the sidebar's table (the nearest one above this view's background, not the content
-    /// panes') and watches it. The table may not be in the hierarchy yet, so it retries.
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    /// Finds the sidebar's table, the nearest one above this view's background, without climbing past
+    /// the sidebar's split-view pane, and watches it. The table may not be in the hierarchy yet, so it
+    /// retries; if none is found, nothing is touched.
     private static func attach(_ view: NSView, _ coordinator: Coordinator, attemptsLeft: Int) {
         DispatchQueue.main.async {
             if coordinator.table == nil {
                 var ancestor = view.superview
-                while let current = ancestor, tables(in: current).isEmpty {
+                while let current = ancestor, tables(in: current).isEmpty, !(current.superview is NSSplitView) {
                     ancestor = current.superview
                 }
                 coordinator.table = ancestor.flatMap { tables(in: $0).first }

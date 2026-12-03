@@ -12,7 +12,8 @@ import ApplicationServices
 //   axdrive capture-element <id> <file.png>  (only that element's frame on screen)
 //   axdrive pressin <id> <title>  (presses the descendant of <id> titled <title>, such as a picker segment)
 //   axdrive key down|up|left|right|esc|1-4|k [cmd] | selected <id>  (a key press; the AX selected state of a row)
-//   axdrive quit  (⌘Q-style quit; wait reopens the app when it launched without a window)
+//   axdrive quit  (⌘Q-style quit; wait reopens the app when it launched without a window). Both need
+//                AX_PID; every command refuses an installed copy and fails if a second copy of the build runs.
 //   axdrive frame <id>  (x y width height in points, relative to the app window)
 //   axdrive capture-in <id> <file.png>  (the app window only, cropped to that element; no other window shows)
 //   axdrive capture-union <file.png> <id>...  (the app window only, cropped to every element carrying any of
@@ -28,13 +29,62 @@ guard args.count >= 2 else { print("usage")
 exit(2)
 }
 
+let bundleID = "com.netmonitor.NetMonitor"
+let axPID = ProcessInfo.processInfo.environment["AX_PID"].flatMap(pid_t.init)
+
+/// Whether `url` is an installed copy (in /Applications or ~/Applications), which the driver never acts on.
+func isInstalled(_ url: URL?) -> Bool {
+    guard let path = url?.resolvingSymlinksInPath().path else { return false }
+    return ["/Applications/", NSHomeDirectory() + "/Applications/"].contains { path.hasPrefix($0) }
+}
+
 // AX_PID picks one process, so the driver never touches another copy of the app (such as the
-// installed one) that shares the bundle identifier.
+// installed one) that shares the bundle identifier. Whichever process is picked, an installed copy
+// stops the driver before it acts.
 func app() -> NSRunningApplication? {
-    if let pid = ProcessInfo.processInfo.environment["AX_PID"].flatMap(pid_t.init) {
-        return NSRunningApplication(processIdentifier: pid)
+    let running = axPID.map { NSRunningApplication(processIdentifier: $0) }
+        ?? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleID && !isInstalled($0.bundleURL) }
+    if let running, isInstalled(running.bundleURL) {
+        print("REFUSED: pid \(running.processIdentifier) runs from \(running.bundleURL?.path ?? "?"), an installed copy")
+        exit(3)
     }
-    return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.netmonitor.NetMonitor" }
+    return running
+}
+
+/// Stops the driver unless AX_PID names the process, for commands that quit or reopen it.
+func requirePID(_ command: String) -> pid_t {
+    guard let axPID else {
+        print("REFUSED: \(command) needs AX_PID, the pid of the Debug app this script launched")
+        exit(3)
+    }
+    return axPID
+}
+
+/// Fails loudly if another process runs from the same build as AX_PID, such as a copy started
+/// without the script's --uitesting arguments (which would open the real store).
+func checkSingleInstance() {
+    guard let axPID, let target = NSRunningApplication(processIdentifier: axPID)?.bundleURL?.standardizedFileURL else { return }
+    let others = NSWorkspace.shared.runningApplications.filter {
+        $0.processIdentifier != axPID && $0.bundleURL?.standardizedFileURL == target
+    }
+    if !others.isEmpty {
+        print("FAIL: a second NetMonitor process runs from \(target.path): pid \(others.map(\.processIdentifier))")
+        exit(4)
+    }
+}
+
+/// Where a search starts: the app's windows, then its other children. The application element's
+/// children sometimes include an application element again (seen on macOS 27 under load), which a
+/// breadth-first walk follows until its budget runs out without reaching the window, so nested
+/// application elements are skipped.
+func roots(_ pid: pid_t) -> [AXUIElement] {
+    let root = AXUIElementCreateApplication(pid)
+    let windows = attr(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let others = (attr(root, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
+        let role = attr($0, kAXRoleAttribute) as? String
+        return role != kAXApplicationRole && role != kAXWindowRole
+    }
+    return windows + others
 }
 
 func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
@@ -44,8 +94,7 @@ func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
 
 func find(_ id: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    let root = AXUIElementCreateApplication(pid)
-    var queue: [AXUIElement] = [root]
+    var queue = roots(pid)
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let el = queue.removeFirst()
@@ -63,7 +112,7 @@ func find(_ id: String) -> AXUIElement? {
 /// Every element whose identifier is in `ids`.
 func findAll(_ ids: Set<String>) -> [AXUIElement] {
     guard let pid = app()?.processIdentifier else { return [] }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var found: [AXUIElement] = []
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
@@ -94,7 +143,7 @@ func frame(of el: AXUIElement) -> CGRect? {
 
 func menuItem(titled title: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     while !queue.isEmpty {
         let el = queue.removeFirst()
         if attr(el, kAXRoleAttribute) as? String == kAXMenuItemRole, attr(el, kAXTitleAttribute) as? String == title {
@@ -109,7 +158,7 @@ func menuItem(titled title: String) -> AXUIElement? {
 
 func allIDs() -> [String] {
     guard let pid = app()?.processIdentifier else { return [] }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var ids: [String] = []
     while !queue.isEmpty {
         let el = queue.removeFirst()
@@ -127,7 +176,7 @@ func allIDs() -> [String] {
 /// identifier is stamped over its children's on macOS 27.
 func hasText(_ text: String) -> Bool {
     guard let pid = app()?.processIdentifier else { return false }
-    var queue: [AXUIElement] = [AXUIElementCreateApplication(pid)]
+    var queue = roots(pid)
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let el = queue.removeFirst()
@@ -185,7 +234,7 @@ func descendant(of root: AXUIElement, titled title: String) -> AXUIElement? {
 /// container's identifier over its children's, so the field may carry the container's.
 func textField(_ id: String) -> AXUIElement? {
     guard let pid = app()?.processIdentifier else { return nil }
-    var queue: [(AXUIElement, Bool)] = [(AXUIElementCreateApplication(pid), false)]
+    var queue: [(AXUIElement, Bool)] = roots(pid).map { ($0, false) }
     var seen = 0
     while !queue.isEmpty, seen < 20000 {
         let (el, insideID) = queue.removeFirst()
@@ -231,16 +280,25 @@ func waitFor(_ id: String, _ seconds: Double, present: Bool) -> Bool {
 }
 
 /// A SwiftUI app relaunched after a quit with no window open (macOS restores that) shows only its
-/// menu-bar item. If no window appears within a few seconds, reopen the app (as a Dock click does),
-/// which opens one. The app has no File > New Window.
+/// menu-bar item. If no window appears within a few seconds, send the AX_PID process the reopen
+/// event a Dock click sends, which opens one. The app has no File > New Window. The event goes to
+/// that pid only: `open <bundle>` would launch a new copy without the script's --uitesting
+/// arguments if the process had just exited, and a pid that is gone gets nothing.
 func ensureWindow() {
     for _ in 0..<20 where windowID() == nil { usleep(300_000) }
-    guard windowID() == nil, let bundle = app()?.bundleURL else { return }
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    task.arguments = [bundle.path]
-    try? task.run()
-    task.waitUntilExit()
+    guard windowID() == nil, app() != nil else { return }
+    let reopen = NSAppleEventDescriptor(
+        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+        targetDescriptor: NSAppleEventDescriptor(processIdentifier: requirePID("the window reopen")),
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+    )
+    do {
+        _ = try reopen.sendEvent(options: [.neverInteract, .waitForReply], timeout: 5)
+    } catch {
+        print("REOPEN FAILED: \(error.localizedDescription)")
+    }
+    usleep(500_000)
+    checkSingleInstance()
 }
 
 func windowID() -> CGWindowID? {
@@ -255,6 +313,7 @@ func windowID() -> CGWindowID? {
     return (biggest?[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
 }
 
+checkSingleInstance()
 // AX_NOACTIVATE=1 leaves the app in the background, such as to capture its unfocused window.
 if ProcessInfo.processInfo.environment["AX_NOACTIVATE"] == nil {
     app()?.activate()
@@ -332,6 +391,7 @@ case "wait":
     print(waitFor(args[2], Double(args[3]) ?? 10, present: true) ? "found \(args[2])" : "TIMEOUT \(args[2])")
 case "quit":
     // Quits the app the way ⌘Q does, with its window open, so the next launch restores the window.
+    _ = requirePID("quit")
     guard let running = app() else { print("NOTRUNNING")
         exit(0)
     }

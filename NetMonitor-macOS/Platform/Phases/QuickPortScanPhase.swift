@@ -64,10 +64,13 @@ enum PortProbe: Sendable, Equatable {
                     }
                     defer { close(sock) }
 
-                    // Non-blocking
-                    var flags = fcntl(sock, F_GETFL, 0)
-                    flags |= O_NONBLOCK
-                    _ = fcntl(sock, F_SETFL, flags)
+                    // Non-blocking. If that fails, a connect would block for the system's TCP timeout
+                    // (about 75 s), so the probe gives up as no answer.
+                    let flags = fcntl(sock, F_GETFL, 0)
+                    guard flags >= 0, fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                        continuation.resume(returning: .noAnswer)
+                        return
+                    }
 
                     var connectError: Int32 = 0
                     if connect(sock, addrInfo.pointee.ai_addr, addrInfo.pointee.ai_addrlen) != 0 {
