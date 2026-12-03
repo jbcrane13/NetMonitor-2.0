@@ -114,10 +114,16 @@ public enum TroubleshootReportBuilder {
         kind == .weakSignal ? ["weak", "weaker"] : nil
     }
 
-    /// Whether `words` says one of `verdict` without a negation in the two words before it.
+    /// Words that negate a verdict said later in the same part, across modifiers: "not at all
+    /// weak", "nowhere near weak", "hardly weak", "far from weak", "nothing weak".
+    static let verdictNegators = negators.union(["nothing", "nowhere", "hardly", "barely", "scarcely", "far"])
+
+    /// Whether `words` (one part of a sentence) says one of `verdict` with no negation anywhere
+    /// before it (PR #684 post-merge review). When unsure, the part doesn't restate the verdict
+    /// and the user sees the app's own text: "far from the router, the signal is weak" is dropped too.
     static func restates(_ verdict: Set<String>, in words: [String]) -> Bool {
         words.indices.contains { index in
-            verdict.contains(words[index]) && words[max(0, index - 2)..<index].allSatisfy { !negators.union(["nothing"]).contains($0) }
+            verdict.contains(words[index]) && words[..<index].allSatisfy { !verdictNegators.contains($0) }
         }
     }
 
