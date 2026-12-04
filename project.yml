@@ -147,8 +147,8 @@ targets:
       properties:
         CFBundleName: Netmonitor
         CFBundleDisplayName: Netmonitor
-        CFBundleShortVersionString: "2.2.3"
-        CFBundleVersion: "25"
+        CFBundleShortVersionString: "2.2.4"
+        CFBundleVersion: "27"
         CFBundleIconName: AppIcon
         NSCameraUsageDescription: "NetMonitor uses the camera for AR-assisted room scanning to create floor plans for Wi-Fi coverage surveys."
         NSLocationWhenInUseUsageDescription: "NetMonitor uses your location to display WiFi network information and monitor GeoFence zones."
@@ -274,8 +274,8 @@ targets:
       path: NetMonitor-iOS/Widget/Info.plist
       properties:
         CFBundleDisplayName: Netmonitor Widget
-        CFBundleShortVersionString: "2.2.3"
-        CFBundleVersion: "25"
+        CFBundleShortVersionString: "2.2.4"
+        CFBundleVersion: "27"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
         NSSupportsLiveActivities: true
