@@ -119,8 +119,13 @@ final class AppEnvironment {
             scanScheduler: ScanSchedulerService.shared,
             currentNetworkProfileID: networkID,
             connectedNetworkProfileID: connectedNetworkID,
-            // Its scan stands in for a dropped scan's replacement still waiting (#628).
-            discoveryRefresh: DiscoveryRefresh(discovery: discovery, willScan: { ScanRecovery.shared.scanSuperseded() })
+            // Its scan stands in for a dropped scan's replacement still waiting (#628). Not under UI
+            // tests, whose path-change seam times that replacement.
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, willScan: {
+                if !UITestBootstrap.isUITesting {
+                    ScanRecovery.shared.scanSuperseded()
+                }
+            })
         )
     }
 

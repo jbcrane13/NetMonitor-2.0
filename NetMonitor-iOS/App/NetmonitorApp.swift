@@ -145,6 +145,19 @@ struct NetmonitorApp: App {
         DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
     }
 
+    /// A cold launch scans whatever the last scan's age (#718); called once the launch's services
+    /// are up, and again when onboarding is dismissed. Not before onboarding has asked for local
+    /// network access: the scan would raise that prompt first.
+    private func scanAtLaunch() {
+        guard hasCompletedOnboarding else { return }
+        // Detects and saves the local network first, so the scan's devices are filed under it. On a
+        // network other than the one last saved, the network change scans it itself.
+        if networkChangeMonitor?.checkNow() == true {
+            return
+        }
+        Task { await environment.discoveryRefresh.request(.launch) }
+    }
+
     /// Starts keeping the saved device rows current after each scan, once (#582).
     private func startDeviceRecordUpdater() {
         guard deviceRecordUpdater == nil else { return }
@@ -199,7 +212,7 @@ struct NetmonitorApp: App {
                 .onOpenURL { url in
                     deepLinkRouter.handle(url: url)
                 }
-                .sheet(isPresented: $showOnboarding) {
+                .sheet(isPresented: $showOnboarding, onDismiss: scanAtLaunch) {
                     OnboardingView(isPresented: $showOnboarding)
                 }
                 .onAppear {
@@ -236,11 +249,6 @@ struct NetmonitorApp: App {
                     )
 
                     showOnboarding = !hasCompletedOnboarding
-                    // A cold launch scans whatever the last scan's age (#718). Not before onboarding
-                    // has asked for local network access: the scan would raise that prompt first.
-                    if hasCompletedOnboarding {
-                        Task { await environment.discoveryRefresh.request(.launch) }
-                    }
 
                     // Start network monitor early so the first dashboard render
                     // sees real connectivity instead of the default "No Connection".
@@ -281,16 +289,19 @@ struct NetmonitorApp: App {
                         monitor.start()
                         networkChangeMonitor = monitor
                     }
+
+                    scanAtLaunch()
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { previous, phase in
                     // Back from the background: the return counts as a join (#579, #709), the network
                     // is detected again, and the devices are scanned again (#718). No automatic scan
-                    // under UI tests or without a store.
-                    foregroundReturn.sceneBecame(
-                        phase,
+                    // under UI tests, without a store, or before onboarding.
+                    foregroundReturn.sceneChanged(
+                        from: previous,
+                        to: phase,
                         networkChanged: { networkChangeMonitor?.checkNow() ?? false },
                         refresh: {
-                            guard !Self.isUITesting, !Self.persistenceOutcome.isDegraded else { return }
+                            guard !Self.isUITesting, !Self.persistenceOutcome.isDegraded, hasCompletedOnboarding else { return }
                             Task { await environment.discoveryRefresh.request(.foregroundReturn) }
                         }
                     )

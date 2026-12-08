@@ -6,7 +6,8 @@ import SwiftUI
 /// SwiftUI reports a return as two changes, background -> inactive then inactive -> active, so no
 /// single change is "background to active": this remembers the background until the scene is active
 /// again. Becoming inactive and active without the background between (Control Centre, a system
-/// prompt) is not a return.
+/// prompt) is not a return. A scene that starts in the background (a background task or intent
+/// launched the app) is first heard of as a change from it.
 @MainActor
 final class ForegroundReturn {
     private let joinClock: NetworkJoinClock
@@ -16,16 +17,17 @@ final class ForegroundReturn {
         self.joinClock = joinClock
     }
 
-    /// The scene moved to `phase`.
+    /// The scene moved from `previous` to `phase`.
     /// - Parameters:
     ///   - networkChanged: re-detects the local network whenever the scene is active, since a change
     ///     while the app was suspended may never reach the path monitor; true when the phone is on
     ///     another network, whose scan the network change starts itself.
     ///   - refresh: starts a scan after a return onto the same network.
-    func sceneBecame(_ phase: ScenePhase, networkChanged: () -> Bool, refresh: () -> Void) {
-        switch phase {
-        case .background:
+    func sceneChanged(from previous: ScenePhase, to phase: ScenePhase, networkChanged: () -> Bool, refresh: () -> Void) {
+        if previous == .background || phase == .background {
             wasInBackground = true
+        }
+        switch phase {
         case .active:
             let returned = wasInBackground
             wasInBackground = false

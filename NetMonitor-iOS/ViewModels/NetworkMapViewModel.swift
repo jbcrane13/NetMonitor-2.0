@@ -162,6 +162,14 @@ final class NetworkMapViewModel {
         if gatewayService.gateway == nil {
             await gatewayService.detectGateway()
         }
+        // Another network picked for the Map is not the one the automatic scan covers: it is
+        // scanned here when the Map has nothing of it to show.
+        if let selectedNetwork, !selectedNetwork.isLocal {
+            if discoveredDevices.isEmpty {
+                await startScan()
+            }
+            return
+        }
         await discoveryRefresh.request(.mapEntry)
     }
 

@@ -16,19 +16,22 @@ struct ForegroundReturnTests {
         var refreshes: [UInt64] = []
     }
 
-    /// Feeds the phases the scene moves to, in order, starting from a foreground app.
-    private func outcome(of phases: [ScenePhase], networkChanged: Bool = false) -> Outcome {
+    /// Feeds the phases the scene moves to, in order, starting from `first` (a foreground app).
+    private func outcome(of phases: [ScenePhase], from first: ScenePhase = .active, networkChanged: Bool = false) -> Outcome {
         let handler = ForegroundReturn(joinClock: clock)
         var outcome = Outcome(resumes: 0)
+        var previous = first
         for phase in phases {
-            handler.sceneBecame(
-                phase,
+            handler.sceneChanged(
+                from: previous,
+                to: phase,
                 networkChanged: {
                     outcome.networkChecks += 1
                     return networkChanged
                 },
                 refresh: { outcome.refreshes.append(clock.generation.value) }
             )
+            previous = phase
         }
         outcome.resumes = clock.generation.value
         return outcome
@@ -53,7 +56,7 @@ struct ForegroundReturnTests {
     }
 
     @Test func aColdLaunchBecomingActiveIsNotAReturn() {
-        let result = outcome(of: [.active])
+        let result = outcome(of: [.active], from: .inactive)
         #expect(result.resumes == 0)
         #expect(result.refreshes.isEmpty)
     }
@@ -66,6 +69,13 @@ struct ForegroundReturnTests {
 
     @Test func aDirectMoveFromBackgroundToActiveIsAReturn() {
         let result = outcome(of: [.background, .active])
+        #expect(result.resumes == 1)
+        #expect(result.refreshes == [1])
+    }
+
+    @Test func aSceneThatStartedInTheBackgroundReturnsWhenItBecomesActive() {
+        // A background task or intent launched the app; the user opens it later.
+        let result = outcome(of: [.inactive, .active], from: .background)
         #expect(result.resumes == 1)
         #expect(result.refreshes == [1])
     }

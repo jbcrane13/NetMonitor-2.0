@@ -300,6 +300,32 @@ struct NetworkMapViewModelTests {
         #expect(discovery.scanCallCount == 1)
     }
 
+    @Test func enteringTheMapWithAnotherNetworkPickedScansThatNetworkWhenItsListIsEmpty() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        let discovery = MockDeviceDiscoveryService()
+        let vm = makeVM(deviceDiscovery: discovery, networkProfileManager: manager, userDefaults: defaults)
+        _ = await vm.selectNetwork(id: branch.id)
+        // The phone's own network was scanned a moment ago; that says nothing about the branch.
+        discovery.lastScanDate = Date()
+        discovery.lastScannedProfile = nil
+
+        await vm.enterMap()
+        #expect(discovery.scanCallCount == 2)
+        #expect(discovery.lastScannedProfile?.id == branch.id)
+
+        // With the branch's devices listed, entry leaves them: its scan button refreshes them.
+        discovery.discoveredDevices = [
+            DiscoveredDevice(ipAddress: "172.16.1.20", latency: 5.0, discoveredAt: Date(), networkProfileID: branch.id)
+        ]
+        await vm.enterMap()
+        #expect(discovery.scanCallCount == 2)
+    }
+
     @Test func enteringTheMapDetectsTheGatewayOnlyWhenUnknown() async {
         let discovery = MockDeviceDiscoveryService()
         discovery.lastScanDate = Self.now
