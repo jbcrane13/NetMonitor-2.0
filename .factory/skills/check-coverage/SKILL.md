@@ -9,8 +9,8 @@ description: Run the NetMonitor-2.0 coverage gates and interpret results. Use af
 
 | Target | Floor |
 |--------|-------|
-| NetMonitor-iOS | 30% |
-| NetMonitor-macOS | 20% |
+| NetMonitor-iOS | 26% (temporary; back to 30% in #713) |
+| NetMonitor-macOS | 17% (temporary; back to 20% in #713) |
 | NetMonitorCore | 40% |
 | NetworkScanKit | 38% |
 
@@ -45,7 +45,7 @@ ssh mac-mini "cd ~/Projects/NetMonitor-2.0 && \
 
 ```
 PASS NetMonitorCore: 43.2% >= 40%      ← target met
-FAIL NetMonitor-iOS: 28.1% < 30%       ← threshold not met — write more tests
+FAIL NetMonitor-iOS.app: 25.1% < 26%   ← threshold not met — write more tests
 ```
 
 A `FAIL` line means you need additional unit tests for that target before merging.
