@@ -264,6 +264,7 @@ Cross-platform patterns:
 
 - **iPad sidebar:** `iPadSidebar` has NETWORK (name, ACTIVE badge, device count, gateway latency) and NAVIGATE sections, reading from the shared `DashboardViewModel` (`connectionTypeIcon`, `networkName`, `gatewayLatency`).
 - **Tool navigation:** tool views are pushed via `NavigationLink(value:)` inside `ToolsView`'s `NavigationStack`. Destination views apply toolbar modifiers directly to their body; a second `NavigationStack` inside one silently swallows the push on iOS 18+.
+- **Automatic device scans (#718, #709):** `DiscoveryRefresh` (one per `AppEnvironment`) scans at a cold launch and on every return from the background, and on Map entry (`NetworkMapViewModel.enterMap()`) only when no scan has completed or the last is five minutes old. Route any new automatic scan through it: the discovery service ignores a scan asked for while one runs. `ForegroundReturn` decides what a return is (the scene was in the background, then became active) and calls `noteResume()` before the scan starts. Neither scans under UI tests.
 
 ## View-directory docs
 

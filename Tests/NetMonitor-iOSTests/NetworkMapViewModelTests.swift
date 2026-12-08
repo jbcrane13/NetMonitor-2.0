@@ -224,34 +224,21 @@ struct NetworkMapViewModelTests {
         #expect(discovery.scanCallCount == 1)
     }
 
-    @Test func startScanSkipsDiscoveryWhenDevicesPresentAndNotForced() async {
-        let discovery = MockDeviceDiscoveryService()
-        // Device with networkProfileID: nil matches when activeNetwork is nil
-        discovery.discoveredDevices = [
-            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
-        ]
-        let vm = makeVM(deviceDiscovery: discovery)
-
-        await vm.startScan(forceRefresh: false)
-
-        #expect(discovery.scanCallCount == 0)
-    }
-
-    @Test func startScanForcesRefreshWhenRequested() async {
+    @Test func startScanScansAgainWithDevicesOnScreen() async {
         let discovery = MockDeviceDiscoveryService()
         discovery.discoveredDevices = [
             DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
         ]
         let vm = makeVM(deviceDiscovery: discovery)
 
-        await vm.startScan(forceRefresh: true)
+        await vm.startScan()
 
         #expect(discovery.scanCallCount == 1)
     }
 
-    @Test func startScanDetectsGatewayWhenNil() async {
+    @Test func startScanDetectsTheGatewayAgain() async {
         let gateway = MockGatewayService()
-        gateway.gateway = nil
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1")
         let vm = makeVM(gatewayService: gateway)
 
         await vm.startScan()
@@ -259,14 +246,71 @@ struct NetworkMapViewModelTests {
         #expect(gateway.detectCallCount == 1)
     }
 
-    @Test func startScanSkipsGatewayDetectionWhenAlreadySet() async {
-        let gateway = MockGatewayService()
-        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1")
-        let vm = makeVM(gatewayService: gateway)
+    // MARK: - Entering the Map (#718)
 
-        await vm.startScan()
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        #expect(gateway.detectCallCount == 0)
+    /// A Map whose automatic refresh reads a fixed clock and names no network.
+    private func makeEnteredVM(
+        deviceDiscovery: MockDeviceDiscoveryService, gatewayService: MockGatewayService = MockGatewayService()
+    ) -> NetworkMapViewModel {
+        let defaults = makeUserDefaults()
+        return NetworkMapViewModel(
+            deviceDiscoveryService: deviceDiscovery,
+            gatewayService: gatewayService,
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: DiscoveryRefresh(discovery: deviceDiscovery, network: { nil }, now: { Self.now })
+        )
+    }
+
+    @Test func enteringTheMapScansWhenNothingWasScannedThoughDevicesAreListed() async {
+        let discovery = MockDeviceDiscoveryService()
+        // The list saved by an earlier launch: on screen, but not a scan.
+        discovery.discoveredDevices = [
+            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
+        ]
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 1)
+    }
+
+    @Test func enteringTheMapJustUnderFiveMinutesAfterAScanDoesNotScan() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now.addingTimeInterval(-299.999)
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 0)
+    }
+
+    @Test func enteringTheMapFiveMinutesAfterAScanScans() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now.addingTimeInterval(-300)
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 1)
+    }
+
+    @Test func enteringTheMapDetectsTheGatewayOnlyWhenUnknown() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now
+        let unknown = MockGatewayService()
+        await makeEnteredVM(deviceDiscovery: discovery, gatewayService: unknown).enterMap()
+        #expect(unknown.detectCallCount == 1)
+
+        let known = MockGatewayService()
+        known.gateway = GatewayInfo(ipAddress: "192.168.1.1")
+        await makeEnteredVM(deviceDiscovery: discovery, gatewayService: known).enterMap()
+        #expect(known.detectCallCount == 0)
     }
 
     @Test func refreshCallsGatewayDetectAndScan() async {

@@ -22,6 +22,8 @@ struct NetmonitorApp: App {
     @State private var presence = DevicePresenceModel()
     /// The connected Mac's inventory, computed once per change for every device view (#585).
     @State private var macInventory: MacInventoryModel?
+    /// Counts a return from the background as a join and starts its scan (#709, #718).
+    @State private var foregroundReturn = ForegroundReturn(joinClock: .shared)
     @Environment(\.scenePhase) private var scenePhase
 
     private static var isUITesting: Bool {
@@ -234,6 +236,11 @@ struct NetmonitorApp: App {
                     )
 
                     showOnboarding = !hasCompletedOnboarding
+                    // A cold launch scans whatever the last scan's age (#718). Not before onboarding
+                    // has asked for local network access: the scan would raise that prompt first.
+                    if hasCompletedOnboarding {
+                        Task { await environment.discoveryRefresh.request(.launch) }
+                    }
 
                     // Start network monitor early so the first dashboard render
                     // sees real connectivity instead of the default "No Connection".
@@ -275,17 +282,18 @@ struct NetmonitorApp: App {
                         networkChangeMonitor = monitor
                     }
                 }
-                .onChange(of: scenePhase) { previous, phase in
-                    // A network change while the app was suspended may never reach the path
-                    // monitor, so check again whenever the app comes back.
-                    if phase == .active {
-                        networkChangeMonitor?.checkNow()
-                    }
-                    // Back from the background, the phone may be on another LAN with the same path:
-                    // Ask pings again only after a scan (#579).
-                    if previous == .background, phase == .active {
-                        NetworkJoinClock.shared.noteResume()
-                    }
+                .onChange(of: scenePhase) { _, phase in
+                    // Back from the background: the return counts as a join (#579, #709), the network
+                    // is detected again, and the devices are scanned again (#718). No automatic scan
+                    // under UI tests or without a store.
+                    foregroundReturn.sceneBecame(
+                        phase,
+                        networkChanged: { networkChangeMonitor?.checkNow() ?? false },
+                        refresh: {
+                            guard !Self.isUITesting, !Self.persistenceOutcome.isDegraded else { return }
+                            Task { await environment.discoveryRefresh.request(.foregroundReturn) }
+                        }
+                    )
                     // Save events still waiting for the write debounce before iOS suspends the app (#491).
                     if phase == .background {
                         NetworkEventService.shared.flush()

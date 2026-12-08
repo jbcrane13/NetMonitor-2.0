@@ -64,6 +64,12 @@ final class ScanRecovery {
         }
     }
 
+    /// The automatic refresh is starting a scan (#718): it stands in for a replacement still
+    /// waiting, and starts a new chain.
+    func scanSuperseded() {
+        replacements.reset()
+    }
+
     /// A scan's rows were reconciled: a new chain.
     func scanSaved() {
         replacements.reset()

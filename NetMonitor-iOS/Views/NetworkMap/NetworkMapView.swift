@@ -15,7 +15,8 @@ struct NetworkMapView: View {
         _viewModel = State(initialValue: NetworkMapViewModel(
             deviceDiscoveryService: env.deviceDiscovery,
             macConnectionService: env.macConnection,
-            reviewPrompt: RateAppService.reviewPrompt
+            reviewPrompt: RateAppService.reviewPrompt,
+            discoveryRefresh: env.discoveryRefresh
         ))
     }
 
@@ -156,8 +157,7 @@ struct NetworkMapView: View {
                 )
             }
             .task {
-                viewModel.refreshAvailableNetworks()
-                await viewModel.startScan(forceRefresh: false)
+                await viewModel.enterMap()
             }
             .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
                 // The device joined another network: show that network, not the old one.
@@ -237,7 +237,7 @@ struct NetworkMapView: View {
 
     private var scanButton: some View {
         Button {
-            Task { await viewModel.startScan(forceRefresh: true) }
+            Task { await viewModel.startScan() }
         } label: {
             if viewModel.isScanning {
                 ProgressView().tint(Theme.Colors.textStrong)

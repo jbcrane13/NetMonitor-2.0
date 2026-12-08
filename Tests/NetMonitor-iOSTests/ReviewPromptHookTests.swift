@@ -171,32 +171,9 @@ struct ReviewPromptHookTests {
             reviewPrompt: harness.policy
         )
 
-        for _ in 0..<3 { await vm.startScan(forceRefresh: true) }
+        for _ in 0..<3 { await vm.startScan() }
 
         #expect(harness.prompts == 1)
-    }
-
-    @Test func networkMapCachedResultsDoNotCountAsAScan() async {
-        let harness = Harness()
-        let discovery = MockDeviceDiscoveryService()
-        discovery.discoveredDevices = [
-            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
-        ]
-        let vm = NetworkMapViewModel(
-            deviceDiscoveryService: discovery,
-            gatewayService: MockGatewayService(),
-            bonjourService: MockBonjourDiscoveryService(),
-            macConnectionService: MockMacConnectionService(),
-            networkProfileManager: profileManager(harness),
-            pingService: MockPingService(),
-            userDefaults: harness.defaults,
-            reviewPrompt: harness.policy
-        )
-
-        for _ in 0..<3 { await vm.startScan(forceRefresh: false) }
-
-        #expect(discovery.scanCallCount == 0)
-        #expect(harness.prompts == 0)
     }
 
     @Test func toolsNetworkScansPromptOnTheThirdScan() async {
