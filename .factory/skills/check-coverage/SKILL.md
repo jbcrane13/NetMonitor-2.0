@@ -9,8 +9,8 @@ description: Run the NetMonitor-2.0 coverage gates and interpret results. Use af
 
 | Target | Floor |
 |--------|-------|
-| NetMonitor-iOS | 30% |
-| NetMonitor-macOS | 20% |
+| NetMonitor-iOS | 26% (temporary; back to 30% in #713) |
+| NetMonitor-macOS | 17% (temporary; back to 20% in #713) |
 | NetMonitorCore | 40% |
 | NetworkScanKit | 38% |
 

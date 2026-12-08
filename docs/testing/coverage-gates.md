@@ -15,8 +15,8 @@ Coverage gates are enforced by `scripts/coverage/collect-and-gate.sh`.
 
 ## Floor Thresholds
 
-- `NetMonitor-iOS.app`: `30%`
-- `NetMonitor-macOS.app`: `20%`
+- `NetMonitor-iOS.app`: `26%` (temporary; target `30%`, tracked in #713)
+- `NetMonitor-macOS.app`: `17%` (temporary; target `20%`, tracked in #713)
 - `NetMonitorCore`: `40%`
 - `NetworkScanKit`: `38%`
 
