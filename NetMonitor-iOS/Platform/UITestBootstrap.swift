@@ -525,6 +525,23 @@ extension UITestBootstrap {
         #endif
     }
 
+    private static let cachedScanDeviceID = UUID()
+
+    /// With `UITEST_SCAN_CACHED_DEVICE=1` (Debug builds, #720), the UI-test feed and scan also list
+    /// "uitest-cached": a cached entry that didn't answer the scan and has no saved row, so
+    /// device detail can't open it.
+    static var cachedScanDevices: [DiscoveredDevice] {
+        #if DEBUG
+        guard isUITesting, ProcessInfo.processInfo.environment["UITEST_SCAN_CACHED_DEVICE"] == "1" else { return [] }
+        return [DiscoveredDevice(
+            id: cachedScanDeviceID, ipAddress: "192.168.1.99", hostname: "uitest-cached", vendor: nil, macAddress: "02:00:00:07:20:99",
+            latency: nil, discoveredAt: Date(), source: .local, networkProfileID: networkProfileID, isCached: true
+        )]
+        #else
+        return []
+        #endif
+    }
+
     /// With `UITEST_SEED_PAST_DEVICE=1` (Debug builds, #583): an offline TV on the UI-test network
     /// last seen 8 days before the scan clock's start, a past device the list hides behind
     /// "Show past devices". Never twice.

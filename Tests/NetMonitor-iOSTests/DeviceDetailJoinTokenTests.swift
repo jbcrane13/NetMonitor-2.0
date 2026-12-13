@@ -221,3 +221,133 @@ extension DeviceDetailViewModelTests {
         )
     }
 }
+
+/// #720: which listed entries open "Device Not Found", and what the user is told.
+extension DeviceDetailViewModelTests {
+    /// A cached Map entry (listed, didn't answer) with no saved row, under a current token: nothing
+    /// changed on the network, so "the network changed" is the wrong explanation.
+    @Test func cachedEntryWithoutRowUnderCurrentTokenIsNotANetworkChange() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [DiscoveredDevice(
+            ipAddress: "192.168.1.31", hostname: nil, vendor: "Apple", macAddress: "AA:BB:CC:00:00:31", latency: nil,
+            discoveredAt: Date(), source: .local, networkProfileID: network, isCached: true
+        )]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.31", networkID: network, macAddress: "AA:BB:CC:00:00:31", context: context)
+        #expect(join.isCurrent(discovery.discoveredDevicesToken))
+        #expect(viewModel.device == nil)
+        #expect(viewModel.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+    }
+
+    /// A row saved before rows had a network (the Devices list shows it: `SavedDeviceList` keeps
+    /// network-less rows) opens from the Map while the list is current. After one path update it
+    /// must still open, read-only, by its real MAC.
+    @Test func networklessRowStillOpensByMACAfterAPathUpdate() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let legacy = LocalDevice(ipAddress: "192.168.1.40", macAddress: "AA:BB:CC:00:00:40", hostname: "mini", networkProfileID: nil)
+        context.insert(legacy)
+        try context.save()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [Self.scanned("192.168.1.40", mac: "AA:BB:CC:00:00:40", vendor: "Apple", network: network)]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.generation.advance()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.40", networkID: network, macAddress: "AA:BB:CC:00:00:40", context: context)
+        #expect(viewModel.device?.id == legacy.id)
+        #expect(viewModel.error == nil)
+        // Read-only: the stale list adopts nothing.
+        #expect(legacy.networkProfileID == nil)
+        #expect(try context.fetch(FetchDescriptor<LocalDevice>()).count == 1)
+    }
+
+    /// The same network-less row matched only by address (no MAC) stays closed under a stale list:
+    /// another network may use that address.
+    @Test func networklessRowWithoutMACStaysClosedAfterAPathUpdate() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        context.insert(LocalDevice(ipAddress: "192.168.1.41", macAddress: "", hostname: "nas", networkProfileID: nil))
+        try context.save()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [Self.scanned("192.168.1.41", mac: "AA:BB:CC:00:00:41", vendor: "Synology", network: network)]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.generation.advance()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.41", networkID: network, macAddress: "AA:BB:CC:00:00:41", context: context)
+        #expect(viewModel.device == nil)
+        #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
+    }
+
+    /// Control: the same network-less row opens from the Map while the list is current (detail
+    /// adopts it into the network, as before).
+    @Test func networklessRowOpensWhileTheListIsCurrent() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let legacy = LocalDevice(ipAddress: "192.168.1.40", macAddress: "AA:BB:CC:00:00:40", hostname: "mini", networkProfileID: nil)
+        context.insert(legacy)
+        try context.save()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [Self.scanned("192.168.1.40", mac: "AA:BB:CC:00:00:40", vendor: "Apple", network: network)]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.40", networkID: network, macAddress: "AA:BB:CC:00:00:40", context: context)
+        #expect(viewModel.device?.id == legacy.id)
+    }
+
+    /// Cold launch or widget entry: the Map draws the disk cache while the service's live list is
+    /// still empty, so detail finds no live entry. A device with a saved row opens by MAC even at
+    /// a changed address; one without a row is not a network change either.
+    @Test func coldLaunchEntryFromTheDiskCache() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let saved = LocalDevice(ipAddress: "192.168.1.50", macAddress: "AA:BB:CC:00:00:50", hostname: "mini", networkProfileID: network)
+        context.insert(saved)
+        try context.save()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = []
+        discovery.discoveredDevicesToken = .unverified
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.57", networkID: network, macAddress: "AA:BB:CC:00:00:50", context: context)
+        #expect(viewModel.device?.id == saved.id)
+
+        let other = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+        other.loadDevice(ipAddress: "192.168.1.58", networkID: network, macAddress: "AA:BB:CC:00:00:58", context: context)
+        #expect(other.device == nil)
+        #expect(other.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+    }
+
+    /// Control: a found entry (no saved row) under a stale list keeps the scan-again message.
+    @Test func foundEntryAfterAPathUpdateKeepsTheScanAgainMessage() throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [Self.scanned("192.168.1.42", mac: "AA:BB:CC:00:00:42", vendor: "Apple", network: network)]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.generation.advance()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.42", networkID: network, macAddress: "AA:BB:CC:00:00:42", context: context)
+        #expect(viewModel.device == nil)
+        #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
+    }
+}
