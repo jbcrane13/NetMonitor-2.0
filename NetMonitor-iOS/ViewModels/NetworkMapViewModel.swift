@@ -184,7 +184,7 @@ final class NetworkMapViewModel {
 
         let profile = activeNetwork
         let dropped = deviceDiscoveryService.droppedScanCount
-        await deviceDiscoveryService.scanNetwork(profile: profile)
+        await discoveryRefresh.scan(profile)
         // A scan dropped because its token went stale leaves no trace (#628).
         guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
         updateScanMetadata(for: profile)
@@ -207,8 +207,9 @@ final class NetworkMapViewModel {
         bonjourService.stopDiscovery()
     }
 
-    // periphery:ignore
+    /// The scan button: scans now. A tap during a scan does nothing, as the button shows that scan.
     func refresh() async {
+        guard !isScanning else { return }
         await startScan()
     }
 

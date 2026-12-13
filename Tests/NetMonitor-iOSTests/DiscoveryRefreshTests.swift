@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import SwiftUI
 import Testing
 @testable import NetMonitor_iOS
 
@@ -133,25 +134,128 @@ struct DiscoveryRefreshTests {
     // MARK: - Whether a return may scan
 
     @Test func aReturnScansOnceOnboardedWithAStore() {
-        #expect(DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: true))
+        #expect(DiscoveryRefresh.automaticScanAllowed(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: true))
     }
 
     @Test func aReturnDoesNotScanBeforeOnboardingOrWithoutAStore() {
-        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: false))
-        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: true, onboarded: true))
+        #expect(!DiscoveryRefresh.automaticScanAllowed(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: false))
+        #expect(!DiscoveryRefresh.automaticScanAllowed(uiTesting: false, uiTestOptIn: false, storeDegraded: true, onboarded: true))
     }
 
     @Test func aReturnUnderAUITestScansOnlyWhenTheTestAsksForIt() {
-        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: false, storeDegraded: false, onboarded: true))
+        #expect(!DiscoveryRefresh.automaticScanAllowed(uiTesting: true, uiTestOptIn: false, storeDegraded: false, onboarded: true))
         // UI tests never go through onboarding, so its flag is not asked for.
-        #expect(DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: true, storeDegraded: false, onboarded: false))
-        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: true, storeDegraded: true, onboarded: false))
+        #expect(DiscoveryRefresh.automaticScanAllowed(uiTesting: true, uiTestOptIn: true, storeDegraded: false, onboarded: false))
+        #expect(!DiscoveryRefresh.automaticScanAllowed(uiTesting: true, uiTestOptIn: true, storeDegraded: true, onboarded: false))
     }
 
     @Test func theUITestOptInIsOffOutsideAUITest() {
         // Production never reads it as on: no launch environment asks for it here.
         #expect(!UITestBootstrap.scansOnForegroundReturn)
-        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: true, storeDegraded: false, onboarded: false))
+        #expect(!UITestBootstrap.scansAtLaunch)
+        #expect(!DiscoveryRefresh.automaticScanAllowed(uiTesting: false, uiTestOptIn: true, storeDegraded: false, onboarded: false))
+    }
+
+    // MARK: - Before automatic scans are allowed
+
+    @MainActor
+    private final class Count {
+        var value = 0
+    }
+
+    /// A return from the background as the app wires it: the network check reports the change to
+    /// the refresh, as the network-change monitor's callback does.
+    private func returnFromBackground(ontoAnotherNetwork changed: Bool, refresh: DiscoveryRefresh, rescans: Count = Count()) async -> UInt64 {
+        let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let handler = ForegroundReturn(joinClock: clock)
+        var work: [Task<Void, Never>] = []
+        var previous = ScenePhase.active
+        for phase in [ScenePhase.inactive, .background, .inactive, .active] {
+            handler.sceneChanged(
+                from: previous,
+                to: phase,
+                networkChanged: {
+                    if changed {
+                        work.append(Task { await refresh.networkChanged(to: nil) })
+                    }
+                    return changed
+                },
+                refresh: { work.append(Task { await refresh.request(.foregroundReturn) }) }
+            )
+            previous = phase
+        }
+        await waitUntil({ discovery.isScanning || rescans.value > 0 }, timeout: .milliseconds(200))
+        discovery.endScan()
+        for task in work {
+            await task.value
+        }
+        return clock.generation.value
+    }
+
+    @Test func aReturnOntoAnotherNetworkBeforeOnboardingStartsNoScan() async {
+        let rescans = Count()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { _ in rescans.value += 1 })
+        refresh.allowsAutomaticScan = { _ in false }
+
+        let resumes = await returnFromBackground(ontoAnotherNetwork: true, refresh: refresh, rescans: rescans)
+
+        #expect(rescans.value == 0, "the scan would raise the local network prompt before onboarding asks for it")
+        #expect(discovery.scans.isEmpty)
+        #expect(resumes == 1, "the return still counts as a join")
+    }
+
+    @Test func aReturnOntoTheSameNetworkBeforeOnboardingStartsNoScan() async {
+        let refresh = makeRefresh()
+        refresh.allowsAutomaticScan = { _ in false }
+
+        let resumes = await returnFromBackground(ontoAnotherNetwork: false, refresh: refresh)
+
+        #expect(discovery.scans.isEmpty)
+        #expect(resumes == 1)
+    }
+
+    @Test func aReturnOntoAnotherNetworkOnceOnboardedScansIt() async {
+        let rescans = Count()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { _ in rescans.value += 1 })
+        refresh.allowsAutomaticScan = { $0 == .networkChange }
+
+        _ = await returnFromBackground(ontoAnotherNetwork: true, refresh: refresh, rescans: rescans)
+
+        #expect(rescans.value == 1)
+        #expect(discovery.scans.isEmpty, "the network change's scan is the return's scan")
+    }
+
+    @Test func aLaunchBeforeAutomaticScansAreAllowedStartsNoScanButTheMapStillScans() async {
+        let refresh = makeRefresh()
+        refresh.allowsAutomaticScan = { _ in false }
+        #expect(await scansStarted(by: .launch, in: refresh) == 0)
+        #expect(await scansStarted(by: .mapEntry, in: refresh) == 1, "opening the Map is the user's own move")
+    }
+
+    // MARK: - A scan someone asked for
+
+    @Test func aScanAskedForDuringARunningScanWaitsItsTurnAndIsOfItsOwnNetwork() async {
+        let branch = NetworkProfile(
+            id: UUID(), interfaceName: "en0", ipAddress: "172.16.1.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0xAC10_0100, broadcastAddress: 0xAC10_01FF, interfaceAddress: 0xAC10_0107, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi, name: "Branch", gatewayIP: "172.16.1.1", subnet: "172.16.1.0/24", isLocal: false, discoveryMethod: .manual
+        )
+        let refresh = makeRefresh()
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        // Such as the Map restoring a picked network with nothing listed while the launch scan runs.
+        let picked = Task { await refresh.scan(branch) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
+        #expect(discovery.scans.count == 1)
+
+        discovery.endScan()
+        await launch.value
+        await waitUntil { discovery.scans.count == 2 && discovery.isScanning }
+        discovery.endScan()
+        await picked.value
+        #expect(discovery.scans.map { $0?.id } == [nil, branch.id], "the service ignores a scan asked for while one runs; this one is not lost")
     }
 
     // MARK: - Overlapping triggers

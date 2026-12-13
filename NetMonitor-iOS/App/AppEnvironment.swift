@@ -121,11 +121,16 @@ final class AppEnvironment {
             connectedNetworkProfileID: connectedNetworkID,
             // Its scan stands in for a dropped scan's replacement still waiting (#628). Not under UI
             // tests, whose path-change seam times that replacement.
-            discoveryRefresh: DiscoveryRefresh(discovery: discovery, willScan: {
-                if !UITestBootstrap.isUITesting {
-                    ScanRecovery.shared.scanSuperseded()
-                }
-            })
+            discoveryRefresh: DiscoveryRefresh(
+                discovery: discovery,
+                willScan: {
+                    if !UITestBootstrap.isUITesting {
+                        ScanRecovery.shared.scanSuperseded()
+                    }
+                },
+                // Drops the old network's devices and lets its scan wind down first (#359).
+                rescan: { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: $0) }
+            )
         )
     }
 

@@ -81,6 +81,16 @@ struct NetmonitorApp: App {
         // The retired change registry and scan-diff baseline (#603) are dead data now (#619).
         LegacyDeviceChangeRegistry.clearOnce()
         let environment = AppEnvironment.live()
+        // Every scan the app starts by itself asks first: none without a store or before onboarding
+        // has asked for local network access, and under a UI test only the ones the test asked for.
+        environment.discoveryRefresh.allowsAutomaticScan = { trigger in
+            DiscoveryRefresh.automaticScanAllowed(
+                uiTesting: Self.isUITesting,
+                uiTestOptIn: trigger == .launch ? UITestBootstrap.scansAtLaunch : UITestBootstrap.scansOnForegroundReturn,
+                storeDegraded: Self.persistenceOutcome.isDegraded,
+                onboarded: UserDefaults.standard.bool(forKey: "hasCompletedOnboarding")
+            )
+        }
         _environment = State(initialValue: environment)
         // The Timeline listens for device events from launch (#603), so a scan a background launch
         // reconciles before any view appears is logged; `onAppear` starts the rest of its watching.
@@ -149,7 +159,7 @@ struct NetmonitorApp: App {
     /// are up, and again when onboarding is dismissed. Not before onboarding has asked for local
     /// network access: the scan would raise that prompt first.
     private func scanAtLaunch() {
-        guard hasCompletedOnboarding else { return }
+        guard environment.discoveryRefresh.allowsAutomaticScan(.launch) else { return }
         // Detects and saves the local network first, so the scan's devices are filed under it. On a
         // network other than the one last saved, the network change scans it itself.
         if networkChangeMonitor?.checkNow() == true {
@@ -239,6 +249,8 @@ struct NetmonitorApp: App {
                     startMacInventory()
 
                     if Self.isUITesting || Self.persistenceOutcome.isDegraded {
+                        // Only a UI test that asked for the launch scan gets one (UITEST_LAUNCH_SCAN).
+                        scanAtLaunch()
                         return
                     }
 
@@ -284,7 +296,7 @@ struct NetmonitorApp: App {
                     // scan the new one, the way the Mac does (#359).
                     if networkChangeMonitor == nil {
                         let monitor = LocalNetworkChangeMonitor(profileManager: NetworkProfileManager()) { local in
-                            Task { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: local) }
+                            Task { await environment.discoveryRefresh.networkChanged(to: local) }
                         }
                         monitor.start()
                         networkChangeMonitor = monitor
@@ -294,22 +306,13 @@ struct NetmonitorApp: App {
                 }
                 .onChange(of: scenePhase) { previous, phase in
                     // Back from the background: the return counts as a join (#579, #709), the network
-                    // is detected again, and the devices are scanned again (#718). No automatic scan
-                    // without a store or before onboarding, nor under a UI test that didn't ask for it.
+                    // is detected again, and the devices are scanned again (#718), if automatic scans
+                    // are allowed (`allowsAutomaticScan`).
                     foregroundReturn.sceneChanged(
                         from: previous,
                         to: phase,
                         networkChanged: { networkChangeMonitor?.checkNow() ?? false },
-                        refresh: {
-                            guard DiscoveryRefresh.returnMayScan(
-                                uiTesting: Self.isUITesting,
-                                uiTestOptIn: UITestBootstrap.scansOnForegroundReturn,
-                                storeDegraded: Self.persistenceOutcome.isDegraded,
-                                onboarded: hasCompletedOnboarding
-                            )
-                            else { return }
-                            Task { await environment.discoveryRefresh.request(.foregroundReturn) }
-                        }
+                        refresh: { Task { await environment.discoveryRefresh.request(.foregroundReturn) } }
                     )
                     // Save events still waiting for the write debounce before iOS suspends the app (#491).
                     if phase == .background {

@@ -237,7 +237,7 @@ struct NetworkMapView: View {
 
     private var scanButton: some View {
         Button {
-            Task { await viewModel.startScan() }
+            Task { await viewModel.refresh() }
         } label: {
             if viewModel.isScanning {
                 ProgressView().tint(Theme.Colors.textStrong)

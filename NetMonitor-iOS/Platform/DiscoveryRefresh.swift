@@ -16,6 +16,8 @@ final class DiscoveryRefresh {
         case launch
         case foregroundReturn
         case mapEntry
+        /// The phone joined another network.
+        case networkChange
     }
 
     /// The age at which a completed scan no longer excuses a Map entry.
@@ -25,6 +27,10 @@ final class DiscoveryRefresh {
     private let network: @MainActor () -> NetworkProfile?
     private let now: () -> Date
     private let willScan: @MainActor () -> Void
+    private let rescan: @MainActor (NetworkProfile?) async -> Void
+    /// Whether the app may start a scan by itself for a trigger (`automaticScanAllowed`). Entering
+    /// the Map is the user's own move and is not asked about.
+    var allowsAutomaticScan: @MainActor (Trigger) -> Bool = { _ in true }
     /// The scans being run for the requests made so far.
     private var worker: Task<Void, Never>?
     /// A return from the background arrived while `worker` was scanning.
@@ -33,30 +39,33 @@ final class DiscoveryRefresh {
     /// - Parameters:
     ///   - network: the network to scan; nil scans the subnet the phone detects.
     ///   - willScan: called right before each scan starts.
+    ///   - rescan: scans a network the phone just joined, ending a scan of the one it left.
     init(
         discovery: any DeviceDiscoveryServiceProtocol,
         network: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         now: @escaping () -> Date = Date.init,
-        willScan: @escaping @MainActor () -> Void = {}
+        willScan: @escaping @MainActor () -> Void = {},
+        rescan: (@MainActor (NetworkProfile?) async -> Void)? = nil
     ) {
+        self.rescan = rescan ?? { await discovery.scanNetwork(profile: $0) }
         self.discovery = discovery
         self.network = network
         self.now = now
         self.willScan = willScan
     }
 
-    /// Whether a return from the background may start its scan: never without a store, nor before
-    /// onboarding has asked for local network access (the scan would raise that prompt first). Under
-    /// a UI test only when the test asks for it, and then whatever the onboarding flag, which UI
-    /// tests never set.
-    static func returnMayScan(uiTesting: Bool, uiTestOptIn: Bool, storeDegraded: Bool, onboarded: Bool) -> Bool {
+    /// Whether the app may start a scan by itself (launch, return, network change): never without a
+    /// store, nor before onboarding has asked for local network access (the scan would raise that
+    /// prompt first). Under a UI test only when the test asks for it, and then whatever the
+    /// onboarding flag, which UI tests never set.
+    static func automaticScanAllowed(uiTesting: Bool, uiTestOptIn: Bool, storeDegraded: Bool, onboarded: Bool) -> Bool {
         guard !storeDegraded else { return false }
         return uiTesting ? uiTestOptIn : onboarded
     }
 
     /// Refreshes discovery if `trigger` calls for it; returns once the scans it needed have ended.
     func request(_ trigger: Trigger) async {
-        guard needsScan(trigger) else { return }
+        guard trigger == .mapEntry || allowsAutomaticScan(trigger), needsScan(trigger) else { return }
         if let worker {
             if trigger == .foregroundReturn {
                 scansAgain = true
@@ -69,9 +78,30 @@ final class DiscoveryRefresh {
         await task.value
     }
 
+    /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet.
+    func networkChanged(to profile: NetworkProfile?) async {
+        guard allowsAutomaticScan(.networkChange) else { return }
+        await rescan(profile)
+    }
+
+    /// Scans a network someone asked for (the Map's button, a network picked or added), once no
+    /// other scan runs: the service would ignore it during one, and that scan may be of another
+    /// network, such as the launch scan while the Map restores a picked network.
+    func scan(_ profile: NetworkProfile?) async {
+        while worker != nil || discovery.isScanning {
+            if let worker {
+                await worker.value
+            } else {
+                await scanEnd()
+            }
+        }
+        // No suspension since the check, so the service takes this scan.
+        await discovery.scanNetwork(profile: profile)
+    }
+
     private func needsScan(_ trigger: Trigger) -> Bool {
         switch trigger {
-        case .launch, .foregroundReturn:
+        case .launch, .foregroundReturn, .networkChange:
             return true
         case .mapEntry:
             // A scan of a network the phone has left since is not a scan of this one.
@@ -111,5 +141,30 @@ final class DiscoveryRefresh {
                 }
             }
         }
+    }
+}
+
+// MARK: - UI tests
+
+extension UITestBootstrap {
+    /// With `UITEST_LAUNCH_SCAN=1` and `UITEST_FAKE_DEVICES=1`: a cold launch scans, as it does
+    /// outside UI tests (#718), against the UI-test discovery. Always false in release builds.
+    static var scansAtLaunch: Bool {
+        #if DEBUG
+        UITestFakeDeviceFeed.isEnabled && ProcessInfo.processInfo.environment["UITEST_LAUNCH_SCAN"] == "1"
+        #else
+        false
+        #endif
+    }
+
+    /// With `UITEST_RETURN_SCAN=1` and `UITEST_FAKE_DEVICES=1`: a return from the background scans
+    /// again, as it does outside UI tests (#718), against the UI-test discovery. Always false in
+    /// release builds.
+    static var scansOnForegroundReturn: Bool {
+        #if DEBUG
+        UITestFakeDeviceFeed.isEnabled && ProcessInfo.processInfo.environment["UITEST_RETURN_SCAN"] == "1"
+        #else
+        false
+        #endif
     }
 }

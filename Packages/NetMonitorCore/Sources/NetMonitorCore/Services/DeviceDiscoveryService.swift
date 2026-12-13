@@ -88,6 +88,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private let userDefaults: UserDefaults
 
     private var scanTask: Task<Void, Never>?
+    /// The latest scan to take the scan slot (`reserveScan`).
+    private var reservedScan = 0
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
     private var progressCoalescer = ScanProgressCoalescer()
 
@@ -186,24 +188,24 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Public API
 
     public func scanNetwork(subnet: String? = nil) async {
-        guard !isScanning else { return }
+        guard let scan = reserveScan() else { return }
         let task = Task {
-            await self.performScan(subnet: subnet, profile: nil)
+            await self.performScan(scan, subnet: subnet, profile: nil)
         }
         scanTask = task
         await task.value
     }
 
     public func scanNetwork(profile: NetworkProfile?) async {
-        guard !isScanning else { return }
+        guard let scan = reserveScan() else { return }
         let task = Task {
-            await self.performScan(subnet: nil, profile: profile)
+            await self.performScan(scan, subnet: nil, profile: profile)
         }
         scanTask = task
         await task.value
     }
 
-    private func performScan(subnet: String? = nil, profile: NetworkProfile? = nil) async {
+    private func performScan(_ scan: Int, subnet: String? = nil, profile: NetworkProfile? = nil) async {
         // The path the scan's device observations start on (#628).
         let token = joinClock.token(for: profile?.id)
         let scanTarget: ScanTarget
@@ -221,7 +223,6 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         let profileID = profile?.id
 
         await engine.reset()
-        isScanning = true
         scanProgress = 0
         scanPhase = .arpScan
         discoveredDevices = staleDevices
@@ -229,8 +230,11 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         progressCoalescer = ScanProgressCoalescer()
 
         defer {
-            isScanning = false
-            scanPhase = .idle
+            // A stopped scan still winding down when the next one started leaves that one's state alone.
+            if reservedScan == scan {
+                isScanning = false
+                scanPhase = .idle
+            }
         }
 
         // If paired with Mac, kick off its scan early (it runs in parallel)
@@ -573,7 +577,7 @@ extension DeviceDiscoveryService {
 
     /// An inventory Mac's answers for a scan of `scanned` (#585, #624): only while its inventory is live
     /// for the network the phone is on now (`current`), and `scanned` is that network.
-    nonisolated public static func inventoryMacSightings(
+    nonisolated public static func inventoryMacSightings( // swiftlint:disable:this function_parameter_count
         list: DeviceListPayload, receivedAt: Date?, link: CompanionLinkPath?, current: NetworkProfile?, scanned: NetworkProfile,
         gateway: String?, ownLastScan: Date?, now: Date
     ) -> [DiscoveredDevice] {
@@ -626,4 +630,19 @@ extension DeviceDiscoveryService {
     /// the send itself (#642). The app runs one discovery service, so this is its `isScanning`.
     nonisolated static let scanningNow = Mutex(false)
     nonisolated public static var isScanningNow: Bool { scanningNow.withLock { $0 } }
+}
+
+// MARK: - One scan at a time
+
+extension DeviceDiscoveryService {
+    /// Takes the one scan slot, before the scan's task exists or anything is awaited: a request
+    /// made while the scan is still on its way to the engine is ignored like any other made during
+    /// a scan, instead of running a second pipeline against the same engine (#718). Nil while a
+    /// scan holds the slot. The number names the scan, so only it gives the slot back.
+    private func reserveScan() -> Int? {
+        guard !isScanning else { return nil }
+        isScanning = true
+        reservedScan += 1
+        return reservedScan
+    }
 }
