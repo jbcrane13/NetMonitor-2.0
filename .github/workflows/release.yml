@@ -16,7 +16,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install tools
-        run: brew install swiftlint swiftformat
+        run: |
+          brew install swiftlint
+          scripts/ci/install-swiftformat.sh
 
       - name: SwiftLint — must be error-free
         run: swiftlint lint --strict --baseline .swiftlint_baseline.json --reporter github-actions-logging
