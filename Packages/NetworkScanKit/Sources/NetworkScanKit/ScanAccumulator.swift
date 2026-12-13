@@ -85,11 +85,29 @@ public actor ScanAccumulator {
     /// treated as ``LatencySource/tcpHandshake``.
     public func setLatency(ip: String, value: Double, source: LatencySource) {
         guard let idx = indexByIP[ip] else { return }
-        let existing = devices[idx]
-        if existing.latency != nil {
+        if devices[idx].latency != nil {
             let currentSource = latencySourceByIP[ip] ?? .tcpHandshake
             guard source > currentSource else { return }
         }
+        writeLatency(at: idx, value: value, source: source)
+    }
+
+    /// Lowers a device's latency to a better reading from the same source.
+    ///
+    /// ``setLatency(ip:value:source:)`` never replaces a value of equal rank, so a phase that
+    /// publishes a figure and then reads it again uses this to keep the lowest. Writes only
+    /// when the current value came from `source` and `value` is lower.
+    public func lowerLatency(ip: String, to value: Double, source: LatencySource) {
+        guard let idx = indexByIP[ip],
+              let current = devices[idx].latency,
+              (latencySourceByIP[ip] ?? .tcpHandshake) == source,
+              value < current
+        else { return }
+        writeLatency(at: idx, value: value, source: source)
+    }
+
+    private func writeLatency(at idx: Int, value: Double, source: LatencySource) {
+        let existing = devices[idx]
         devices[idx] = DiscoveredDevice(
             id: existing.id,
             ipAddress: existing.ipAddress,
@@ -105,9 +123,9 @@ public actor ScanAccumulator {
             identity: existing.identity,
             bonjourClaims: existing.bonjourClaims
         )
-        latencySourceByIP[ip] = source
+        latencySourceByIP[existing.ipAddress] = source
         // A measured latency means the device answered this scan.
-        unconfirmedIPs.remove(ip)
+        unconfirmedIPs.remove(existing.ipAddress)
     }
 
     public func contains(ip: String) -> Bool {

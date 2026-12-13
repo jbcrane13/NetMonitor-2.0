@@ -250,3 +250,47 @@ struct ScanAccumulatorTests {
         #expect(await acc.contains(ip: "192.168.1.1") == false)
     }
 }
+
+@Suite("ScanAccumulator lowerLatency (#728)")
+struct ScanAccumulatorLowerLatencyTests {
+    private static func device(_ ip: String, latency: Double? = nil) -> DiscoveredDevice {
+        DiscoveredDevice(ipAddress: ip, hostname: nil, vendor: nil, macAddress: nil, latency: latency, discoveredAt: Date(), source: .local)
+    }
+
+    @Test("a lower reading from the same source replaces the published one; a higher one doesn't")
+    func lowersOnlyToABetterReading() async {
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.device("10.0.0.1"))
+        await accumulator.setLatency(ip: "10.0.0.1", value: 9, source: .tcpHandshake)
+
+        await accumulator.lowerLatency(ip: "10.0.0.1", to: 12, source: .tcpHandshake)
+        #expect(await accumulator.snapshot().first?.latency == 9)
+        await accumulator.lowerLatency(ip: "10.0.0.1", to: 5, source: .tcpHandshake)
+        #expect(await accumulator.snapshot().first?.latency == 5)
+    }
+
+    @Test("a latency the device was listed with, with no source recorded, counts as a TCP handshake")
+    func lowersAnUntrackedLatency() async {
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.device("10.0.0.1", latency: 9))
+
+        await accumulator.lowerLatency(ip: "10.0.0.1", to: 5, source: .tcpHandshake)
+
+        #expect(await accumulator.snapshot().first?.latency == 5)
+    }
+
+    @Test("a reading from another source, or for a device with no latency, changes nothing")
+    func leavesOtherSourcesAlone() async {
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.device("10.0.0.1"))
+        await accumulator.upsert(Self.device("10.0.0.2"))
+        await accumulator.setLatency(ip: "10.0.0.1", value: 9, source: .icmp)
+
+        await accumulator.lowerLatency(ip: "10.0.0.1", to: 5, source: .tcpHandshake)
+        await accumulator.lowerLatency(ip: "10.0.0.2", to: 5, source: .tcpHandshake)
+
+        let devices = await accumulator.snapshot()
+        #expect(devices.first { $0.ipAddress == "10.0.0.1" }?.latency == 9)
+        #expect(devices.first { $0.ipAddress == "10.0.0.2" }?.latency == nil)
+    }
+}
