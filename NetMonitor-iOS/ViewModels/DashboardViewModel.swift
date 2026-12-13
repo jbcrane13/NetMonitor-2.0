@@ -22,8 +22,11 @@ final class DashboardViewModel {
     private var lastLoggedWiFiSSID: String?
     /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
     private(set) var autoRefreshSetting = 0
-    /// Whether the last finished refresh found a gateway; nil until one finishes (#722).
-    private(set) var lastRefreshFoundGateway: Bool?
+    /// Whether the last finished refresh found a gateway, and the path it ran on; nil until one
+    /// finishes (#722).
+    private var gatewayResult: (found: Bool, isConnected: Bool, connectionType: ConnectionType)?
+    /// The last gateway that answered, so one that stops answering is told from one that never does.
+    private var answeringGatewayIP: String?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -237,7 +240,7 @@ final class DashboardViewModel {
         }
 
         await gatewayService.detectGateway()
-        lastRefreshFoundGateway = gatewayService.gateway != nil
+        recordGatewayResult()
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -453,6 +456,27 @@ extension DashboardViewModel {
             autoRefreshInterval: autoRefreshSetting,
             gatewayFound: lastRefreshFoundGateway
         )
+    }
+
+    /// Whether the last finished refresh found a gateway; nil until one finishes, and once the
+    /// path is no longer the one it ran on.
+    private var lastRefreshFoundGateway: Bool? {
+        guard let result = gatewayResult, result.isConnected == isConnected, result.connectionType == connectionType else {
+            return nil
+        }
+        return result.found
+    }
+
+    /// The gateway's address is still known, or guessed from the subnet, when the router is down:
+    /// so a gateway that answered before and did not this time counts as not found. One that has
+    /// never answered may only ignore pings.
+    private func recordGatewayResult() {
+        let gateway = gatewayService.gateway
+        if let gateway, gateway.latency != nil {
+            answeringGatewayIP = gateway.ipAddress
+        }
+        let stoppedAnswering = gateway?.latency == nil && gateway?.ipAddress == answeringGatewayIP
+        gatewayResult = (gateway != nil && !stoppedAnswering, isConnected, connectionType)
     }
 
     private func readAutoRefreshSetting() {

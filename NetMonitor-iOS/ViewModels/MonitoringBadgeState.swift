@@ -8,7 +8,8 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     case cellular
     /// A device scan is running.
     case scanning
-    /// The last finished refresh found no gateway on the local network.
+    /// The last finished refresh found no gateway on the local network, or the gateway that
+    /// answered before did not.
     case noGateway
     /// Auto-Refresh is Manual: nothing updates until the user refreshes.
     case manual
@@ -48,7 +49,7 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     /// is doing now before the result of its last refresh.
     /// - Parameters:
     ///   - autoRefreshInterval: seconds between automatic refreshes; 0 is Manual.
-    ///   - gatewayFound: whether the last finished refresh found a gateway; nil before the first one finishes.
+    ///   - gatewayFound: whether the last finished refresh on this path found a gateway; nil before one finishes.
     static func resolve(
         isConnected: Bool,
         connectionType: ConnectionType,

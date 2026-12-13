@@ -46,6 +46,11 @@ extension IOSUITestCase {
 /// Auto-Refresh set to Manual in Settings: the badge stops saying the app refreshes by itself.
 @MainActor
 final class MonitoringBadgeManualUITests: IOSUITestCase {
+    /// The UI-test scan: a real one could still be running when the badge is read.
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1"]
+    }
+
     func testBadgeSaysManualOnceAutoRefreshIsSetToManual() {
         XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
         // Auto-Refresh is 1 minute under UI tests, and the simulator is on the host's network.

@@ -109,4 +109,42 @@ struct DashboardMonitoringBadgeTests {
         await vm.refresh()
         #expect(vm.monitoringBadge == .live)
     }
+
+    /// A refresh that ran with no path found no gateway; that says nothing about the Wi-Fi the
+    /// phone joined afterwards.
+    @Test func aResultFromBeforeThePathChangedIsNotShown() async {
+        let vm = makeVM()
+        monitor.isConnected = false
+        monitor.connectionType = .none
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .offline)
+        monitor.isConnected = true
+        monitor.connectionType = .wifi
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// The gateway's address is still known (or guessed from the subnet) when the router is down,
+    /// so a gateway that answered before and no longer does is a failure too.
+    @Test func aGatewayThatStopsAnsweringIsAFailure() async {
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 2)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 3)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// Another network's gateway that has never answered is not the one that stopped answering.
+    @Test func aDifferentGatewayThatHasNeverAnsweredIsNotAFailure() async {
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 2)
+        await vm.refresh()
+        gateway.gateway = GatewayInfo(ipAddress: "10.0.0.1", latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
 }
