@@ -727,7 +727,8 @@ extension DeviceDetailViewModel {
 
     /// The saved row on `networkID` with `macAddress`'s real MAC, else at `ipAddress`, else (#720) a
     /// row saved before rows had a network with that real MAC, as `savedRow`'s second pool and the
-    /// Devices list read them; never one of those by address alone. Read only.
+    /// Devices list read them; never one of those by address alone, and only when exactly one has
+    /// that MAC (two are two saved records, and which is meant is unknown). Read only.
     static func existingRow(ipAddress: String, macAddress: String?, networkID: UUID?, in context: ModelContext) -> LocalDevice? {
         let all = (try? context.fetch(FetchDescriptor<LocalDevice>())) ?? []
         let rows = all.filter { $0.networkProfileID == networkID }
@@ -739,6 +740,7 @@ extension DeviceDetailViewModel {
             return row
         }
         guard networkID != nil, let mac else { return nil }
-        return all.first { $0.networkProfileID == nil && DeviceMatcher.normalizedMAC($0.macAddress) == mac }
+        let unassigned = all.filter { $0.networkProfileID == nil && DeviceMatcher.normalizedMAC($0.macAddress) == mac }
+        return unassigned.count == 1 ? unassigned.first : nil
     }
 }

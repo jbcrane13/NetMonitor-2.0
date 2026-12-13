@@ -525,7 +525,10 @@ extension UITestBootstrap {
         #endif
     }
 
+    #if DEBUG
+    /// One ID for every reading, so the list keeps the entry's row.
     private static let cachedScanDeviceID = UUID()
+    #endif
 
     /// With `UITEST_SCAN_CACHED_DEVICE=1` (Debug builds, #720), the UI-test feed and scan also list
     /// "uitest-cached": a cached entry that didn't answer the scan and has no saved row, so

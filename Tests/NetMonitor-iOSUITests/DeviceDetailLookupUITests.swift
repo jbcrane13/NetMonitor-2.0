@@ -56,7 +56,9 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         // (a) A device the scan found and saved opens its own details.
         let listed = row("192.168.1.12")
         requireExists(listed, timeout: 8, message: "The list should show 192.168.1.12")
-        XCTAssertFalse((listed.value as? String ?? "").localizedCaseInsensitiveContains("found"), "The scan should have saved 192.168.1.12")
+        // A saved row's value starts with its presence; a found-only entry says "Found in this scan".
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "Online"), object: listed)
+        XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 8), .completed, "The scan should have saved 192.168.1.12: \(listed.value ?? "")")
         listed.tap()
         requireExists(ui("screen_deviceDetail"), timeout: 8, message: "Detail should open for 192.168.1.12")
         let name = ui("deviceDetail_label_displayName")
@@ -66,7 +68,7 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
             .matching(NSPredicate(format: "label == %@", "192.168.1.12")).firstMatch
         requireExists(address, timeout: 5, message: "Detail should show the tapped device's address")
         let mac = app.staticTexts.matching(identifier: "deviceDetail_row_macAddress")
-            .matching(NSPredicate(format: "label CONTAINS[c] %@", "EE:02")).firstMatch
+            .matching(NSPredicate(format: "label == %@", "AA:BB:CC:DD:EE:02")).firstMatch
         requireExists(mac, timeout: 5, message: "Detail should show the tapped device's MAC")
         XCTAssertFalse(ui("deviceDetail_label_notFound").exists, "A listed, saved device must open")
         keepEvidence(named: "720-ios-1-listed-device-opens")

@@ -242,6 +242,7 @@ extension DeviceDetailViewModelTests {
         viewModel.loadDevice(ipAddress: "192.168.1.31", networkID: network, macAddress: "AA:BB:CC:00:00:31", context: context)
         #expect(join.isCurrent(discovery.discoveredDevicesToken))
         #expect(viewModel.device == nil)
+        // The literal pins the wording the user reads.
         #expect(viewModel.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
     }
 
@@ -286,6 +287,34 @@ extension DeviceDetailViewModelTests {
         let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
 
         viewModel.loadDevice(ipAddress: "192.168.1.41", networkID: network, macAddress: "AA:BB:CC:00:00:41", context: context)
+        #expect(viewModel.device == nil)
+        #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
+    }
+
+    /// Two network-less rows with one real MAC (written in different case) are two saved records
+    /// with their own notes: which one the user means is unknown, so neither opens, whichever was
+    /// saved first (#737 review).
+    @Test(arguments: [false, true])
+    func twoNetworklessRowsWithOneMACStayClosedAfterAPathUpdate(reversed: Bool) throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let network = UUID()
+        let upper = LocalDevice(ipAddress: "192.168.1.40", macAddress: "AA:BB:CC:00:00:40", hostname: "mini", networkProfileID: nil)
+        upper.notes = "Office"
+        let lower = LocalDevice(ipAddress: "192.168.1.44", macAddress: "aa:bb:cc:00:00:40", hostname: "mini-old", networkProfileID: nil)
+        lower.notes = "Garage"
+        for row in reversed ? [lower, upper] : [upper, lower] {
+            context.insert(row)
+            try context.save()
+        }
+        let join = NetworkJoinClock.forTests
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [Self.scanned("192.168.1.40", mac: "AA:BB:CC:00:00:40", vendor: "Apple", network: network)]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.generation.advance()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+
+        viewModel.loadDevice(ipAddress: "192.168.1.40", networkID: network, macAddress: "AA:BB:CC:00:00:40", context: context)
         #expect(viewModel.device == nil)
         #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
     }
