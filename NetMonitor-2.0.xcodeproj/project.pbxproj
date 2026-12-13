@@ -451,6 +451,7 @@
 		9B953BF60B627F12E2492BC6 /* SidebarFunctionalUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C78A2017DEA3D9CD49AFEC03 /* SidebarFunctionalUITests.swift */; };
 		9B9BFC4CEEC2B66B5E023EF8 /* AlertRulesMacTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4B868B680D20993A2B73BDE /* AlertRulesMacTests.swift */; };
 		9BC610FA652F6277B9BDBF5B /* PlainRuleSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 641B49378DDB53B51D7F16B2 /* PlainRuleSection.swift */; };
+		9C0FF2DDFBF3E87BBBEC3B61 /* FoundRowFreshnessUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02A9132D1EBE2128AD9328C /* FoundRowFreshnessUITests.swift */; };
 		9C2FC4CCB191BA03BD340929 /* SettingsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F792E6868E8E959ECCF16A5 /* SettingsViewModelTests.swift */; };
 		9CB44E9B8A42AAFAA6EDE989 /* CompanionPairingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08AD30364DB7186FE5B2F0C7 /* CompanionPairingUITests.swift */; };
 		9D5578CE36D8EB98A5201441 /* PortForwardsToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CFD2B94608B675AA14178CF /* PortForwardsToolView.swift */; };
@@ -1219,6 +1220,7 @@
 		9F3EF884CA115169781F6BB5 /* DNSLookupToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DNSLookupToolView.swift; sourceTree = "<group>"; };
 		9FB62E92429102C36516EB0F /* SavedDeviceListMacInventoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedDeviceListMacInventoryTests.swift; sourceTree = "<group>"; };
 		9FCDC97BB9134866F737D36C /* MenuBarCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarCommands.swift; sourceTree = "<group>"; };
+		A02A9132D1EBE2128AD9328C /* FoundRowFreshnessUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoundRowFreshnessUITests.swift; sourceTree = "<group>"; };
 		A02DB6EA4594C1AC7060BBB0 /* HealthGaugeCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthGaugeCard.swift; sourceTree = "<group>"; };
 		A242FEF3FDE1E77C8561270B /* DeviceDiscoveryCoordinatorFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDiscoveryCoordinatorFixtures.swift; sourceTree = "<group>"; };
 		A250E7592344D3DD67910685 /* DataSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSettingsView.swift; sourceTree = "<group>"; };
@@ -2329,6 +2331,7 @@
 				E6A543B7D3C0991842ACBCF5 /* DNSLookupToolUITests.swift */,
 				2633A89F5EDD7827E6D2D52D /* EventHistoryMigrationUITests.swift */,
 				2C7966052F5A865065D57EED /* ExportPDFUITests.swift */,
+				A02A9132D1EBE2128AD9328C /* FoundRowFreshnessUITests.swift */,
 				2926D7C25A7E15A889609FFE /* FunctionalSmokeTests.swift */,
 				4F942F3EB24C228A07F303EA /* GeoFenceSettingsUITests.swift */,
 				5464A172BCA9FDBB6E85362B /* GeoTraceUITests.swift */,
@@ -3644,6 +3647,7 @@
 				959693901BB91D0846391BE1 /* DeviceIdentitySuggestionUITests.swift in Sources */,
 				8920FD6896291B3F05978274 /* EventHistoryMigrationUITests.swift in Sources */,
 				5B717313F69059A0EE708968 /* ExportPDFUITests.swift in Sources */,
+				9C0FF2DDFBF3E87BBBEC3B61 /* FoundRowFreshnessUITests.swift in Sources */,
 				649AF90BFF963A05B7E1CE05 /* FunctionalSmokeTests.swift in Sources */,
 				B59FE87FA927961BCB358956 /* GeoFenceSettingsUITests.swift in Sources */,
 				AB3113830C51BB6EE21638C4 /* GeoTraceUITests.swift in Sources */,
