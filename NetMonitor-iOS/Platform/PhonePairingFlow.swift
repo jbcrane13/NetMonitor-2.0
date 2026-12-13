@@ -59,15 +59,6 @@ struct PhonePairingAttempt {
     let phoneNonce = CompanionPairingProof.makeNonce()
     var commitment: Data?
     var challengeVerified = false
-
-    init(kind: CompanionPairingProof.Kind, secret: Data, identity: CompanionIdentity, host: String?, port: UInt16, macName: String) {
-        self.kind = kind
-        self.secret = secret
-        self.identity = identity
-        self.host = host
-        self.port = port
-        self.macName = macName
-    }
 }
 
 /// The phone's steps of pairing (#590), free of sockets: what to send after the Mac's hello,
