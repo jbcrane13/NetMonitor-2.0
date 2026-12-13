@@ -97,13 +97,11 @@ final class DashboardUITests: IOSUITestCase {
     }
 
     func testMonitoringStatusTextShowsState() throws {
-        // ConnectionStatusHeader shows "MONITORING" or "OFFLINE"
+        // ConnectionStatusHeader shows one of the Home badge's words (#722)
+        requireExists(monitoringBadge, message: "Monitoring status should be visible in toolbar")
         XCTAssertTrue(
-            waitForEither([
-                app.staticTexts["MONITORING"].firstMatch,
-                app.staticTexts["OFFLINE"].firstMatch
-            ], timeout: 5),
-            "Monitoring status (MONITORING or OFFLINE) should be visible in toolbar"
+            Self.monitoringBadgeWords.contains(monitoringBadge.label),
+            "Monitoring status should be one of \(Self.monitoringBadgeWords), got '\(monitoringBadge.label)'"
         )
     }
 

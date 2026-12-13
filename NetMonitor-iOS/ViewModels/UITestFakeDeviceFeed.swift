@@ -125,7 +125,16 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     /// The one fake discovery the app uses under `UITEST_FAKE_DEVICES`: the dashboard and device
     /// detail see the same list and token (#628).
-    static let shared = UITestFakeDiscoveryService()
+    static let shared = UITestFakeDiscoveryService(hold: uiTestHold)
+
+    /// `UITEST_SCAN_HOLD_SECONDS=n` keeps each scan running for n seconds, so a test can see what
+    /// the app shows while one runs (#722).
+    private static var uiTestHold: Duration {
+        guard let seconds = ProcessInfo.processInfo.environment["UITEST_SCAN_HOLD_SECONDS"].flatMap(Double.init) else {
+            return .milliseconds(300)
+        }
+        return .seconds(seconds)
+    }
 
     func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {
         discoveredDevices
