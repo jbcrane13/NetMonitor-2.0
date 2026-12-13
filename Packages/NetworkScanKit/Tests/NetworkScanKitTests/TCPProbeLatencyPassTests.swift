@@ -26,7 +26,7 @@ struct TCPProbeLatencyPassTests {
         let latencies = await accumulator.snapshot().map(\.latency)
         #expect(latencies.count == 20)
         #expect(latencies.allSatisfy { $0 != nil })
-        #expect(latencies.compactMap(\.self).max() ?? .infinity <= 4)
+        #expect((latencies.compactMap(\.self).max() ?? .infinity) <= 4)
     }
 
     @Test("a device keeps the lowest of three readings, and the reading that found its port is not one of them")
@@ -78,6 +78,58 @@ struct TCPProbeLatencyPassTests {
         #expect(device?.latency == 3)
     }
 
+    @Test("run by the scan engine, every device that answers gets a latency even when the latency pass outlasts the engine's default deadline")
+    func latencyPassIsNotCutByTheEngineDefaultDeadline() async {
+        // 60 devices, 50 ms per connect: three readings each, 4 at a time, take over 2 s.
+        let phase = TCPProbeScanPhase { _, _, _, _ in
+            try? await Task.sleep(for: .milliseconds(50))
+            return 50
+        }
+        let ips = (1...60).map { "192.168.1.\($0)" }
+        let engine = ScanEngine(phaseTimeout: .seconds(1))
+        for ip in ips {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let started = ContinuousClock.now
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: ips)) { _, _ in }
+        let elapsed = ContinuousClock.now - started
+
+        #expect(devices.count == 60)
+        #expect(devices.filter { $0.latency == nil }.isEmpty)
+        #expect(elapsed < .seconds(10))
+    }
+
+    @Test("once the refinement window has passed, each device gets one reading")
+    func lateDevicesGetOneReading() async {
+        // Only port 80 answers. The window is already over when the latency pass starts.
+        let connects = ConnectCounter()
+        let phase = TCPProbeScanPhase(latencyRefinementWindow: .zero) { ip, port, _, _ in
+            guard port == 80 else { return nil }
+            await connects.record(ip)
+            return 20
+        }
+        let ips = (1...8).map { "192.168.1.\($0)" }
+        let accumulator = ScanAccumulator()
+        for ip in ips {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        await phase.execute(context: Self.context(hosts: ips), accumulator: accumulator) { _ in }
+
+        #expect(await accumulator.snapshot().filter { $0.latency == nil }.isEmpty)
+        // One connect finds the port and one reads the latency.
+        for ip in ips {
+            #expect(await connects.count(for: ip) == 2)
+        }
+    }
+
+    @Test("the phase asks the engine for 60 s: discovery plus the latency pass")
+    func phaseDeadline() {
+        #expect(TCPProbeScanPhase().timeout == .seconds(60))
+    }
+
     /// A device an earlier phase listed without a latency.
     private static func knownDevice(_ ip: String) -> DiscoveredDevice {
         DiscoveredDevice(
@@ -121,5 +173,18 @@ private actor ScriptedReadings {
 
     func next() -> Double? {
         remaining.isEmpty ? nil : remaining.removeFirst()
+    }
+}
+
+/// Counts the connects made to each address.
+private actor ConnectCounter {
+    private var counts: [String: Int] = [:]
+
+    func record(_ ip: String) {
+        counts[ip, default: 0] += 1
+    }
+
+    func count(for ip: String) -> Int {
+        counts[ip, default: 0]
     }
 }

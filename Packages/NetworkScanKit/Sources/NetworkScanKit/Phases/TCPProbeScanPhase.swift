@@ -48,15 +48,31 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
     private let timedConnect: TimedConnect
 
+    /// The engine's default deadline (30 s) fits discovery alone. The latency pass after it
+    /// reads a few hosts at a time, so the phase asks for 30 s more; otherwise the engine
+    /// cuts the pass and the devices it hadn't reached keep no latency (#728).
+    public let timeout: Duration?
+
+    /// How long the latency pass takes ``latencySampleCount`` readings per device. After
+    /// that each remaining device gets one reading, so a slow network costs the later
+    /// devices precision, not their latency.
+    let latencyRefinementWindow: Duration
+
     public init(maxConcurrentHosts: Int = 40) {
         self.init(maxConcurrentHosts: maxConcurrentHosts, timedConnect: Self.connectAndTime)
     }
 
     /// Test seam: replaces the timed connect used to find a known device's answering port
-    /// and to read latency.
-    init(maxConcurrentHosts: Int = 40, timedConnect: @escaping TimedConnect) {
+    /// and to read latency, and lets a test shorten the refinement window.
+    init(
+        maxConcurrentHosts: Int = 40,
+        latencyRefinementWindow: Duration = .seconds(10),
+        timedConnect: @escaping TimedConnect
+    ) {
         self.maxConcurrentHosts = maxConcurrentHosts
+        self.latencyRefinementWindow = latencyRefinementWindow
         self.timedConnect = timedConnect
+        timeout = .seconds(60)
     }
 
     public func execute(
@@ -291,44 +307,52 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     ) async -> PortProbeOutcome {
         guard !Task.isCancelled else { return .failed }
 
-        let result = await withConnectionSlot { () async -> PortProbeOutcome in
-            let host = NWEndpoint.Host(ip)
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .failed }
-            let endpoint = NWEndpoint.hostPort(host: host, port: nwPort)
-            let params = NWParameters.tcp
-            if let requiredInterfaceType {
-                params.requiredInterfaceType = requiredInterfaceType
-            }
+        let result = await withConnectionSlot {
+            await connect(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType)
+        }
+        return result ?? .failed
+    }
 
-            let connection = NWConnection(to: endpoint, using: params)
-            let startTime = Date()
-
-            return await withNWConnection(connection, timeout: timeout, timeoutValue: .timeout) { state in
-                let elapsed = Date().timeIntervalSince(startTime) * 1000
-                switch state {
-                case .ready:
-                    return .complete(.reachable(latency: elapsed))
-                case .failed(let error):
-                    if case NWError.posix(let code) = error, code == .ECONNREFUSED {
-                        return .complete(.refused(latency: elapsed))
-                    }
-                    return .complete(.failed)
-                case .waiting(let error):
-                    // Network reports a reset as ECONNREFUSED in .waiting, not .failed (#727);
-                    // the reset still proves the host is there, as in `connectAndTime`.
-                    if case NWError.posix(let code) = error, code == .ECONNREFUSED {
-                        return .complete(.refused(latency: elapsed))
-                    }
-                    return nil
-                case .cancelled:
-                    return .complete(.failed)
-                default:
-                    return nil
-                }
-            }
+    /// One TCP connect, timed from start to the handshake or the reset.
+    private static func connect(
+        ip: String,
+        port: UInt16,
+        timeout: Duration,
+        requiredInterfaceType: NWInterface.InterfaceType?
+    ) async -> PortProbeOutcome {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .failed }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: nwPort)
+        let params = NWParameters.tcp
+        if let requiredInterfaceType {
+            params.requiredInterfaceType = requiredInterfaceType
         }
 
-        return result ?? .failed
+        let connection = NWConnection(to: endpoint, using: params)
+        let startTime = Date()
+
+        return await withNWConnection(connection, timeout: timeout, timeoutValue: .timeout) { state in
+            let elapsed = Date().timeIntervalSince(startTime) * 1000
+            switch state {
+            case .ready:
+                return .complete(.reachable(latency: elapsed))
+            case .failed(let error):
+                if case NWError.posix(let code) = error, code == .ECONNREFUSED {
+                    return .complete(.refused(latency: elapsed))
+                }
+                return .complete(.failed)
+            case .waiting(let error):
+                // Network reports a reset as ECONNREFUSED in .waiting, not .failed (#727);
+                // the reset still proves the host is there.
+                if case NWError.posix(let code) = error, code == .ECONNREFUSED {
+                    return .complete(.refused(latency: elapsed))
+                }
+                return nil
+            case .cancelled:
+                return .complete(.failed)
+            default:
+                return nil
+            }
+        }
     }
 }
 
@@ -367,21 +391,25 @@ extension TCPProbeScanPhase {
     }
 
     /// Reads each device's latency on the port that answered, a few hosts at a time, and
-    /// keeps the lowest of ``latencySampleCount`` readings.
+    /// keeps the lowest of ``latencySampleCount`` readings. Once ``latencyRefinementWindow``
+    /// has passed, the devices still waiting get one reading each.
     private func measureLatency(
         of hosts: [AnsweredHost],
         tracker: RTTTracker,
         accumulator: ScanAccumulator,
         requiredInterfaceType: NWInterface.InterfaceType?
     ) async {
-        let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: Self.latencyPassConcurrency)
         let timedConnect = self.timedConnect
+        let refineUntil = ContinuousClock.now + latencyRefinementWindow
 
-        await forEachBounded(hosts, limit: concurrencyLimit, operation: { host -> (String, Double?) in
+        // Not reduced under thermal pressure: 4 connections is already far below what
+        // discovery keeps in flight, and fewer would stretch the pass past the phase deadline.
+        await forEachBounded(hosts, limit: Self.latencyPassConcurrency, operation: { host -> (String, Double?) in
             let timeoutMs = await tracker.adaptiveTimeout(base: 500)
+            let readings = ContinuousClock.now < refineUntil ? Self.latencySampleCount : 1
             let lowest = await withConnectionSlot { () async -> Double? in
                 var lowest: Double?
-                for _ in 0..<Self.latencySampleCount {
+                for _ in 0..<readings {
                     // A port that stops answering won't answer the next reading either.
                     guard !Task.isCancelled,
                           let reading = await timedConnect(host.ip, host.port, .milliseconds(timeoutMs), requiredInterfaceType)
@@ -390,6 +418,7 @@ extension TCPProbeScanPhase {
                 }
                 return lowest
             }
+            // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
             return (host.ip, lowest.flatMap(\.self))
         }, onResult: { ip, latency in
             if let latency {
@@ -431,45 +460,18 @@ extension TCPProbeScanPhase {
         return port.map { AnsweredHost(ip: ip, port: $0) }
     }
 
-    /// One TCP connect, timed from start to the handshake or the reset.
+    /// The time of one TCP connect that was answered, by a handshake or a reset.
     private static func connectAndTime(
         ip: String,
         port: UInt16,
         timeout: Duration,
         requiredInterfaceType: NWInterface.InterfaceType?
     ) async -> Double? {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
-        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: nwPort)
-        let params = NWParameters.tcp
-        if let requiredInterfaceType {
-            params.requiredInterfaceType = requiredInterfaceType
-        }
-
-        let connection = NWConnection(to: endpoint, using: params)
-        let startTime = Date()
-
-        return await withNWConnection(connection, timeout: timeout, timeoutValue: nil) { state in
-            let elapsed = Date().timeIntervalSince(startTime) * 1000
-            switch state {
-            case .ready:
-                return .complete(elapsed)
-            case .failed(let error):
-                if case NWError.posix(let code) = error, code == .ECONNREFUSED {
-                    return .complete(elapsed)
-                }
-                return .complete(nil)
-            case .cancelled:
-                return .complete(nil)
-            case .waiting(let error):
-                // Some devices report ECONNREFUSED in .waiting rather than .failed.
-                // The RST still proves reachability, so capture the latency.
-                if case NWError.posix(let code) = error, code == .ECONNREFUSED {
-                    return .complete(elapsed)
-                }
-                return nil
-            default:
-                return nil
-            }
+        switch await connect(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType) {
+        case .reachable(let latency), .refused(let latency):
+            latency
+        case .timeout, .failed:
+            nil
         }
     }
 }
