@@ -34,9 +34,12 @@ final class DeviceGroupingDetailTests {
         return row
     }
 
-    func detail(_ row: LocalDevice) -> DeviceDetailViewModel {
+    func detail(
+        _ row: LocalDevice, groupSave: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
+    ) -> DeviceDetailViewModel {
         let viewModel = DeviceDetailViewModel(
-            deviceDiscoveryService: MockDeviceDiscoveryService(), references: [], clock: { [now] in now }, joinClock: .forTests
+            deviceDiscoveryService: MockDeviceDiscoveryService(), references: [], clock: { [now] in now }, joinClock: .forTests,
+            groupSave: groupSave
         )
         viewModel.loadDevice(id: row.id, context: context)
         return viewModel

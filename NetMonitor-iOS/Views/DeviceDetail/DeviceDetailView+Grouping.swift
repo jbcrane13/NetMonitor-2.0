@@ -163,7 +163,8 @@ struct GroupingUndoToast: View {
 }
 
 /// Device detail's grouping presentations: the "Same device as…" picker, the confirmation that
-/// overrides an earlier "Not the same device", and the undo toast.
+/// overrides an earlier "Not the same device", the undo toast, and the alert for a grouping or
+/// interface change that couldn't be saved (#725).
 struct DeviceGroupingPresentation: ViewModifier {
     let viewModel: DeviceDetailViewModel
     @Binding var showsSameDeviceAs: Bool
@@ -193,6 +194,20 @@ struct DeviceGroupingPresentation: ViewModifier {
                     GroupingUndoToast(viewModel: viewModel, toast: toast)
                 }
             }
+            .alert("Couldn't Save", isPresented: isShowingActionError) {
+                Button("OK") { viewModel.dismissActionError() }
+                    .accessibilityIdentifier("deviceDetail_button_dismissActionError")
+            } message: {
+                Text(viewModel.actionError ?? "")
+            }
+    }
+
+    private var isShowingActionError: Binding<Bool> {
+        Binding(get: { viewModel.actionError != nil }, set: { isShown in
+            if !isShown {
+                viewModel.dismissActionError()
+            }
+        })
     }
 
     private var isConfirmingOverride: Binding<Bool> {

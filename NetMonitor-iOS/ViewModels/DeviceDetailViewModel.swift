@@ -45,6 +45,8 @@ final class DeviceDetailViewModel {
     let dispatcher: (any DeviceEventDispatcherProtocol)?
     /// A probe's result is saved only if no path update or resume happened since it started (#628).
     private let joinClock: NetworkJoinClock
+    /// How `DeviceGroupWriter` saves a grouping or interface change; tests make it fail (#725).
+    let groupSave: @MainActor (ModelContext) throws -> Void
     /// Suggestions, the override confirmation and the undo toast (#594 PR2).
     let grouping = DeviceGroupingState()
     private(set) var modelContext: ModelContext?
@@ -85,9 +87,11 @@ final class DeviceDetailViewModel {
         scanHistory: ScanHistory = ScanHistory(),
         clock: @escaping @MainActor () -> Date = Date.init,
         dispatcher: (any DeviceEventDispatcherProtocol)? = nil,
-        joinClock: NetworkJoinClock = .shared
+        joinClock: NetworkJoinClock = .shared,
+        groupSave: @escaping @MainActor (ModelContext) throws -> Void = UITestBootstrap.groupSave
     ) {
         self.joinClock = joinClock
+        self.groupSave = groupSave
         self.dispatcher = dispatcher
         self.macLookupService = macLookupService
         self.nameResolver = nameResolver
@@ -122,6 +126,7 @@ final class DeviceDetailViewModel {
         suggestionTask = nil
         suggestionFingerprint = nil
         modelContext = context
+        error = nil
         nameLookup = .savedAddress
         let live = Self.liveScan(deviceDiscoveryService)
         let scanned = live.first { $0.ipAddress == ipAddress && (networkID == nil || $0.networkProfileID == networkID) }
@@ -459,6 +464,7 @@ extension DeviceDetailViewModel {
         suggestionTask = nil
         suggestionFingerprint = nil
         modelContext = context
+        error = nil
         openedMember = nil
         showDevice(of: Self.row(named: id, in: context))
         // No address is probed unless the latest completed scan confirms the device is there:
@@ -658,7 +664,7 @@ extension DeviceDetailViewModel {
         else { return }
         prepareForLeaving(member)
         do {
-            try DeviceGroupWriter(context: modelContext, references: references).removeInterface(member.id)
+            try DeviceGroupWriter(context: modelContext, references: references, save: groupSave).removeInterface(member.id)
         } catch {
             self.error = "The interface couldn't be removed. Try again."
             return
@@ -699,6 +705,17 @@ extension DeviceDetailViewModel {
 // MARK: - Observation tokens (#628)
 
 extension DeviceDetailViewModel {
+    /// A failed grouping or interface change, shown as an alert while a device is open (#725).
+    /// Why a device couldn't open isn't one: the not-found screen shows that.
+    var actionError: String? {
+        device == nil ? nil : error
+    }
+
+    /// The alert was dismissed: the message is gone, so it can't show again later.
+    func dismissActionError() {
+        error = nil
+    }
+
     /// Shown when the tapped device has no saved row and the scan that listed it is no longer current (#628).
     static let interruptedScanMessage = "The network changed since the scan that found this device. Scan again to open it."
     /// Shown when the tapped device has no saved row and didn't answer the latest scan (#720).

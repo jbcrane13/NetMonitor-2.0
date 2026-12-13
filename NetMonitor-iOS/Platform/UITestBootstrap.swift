@@ -669,6 +669,24 @@ extension UITestBootstrap {
     }
 }
 
+// MARK: - Failing grouping writes (#725)
+
+extension UITestBootstrap {
+    private struct GroupWriteFailure: Error {}
+
+    /// How device detail's `DeviceGroupWriter` saves. With `UITEST_GROUP_WRITE_FAILS=1` (Debug
+    /// builds) every such save fails, so a UI test sees what a failed grouping or interface change
+    /// shows; otherwise, and always in release builds, the context's own save.
+    static let groupSave: @MainActor (ModelContext) throws -> Void = {
+        #if DEBUG
+        if isUITesting, ProcessInfo.processInfo.environment["UITEST_GROUP_WRITE_FAILS"] == "1" {
+            return { _ in throw GroupWriteFailure() }
+        }
+        #endif
+        return { try $0.save() }
+    }()
+}
+
 // MARK: - Grouping (#594 PR2)
 
 extension UITestBootstrap {
