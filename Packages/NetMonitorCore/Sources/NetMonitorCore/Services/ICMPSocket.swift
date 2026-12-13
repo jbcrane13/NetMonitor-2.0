@@ -32,6 +32,8 @@ struct ICMPResponse {
     let sourceIP: String?
     /// Round-trip time in milliseconds, measured with ContinuousClock.
     let rtt: Double
+    /// The TTL the packet arrived with, from its IP header; nil when the kernel gave no IP header.
+    var ttl: Int?
 }
 
 // MARK: - ICMPSocket Actor
@@ -319,18 +321,22 @@ actor ICMPSocket {
 
         // Skip IP header if present (check IP version nibble)
         let ipOffset: Int
+        // The reply's TTL is byte 8 of its IP header (#724).
+        let ttl: Int?
         if (buffer[0] >> 4) == 4 {
             // IPv4: header length is lower nibble * 4
             ipOffset = Int(buffer[0] & 0x0F) * 4
+            ttl = buffer.count > 8 ? Int(buffer[8]) : nil
         } else {
             // No IP header (kernel stripped it) — start at 0
             ipOffset = 0
+            ttl = nil
         }
 
-        let icmp = Array(buffer[ipOffset...])
-        guard icmp.count >= 8 else {
+        guard buffer.count >= ipOffset + 8 else {
             return ICMPResponse(kind: .error, sourceIP: sourceIP, rtt: rtt)
         }
+        let icmp = Array(buffer[ipOffset...])
 
         let icmpType = icmp[0]
 
@@ -340,7 +346,8 @@ actor ICMPSocket {
             return ICMPResponse(
                 kind: .echoReply(sequence: respSeq),
                 sourceIP: sourceIP,
-                rtt: rtt
+                rtt: rtt,
+                ttl: ttl
             )
 
         case ICMPType.timeExceeded.rawValue:
@@ -357,7 +364,8 @@ actor ICMPSocket {
                     originalSequence: originalSeq
                 ),
                 sourceIP: sourceIP,
-                rtt: rtt
+                rtt: rtt,
+                ttl: ttl
             )
 
         default:
@@ -403,8 +411,8 @@ actor ICMPSocket {
         var buf = [UInt8](repeating: 0, count: 1024)
         var drained = 0
         while true {
-            let n = recv(fd, &buf, buf.count, MSG_DONTWAIT)
-            if n <= 0 {
+            let received = recv(fd, &buf, buf.count, MSG_DONTWAIT)
+            if received <= 0 {
                 break
             }
             drained += 1
@@ -422,6 +430,6 @@ actor ICMPSocket {
         var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         let result = inet_ntop(AF_INET, &addrCopy.sin_addr, &buffer, socklen_t(INET_ADDRSTRLEN))
         guard result != nil else { return nil }
-        return String(decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return String(bytes: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, encoding: .utf8)
     }
 }

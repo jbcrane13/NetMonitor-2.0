@@ -833,7 +833,7 @@ struct DevicePingSheet: View {
                         pingResults.append("Request timeout for icmp_seq \(result.sequence)")
                     } else {
                         let ip = result.ipAddress ?? result.host
-                        pingResults.append("\(result.size) bytes from \(ip): icmp_seq=\(result.sequence) ttl=\(result.ttl) time=\(result.timeText)")
+                        pingResults.append("\(result.size) bytes from \(ip): icmp_seq=\(result.sequence)\(result.ttl.map { " ttl=\($0)" } ?? "") time=\(result.timeText)")
                     }
                 }
             }

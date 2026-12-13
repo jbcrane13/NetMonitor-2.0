@@ -17,7 +17,8 @@ public struct PingResult: Identifiable, Sendable {
     public let sequence: Int
     public let host: String
     public let ipAddress: String?
-    public let ttl: Int
+    /// The TTL the reply arrived with; nil when there is none to read (a timeout, a TCP probe).
+    public let ttl: Int?
     public let time: Double
     public let size: Int
     public let isTimeout: Bool
@@ -28,7 +29,7 @@ public struct PingResult: Identifiable, Sendable {
         sequence: Int,
         host: String,
         ipAddress: String? = nil,
-        ttl: Int,
+        ttl: Int?,
         time: Double,
         size: Int = 64,
         isTimeout: Bool = false,

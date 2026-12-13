@@ -118,8 +118,8 @@ struct PingToolView: View {
                             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                                 .foregroundStyle(Theme.Colors.crystalBase)
                             AxisValueLabel {
-                                if let v = value.as(Double.self) {
-                                    Text(String(format: "%.0f", v))
+                                if let milliseconds = value.as(Double.self) {
+                                    Text(String(format: "%.0f", milliseconds))
                                         .font(.caption2)
                                         .foregroundStyle(Theme.Colors.textTertiary)
                                 }
@@ -131,8 +131,8 @@ struct PingToolView: View {
                             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                                 .foregroundStyle(Theme.Colors.crystalBase)
                             AxisValueLabel {
-                                if let v = value.as(Int.self) {
-                                    Text("\(v)")
+                                if let sequence = value.as(Int.self) {
+                                    Text("\(sequence)")
                                         .font(.caption2)
                                         .foregroundStyle(Theme.Colors.textTertiary)
                                 }
@@ -336,7 +336,9 @@ private struct PingResultRow: View {
                 if showDetailed {
                     HStack(spacing: Theme.Layout.smallCornerRadius) {
                         Label("\(result.size) bytes", systemImage: "doc")
-                        Label("TTL \(result.ttl)", systemImage: "clock")
+                        if let ttl = result.ttl {
+                            Label("TTL \(ttl)", systemImage: "clock")
+                        }
                     }
                     .font(.caption2)
                     .foregroundStyle(Theme.Colors.textTertiary)

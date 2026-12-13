@@ -124,8 +124,8 @@ struct ICMPSocketTests {
         buf[7] = UInt8(seq & 0xFF)
 
         let response = ICMPSocket.parseResponse(buffer: buf, sourceIP: "8.8.8.8", rtt: 12.5)
-        if case .echoReply(let s) = response.kind {
-            #expect(s == seq)
+        if case .echoReply(let parsed) = response.kind {
+            #expect(parsed == seq)
         } else {
             Issue.record("Expected echoReply, got \(response.kind)")
         }
@@ -145,8 +145,8 @@ struct ICMPSocketTests {
         buf[35] = UInt8(origSeq & 0xFF)
 
         let response = ICMPSocket.parseResponse(buffer: buf, sourceIP: "10.0.0.1", rtt: 3.2)
-        if case .timeExceeded(let routerIP, let s) = response.kind {
-            #expect(s == origSeq)
+        if case .timeExceeded(let routerIP, let parsed) = response.kind {
+            #expect(parsed == origSeq)
             #expect(routerIP == "10.0.0.1")
         } else {
             Issue.record("Expected timeExceeded, got \(response.kind)")
@@ -185,8 +185,8 @@ struct ICMPSocketTests {
         buf[icmpStart + 7] = UInt8(seq & 0xFF)
 
         let response = ICMPSocket.parseResponse(buffer: buf, sourceIP: "1.2.3.4", rtt: 5.0)
-        if case .echoReply(let s) = response.kind {
-            #expect(s == seq, "Should extract sequence after skipping 20-byte IP header")
+        if case .echoReply(let parsed) = response.kind {
+            #expect(parsed == seq, "Should extract sequence after skipping 20-byte IP header")
         } else {
             Issue.record("Expected echoReply after IP header skip, got \(response.kind)")
         }
@@ -210,5 +210,54 @@ struct ICMPSocketTests {
         #expect(!ICMPSocket.isOwnEchoReply(sequence: 1, sourceIP: "1.1.1.1", expectedSequence: 1, target: "8.8.8.8"))
         #expect(!ICMPSocket.isOwnEchoReply(sequence: 2, sourceIP: "8.8.8.8", expectedSequence: 1, target: "8.8.8.8"))
         #expect(!ICMPSocket.isOwnEchoReply(sequence: 1, sourceIP: nil, expectedSequence: 1, target: "8.8.8.8"))
+    }
+
+    // MARK: - TTL from the reply's IP header (#724)
+
+    /// An echo reply as the socket returns it: a 20-byte IPv4 header, then the ICMP header.
+    private func echoReplyWithIPHeader(ttl: UInt8, sequence: UInt16 = 7) -> [UInt8] {
+        var buf = [UInt8](repeating: 0, count: 28)
+        buf[0] = 0x45 // IPv4, header length 5 words
+        buf[8] = ttl
+        buf[9] = 1 // ICMP
+        buf[20] = 0 // Echo Reply
+        buf[26] = UInt8(sequence >> 8)
+        buf[27] = UInt8(sequence & 0xFF)
+        return buf
+    }
+
+    @Test("parseResponse reads the reply's TTL from byte 8 of the IP header", arguments: [128, 255, 64, 1] as [UInt8])
+    func parseResponseReadsTTL(ttl: UInt8) {
+        let response = ICMPSocket.parseResponse(buffer: echoReplyWithIPHeader(ttl: ttl), sourceIP: "192.168.1.20", rtt: 1)
+        #expect(response.ttl == Int(ttl))
+        if case .echoReply(let sequence) = response.kind {
+            #expect(sequence == 7)
+        } else {
+            Issue.record("Expected echoReply, got \(response.kind)")
+        }
+    }
+
+    @Test("parseResponse reports no TTL when the kernel stripped the IP header")
+    func parseResponseWithoutIPHeaderHasNoTTL() {
+        // Type 0, sequence 7, and a byte 8 that would read as a TTL if it were taken for one.
+        let buf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 7, 200, 0]
+        let response = ICMPSocket.parseResponse(buffer: buf, sourceIP: "192.168.1.20", rtt: 1)
+        #expect(response.ttl == nil)
+        if case .echoReply = response.kind {} else {
+            Issue.record("Expected echoReply, got \(response.kind)")
+        }
+    }
+
+    @Test("parseResponse: an IP header cut short of its ICMP message is an error with no TTL")
+    func parseResponseTruncatedAfterIPHeader() {
+        // Claims a 20-byte IP header but holds 12 bytes in all.
+        var buf = [UInt8](repeating: 0, count: 12)
+        buf[0] = 0x45
+        buf[8] = 128
+        let response = ICMPSocket.parseResponse(buffer: buf, sourceIP: "192.168.1.20", rtt: 1)
+        #expect(response.ttl == nil)
+        if case .error = response.kind {} else {
+            Issue.record("Expected error, got \(response.kind)")
+        }
     }
 }
