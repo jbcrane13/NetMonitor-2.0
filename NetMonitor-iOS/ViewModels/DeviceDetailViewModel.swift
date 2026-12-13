@@ -136,9 +136,9 @@ final class DeviceDetailViewModel {
             let row = Self.existingRow(ipAddress: ipAddress, macAddress: macAddress, networkID: network, in: context)
             openedMember = row
             showDevice(of: row)
-            if row == nil {
-                error = Self.interruptedScanMessage
-            }
+            // #720: only a device that answered a scan the network has since left is "the network
+            // changed"; one missing from the live list (cold launch's disk cache) or cached is not.
+            error = row != nil ? nil : (scanned?.isCached == false ? Self.interruptedScanMessage : Self.notInLatestScanMessage)
             return
         }
         probeToken = listToken
@@ -701,6 +701,8 @@ extension DeviceDetailViewModel {
 extension DeviceDetailViewModel {
     /// Shown when the tapped device has no saved row and the scan that listed it is no longer current (#628).
     static let interruptedScanMessage = "The network changed since the scan that found this device. Scan again to open it."
+    /// Shown when the tapped device has no saved row and didn't answer the latest scan (#720).
+    static let notInLatestScanMessage = "This device didn't answer the latest scan and has no saved details yet. Scan again to open it."
 
     /// The row a probe started on, to save its result (#628): only while the probe's token is
     /// current, checked in the block that writes; fetched by ID from the context, else from the
@@ -723,12 +725,22 @@ extension DeviceDetailViewModel {
         clock.isCurrent(token)
     }
 
-    /// The saved row on `networkID` with `macAddress`'s real MAC, else at `ipAddress`; read only.
+    /// The saved row on `networkID` with `macAddress`'s real MAC, else at `ipAddress`, else (#720) a
+    /// row saved before rows had a network with that real MAC, as `savedRow`'s second pool and the
+    /// Devices list read them; never one of those by address alone, and only when exactly one has
+    /// that MAC (two are two saved records, and which is meant is unknown). Read only.
     static func existingRow(ipAddress: String, macAddress: String?, networkID: UUID?, in context: ModelContext) -> LocalDevice? {
-        let rows = ((try? context.fetch(FetchDescriptor<LocalDevice>())) ?? []).filter { $0.networkProfileID == networkID }
-        if let mac = DeviceMatcher.normalizedMAC(macAddress), let row = rows.first(where: { DeviceMatcher.normalizedMAC($0.macAddress) == mac }) {
+        let all = (try? context.fetch(FetchDescriptor<LocalDevice>())) ?? []
+        let rows = all.filter { $0.networkProfileID == networkID }
+        let mac = DeviceMatcher.normalizedMAC(macAddress)
+        if let mac, let row = rows.first(where: { DeviceMatcher.normalizedMAC($0.macAddress) == mac }) {
             return row
         }
-        return rows.first { $0.ipAddress == ipAddress }
+        if let row = rows.first(where: { $0.ipAddress == ipAddress }) {
+            return row
+        }
+        guard networkID != nil, let mac else { return nil }
+        let unassigned = all.filter { $0.networkProfileID == nil && DeviceMatcher.normalizedMAC($0.macAddress) == mac }
+        return unassigned.count == 1 ? unassigned.first : nil
     }
 }

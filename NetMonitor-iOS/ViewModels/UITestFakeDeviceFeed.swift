@@ -52,7 +52,7 @@ final class UITestFakeDeviceFeed {
                 // finds the rows scans saved there (#582).
                 networkProfileID: UITestBootstrap.networkProfileID
             )
-        }
+        } + UITestBootstrap.cachedScanDevices
     }
 
     func startIfNeeded() {
@@ -117,7 +117,8 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
                 latency: device.latency,
                 discoveredAt: device.discoveredAt,
                 source: device.source,
-                networkProfileID: UITestBootstrap.networkProfileID
+                networkProfileID: UITestBootstrap.networkProfileID,
+                isCached: device.isCached
             )
         } + UITestBootstrap.ruleScanDevices + UITestBootstrap.bonjourGroupScanDevices()
     }

@@ -80,7 +80,7 @@ struct DeviceDetailView: View {
                 ContentUnavailableView(
                     "Device Not Found",
                     systemImage: "questionmark.circle",
-                    description: Text("No device found at \(enteredAddress)")
+                    description: Text(viewModel.error ?? "No device found at \(enteredAddress)")
                 )
                 .accessibilityIdentifier("deviceDetail_label_notFound")
             }
