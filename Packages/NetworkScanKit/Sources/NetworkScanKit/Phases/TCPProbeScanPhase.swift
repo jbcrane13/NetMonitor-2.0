@@ -137,7 +137,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     }
 
     /// Per-port probe outcome.
-    private enum PortProbeOutcome {
+    enum PortProbeOutcome {
         case reachable(latency: Double)
         case refused(latency: Double)
         case timeout
@@ -244,7 +244,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         }
     }
 
-    private static func probePort(
+    static func probePort(
         ip: String,
         port: UInt16,
         timeout: Duration,
@@ -274,6 +274,13 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                         return .complete(.refused(latency: elapsed))
                     }
                     return .complete(.failed)
+                case .waiting(let error):
+                    // Network reports a reset as ECONNREFUSED in .waiting, not .failed (#727);
+                    // the reset still proves the host is there, as in `singlePortLatencyProbe`.
+                    if case NWError.posix(let code) = error, code == .ECONNREFUSED {
+                        return .complete(.refused(latency: elapsed))
+                    }
+                    return nil
                 case .cancelled:
                     return .complete(.failed)
                 default:
@@ -314,7 +321,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     /// even when they silently drop packets on well-known ports.
     private static let latencyProbePorts: [NWEndpoint.Port] = {
         let highPort = UInt16.random(in: 33_000...44_000)
-        return [.http, .https, NWEndpoint.Port(rawValue: 22)!, NWEndpoint.Port(rawValue: highPort)!]
+        return [.http, .https, .ssh, NWEndpoint.Port(integerLiteral: highPort)]
     }()
 
     /// Multi-port TCP connect for latency measurement — tries common ports concurrently,
