@@ -130,10 +130,12 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// `UITEST_SCAN_HOLD_SECONDS=n` keeps each scan running for n seconds, so a test can see what
     /// the app shows while one runs (#722).
     private static var uiTestHold: Duration {
-        guard let seconds = ProcessInfo.processInfo.environment["UITEST_SCAN_HOLD_SECONDS"].flatMap(Double.init) else {
-            return .milliseconds(300)
+        #if DEBUG
+        if UITestBootstrap.isUITesting, let seconds = ProcessInfo.processInfo.environment["UITEST_SCAN_HOLD_SECONDS"].flatMap(Double.init) {
+            return .seconds(seconds)
         }
-        return .seconds(seconds)
+        #endif
+        return .milliseconds(300)
     }
 
     func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {

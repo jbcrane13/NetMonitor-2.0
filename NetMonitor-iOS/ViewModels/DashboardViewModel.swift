@@ -17,16 +17,18 @@ final class DashboardViewModel {
     /// The saved devices each reconciled scan found, counted as devices (#594).
     private let deviceSummaries: SavedDeviceSummaryModel
     private var autoRefreshStartedAt: Date?
+    private let joinClock: NetworkJoinClock
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
     private var lastLoggedWiFiSSID: String?
     /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
     private(set) var autoRefreshSetting = 0
-    /// Whether the last finished refresh found a gateway, and the path it ran on; nil until one
-    /// finishes (#722).
-    private var gatewayResult: (found: Bool, isConnected: Bool, connectionType: ConnectionType)?
-    /// The last gateway that answered, so one that stops answering is told from one that never does.
-    private var answeringGatewayIP: String?
+    /// Whether the last finished refresh found a gateway, and the network it ran on; nil until
+    /// one finishes (#722).
+    private var gatewayResult: GatewayResult?
+    /// The last gateway that answered on this network, so one that stops answering is told from
+    /// one that never does.
+    private var answeringGateway: (ip: String, join: JoinToken)?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -72,6 +74,7 @@ final class DashboardViewModel {
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil,
         deviceSummaries: SavedDeviceSummaryModel = .shared,
+        joinClock: NetworkJoinClock = .shared,
         now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.networkMonitor = networkMonitor
@@ -86,6 +89,7 @@ final class DashboardViewModel {
         self.userDefaults = userDefaults
         self.reviewPrompt = reviewPrompt
         self.deviceSummaries = deviceSummaries
+        self.joinClock = joinClock
         self.now = now
         self.sessionStartTime = Date()
         readAutoRefreshSetting()
@@ -239,8 +243,9 @@ final class DashboardViewModel {
             )
         }
 
+        let join = joinClock.token(for: nil)
         await gatewayService.detectGateway()
-        recordGatewayResult()
+        recordGatewayResult(startedUnder: join)
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -458,25 +463,56 @@ extension DashboardViewModel {
         )
     }
 
+    /// What a refresh learned about the gateway, with the network it was measured on.
+    private struct GatewayResult {
+        let found: Bool
+        /// Taken before the detection started: any join since makes the result another network's.
+        let join: JoinToken
+        let isConnected: Bool
+        let connectionType: ConnectionType
+    }
+
     /// Whether the last finished refresh found a gateway; nil until one finishes, and once the
-    /// path is no longer the one it ran on.
+    /// phone is no longer on the network it ran on. The join says so for a move between two
+    /// networks of one type; the path says so at once, since the view observes it.
     private var lastRefreshFoundGateway: Bool? {
-        guard let result = gatewayResult, result.isConnected == isConnected, result.connectionType == connectionType else {
+        guard let result = gatewayResult, joinClock.isCurrent(result.join),
+              result.isConnected == isConnected, result.connectionType == connectionType
+        else {
             return nil
         }
         return result.found
     }
 
     /// The gateway's address is still known, or guessed from the subnet, when the router is down:
-    /// so a gateway that answered before and did not this time counts as not found. One that has
-    /// never answered may only ignore pings.
-    private func recordGatewayResult() {
+    /// so a gateway that answered before on this network and did not this time counts as not
+    /// found. One that has never answered may only ignore pings. A detection the phone changed
+    /// network during describes neither network and is dropped.
+    private func recordGatewayResult(startedUnder join: JoinToken) {
+        guard joinClock.isCurrent(join) else {
+            gatewayResult = nil
+            answeringGateway = nil
+            return
+        }
+        if answeringGateway?.join != join {
+            answeringGateway = nil
+        }
         let gateway = gatewayService.gateway
         if let gateway, gateway.latency != nil {
-            answeringGatewayIP = gateway.ipAddress
+            answeringGateway = (gateway.ipAddress, join)
         }
-        let stoppedAnswering = gateway?.latency == nil && gateway?.ipAddress == answeringGatewayIP
-        gatewayResult = (gateway != nil && !stoppedAnswering, isConnected, connectionType)
+        let stoppedAnswering = gateway?.latency == nil && gateway?.ipAddress == answeringGateway?.ip
+        gatewayResult = GatewayResult(
+            found: gateway != nil && !stoppedAnswering, join: join, isConnected: isConnected, connectionType: connectionType
+        )
+    }
+
+    /// The join clock is not observed, so the loop drops another network's result within a few
+    /// seconds and the badge redraws.
+    private func dropGatewayResultFromAnotherNetwork() {
+        if let result = gatewayResult, !joinClock.isCurrent(result.join) {
+            gatewayResult = nil
+        }
     }
 
     private func readAutoRefreshSetting() {
@@ -530,6 +566,7 @@ extension DashboardViewModel {
     /// automatic refresh is on: starts the clock when it is, and credits and stops it in Manual.
     func syncMonitoringClock() {
         readAutoRefreshSetting()
+        dropGatewayResultFromAnotherNetwork()
         if autoRefreshInterval > 0 {
             if autoRefreshStartedAt == nil {
                 autoRefreshStartedAt = now()

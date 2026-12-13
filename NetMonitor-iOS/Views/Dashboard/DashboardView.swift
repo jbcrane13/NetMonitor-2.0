@@ -20,12 +20,22 @@ struct DashboardView: View {
         _viewModel = State(initialValue: DashboardViewModel(
             networkMonitor: env.networkMonitor,
             wifiService: env.wifiInfo,
+            gatewayService: Self.makeGatewayService(),
             publicIPService: env.publicIP,
             deviceDiscoveryService: env.deviceDiscovery,
             macConnectionService: env.macConnection,
             reviewPrompt: RateAppService.reviewPrompt
         ))
         _healthViewModel = State(initialValue: NetworkHealthScoreViewModel(currentNetworkProfileID: env.connectedNetworkProfileID))
+    }
+
+    private static func makeGatewayService() -> any GatewayServiceProtocol {
+        #if DEBUG
+        if let fake = UITestNoGatewayService.ifRequested {
+            return fake
+        }
+        #endif
+        return GatewayService()
     }
 
     var body: some View {

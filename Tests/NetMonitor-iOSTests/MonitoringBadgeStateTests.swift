@@ -116,7 +116,7 @@ struct MonitoringBadgeStateTests {
 
     // MARK: - What the badge shows
 
-    @Test func wordsAreShortAndDistinct() {
+    @Test func eachStateHasItsWord() {
         let words = Dictionary(uniqueKeysWithValues: MonitoringBadgeState.allCases.map { ($0, $0.word) })
         #expect(words == [
             .offline: "OFFLINE",

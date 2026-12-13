@@ -12,6 +12,8 @@ struct DashboardMonitoringBadgeTests {
     private let monitor = MockNetworkMonitorService()
     private let gateway = MockGatewayService()
     private let discovery = MockDeviceDiscoveryService()
+    /// The network joins the app has seen; a test's `noteResume()` is a move to another network.
+    private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
 
     init() throws {
         let suiteName = "DashboardMonitoringBadgeTests.\(UUID().uuidString)"
@@ -29,7 +31,8 @@ struct DashboardMonitoringBadgeTests {
             macConnectionService: MockMacConnectionService(),
             networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
             pingService: MockPingService(),
-            userDefaults: defaults
+            userDefaults: defaults,
+            joinClock: join
         )
     }
 
@@ -144,6 +147,38 @@ struct DashboardMonitoringBadgeTests {
         gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 2)
         await vm.refresh()
         gateway.gateway = GatewayInfo(ipAddress: "10.0.0.1", latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    // MARK: - A result belongs to the network it was measured on (lead review, PR #738)
+
+    /// Both networks are Wi-Fi, so the path's type says nothing: only the join does.
+    @Test func aFailureOnOneWiFiIsNotShownOnTheNext() async {
+        let vm = makeVM()
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+        join.noteResume()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// The phone moves while the gateway is being looked for: what comes back describes the old
+    /// network, or a mix of the two.
+    @Test func aDetectionThatSpansAJoinIsDropped() async {
+        let vm = makeVM()
+        gateway.onDetect = { [join] in join.noteResume() }
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// The new network's router has the old one's address and ignores pings: it never answered,
+    /// so it has not stopped answering.
+    @Test func anotherNetworksGatewayAtTheSameAddressHasNotStoppedAnswering() async {
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 2)
+        await vm.refresh()
+        join.noteResume()
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: nil)
         await vm.refresh()
         #expect(vm.monitoringBadge == .live)
     }

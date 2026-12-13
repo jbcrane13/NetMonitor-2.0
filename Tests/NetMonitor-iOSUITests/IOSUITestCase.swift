@@ -282,6 +282,56 @@ extension XCUIElement {
     }
 }
 
+// MARK: - Home badge (#722)
+
+extension IOSUITestCase {
+    /// A floor for a letter at the size the badge stops growing at (xLarge, a 13 pt caption): a
+    /// word cut to fit, or drawn at the default size, is narrower than its letters at this width.
+    static let cappedLetterWidth: CGFloat = 7.7
+
+    /// Every word the Home badge can show.
+    static let monitoringBadgeWords = ["OFFLINE", "CELLULAR", "SCANNING", "NO GATEWAY", "MANUAL", "LIVE"]
+
+    /// The Home badge: one element whose label is its word.
+    var monitoringBadge: XCUIElement {
+        app.byID("dashboard_label_connectionStatus")
+    }
+
+    /// The user starts a scan on the Map; the dashboard shows the same scan.
+    func startScanFromMapAndReturnToDashboard(file: StaticString = #filePath, line: UInt = #line) {
+        app.tabBars.buttons["Map"].tap()
+        let scan = app.buttons["networkMap_button_scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 8), "The Map should offer a scan", file: file, line: line)
+        scan.tap()
+        app.tabBars.buttons["Dashboard"].tap()
+    }
+
+    /// The badge draws its word beside the 8 pt dot, whole: it is wide enough for the word's
+    /// letters, inside the navigation bar and clear of the title. (The label alone would pass on a
+    /// badge cut to "M…", which is 36 pt wide.)
+    /// - Parameter letterWidth: a floor for one monospaced bold caption letter, which is 0.6 of its
+    ///   point size wide: 11 pt at the default text size.
+    func assertMonitoringBadgeShowsItsWholeWord(
+        letterWidth: CGFloat = 6.5, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let bar = app.navigationBars["Dashboard"]
+        let title = bar.staticTexts["Dashboard"]
+        XCTAssertTrue(title.exists, "The Dashboard title should be in the navigation bar", file: file, line: line)
+        let badge = monitoringBadge.frame
+        let needed = 14 + letterWidth * CGFloat(monitoringBadge.label.count)
+        XCTAssertGreaterThanOrEqual(badge.width, needed, "The badge should be wide enough for '\(monitoringBadge.label)'", file: file, line: line)
+        XCTAssertTrue(bar.frame.contains(badge), "The badge \(badge) should be inside the navigation bar \(bar.frame)", file: file, line: line)
+        XCTAssertFalse(badge.intersects(title.frame), "The badge \(badge) should not run into the title \(title.frame)", file: file, line: line)
+    }
+
+    /// Waits for the badge to say `word`.
+    @discardableResult
+    func waitForMonitoringBadge(_ word: String, timeout: TimeInterval) -> Bool {
+        let says = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", word), object: monitoringBadge)
+        return XCTWaiter().wait(for: [says], timeout: timeout) == .completed
+    }
+}
+
 extension XCUIApplication {
     /// Some element that carries the accessibility ID, of any type: first match. The iOS 27 runtime
     /// reports a screen as a `CollectionView`, `ScrollView` or `Other` depending on its content, so an
