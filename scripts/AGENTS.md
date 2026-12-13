@@ -12,6 +12,7 @@ Build and utility scripts for the project. Contains code coverage collection and
 | `coverage/` | Test coverage collection and threshold enforcement scripts |
 | `accessibility/` | `audit-identifiers.py` static accessibility-identifier audit and guard (`--check`), with `allowlist.txt` exceptions |
 | `hooks/` | Git hook installer (`install-hooks.sh`) — points `core.hooksPath` at `.githooks/` |
+| `ci/` | Tool installers for GitHub Actions: `install-swiftformat.sh` installs the pinned SwiftFormat release binary and checks its SHA-256 |
 
 ## For AI Agents
 
