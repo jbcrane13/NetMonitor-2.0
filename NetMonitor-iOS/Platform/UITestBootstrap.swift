@@ -795,6 +795,17 @@ extension UITestBootstrap {
         false
         #endif
     }
+
+    /// With `UITEST_RETURN_SCAN=1` and `UITEST_FAKE_DEVICES=1`: a return from the background scans
+    /// again, as it does outside UI tests (#718), against the UI-test discovery. Always false in
+    /// release builds.
+    static var scansOnForegroundReturn: Bool {
+        #if DEBUG
+        UITestFakeDeviceFeed.isEnabled && ProcessInfo.processInfo.environment["UITEST_RETURN_SCAN"] == "1"
+        #else
+        false
+        #endif
+    }
 }
 
 // MARK: - Ask your network (#452)

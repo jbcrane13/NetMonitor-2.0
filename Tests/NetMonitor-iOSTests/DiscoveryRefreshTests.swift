@@ -130,6 +130,30 @@ struct DiscoveryRefreshTests {
         #expect(discovery.scans.map { $0?.id } == [home.id])
     }
 
+    // MARK: - Whether a return may scan
+
+    @Test func aReturnScansOnceOnboardedWithAStore() {
+        #expect(DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: true))
+    }
+
+    @Test func aReturnDoesNotScanBeforeOnboardingOrWithoutAStore() {
+        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: false, onboarded: false))
+        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: false, storeDegraded: true, onboarded: true))
+    }
+
+    @Test func aReturnUnderAUITestScansOnlyWhenTheTestAsksForIt() {
+        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: false, storeDegraded: false, onboarded: true))
+        // UI tests never go through onboarding, so its flag is not asked for.
+        #expect(DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: true, storeDegraded: false, onboarded: false))
+        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: true, uiTestOptIn: true, storeDegraded: true, onboarded: false))
+    }
+
+    @Test func theUITestOptInIsOffOutsideAUITest() {
+        // Production never reads it as on: no launch environment asks for it here.
+        #expect(!UITestBootstrap.scansOnForegroundReturn)
+        #expect(!DiscoveryRefresh.returnMayScan(uiTesting: false, uiTestOptIn: true, storeDegraded: false, onboarded: false))
+    }
+
     // MARK: - Overlapping triggers
 
     @Test func aLaunchAndAMapEntryAtOnceAreOneScan() async {

@@ -295,13 +295,19 @@ struct NetmonitorApp: App {
                 .onChange(of: scenePhase) { previous, phase in
                     // Back from the background: the return counts as a join (#579, #709), the network
                     // is detected again, and the devices are scanned again (#718). No automatic scan
-                    // under UI tests, without a store, or before onboarding.
+                    // without a store or before onboarding, nor under a UI test that didn't ask for it.
                     foregroundReturn.sceneChanged(
                         from: previous,
                         to: phase,
                         networkChanged: { networkChangeMonitor?.checkNow() ?? false },
                         refresh: {
-                            guard !Self.isUITesting, !Self.persistenceOutcome.isDegraded, hasCompletedOnboarding else { return }
+                            guard DiscoveryRefresh.returnMayScan(
+                                uiTesting: Self.isUITesting,
+                                uiTestOptIn: UITestBootstrap.scansOnForegroundReturn,
+                                storeDegraded: Self.persistenceOutcome.isDegraded,
+                                onboarded: hasCompletedOnboarding
+                            )
+                            else { return }
                             Task { await environment.discoveryRefresh.request(.foregroundReturn) }
                         }
                     )

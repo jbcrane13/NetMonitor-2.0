@@ -45,6 +45,15 @@ final class DiscoveryRefresh {
         self.willScan = willScan
     }
 
+    /// Whether a return from the background may start its scan: never without a store, nor before
+    /// onboarding has asked for local network access (the scan would raise that prompt first). Under
+    /// a UI test only when the test asks for it, and then whatever the onboarding flag, which UI
+    /// tests never set.
+    static func returnMayScan(uiTesting: Bool, uiTestOptIn: Bool, storeDegraded: Bool, onboarded: Bool) -> Bool {
+        guard !storeDegraded else { return false }
+        return uiTesting ? uiTestOptIn : onboarded
+    }
+
     /// Refreshes discovery if `trigger` calls for it; returns once the scans it needed have ended.
     func request(_ trigger: Trigger) async {
         guard needsScan(trigger) else { return }
