@@ -20,6 +20,10 @@ final class DashboardViewModel {
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
     private var lastLoggedWiFiSSID: String?
+    /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
+    private(set) var autoRefreshSetting = 0
+    /// Whether the last finished refresh found a gateway; nil until one finishes (#722).
+    private(set) var lastRefreshFoundGateway: Bool?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -81,6 +85,7 @@ final class DashboardViewModel {
         self.deviceSummaries = deviceSummaries
         self.now = now
         self.sessionStartTime = Date()
+        readAutoRefreshSetting()
 
         refreshAvailableNetworks()
         restoreSelectedNetwork(
@@ -204,6 +209,8 @@ final class DashboardViewModel {
     }
 
     func refresh(forceIP: Bool = false) async {
+        // Settings may have changed the interval while the dashboard was covered.
+        readAutoRefreshSetting()
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -230,6 +237,7 @@ final class DashboardViewModel {
         }
 
         await gatewayService.detectGateway()
+        lastRefreshFoundGateway = gatewayService.gateway != nil
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -434,6 +442,27 @@ final class DashboardViewModel {
 
 // An extension in this file keeps the class body within the type length limit.
 extension DashboardViewModel {
+    // MARK: - Home badge (#722)
+
+    /// What the Home badge says the app is doing.
+    var monitoringBadge: MonitoringBadgeState {
+        .resolve(
+            isConnected: isConnected,
+            connectionType: connectionType,
+            isScanning: isScanning,
+            autoRefreshInterval: autoRefreshSetting,
+            gatewayFound: lastRefreshFoundGateway
+        )
+    }
+
+    private func readAutoRefreshSetting() {
+        let interval = autoRefreshInterval
+        // Assigned only on a change: the loop calls this every few seconds.
+        if autoRefreshSetting != interval {
+            autoRefreshSetting = interval
+        }
+    }
+
     // MARK: - Auto-Refresh
 
     /// How often the loop re-reads the auto-refresh setting, so a switch to or from
@@ -476,6 +505,7 @@ extension DashboardViewModel {
     /// Time on the dashboard counts as monitoring for the review prompt (#337) only while
     /// automatic refresh is on: starts the clock when it is, and credits and stops it in Manual.
     func syncMonitoringClock() {
+        readAutoRefreshSetting()
         if autoRefreshInterval > 0 {
             if autoRefreshStartedAt == nil {
                 autoRefreshStartedAt = now()
