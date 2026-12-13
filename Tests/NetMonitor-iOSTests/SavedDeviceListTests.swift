@@ -153,6 +153,23 @@ struct SavedDeviceListTests {
         #expect(list.foundText(fresh) == "Found in this scan")
     }
 
+    /// #730: a found device's latency is shown only while its sighting is recent, like a saved row's.
+    @Test func aFoundDevicesLatencyIsShownOnlyWhileItsSightingIsRecent() {
+        let fresh = live("192.168.1.42", network: home)
+        let old = DiscoveredDevice(
+            ipAddress: "192.168.1.43", hostname: "old", vendor: nil, macAddress: nil, latency: 3,
+            discoveredAt: scan - 2 * 3600, source: .local, networkProfileID: home
+        )
+        let oldCached = DiscoveredDevice(
+            ipAddress: "192.168.1.44", hostname: "cached", vendor: nil, macAddress: nil, latency: nil,
+            discoveredAt: scan - 2 * 3600, source: .local, networkProfileID: home, isCached: true
+        )
+        let list = SavedDeviceList(saved: [], live: [fresh, old, oldCached], network: home, sort: .ip, showPast: false, presence: presence)
+        #expect(list.latencyText(fresh) == "3 ms")
+        #expect(list.latencyText(old) == nil)
+        #expect(list.latencyText(oldCached) == nil)
+    }
+
     /// A saved row opens by its ID, so DHCP reusing its address never opens another device.
     @Test func aSavedRowOpensByItsIDAndAFoundDeviceByItsAddress() {
         let saved = row("192.168.1.10", network: home, mac: "AA:00:00:00:00:10", lastSeen: scan)

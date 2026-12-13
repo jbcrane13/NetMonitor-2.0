@@ -142,9 +142,9 @@ struct DeviceListView: View {
     private func foundLink(_ device: DiscoveredDevice, in list: SavedDeviceList) -> some View {
         NavigationLink(value: SavedDeviceList.Entry.found(device).destination) {
             if isProMode {
-                proModeRow(device: device, foundText: list.foundText(device))
+                proModeRow(device: device, foundText: list.foundText(device), latency: list.latencyText(device))
             } else {
-                deviceRow(device: device, foundText: list.foundText(device))
+                deviceRow(device: device, foundText: list.foundText(device), latency: list.latencyText(device))
             }
         }
         .opacity(list.freshness(of: device).isOnline ? 1 : 0.7)
@@ -277,7 +277,8 @@ struct DeviceListView: View {
         .padding(.horizontal, Theme.Layout.screenPadding)
     }
 
-    private func deviceRow(device: DiscoveredDevice, foundText: String) -> some View {
+    /// `latency` is nil once the sighting is old (#730).
+    private func deviceRow(device: DiscoveredDevice, foundText: String, latency: String?) -> some View {
         GlassCard {
             HStack(spacing: Theme.Layout.itemSpacing) {
                 Image(systemName: device.source == .macCompanion ? "desktopcomputer.and.arrow.down" : "desktopcomputer")
@@ -297,9 +298,11 @@ struct DeviceListView: View {
                                 .foregroundStyle(Theme.Colors.textTertiary)
                         }
 
-                        Text(device.latencyText)
-                            .font(.caption)
-                            .foregroundStyle(Theme.Colors.textSecondary)
+                        if let latency {
+                            Text(latency)
+                                .font(.caption)
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                        }
                     }
 
                     if let vendor = device.makerLabel {
@@ -324,14 +327,13 @@ struct DeviceListView: View {
         }
     }
 
-    private func proModeRow(device: DiscoveredDevice, foundText: String) -> some View {
+    /// `latency` is nil once the sighting is old (#730): the row then has the not-checked-recently
+    /// dot in place of the live one, and no latency.
+    private func proModeRow(device: DiscoveredDevice, foundText: String, latency: String?) -> some View {
         GlassCard(padding: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    // Status dot
-                    Circle()
-                        .fill(device.isCached ? Theme.Colors.warning : Theme.Colors.success)
-                        .frame(width: 6, height: 6)
+                    FoundStatusDot(isCached: device.isCached, isRecent: latency != nil)
 
                     // IP Address (monospaced, prominent)
                     Text(device.ipAddress)
@@ -341,9 +343,11 @@ struct DeviceListView: View {
                     Spacer()
 
                     // Latency
-                    Text(device.latencyText)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(latencyColor(device.latency))
+                    if let latency {
+                        Text(latency)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(latencyColor(device.latency))
+                    }
                 }
 
                 HStack(spacing: 12) {
@@ -473,5 +477,22 @@ private struct SavedDevicesReader: ViewModifier {
             networkProfile: nil,
             networkID: nil
         )
+    }
+}
+
+/// A found device's Pro-mode dot (#730): live (amber when cached) while its sighting is recent,
+/// the not-checked-recently dot once it is old.
+private struct FoundStatusDot: View {
+    let isCached: Bool
+    let isRecent: Bool
+
+    var body: some View {
+        if isRecent {
+            Circle()
+                .fill(isCached ? Theme.Colors.warning : Theme.Colors.success)
+                .frame(width: 6, height: 6)
+        } else {
+            PresenceDot(freshness: .notCheckedRecently, size: 6)
+        }
     }
 }

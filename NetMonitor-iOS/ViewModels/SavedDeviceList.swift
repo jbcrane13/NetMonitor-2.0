@@ -184,6 +184,12 @@ struct SavedDeviceList {
         return "\(PresenceFreshness.notCheckedRecently.label) · found \(PresenceFreshness.relativeText(since: device.discoveredAt, now: presence.now))"
     }
 
+    /// A found device's latency (or how it was found, for one with none), only while its sighting
+    /// is recent: an old one is no news (#730).
+    func latencyText(_ device: DiscoveredDevice) -> String? {
+        freshness(of: device).isOnline ? device.latencyText : nil
+    }
+
     /// The current member's last latency, only while the device is online: an old one is no news.
     /// Never beside the Mac's "Offline" (#585).
     func latencyText(_ device: DeviceProjection) -> String? {
