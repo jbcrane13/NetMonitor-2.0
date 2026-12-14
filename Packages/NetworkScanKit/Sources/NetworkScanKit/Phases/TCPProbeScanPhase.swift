@@ -32,8 +32,13 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     private static let baseSecondaryTimeout: Double = 800
 
     /// Hosts whose latency is read at the same time. A reading includes the time its
-    /// connection waits behind the others in flight, so the latency pass keeps this low (#728).
-    static let latencyPassConcurrency = 4
+    /// connection waits behind the others in flight, so the latency pass keeps this low (#728):
+    /// 4 for up to 128 devices, one more per 32 devices after that, and never above 16.
+    /// Measured on loopback, a reading gains about 1 ms at 4 in flight, 2 ms at 8, 3-4 ms at
+    /// 16 and 9 ms at 32.
+    static func latencyPassConcurrency(deviceCount: Int) -> Int {
+        min(16, max(4, (deviceCount + 31) / 32))
+    }
 
     /// Readings taken per device in the latency pass; the lowest is kept.
     static let latencySampleCount = 3
@@ -48,31 +53,40 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
     private let timedConnect: TimedConnect
 
-    /// The engine's default deadline (30 s) fits discovery alone. The latency pass after it
-    /// reads a few hosts at a time, so the phase asks for 30 s more; otherwise the engine
-    /// cuts the pass and the devices it hadn't reached keep no latency (#728).
-    public let timeout: Duration?
+    /// How the phase splits its time between finding devices and reading their latency (#728).
+    struct Timing: Sendable {
+        /// The whole phase. The engine's default (30 s) fits discovery alone, so the phase
+        /// asks for 30 s more for the latency pass.
+        var phase: Duration = .seconds(60)
 
-    /// How long the latency pass takes ``latencySampleCount`` readings per device. After
-    /// that each remaining device gets one reading, so a slow network costs the later
-    /// devices precision, not their latency.
-    let latencyRefinementWindow: Duration
+        /// Discovery (finding which port answers, on known and unknown hosts) starts no new
+        /// connection after this, so the rest of ``phase`` is left for the latency pass.
+        var discovery: Duration = .seconds(30)
+
+        /// How long the latency pass takes ``latencySampleCount`` readings per device. After
+        /// that each remaining device gets one reading, so a slow network costs the later
+        /// devices precision, not their latency.
+        var latencyRefinement: Duration = .seconds(10)
+    }
+
+    let timing: Timing
+
+    public var timeout: Duration? { timing.phase }
 
     public init(maxConcurrentHosts: Int = 40) {
         self.init(maxConcurrentHosts: maxConcurrentHosts, timedConnect: Self.connectAndTime)
     }
 
-    /// Test seam: replaces the timed connect used to find a known device's answering port
-    /// and to read latency, and lets a test shorten the refinement window.
+    /// Test seam: replaces the timed connect every step uses (finding an answering port and
+    /// reading latency), and lets a test shorten the phase's timing.
     init(
         maxConcurrentHosts: Int = 40,
-        latencyRefinementWindow: Duration = .seconds(10),
+        timing: Timing = Timing(),
         timedConnect: @escaping TimedConnect
     ) {
         self.maxConcurrentHosts = maxConcurrentHosts
-        self.latencyRefinementWindow = latencyRefinementWindow
+        self.timing = timing
         self.timedConnect = timedConnect
-        timeout = .seconds(60)
     }
 
     public func execute(
@@ -89,38 +103,50 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             ? context.hosts
             : context.hosts.filter { !knownIPs.contains($0) }
 
-        // Shared so the latency step's timeouts adapt to RTTs the probe loop measured.
+        // Shared so later timeouts adapt to RTTs the earlier steps measured.
         let tracker = RTTTracker()
 
-        // When earlier phases already know every host, skip only the probe loop: known
-        // devices that drop ICMP but answer TCP still need the latency steps below, or
-        // they would stay cached (#378).
-        var answered: [AnsweredHost] = []
+        // Discovery starts no new connection after its deadline, so the latency pass keeps
+        // its share of the phase however slow discovery is.
+        let discovery = Discovery(
+            deadline: ContinuousClock.now + timing.discovery,
+            tracker: tracker,
+            requiredInterfaceType: context.requiredInterfaceType
+        )
+
+        // Known devices first: there are few of them, and when earlier phases already know
+        // every host they still need a port and a latency, or they would stay cached (#378).
+        let knownWithoutLatency = await accumulator.ipsWithoutLatency()
+        var answered = await findAnsweringPorts(
+            ips: knownWithoutLatency,
+            discovery: discovery,
+            accumulator: accumulator
+        )
+
+        guard !Task.isCancelled else { return }
         if !hostsToProbe.isEmpty {
-            answered = await probeUnknownHosts(
+            answered += await probeUnknownHosts(
                 hostsToProbe,
                 knownCount: knownIPs.count,
-                tracker: tracker,
-                context: context,
+                discovery: discovery,
                 accumulator: accumulator,
                 onProgress: onProgress
             )
         }
 
-        // Find a port that answers on devices earlier phases listed without a latency.
+        // Devices another phase (SSDP, UniFi) listed while the probe loop ran.
         guard !Task.isCancelled else { return }
-        let probed = Set(answered.map(\.ip))
-        let ipsNeedingPort = await accumulator.ipsWithoutLatency().filter { !probed.contains($0) }
-        if !ipsNeedingPort.isEmpty {
+        let alreadyAsked = Set(knownWithoutLatency).union(answered.map(\.ip))
+        let listedMeanwhile = await accumulator.ipsWithoutLatency().filter { !alreadyAsked.contains($0) }
+        if !listedMeanwhile.isEmpty {
             answered += await findAnsweringPorts(
-                ips: ipsNeedingPort,
-                tracker: tracker,
-                accumulator: accumulator,
-                requiredInterfaceType: context.requiredInterfaceType
+                ips: listedMeanwhile,
+                discovery: discovery,
+                accumulator: accumulator
             )
         }
 
-        // Both steps above run many connections at once, so their timings include the
+        // The steps above run many connections at once, so their timings include the
         // app's own queueing. Read latency again with few connections in flight (#728).
         guard !Task.isCancelled else { return }
         if !answered.isEmpty {
@@ -141,11 +167,18 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let port: UInt16
     }
 
+    /// What the discovery steps share: when to stop starting connections, the RTTs seen so
+    /// far, and the interface to probe on.
+    private struct Discovery: Sendable {
+        let deadline: ContinuousClock.Instant
+        let tracker: RTTTracker
+        let requiredInterfaceType: NWInterface.InterfaceType?
+    }
+
     private func probeUnknownHosts(
         _ hostsToProbe: [String],
         knownCount: Int,
-        tracker: RTTTracker,
-        context: ScanContext,
+        discovery: Discovery,
         accumulator: ScanAccumulator,
         onProgress: @Sendable (Double) async -> Void
     ) async -> [AnsweredHost] {
@@ -154,9 +187,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         var scannedCount = 0
         var found: [AnsweredHost] = []
         let started = ContinuousClock.now
+        let timedConnect = self.timedConnect
 
         await forEachBounded(hostsToProbe, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
-            await Self.probeHost(ip, tracker: tracker, requiredInterfaceType: context.requiredInterfaceType)
+            await Self.probeHost(ip, discovery: discovery, timedConnect: timedConnect)
         }, onResult: { host in
             scannedCount += 1
 
@@ -188,13 +222,6 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
     // MARK: - Probe logic
 
-    /// Result of probing a group of ports on a single host.
-    private enum ProbeGroupResult {
-        case reachable(port: UInt16)
-        case allTimedOut
-        case allFailed
-    }
-
     /// Per-port probe outcome.
     enum PortProbeOutcome {
         case reachable(latency: Double)
@@ -206,115 +233,80 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     /// Probe a host with staged port groups, using adaptive timeouts from the RTT tracker.
     private static func probeHost(
         _ ip: String,
-        tracker: RTTTracker,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        discovery: Discovery,
+        timedConnect: @escaping TimedConnect
     ) async -> AnsweredHost? {
-        guard !Task.isCancelled else { return nil }
-        let primaryTimeoutMs = await tracker.adaptiveTimeout(base: basePrimaryTimeout)
-        let primaryResult = await probePortGroup(
-            ip: ip,
-            ports: primaryProbePorts,
-            timeout: .milliseconds(primaryTimeoutMs),
-            maxConcurrentPorts: maxConcurrentPortProbes,
-            tracker: tracker,
-            requiredInterfaceType: requiredInterfaceType
-        )
-
-        switch primaryResult {
-        case .reachable(let port):
-            return AnsweredHost(ip: ip, port: port)
-        case .allTimedOut, .allFailed:
-            break
+        for (ports, baseTimeout) in [(primaryProbePorts, basePrimaryTimeout), (secondaryProbePorts, baseSecondaryTimeout)] {
+            guard !Task.isCancelled else { return nil }
+            let timeoutMs = await discovery.tracker.adaptiveTimeout(base: baseTimeout)
+            let port = await probePortGroup(
+                ip: ip,
+                ports: ports,
+                timeout: .milliseconds(timeoutMs),
+                discovery: discovery,
+                timedConnect: timedConnect
+            )
+            if let port {
+                return AnsweredHost(ip: ip, port: port)
+            }
         }
-
-        guard !Task.isCancelled else { return nil }
-
-        let secondaryTimeoutMs = await tracker.adaptiveTimeout(base: baseSecondaryTimeout)
-        let secondaryResult = await probePortGroup(
-            ip: ip,
-            ports: secondaryProbePorts,
-            timeout: .milliseconds(secondaryTimeoutMs),
-            maxConcurrentPorts: maxConcurrentPortProbes,
-            tracker: tracker,
-            requiredInterfaceType: requiredInterfaceType
-        )
-
-        if case .reachable(let port) = secondaryResult {
-            return AnsweredHost(ip: ip, port: port)
-        }
-
         return nil
     }
 
+    /// Probes `ports` on one host, ``maxConcurrentPortProbes`` at a time, and returns the
+    /// first that answers. No probe starts after the discovery deadline; the ones in flight
+    /// finish.
     private static func probePortGroup(
         ip: String,
         ports: [UInt16],
         timeout: Duration,
-        maxConcurrentPorts: Int,
-        tracker: RTTTracker,
-        requiredInterfaceType: NWInterface.InterfaceType?
-    ) async -> ProbeGroupResult {
-        guard !ports.isEmpty, !Task.isCancelled else { return .allFailed }
-
-        return await withTaskGroup(of: (UInt16, PortProbeOutcome).self, returning: ProbeGroupResult.self) { group in
+        discovery: Discovery,
+        timedConnect: @escaping TimedConnect
+    ) async -> UInt16? {
+        let deadline = discovery.deadline
+        return await withTaskGroup(of: (UInt16, Double?).self, returning: UInt16?.self) { group in
             var pending = 0
             var iterator = ports.makeIterator()
-            var sawTimeout = false
 
-            while pending < maxConcurrentPorts, let port = iterator.next() {
+            func addProbe(_ port: UInt16) {
                 pending += 1
                 group.addTask {
-                    await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
+                    guard !Task.isCancelled else { return (port, nil) }
+                    let latency = await withConnectionSlot { () async -> Double? in
+                        // The wait for a slot can outlast the deadline.
+                        guard ContinuousClock.now < deadline else { return nil }
+                        return await timedConnect(ip, port, timeout, discovery.requiredInterfaceType)
+                    }
+                    // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
+                    return (port, latency.flatMap(\.self))
                 }
+            }
+
+            while pending < maxConcurrentPortProbes, ContinuousClock.now < deadline, let port = iterator.next() {
+                addProbe(port)
             }
 
             while pending > 0 {
-                guard !Task.isCancelled else {
-                    group.cancelAll()
-                    return .allFailed
-                }
-                guard let (answeredPort, outcome) = await group.next() else { break }
+                guard !Task.isCancelled, let (port, latency) = await group.next() else { break }
                 pending -= 1
 
-                switch outcome {
-                case .reachable(let latency), .refused(let latency):
-                    await tracker.recordRTT(latency)
+                if let latency {
+                    await discovery.tracker.recordRTT(latency)
                     group.cancelAll()
-                    return .reachable(port: answeredPort)
-                case .timeout:
-                    sawTimeout = true
-                case .failed:
-                    break
+                    return port
                 }
-
-                if let port = iterator.next() {
-                    pending += 1
-                    group.addTask {
-                        await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
-                    }
+                if ContinuousClock.now < deadline, let port = iterator.next() {
+                    addProbe(port)
                 }
             }
 
-            return sawTimeout ? .allTimedOut : .allFailed
+            group.cancelAll()
+            return nil
         }
-    }
-
-    static func probePort(
-        ip: String,
-        port: UInt16,
-        timeout: Duration,
-        requiredInterfaceType: NWInterface.InterfaceType?
-    ) async -> PortProbeOutcome {
-        guard !Task.isCancelled else { return .failed }
-
-        let result = await withConnectionSlot {
-            await connect(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType)
-        }
-        return result ?? .failed
     }
 
     /// One TCP connect, timed from start to the handshake or the reset.
-    private static func connect(
+    static func connect(
         ip: String,
         port: UInt16,
         timeout: Duration,
@@ -365,20 +357,20 @@ extension TCPProbeScanPhase {
     /// under load, so it isn't the device's latency.
     private func findAnsweringPorts(
         ips: [String],
-        tracker: RTTTracker,
-        accumulator: ScanAccumulator,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        discovery: Discovery,
+        accumulator: ScanAccumulator
     ) async -> [AnsweredHost] {
         let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
         let timedConnect = self.timedConnect
         var found: [AnsweredHost] = []
 
         await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
-            let timeoutMs = await tracker.adaptiveTimeout(base: 500)
+            guard ContinuousClock.now < discovery.deadline else { return nil }
+            let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
             return await Self.firstAnsweringPort(
                 ip: ip,
                 timeout: .milliseconds(timeoutMs),
-                requiredInterfaceType: requiredInterfaceType,
+                requiredInterfaceType: discovery.requiredInterfaceType,
                 timedConnect: timedConnect
             )
         }, onResult: { host in
@@ -391,7 +383,7 @@ extension TCPProbeScanPhase {
     }
 
     /// Reads each device's latency on the port that answered, a few hosts at a time, and
-    /// keeps the lowest of ``latencySampleCount`` readings. Once ``latencyRefinementWindow``
+    /// keeps the lowest of ``latencySampleCount`` readings. Once ``Timing/latencyRefinement``
     /// has passed, the devices still waiting get one reading each.
     private func measureLatency(
         of hosts: [AnsweredHost],
@@ -400,11 +392,12 @@ extension TCPProbeScanPhase {
         requiredInterfaceType: NWInterface.InterfaceType?
     ) async {
         let timedConnect = self.timedConnect
-        let refineUntil = ContinuousClock.now + latencyRefinementWindow
+        let refineUntil = ContinuousClock.now + timing.latencyRefinement
 
-        // Not reduced under thermal pressure: 4 connections is already far below what
-        // discovery keeps in flight, and fewer would stretch the pass past the phase deadline.
-        await forEachBounded(hosts, limit: Self.latencyPassConcurrency, operation: { host -> (String, Double?) in
+        // Not reduced under thermal pressure: this is already far below what discovery
+        // keeps in flight, and fewer would stretch the pass past the phase deadline.
+        let concurrency = Self.latencyPassConcurrency(deviceCount: hosts.count)
+        await forEachBounded(hosts, limit: concurrency, operation: { host -> (String, Double?) in
             let timeoutMs = await tracker.adaptiveTimeout(base: 500)
             let readings = ContinuousClock.now < refineUntil ? Self.latencySampleCount : 1
             let lowest = await withConnectionSlot { () async -> Double? in

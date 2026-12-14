@@ -105,7 +105,7 @@ struct TCPProbeLatencyPassTests {
     func lateDevicesGetOneReading() async {
         // Only port 80 answers. The window is already over when the latency pass starts.
         let connects = ConnectCounter()
-        let phase = TCPProbeScanPhase(latencyRefinementWindow: .zero) { ip, port, _, _ in
+        let phase = TCPProbeScanPhase(timing: .init(latencyRefinement: .zero)) { ip, port, _, _ in
             guard port == 80 else { return nil }
             await connects.record(ip)
             return 20
@@ -123,6 +123,111 @@ struct TCPProbeLatencyPassTests {
         for ip in ips {
             #expect(await connects.count(for: ip) == 2)
         }
+    }
+
+    @Test("run by the scan engine, a device found early keeps its latency when the rest of discovery is slow")
+    func slowDiscoveryLeavesTimeForTheLatencyPass() async {
+        // One host answers at once. The other 200 never answer, 2 hosts at a time (as under
+        // thermal pressure), which would take minutes. Discovery has 0.3 s of a 3 s phase.
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 2,
+            timing: .init(phase: .seconds(3), discovery: .milliseconds(300))
+        ) { ip, _, timeout, _ in
+            if ip == "10.0.0.1" { return 5 }
+            try? await Task.sleep(for: timeout)
+            return nil
+        }
+        let hosts = ["10.0.0.1"] + (2...201).map { "10.0.0.\($0)" }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let started = ContinuousClock.now
+        let devices = await ScanEngine().scan(pipeline: pipeline, context: Self.context(hosts: hosts)) { _, _ in }
+        let elapsed = ContinuousClock.now - started
+
+        #expect(devices.map(\.ipAddress) == ["10.0.0.1"])
+        #expect(devices.first?.latency == 5)
+        #expect(elapsed < .milliseconds(2500))
+    }
+
+    @Test("run by the scan engine, 512 answering devices all get a latency inside the phase deadline")
+    func largeNetworkIsMeasuredInsideThePhaseDeadline() async {
+        // Port 80 answers in 40 ms. One reading each takes about 1.3 s at 16 devices at a
+        // time, and over 5 s at 4.
+        let phase = TCPProbeScanPhase(
+            timing: .init(phase: .seconds(4), latencyRefinement: .zero)
+        ) { _, port, _, _ in
+            guard port == 80 else { return nil }
+            try? await Task.sleep(for: .milliseconds(40))
+            return 40
+        }
+        let ips = (0..<512).map { "10.0.\($0 / 256).\($0 % 256)" }
+        let engine = ScanEngine()
+        for ip in ips {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: ips)) { _, _ in }
+
+        #expect(devices.count == 512)
+        #expect(devices.filter { $0.latency == nil }.isEmpty)
+    }
+
+    @Test("run by the scan engine, a network too slow to measure in time ends on the deadline with every device still listed")
+    func overCapacityEndsOnTheDeadline() async {
+        // 400 devices answer in 50 ms. Finding their ports takes about 0.5 s; the second
+        // left can read about 260 of them at 13 at a time.
+        let phase = TCPProbeScanPhase(
+            timing: .init(phase: .milliseconds(1500), discovery: .milliseconds(1000), latencyRefinement: .zero)
+        ) { _, port, _, _ in
+            guard port == 80 else { return nil }
+            try? await Task.sleep(for: .milliseconds(50))
+            return 50
+        }
+        let ips = (0..<400).map { "10.0.\($0 / 256).\($0 % 256)" }
+        let engine = ScanEngine()
+        for ip in ips {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let started = ContinuousClock.now
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: ips)) { _, _ in }
+        let elapsed = ContinuousClock.now - started
+
+        let measured = devices.filter { $0.latency != nil }.count
+        #expect(elapsed < .milliseconds(2500))
+        #expect(devices.count == 400)
+        #expect(devices.filter(\.isCached).isEmpty)
+        #expect(measured >= 100)
+        #expect(measured < 400)
+    }
+
+    @Test("a device another phase lists while the probe loop runs is still asked for a port and measured")
+    func deviceListedDuringTheProbeLoopIsMeasured() async {
+        let accumulator = ScanAccumulator()
+        let phase = TCPProbeScanPhase { ip, port, _, _ in
+            if ip == "10.0.0.1" {
+                // Stands in for SSDP finding a device while this phase probes.
+                await accumulator.upsert(Self.knownDevice("10.0.0.9"), confirmsPresence: false)
+            }
+            return port == 80 ? 4 : nil
+        }
+
+        await phase.execute(context: Self.context(hosts: ["10.0.0.1"]), accumulator: accumulator) { _ in }
+
+        let listed = await accumulator.snapshot().first { $0.ipAddress == "10.0.0.9" }
+        #expect(listed?.latency == 4)
+        #expect(listed?.isCached == false)
+    }
+
+    @Test("the latency pass reads 4 devices at a time up to 128 devices, then more, and never more than 16")
+    func latencyPassConcurrencyGrowsWithTheNetwork() {
+        #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 1) == 4)
+        #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 128) == 4)
+        #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 254) == 8)
+        #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 512) == 16)
+        #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 32_766) == 16)
     }
 
     @Test("the phase asks the engine for 60 s: discovery plus the latency pass")
