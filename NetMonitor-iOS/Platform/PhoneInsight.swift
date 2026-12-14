@@ -23,7 +23,7 @@ enum PhoneInsight {
     static let consent: MacInsightConsent = UITestFakeMacInsight.consent ?? MacInsightConsent(defaults: .standard)
 
     static let routed = make(
-        local: UITestFakeMacInsight.client == nil ? InsightService.shared : UnavailableInsightService(),
+        local: UITestFakeMacInsight.client == nil ? UITestGeoTrace.insightService ?? InsightService.shared : UnavailableInsightService(),
         mac: mac,
         consent: consent
     )

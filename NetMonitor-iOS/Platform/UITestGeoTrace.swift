@@ -1,0 +1,71 @@
+import Foundation
+import NetMonitorCore
+
+/// Stand-in services for the Geo Trace UI tests (#723), chosen with `UITEST_GEOTRACE=1` in a
+/// Debug build: a three-hop trace, places that arrive after the trace has ended (as the real
+/// lookups do), and a model that answers at once with `answer`. The screen, its view model and
+/// the explanation card are the app's own.
+enum UITestGeoTrace {
+    static let isActive: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--uitesting") && ProcessInfo.processInfo.environment["UITEST_GEOTRACE"] == "1"
+        #else
+        false
+        #endif
+    }()
+
+    static var tracerouteService: (any TracerouteServiceProtocol)? { isActive ? FakeTraceroute() : nil }
+    static var geoLocationService: (any GeoLocationServiceProtocol)? { isActive ? FakeGeoLocation() : nil }
+    static var insightService: (any InsightServiceProtocol)? { isActive ? FixedAnswerInsightService(answer: answer) : nil }
+
+    /// Four sentences, long enough to be cut short where the card has too little room.
+    static let answer = "The trace reached the destination in three hops, so the path from this network is working. "
+        + "The first hop is your own router, and it answered quickly. "
+        + "The middle hop belongs to a carrier along the way, and its delay is normal for that distance. "
+        + "Nothing on this path points to a problem with your connection."
+
+    /// How long each place takes: well past the end of the trace.
+    static let placeDelay: Duration = .seconds(4)
+
+    static let hops = [
+        TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [2.1]),
+        TracerouteHop(hopNumber: 2, ipAddress: "198.51.100.7", times: [18.4]),
+        TracerouteHop(hopNumber: 3, ipAddress: "203.0.113.9", times: [31.0])
+    ]
+
+    static let places: [String: (city: String, country: String, latitude: Double, longitude: Double)] = [
+        "192.0.2.1": ("Austin", "United States", 30.27, -97.74),
+        "198.51.100.7": ("Dallas", "United States", 32.78, -96.80),
+        "203.0.113.9": ("Chicago", "United States", 41.88, -87.63)
+    ]
+
+    final class FakeTraceroute: TracerouteServiceProtocol {
+        func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
+            AsyncStream { continuation in
+                for hop in UITestGeoTrace.hops {
+                    continuation.yield(hop)
+                }
+                continuation.finish()
+            }
+        }
+
+        func stop() async {}
+    }
+
+    final class FakeGeoLocation: GeoLocationServiceProtocol {
+        let delay: Duration
+
+        init(delay: Duration = UITestGeoTrace.placeDelay) {
+            self.delay = delay
+        }
+
+        func lookup(ip: String) async throws -> GeoLocation {
+            try await Task.sleep(for: delay)
+            guard let place = UITestGeoTrace.places[ip] else { throw GeoLocationError.lookupFailed("No place for \(ip)") }
+            return GeoLocation(
+                ip: ip, country: place.country, countryCode: "US", region: "", city: place.city,
+                latitude: place.latitude, longitude: place.longitude, isp: nil
+            )
+        }
+    }
+}

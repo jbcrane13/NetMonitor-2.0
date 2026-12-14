@@ -67,8 +67,8 @@ final class GeoTraceViewModel {
     private var placeLookups: [UUID: Task<Void, Never>] = [:]
 
     init(
-        tracerouteService: any TracerouteServiceProtocol = TracerouteService(),
-        geoLocationService: any GeoLocationServiceProtocol = GeoLocationService(),
+        tracerouteService: any TracerouteServiceProtocol = UITestGeoTrace.tracerouteService ?? TracerouteService(),
+        geoLocationService: any GeoLocationServiceProtocol = UITestGeoTrace.geoLocationService ?? GeoLocationService(),
         activityLog: ToolActivityLog = .shared
     ) {
         self.tracerouteService = tracerouteService

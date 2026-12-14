@@ -8,6 +8,8 @@ struct GeoTraceView: View {
     var initialHost: String?
     @State private var viewModel = GeoTraceViewModel()
     @State private var cameraPosition: MapCameraPosition = .automatic
+    /// The explanation card's full height, so its scroll view takes no more room than that.
+    @State private var insightHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,9 +18,7 @@ struct GeoTraceView: View {
             if let hop = viewModel.selectedHop {
                 hopDetailPanel(hop)
             }
-            ToolInsightCard(screen: "geoTrace", request: viewModel.insightRequest)
-                .padding(.horizontal, Theme.Layout.screenPadding)
-                .padding(.bottom, 8)
+            insightSection
         }
         .themedBackground()
         .navigationTitle("Geo Trace")
@@ -102,6 +102,29 @@ struct GeoTraceView: View {
         .padding(.vertical, 12)
     }
 
+    // MARK: - Explanation
+
+    /// The card at its full height while there is room, with the map giving up its own down to
+    /// `minimumMapHeight`; past that the card scrolls. A plain stack squeezed the card instead, and
+    /// the explanation ended in "…" (#723).
+    private var insightSection: some View {
+        ScrollView {
+            // The stack is there when the card isn't, so the height goes back to zero with it.
+            VStack(spacing: 0) {
+                ToolInsightCard(screen: "geoTrace", request: viewModel.insightRequest)
+                    .padding(.horizontal, Theme.Layout.screenPadding)
+                    .padding(.bottom, 8)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { insightHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: insightHeight)
+        .layoutPriority(1)
+        .accessibilityIdentifier("geoTrace_insight_scroll")
+    }
+
+    private static let minimumMapHeight: CGFloat = 180
+
     // MARK: - Map Section
 
     private var mapSection: some View {
@@ -130,7 +153,7 @@ struct GeoTraceView: View {
             }
         }
         .accessibilityIdentifier("geoTrace_label_map")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: Self.minimumMapHeight, maxHeight: .infinity)
         .overlay(alignment: .center) {
             if viewModel.hops.isEmpty && !viewModel.isRunning {
                 mapEmptyState
@@ -224,10 +247,9 @@ struct GeoTraceView: View {
             return
         }
 
-        let minLat = coords.map(\.latitude).min()!
-        let maxLat = coords.map(\.latitude).max()!
-        let minLon = coords.map(\.longitude).min()!
-        let maxLon = coords.map(\.longitude).max()!
+        guard let minLat = coords.map(\.latitude).min(), let maxLat = coords.map(\.latitude).max(),
+              let minLon = coords.map(\.longitude).min(), let maxLon = coords.map(\.longitude).max()
+        else { return }
 
         let center = CLLocationCoordinate2D(
             latitude: (minLat + maxLat) / 2,
