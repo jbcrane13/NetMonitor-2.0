@@ -9,13 +9,15 @@ import NetMonitorCore
 @Suite("Geo Trace explanation waits for the places")
 @MainActor
 struct GeoTraceInsightSettlingTests {
-    private let hops = [
-        TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [1.2]),
-        TracerouteHop(hopNumber: 2, ipAddress: "198.51.100.7", times: [18.4])
-    ]
+    /// New hops each time, as a real trace gives: a hop's id is made with it.
+    private var hops: [TracerouteHop] {
+        [
+            TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [1.2]),
+            TracerouteHop(hopNumber: 2, ipAddress: "198.51.100.7", times: [18.4])
+        ]
+    }
 
-    private func makeViewModel(geo: GatedGeoLocationService) -> GeoTraceViewModel {
-        let traceroute = MockTracerouteService()
+    private func makeViewModel(geo: GatedGeoLocationService, traceroute: MockTracerouteService = MockTracerouteService()) -> GeoTraceViewModel {
         traceroute.mockHops = hops
         let viewModel = GeoTraceViewModel(tracerouteService: traceroute, geoLocationService: geo)
         viewModel.host = "example.com"
@@ -60,13 +62,17 @@ struct GeoTraceInsightSettlingTests {
     @Test("lookups left over from a cleared trace don't hold back the next one")
     func aClearedTraceDoesNotBlockTheNext() async {
         let geo = GatedGeoLocationService()
-        let viewModel = makeViewModel(geo: geo)
+        let traceroute = MockTracerouteService()
+        let viewModel = makeViewModel(geo: geo, traceroute: traceroute)
         viewModel.startTrace()
         await waitUntil { !viewModel.isRunning && geo.waiting == 2 }
 
         // Trace again with the first trace's lookups still unanswered.
+        traceroute.mockHops = hops
         viewModel.startTrace()
         await waitUntil { !viewModel.isRunning && geo.waiting == 2 && geo.started == 4 }
+        #expect(geo.waiting == 2)
+        #expect(viewModel.insightRequest == nil)
         geo.release("192.0.2.1")
         geo.release("198.51.100.7")
         await waitUntil { viewModel.insightRequest != nil }

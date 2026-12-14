@@ -27,11 +27,14 @@ enum UITestGeoTrace {
     /// How long each place takes: well past the end of the trace.
     static let placeDelay: Duration = .seconds(4)
 
-    static let hops = [
-        TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [2.1]),
-        TracerouteHop(hopNumber: 2, ipAddress: "198.51.100.7", times: [18.4]),
-        TracerouteHop(hopNumber: 3, ipAddress: "203.0.113.9", times: [31.0])
-    ]
+    /// New hops for each trace, as a real trace gives: a hop's id is made with it.
+    static var hops: [TracerouteHop] {
+        [
+            TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [2.1]),
+            TracerouteHop(hopNumber: 2, ipAddress: "198.51.100.7", times: [18.4]),
+            TracerouteHop(hopNumber: 3, ipAddress: "203.0.113.9", times: [31.0])
+        ]
+    }
 
     static let places: [String: (city: String, country: String, latitude: Double, longitude: Double)] = [
         "192.0.2.1": ("Austin", "United States", 30.27, -97.74),
