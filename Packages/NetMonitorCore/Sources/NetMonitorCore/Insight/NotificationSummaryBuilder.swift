@@ -38,7 +38,7 @@ public enum NotificationSummaryBuilder {
     /// The request for `event`, which happened at `now`.
     /// - Parameter calendar: writes the time in the reader's time zone.
     public static func request(for event: NotificationEvent, now: Date = Date(), calendar: Calendar = .current) -> InsightRequest {
-        let time = "Time: \(shortTime(now, calendar))"
+        let time = timeLabel + shortTime(now, calendar)
         switch event {
         case let .newDevice(device):
             let name = Self.name(device.name)
@@ -100,6 +100,10 @@ public enum NotificationSummaryBuilder {
         let flat = text.components(separatedBy: .newlines).joined(separator: " ")
         return flat.count > nameLengthLimit ? flat.prefix(nameLengthLimit) + "…" : flat
     }
+
+    /// The label of the fact that says when the event happened. The time is context, not data:
+    /// `InsightGrounding` lets it ground a number only where an answer repeats it whole (#693).
+    static let timeLabel = "Time: "
 
     static func shortTime(_ date: Date, _ calendar: Calendar) -> String {
         let formatter = DateFormatter()

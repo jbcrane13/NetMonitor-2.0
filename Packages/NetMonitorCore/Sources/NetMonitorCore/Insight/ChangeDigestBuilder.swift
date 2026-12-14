@@ -48,7 +48,7 @@ public enum ChangeDigestBuilder {
         deviceKeysByID: [UUID: UUID] = [:],
         speedTests: [SpeedTestResult] = [],
         counts: ChangeDigestCounts? = nil,
-        subject: String = "Network changes in the last 24 hours"
+        subject: String = defaultSubject
     ) -> InsightRequest? {
         let changes = events
             .filter { changeTypes.contains($0.type) && $0.timestamp >= from && $0.timestamp <= to }
@@ -99,10 +99,18 @@ public enum ChangeDigestBuilder {
         return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
     }
 
-    /// The subject of a one-day digest, such as "Network events on November 22, 2026".
+    /// The dashboard brief's subject. Its period is context, not data: `InsightGrounding` lets it
+    /// ground a number only where an answer repeats it whole (#693).
+    public static let defaultSubject = "Network changes in \(defaultPeriod)"
+    static let defaultPeriod = "the last 24 hours"
+
+    /// The subject of a one-day digest, such as "Network events on November 22, 2026". The day is
+    /// context in the same way.
     public static func daySubject(_ day: Date, filter: NetworkEventType?, calendar: Calendar = .current) -> String {
-        "\(filter?.displayName ?? "Network") events on \(ReportSummaryBuilder.longDay(day, calendar))"
+        "\(filter?.displayName ?? "Network")\(daySubjectJoin)\(ReportSummaryBuilder.longDay(day, calendar))"
     }
+
+    static let daySubjectJoin = " events on "
 
     // MARK: - Listed events
 

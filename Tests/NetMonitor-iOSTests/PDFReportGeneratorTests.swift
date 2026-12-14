@@ -109,9 +109,9 @@ final class PDFReportGeneratorTests: XCTestCase {
     }
 
     /// The report time for every export here: noon UTC on 18 November 2026, the 17th to the 19th in
-    /// any time zone. The summary's facts include the report date, and the grounding check accepts a
-    /// number found anywhere in them (#494), so a date taken from the clock made these tests depend on
-    /// the day they ran: "Three devices are offline." passed on the 3rd of a month.
+    /// any time zone. The summary's facts include the report date, and until #693 its day grounded a
+    /// count, so a date taken from the clock made these tests depend on the day they ran: "Three
+    /// devices are offline." passed on the 3rd of a month.
     private static let reportDate = Date(timeIntervalSince1970: 1_795_003_200)
 
     /// The fixture's network (no profile) was scanned a minute before `now`, so "Printer" is offline as of
@@ -194,11 +194,10 @@ final class PDFReportGeneratorTests: XCTestCase {
     }
 
     /// Every day of a month: a grounded answer is always used, and "Three devices are offline."
-    /// (the report has 2) is dropped on every day but the 3rd. On the 3rd it is used, because "3"
-    /// is in the report date: today's grounding accepts a number from any fact (#494). When #494
-    /// ties each number to its fact, the 3rd drops it too and this test's `day == 3` case flips.
+    /// (the report has 2) is always dropped, on the 3rd too: the report date grounds a number only
+    /// where the answer repeats the date whole (#693).
     @MainActor
-    func testAnswersOnEveryDayOfTheMonthAndTheDateDigitGap() async {
+    func testAnswersOnEveryDayOfTheMonthIgnoreTheReportDatesDay() async {
         // The export writes the report date with `Calendar.current`, so the days are built with it too:
         // noon UTC is already the next day in a zone at UTC+12 or later.
         let calendar = Calendar.current
@@ -210,10 +209,7 @@ final class PDFReportGeneratorTests: XCTestCase {
             XCTAssertTrue(text(grounded.data).contains("Executive Summary"), "grounded answer dropped on day \(day)")
 
             let invented = await export(answer: "Three devices are offline.", now: now)
-            XCTAssertEqual(
-                text(invented.data).contains("Executive Summary"), day == 3,
-                "day \(day): an invented count is used only when the report date supplies it (#494)"
-            )
+            XCTAssertFalse(text(invented.data).contains("Executive Summary"), "day \(day): an invented count was used")
         }
     }
 
