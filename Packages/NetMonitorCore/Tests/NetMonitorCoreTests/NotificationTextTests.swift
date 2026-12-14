@@ -158,6 +158,22 @@ struct NotificationTextWriterTests {
         #expect(await task.value == [nil])
     }
 
+    /// The alert states its time, and the minute is not a duration (#693): with the wall clock,
+    /// the test above failed whenever it ran at a quarter past the hour.
+    @Test func anAnswersNumberEqualToTheAlertsMinuteKeepsFixedText() async {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        // 8:15 PM on 22 November 2026, UTC.
+        let quarterPast = Date(timeIntervalSince1970: 1_795_378_500)
+        let service = MockInsightService()
+        let writer = NotificationTextWriter(service: service, calendar: utc, now: { quarterPast }, isScanning: { false })
+        let task = start(writer, [down])
+        await until { service.requests.count == 1 }
+        #expect(service.requests.first?.facts.last == "Time: 8:15 PM")
+        service.send(.finished("NAS has been down for 15 minutes."))
+        #expect(await task.value == [nil])
+    }
+
     @Test func cutOffAnswerKeepsFixedText() async {
         let service = MockInsightService()
         let writer = NotificationTextWriter(service: service) { false }
