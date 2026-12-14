@@ -513,9 +513,11 @@ extension DashboardViewModel {
     }
 
     /// The join clock is not observed, so the loop drops another network's result within a few
-    /// seconds and the badge redraws; with automatic refresh on, it then looks again.
+    /// seconds and the badge redraws; with automatic refresh on, it then looks again. So too for
+    /// a result from another path: the launch refresh can finish before the path monitor's first
+    /// report, which is not a join.
     private func dropGatewayResultFromAnotherNetwork() {
-        if let result = gatewayResult, !joinClock.isCurrent(result.join) {
+        if gatewayResult != nil, lastRefreshFoundGateway == nil {
             gatewayResult = nil
             gatewayNeedsAnotherLook = true
         }

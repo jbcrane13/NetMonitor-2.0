@@ -214,4 +214,16 @@ struct DashboardMonitoringBadgeTests {
         #expect(gateway.detectCallCount == 1)
         #expect(vm.monitoringBadge == .manual)
     }
+
+    /// At launch the first refresh can finish before the path monitor's first report, which is
+    /// not a join: the result is for a path that is no longer the one shown, so look again.
+    @Test func afterThePathChangesTheLoopLooksForTheGatewayAgain() async {
+        monitor.isConnected = false
+        let vm = makeVM()
+        await vm.refresh()
+        monitor.isConnected = true
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
 }
