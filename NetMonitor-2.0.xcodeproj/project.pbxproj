@@ -600,6 +600,7 @@
 		D3E475CA4674AFCF9955F6D2 /* QuickPortScanPhase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 038ABDEBA0434AAE9343CEBA /* QuickPortScanPhase.swift */; };
 		D4607D1A7F33DCDC0642E1B5 /* WiFiHeatmapToolUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F121763A9548D3239623BC68 /* WiFiHeatmapToolUITests.swift */; };
 		D4A2703272F698336768FCBD /* MacAlertsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C71A825DF5F2D07492BF639B /* MacAlertsTests.swift */; };
+		D4B7D9E4DD9F0272252B7AB3 /* GeoTraceInsightSettlingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16D50A6992A7E43F7E294C2D /* GeoTraceInsightSettlingTests.swift */; };
 		D4D3B95726C78BCAC7085754 /* TracerouteToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15CF57CCF80C504B5D2A4F7E /* TracerouteToolView.swift */; };
 		D502A037255E9BF44023949C /* MacConnectionServiceModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC48627254D7BD367F9525C8 /* MacConnectionServiceModelTests.swift */; };
 		D598C18C53DA54E5F75F7859 /* SSLCertificateMonitorUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E70AD800EF86711EE7B4F2A /* SSLCertificateMonitorUITests.swift */; };
@@ -841,6 +842,7 @@
 		15CF57CCF80C504B5D2A4F7E /* TracerouteToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TracerouteToolView.swift; sourceTree = "<group>"; };
 		15F8F1960BEB3D161E3A289A /* DeviceDiscoveryCoordinatorExtendedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDiscoveryCoordinatorExtendedTests.swift; sourceTree = "<group>"; };
 		164F9E281689A4CBF4C615CE /* ToolEvidenceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolEvidenceUITests.swift; sourceTree = "<group>"; };
+		16D50A6992A7E43F7E294C2D /* GeoTraceInsightSettlingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeoTraceInsightSettlingTests.swift; sourceTree = "<group>"; };
 		17215E7C000ABF2ACD0741B7 /* DeviceGroupReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceGroupReaderTests.swift; sourceTree = "<group>"; };
 		172DD803998F508A24071CB3 /* OnboardingViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingViewTests.swift; sourceTree = "<group>"; };
 		18300B34F5E90EE2E552E8E5 /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPairingView.swift; sourceTree = "<group>"; };
@@ -2082,6 +2084,7 @@
 				9A79D4FB9897BC63CA4E8796 /* GeoFenceManagerErrorTests.swift */,
 				2179DEB3D5E16AC768DF095A /* GeoFenceManagerTests.swift */,
 				ECF4C1B38E4ADF28CEA82595 /* GeoFenceSettingsViewModelTests.swift */,
+				16D50A6992A7E43F7E294C2D /* GeoTraceInsightSettlingTests.swift */,
 				CADA6EDD8F3E6F5B3C4B1118 /* GeoTraceViewModelExtendedTests.swift */,
 				6C0DF201357AA064F74B3442 /* GeoTraceViewModelTests.swift */,
 				5E5E726CA70C004D9DC73153 /* HealthHistoryTests.swift */,
@@ -3235,6 +3238,7 @@
 				42313B744C8F8691E0EA3128 /* GeoFenceManagerErrorTests.swift in Sources */,
 				1FF674FCF442FBC2A78D53D2 /* GeoFenceManagerTests.swift in Sources */,
 				F38F1598C4095BE6715C3273 /* GeoFenceSettingsViewModelTests.swift in Sources */,
+				D4B7D9E4DD9F0272252B7AB3 /* GeoTraceInsightSettlingTests.swift in Sources */,
 				F903B7E4E7FA75B5F41B0CA6 /* GeoTraceViewModelExtendedTests.swift in Sources */,
 				7A16C2643F0121B81A3ACCD8 /* GeoTraceViewModelTests.swift in Sources */,
 				19CBE6DB866EEF6C6D4902AF /* HealthHistoryTests.swift in Sources */,

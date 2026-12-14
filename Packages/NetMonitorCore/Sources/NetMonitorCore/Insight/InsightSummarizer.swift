@@ -70,7 +70,7 @@ public enum InsightSummarizer {
         case let .finished(answer)?:
             // An answer cut off by the token cap ends mid-sentence; it is dropped like any other.
             let text = usable(answer, for: request.kind)
-            guard let last = text.last, ".!?".contains(last),
+            guard endsSentence(text),
                   InsightGrounding.isGrounded(text, in: request),
                   InsightTextFilter.isClean(text, in: request)
             else {
@@ -83,6 +83,19 @@ public enum InsightSummarizer {
     /// How long a request through a Mac may take: the phone client's limit, which is past the
     /// Mac's 20 s, plus time for its reply.
     public static let macWait: Duration = CompanionInsightClient.defaultTimeout + .seconds(2)
+
+    /// Whether `text` stops at the end of a sentence. The model stops quietly at its token cap,
+    /// so text that doesn't was cut.
+    static func endsSentence(_ text: String) -> Bool {
+        text.last.map { ".!?".contains($0) } ?? false
+    }
+
+    /// The last update of a stream that stopped with `text`, for a service that shows the answer
+    /// as it arrives (#723): `.finished` with the text unchanged when the part that is used ends a
+    /// sentence, else `.failed`, so a cut answer is never shown as a complete one.
+    static func ending(of text: String, for kind: InsightRequest.Kind) -> InsightUpdate {
+        endsSentence(usable(text, for: kind)) ? .finished(text) : .failed
+    }
 
     /// The part of `answer` that is checked and used. A notification body is one line: the
     /// model sometimes goes on to recite its facts on further lines, and those are dropped.

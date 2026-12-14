@@ -117,7 +117,8 @@ struct SystemInsightService: InsightServiceProtocol {
                         text = snapshot.content
                         continuation.yield(.partial(text))
                     }
-                    continuation.yield(text.isEmpty ? .failed : .finished(text))
+                    // The model stops at the token cap without an error: a cut answer isn't finished (#723).
+                    continuation.yield(InsightSummarizer.ending(of: text, for: request.kind))
                 } catch {
                     continuation.yield(.failed)
                 }

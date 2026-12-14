@@ -119,6 +119,47 @@ struct ToolInsightStateTests {
         #expect(state.phase == .idle)
     }
 
+    @Test("a result that changes under an explanation drops it and stops the model (#723)")
+    func aChangedResultStopsTheExplanation() async {
+        // Geo Trace: a hop's place arrives after the trace ended, so the result is a new one.
+        let hops = (1 ... 6).map { TracerouteHop(hopNumber: $0, ipAddress: "198.51.100.\($0)", times: [Double($0) * 9.5]) }
+        let traced = ToolInsightBuilder.traceroute(host: "example.com", hops: hops)
+        let located = ToolInsightBuilder.traceroute(host: "example.com", hops: hops, places: [6: "Frankfurt, Germany"])
+        let service = MockInsightService()
+        let state = ToolInsightState(service: service)
+
+        let task = state.explain(traced)
+        service.send(.partial("The trace reached the destination"))
+        await until { state.phase == .generating("The trace reached the destination") }
+        #expect(state.phase(for: traced) == .generating("The trace reached the destination"))
+
+        state.resultChanged(to: located)
+        await until { !service.cancelledRequests.isEmpty }
+
+        #expect(service.cancelledRequests == [0])
+        #expect(state.phase(for: located) == .idle)
+        service.send(.finished("The trace reached the destination in 6 hops."))
+        await task.value
+        #expect(state.phase == .idle)
+        #expect(service.requests == [traced])
+    }
+
+    @Test("the same result again, or one nothing was asked about, leaves the explanation alone (#723)")
+    func anUnchangedResultKeepsItsExplanation() async {
+        let service = MockInsightService()
+        let state = ToolInsightState(service: service)
+        state.resultChanged(to: request)
+        #expect(state.phase == .idle)
+
+        let task = state.explain(request)
+        state.resultChanged(to: request)
+        service.send(.finished("Your download is fast."))
+        await task.value
+
+        #expect(state.phase(for: request) == .finished("Your download is fast."))
+        #expect(service.cancelledRequests.isEmpty)
+    }
+
     @Test func aSecondExplainReplacesTheFirst() async {
         let service = MockInsightService()
         let state = ToolInsightState(service: service)
