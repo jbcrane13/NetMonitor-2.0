@@ -23,7 +23,16 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - Initialization
 
-    public init() {}
+    private let checkHost: CheckHostTraceroute
+
+    public init() {
+        checkHost = CheckHostTraceroute()
+    }
+
+    /// Test seam: replaces the check-host.net client.
+    init(checkHost: CheckHostTraceroute) {
+        self.checkHost = checkHost
+    }
 
     // MARK: - Public API
 
@@ -95,6 +104,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // whether the first probe returned echoReply (destination reached) at TTL=1:
         // if so, TTL setting is broken and we fall through to the HTTP fallback.
         var icmpSucceeded = false
+        // A loopback or private target means nothing to a remote node, so it is never
+        // sent to check-host.net (#726).
+        let remoteNodeCanReachTarget = CheckHostTraceroute.canReach(targetIP)
         if let socket = try? ICMPSocket() {
             // Peek: send a TTL=1 probe and check if we get Time Exceeded back.
             // If we get echoReply at TTL=1, the packet bypassed TTL limiting → ICMP
@@ -113,6 +125,18 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     timeout: timeout,
                     continuation: continuation
                 )
+            case .echoReply where !remoteNodeCanReachTarget:
+                // A target on this device's own network answers at TTL=1 because it is
+                // one hop away. (A private target beyond the router also lands here on
+                // a device that ignores IP_TTL, and shows as one hop.)
+                icmpSucceeded = true
+                continuation.yield(TracerouteHop(
+                    hopNumber: 1,
+                    ipAddress: peekResponse.sourceIP ?? targetIP,
+                    hostname: host == targetIP ? nil : host,
+                    times: [peekResponse.rtt],
+                    isTimeout: false
+                ))
             case .echoReply:
                 // Destination replied at TTL=1 — setsockopt(IP_TTL) is being ignored.
                 // Fall through to HTTP fallback below.
@@ -133,10 +157,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         }
 
         if !icmpSucceeded {
-            let httpSucceeded = await performHTTPTracerouteFallback(
-                host: host,
-                continuation: continuation
-            )
+            let httpSucceeded = remoteNodeCanReachTarget
+                ? await performHTTPTracerouteFallback(host: host, continuation: continuation)
+                : false
             if !httpSucceeded {
                 await performTCPFallback(
                     host: host,
@@ -244,98 +267,20 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - HTTP Traceroute Fallback (check-host.net)
 
-    /// Performs a traceroute using the check-host.net API when ICMP sockets are unavailable.
-    ///
-    /// API flow:
-    /// 1. GET https://check-host.net/check-traceroute?host=HOST&max_nodes=1  →  request_id
-    /// 2. Poll GET https://check-host.net/check-result/REQUEST_ID until result is ready
-    /// 3. Parse per-hop data and yield TracerouteHop values
-    ///
+    /// Traces through check-host.net (see ``CheckHostTraceroute``).
     /// - Returns: `true` if at least one hop was yielded, `false` if the API failed
     ///   so the caller can fall back to a TCP probe.
     private func performHTTPTracerouteFallback(
         host: String,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async -> Bool {
-        guard var components = URLComponents(string: "https://check-host.net/check-traceroute") else {
+        guard let hops = await checkHost.hops(to: host, isRunning: { await self.isRunning }) else {
             return false
         }
-        components.queryItems = [
-            URLQueryItem(name: "host", value: host),
-            URLQueryItem(name: "max_nodes", value: "1")
-        ]
-        guard let submitURL = components.url else { return false }
-
-        var submitRequest = URLRequest(url: submitURL)
-        submitRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        submitRequest.setValue("NetMonitor/2.0", forHTTPHeaderField: "User-Agent")
-        submitRequest.timeoutInterval = 15
-
-        guard let (submitData, _) = try? await URLSession.shared.data(for: submitRequest),
-              let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
-              let requestId = submitJSON["request_id"] as? String,
-              !requestId.isEmpty else {
-            return false
+        for hop in hops {
+            continuation.yield(hop)
         }
-
-        guard let pollURL = URL(string: "https://check-host.net/check-result/\(requestId)") else {
-            return false
-        }
-        var pollRequest = URLRequest(url: pollURL)
-        pollRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        pollRequest.timeoutInterval = 15
-
-        for attempt in 0..<10 {
-            if attempt > 0 {
-                try? await Task.sleep(for: .seconds(2))
-            }
-            guard isRunning else { return false }
-
-            guard let (pollData, _) = try? await URLSession.shared.data(for: pollRequest),
-                  let pollJSON = try? JSONSerialization.jsonObject(with: pollData) as? [String: Any] else {
-                continue
-            }
-
-            // The API returns null values while nodes are still running — wait if not ready yet
-            let allNull = pollJSON.values.allSatisfy { $0 is NSNull }
-            guard !allNull else { continue }
-
-            // Pick the first node with actual data (we requested max_nodes=1)
-            guard let rawHops = pollJSON.values.first(where: { !($0 is NSNull) }) as? [[Any?]] else {
-                // Unexpected format — give up and let TCP fallback handle it
-                return false
-            }
-
-            var yieldedAny = false
-            for (index, hopEntry) in rawHops.enumerated() {
-                guard isRunning else { break }
-                let hopNumber = index + 1
-
-                // check-host.net traceroute hop format:
-                //   timeout:  [null]  or empty array
-                //   success:  [[rtt1, rtt2, ...], hostname_or_null, ip_address]
-                //   RTT values are in seconds; convert to milliseconds
-                if let rtts = hopEntry.first as? [Double] {
-                    let hostname = hopEntry.count > 1 ? hopEntry[1] as? String : nil
-                    let ip = hopEntry.count > 2 ? hopEntry[2] as? String : nil
-                    let times = rtts.map { $0 * 1000 }
-                    continuation.yield(TracerouteHop(
-                        hopNumber: hopNumber,
-                        ipAddress: ip,
-                        hostname: hostname,
-                        times: times,
-                        isTimeout: times.isEmpty
-                    ))
-                    yieldedAny = true
-                } else {
-                    // null entry → router at this hop didn't respond
-                    continuation.yield(TracerouteHop(hopNumber: hopNumber, isTimeout: true))
-                    yieldedAny = true
-                }
-            }
-            return yieldedAny
-        }
-        return false
+        return true
     }
 
     // MARK: - TCP Fallback
@@ -428,8 +373,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
         // Set IP TTL before connecting when performing traceroute probes
         if let ttlValue = ttl {
-            var t = ttlValue
-            setsockopt(fd, IPPROTO_IP, IP_TTL, &t, socklen_t(MemoryLayout<Int32>.size))
+            var ttlOption = ttlValue
+            setsockopt(fd, IPPROTO_IP, IP_TTL, &ttlOption, socklen_t(MemoryLayout<Int32>.size))
         }
 
         // Set non-blocking
@@ -520,9 +465,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 }
 
                 if result == 0 {
-                    let name = String(decoding: hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    let name = String(bytes: hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, encoding: .utf8)
                     // Don't return the IP address itself as a "hostname"
-                    if name != ipAddress {
+                    if let name, name != ipAddress {
                         continuation.resume(returning: name)
                     } else {
                         continuation.resume(returning: nil)
