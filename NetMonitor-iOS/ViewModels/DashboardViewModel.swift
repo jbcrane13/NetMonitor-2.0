@@ -17,6 +17,9 @@ final class DashboardViewModel {
     /// The saved devices each reconciled scan found, counted as devices (#594).
     private let deviceSummaries: SavedDeviceSummaryModel
     private var autoRefreshStartedAt: Date?
+    @ObservationIgnored private var secondsSinceRefresh = 0
+    /// A join dropped the gateway result, so the loop should look again without waiting.
+    @ObservationIgnored private var gatewayNeedsAnotherLook = false
     private let joinClock: NetworkJoinClock
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
@@ -492,8 +495,10 @@ extension DashboardViewModel {
         guard joinClock.isCurrent(join) else {
             gatewayResult = nil
             answeringGateway = nil
+            gatewayNeedsAnotherLook = true
             return
         }
+        gatewayNeedsAnotherLook = false
         if answeringGateway?.join != join {
             answeringGateway = nil
         }
@@ -508,10 +513,11 @@ extension DashboardViewModel {
     }
 
     /// The join clock is not observed, so the loop drops another network's result within a few
-    /// seconds and the badge redraws.
+    /// seconds and the badge redraws; with automatic refresh on, it then looks again.
     private func dropGatewayResultFromAnotherNetwork() {
         if let result = gatewayResult, !joinClock.isCurrent(result.join) {
             gatewayResult = nil
+            gatewayNeedsAnotherLook = true
         }
     }
 
@@ -536,24 +542,31 @@ extension DashboardViewModel {
     func startAutoRefresh() {
         stopAutoRefresh()
         syncMonitoringClock()
+        secondsSinceRefresh = 0
         autoRefreshTask = Task {
-            var secondsSinceRefresh = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.settingsCheckInterval))
                 guard !Task.isCancelled else { break }
-                syncMonitoringClock()
-                let interval = autoRefreshInterval
-                // Manual mode: keep checking in case the user changes the setting.
-                guard interval > 0 else {
-                    secondsSinceRefresh = 0
-                    continue
-                }
-                secondsSinceRefresh += Self.settingsCheckInterval
-                guard secondsSinceRefresh >= interval else { continue }
-                secondsSinceRefresh = 0
-                await refresh()
+                await autoRefreshTick()
             }
         }
+    }
+
+    /// One pass of the auto-refresh loop, every few seconds: refreshes once the interval is up, or
+    /// at once when a network join dropped the last gateway result.
+    func autoRefreshTick() async {
+        syncMonitoringClock()
+        let interval = autoRefreshInterval
+        // Manual mode: keep checking in case the user changes the setting.
+        guard interval > 0 else {
+            secondsSinceRefresh = 0
+            return
+        }
+        secondsSinceRefresh += Self.settingsCheckInterval
+        guard gatewayNeedsAnotherLook || secondsSinceRefresh >= interval else { return }
+        gatewayNeedsAnotherLook = false
+        secondsSinceRefresh = 0
+        await refresh()
     }
 
     func stopAutoRefresh() {

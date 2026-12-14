@@ -182,4 +182,36 @@ struct DashboardMonitoringBadgeTests {
         await vm.refresh()
         #expect(vm.monitoringBadge == .live)
     }
+
+    /// A join drops the result, so with automatic refresh on the loop looks again at once rather
+    /// than leave the badge on LIVE until the interval is up.
+    @Test func afterAJoinTheLoopLooksForTheGatewayAgain() async {
+        let vm = makeVM()
+        await vm.refresh()
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    @Test func aJoinDuringDetectionIsFollowedByAnotherLook() async {
+        let vm = makeVM()
+        gateway.onDetect = { [join] in join.noteResume() }
+        await vm.refresh()
+        gateway.onDetect = nil
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// Manual means the app refreshes only when asked.
+    @Test func inManualAJoinDoesNotRefresh() async {
+        setAutoRefresh(0)
+        let vm = makeVM()
+        await vm.refresh()
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 1)
+        #expect(vm.monitoringBadge == .manual)
+    }
 }
