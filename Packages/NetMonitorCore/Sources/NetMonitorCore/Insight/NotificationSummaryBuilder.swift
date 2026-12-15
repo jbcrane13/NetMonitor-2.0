@@ -38,7 +38,7 @@ public enum NotificationSummaryBuilder {
     /// The request for `event`, which happened at `now`.
     /// - Parameter calendar: writes the time in the reader's time zone.
     public static func request(for event: NotificationEvent, now: Date = Date(), calendar: Calendar = .current) -> InsightRequest {
-        let time = "Time: \(shortTime(now, calendar))"
+        let time = timeLabel + shortTime(now, calendar)
         switch event {
         case let .newDevice(device):
             let name = Self.name(device.name)
@@ -101,6 +101,10 @@ public enum NotificationSummaryBuilder {
         return flat.count > nameLengthLimit ? flat.prefix(nameLengthLimit) + "…" : flat
     }
 
+    /// The label of the fact that says when the event happened. The time is context, not data:
+    /// `InsightGrounding` lets it ground a number only where an answer repeats it whole (#693).
+    static let timeLabel = "Time: "
+
     static func shortTime(_ date: Date, _ calendar: Calendar) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -128,15 +132,21 @@ public final class NotificationTextWriter {
     private let service: any InsightServiceProtocol
     private let isScanning: @MainActor () -> Bool
     private let calendar: Calendar
+    private let now: () -> Date
     /// Events being worded now, across calls, for the burst limit.
     private var inFlight = 0
 
     /// - Parameter isScanning: whether a device scan is running. Inference never runs during
     ///   one. It is read when `bodies(for:)` starts, not when the event fires: the Mac reports
     ///   a scan's device changes just before the scan ends.
-    public init(service: any InsightServiceProtocol, calendar: Calendar = .current, isScanning: @escaping @MainActor () -> Bool) {
+    /// - Parameter now: the time the alert states; tests fix it.
+    public init(
+        service: any InsightServiceProtocol, calendar: Calendar = .current, now: @escaping () -> Date = Date.init,
+        isScanning: @escaping @MainActor () -> Bool
+    ) {
         self.service = service
         self.calendar = calendar
+        self.now = now
         self.isScanning = isScanning
     }
 
@@ -153,7 +163,7 @@ public final class NotificationTextWriter {
         // one request at a time anyway, and requests sent together all missed the deadline.
         let clock = ContinuousClock()
         let deadline = clock.now + Self.timeout
-        let now = Date()
+        let now = now()
         for (index, event) in events.prefix(granted).enumerated() {
             let remaining = deadline - clock.now
             guard remaining > .zero else { break }

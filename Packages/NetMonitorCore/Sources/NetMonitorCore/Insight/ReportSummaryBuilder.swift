@@ -29,13 +29,20 @@ public enum ReportSummaryBuilder {
         calendar: Calendar = .current
     ) -> InsightRequest? {
         guard !devices.isEmpty || !toolResults.isEmpty || !speedTests.isEmpty else { return nil }
-        var facts = ["Report date: \(longDay(now, calendar))"]
+        var facts = [dateLabel + longDay(now, calendar)]
         var observations: [String] = []
         addDevices(DeviceGroups.project(devices), presence: presence, facts: &facts, observations: &observations)
         addSpeedTests(speedTests, facts: &facts, observations: &observations)
         addToolResults(toolResults, facts: &facts, observations: &observations)
         return InsightRequest(subject: "Network report", facts: facts, observations: observations, kind: .summary)
     }
+
+    /// The label of the fact that says when the report was made. The date is context, not data:
+    /// `InsightGrounding` lets it ground a number only where an answer repeats it whole (#693).
+    static let dateLabel = "Report date: "
+
+    /// What makes a device a past device, as its count's label says it; context in the same way.
+    static let pastDevicesWindow = "not seen for \(PresenceFreshness.pastDeviceDays) days"
 
     // MARK: - Sections
 
@@ -67,7 +74,7 @@ public enum ReportSummaryBuilder {
             facts.append("Devices not checked recently: \(notChecked)")
         }
         if past > 0 {
-            facts.append("Past devices (not seen for \(PresenceFreshness.pastDeviceDays) days): \(past)")
+            facts.append("Past devices (\(pastDevicesWindow)): \(past)")
         }
         if offline > 0 {
             observations.append("\(ToolInsightBuilder.plural(offline, "device")) \(offline == 1 ? "is" : "are") offline.")
