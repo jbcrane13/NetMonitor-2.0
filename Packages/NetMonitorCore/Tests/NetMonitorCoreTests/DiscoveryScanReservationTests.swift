@@ -15,6 +15,22 @@ struct DiscoveryScanReservationTests {
         private let lock = NSLock()
         private var isOpen = false
         private var waiter: CheckedContinuation<Void, Never>?
+        private var host: String?
+
+        /// The first address of the scan held here, once its phase runs.
+        var firstHost: String? {
+            lock.withLock { host }
+        }
+
+        /// Whether a scan is held here now.
+        var isHolding: Bool {
+            lock.withLock { host != nil && !isOpen }
+        }
+
+        func hold(scanOf hosts: [String]) async {
+            lock.withLock { host = hosts.first ?? "" }
+            await wait()
+        }
 
         func wait() async {
             await withCheckedContinuation { continuation in
@@ -44,7 +60,7 @@ struct DiscoveryScanReservationTests {
         let gate: Gate
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
-            await gate.wait()
+            await gate.hold(scanOf: context.hosts)
             await onProgress(1)
         }
     }
@@ -54,15 +70,69 @@ struct DiscoveryScanReservationTests {
         var gates: [Gate] = []
     }
 
-    private func makeService(_ scans: Scans) throws -> DeviceDiscoveryService {
+    /// A paired Mac whose first command does not return until the test lets it, whatever happens
+    /// to the scan sending it: a scan that takes a while to wind down after it is cancelled. (A
+    /// cancelled scan leaves the engine at once, so a held phase does not keep its task.)
+    private final class SlowMac: MacConnectionServiceProtocol {
+        let gate = Gate()
+        private(set) var isSending = false
+        private var sent = false
+
+        var connectionState: MacConnectionState {
+            sent ? .disconnected : .connected
+        }
+
+        let lastDeviceList: DeviceListPayload? = nil
+        let connectedMacName: String? = nil
+        let isBrowsing = false
+        let discoveredMacs: [DiscoveredMac] = []
+
+        func send(command: CommandPayload) async {
+            sent = true
+            isSending = true
+            await gate.wait()
+            isSending = false
+        }
+    }
+
+    private func makeService(_ scans: Scans, mac: SlowMac? = nil) throws -> DeviceDiscoveryService {
         let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
         let defaults = try #require(UserDefaults(suiteName: "discovery-reservation-\(UUID().uuidString)"))
-        return DeviceDiscoveryService(userDefaults: defaults, joinClock: clock) { _, _ in
+        return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock) { _, _ in
             scans.started += 1
             let gate = Gate()
             scans.gates.append(gate)
             return ScanPipeline(steps: [ScanPipeline.Step(phases: [GatedPhase(gate: gate)], concurrent: false)])
         }
+    }
+
+    private static func network(_ third: UInt32) -> NetworkProfile {
+        let base: UInt32 = 0x0A00_0000 | (third << 8)
+        return NetworkProfile(
+            id: UUID(), interfaceName: "en0", ipAddress: "10.0.\(third).7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: base, broadcastAddress: base | 0xFF, interfaceAddress: base | 0x07, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi, name: "Net \(third)", gatewayIP: "10.0.\(third).1", subnet: "10.0.\(third).0/24",
+            isLocal: true, discoveryMethod: .auto
+        )
+    }
+
+    /// Lets every scan go until `requests` have returned, so a failing run ends too.
+    private func end(_ scans: Scans, _ requests: Task<Void, Never>...) async {
+        let all = Task {
+            for request in requests {
+                await request.value
+            }
+        }
+        let opener = Task {
+            while !Task.isCancelled {
+                scans.gates.forEach { $0.finish() }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        await all.value
+        opener.cancel()
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
@@ -121,6 +191,66 @@ struct DiscoveryScanReservationTests {
 
         scans.gates[1].finish()
         await next.value
+        #expect(!service.isScanning)
+    }
+
+    // MARK: - Joining another network
+
+    @Test(.timeLimit(.minutes(1))) func twoNetworkChangesWaitingOnOneScanStartOneScanOfTheLatestNetwork() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        let old = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+
+        // Both wait for the old network's scan to wind down.
+        let first = Task { await service.rescanAfterNetworkChange(profile: Self.network(1)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        let latest = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        mac.gate.finish()
+        await old.value
+        await waitUntil { scans.gates.contains { $0.isHolding } }
+        // A second scan would have started by now.
+        try? await Task.sleep(for: .milliseconds(50))
+        let started = scans.started
+        let held = scans.gates.filter(\.isHolding).compactMap(\.firstHost)
+        let scanning = service.isScanning
+        mac.gate.finish()
+        await end(scans, first, latest)
+
+        #expect(started == 2, "the old network's scan, then one scan for both changes")
+        #expect(held.count == 1, "one scan owns the engine")
+        #expect(held.first?.hasPrefix("10.0.2.") == true, "and it is of the network joined last")
+        #expect(scanning)
+        #expect(!service.isScanning)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeDoesNotFreeTheSlotOfAScanStartedWhileItWaited() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        let old = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+
+        // Such as a scan someone asked for, waiting its turn behind the old network's scan.
+        let queued = Task {
+            await old.value
+            await service.scanNetwork(subnet: "192.0.9")
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        mac.gate.finish()
+        await old.value
+        await waitUntil { scans.gates.contains { $0.firstHost?.hasPrefix("10.0.2.") == true } }
+        try? await Task.sleep(for: .milliseconds(50))
+        let heldTogether = scans.gates.filter(\.isHolding).count
+        mac.gate.finish()
+        await end(scans, queued, change)
+
+        #expect(heldTogether == 1, "one scan owns the engine")
+        #expect(scans.gates.last?.firstHost?.hasPrefix("10.0.2.") == true, "the network joined is the last one scanned")
         #expect(!service.isScanning)
     }
 }
