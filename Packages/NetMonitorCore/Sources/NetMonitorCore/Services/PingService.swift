@@ -145,30 +145,38 @@ public actor PingService: PingServiceProtocol {
 
             let response = await socket.sendPing(to: targetIP, timeout: timeout)
 
-            let isTimeout: Bool
-            switch response.kind {
-            case .echoReply:
-                isTimeout = false
-            case .timeout, .timeExceeded, .error:
-                isTimeout = true
-            }
-
-            let result = PingResult(
-                sequence: seq,
-                host: host,
-                ipAddress: ip,
-                ttl: 64,
-                time: response.rtt,
-                size: 64,
-                isTimeout: isTimeout,
-                method: .icmp
-            )
-            continuation.yield(result)
+            continuation.yield(Self.pingResult(sequence: seq, host: host, ip: ip, response: response))
 
             if seq < count {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// One Ping row for an ICMP probe's response: an echo reply is a success, anything else a timeout.
+    /// The row's TTL is the one the reply arrived with (#724); a row with no reply has none.
+    static func pingResult(sequence: Int, host: String, ip: String?, response: ICMPResponse) -> PingResult {
+        let isTimeout: Bool
+        let ttl: Int?
+        switch response.kind {
+        case .echoReply:
+            isTimeout = false
+            ttl = response.ttl
+        case .timeout, .timeExceeded, .error:
+            isTimeout = true
+            ttl = nil
+        }
+
+        return PingResult(
+            sequence: sequence,
+            host: host,
+            ipAddress: ip,
+            ttl: ttl,
+            time: response.rtt,
+            size: 64,
+            isTimeout: isTimeout,
+            method: .icmp
+        )
     }
 
     // MARK: - TCP Ping (fallback when ICMP socket creation fails)
@@ -194,7 +202,8 @@ public actor PingService: PingServiceProtocol {
                 sequence: seq,
                 host: host,
                 ipAddress: ip,
-                ttl: success ? 64 : 0,
+                // A TCP connect has no reply packet to read a TTL from.
+                ttl: nil,
                 time: elapsed,
                 size: 64,
                 isTimeout: !success,

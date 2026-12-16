@@ -85,6 +85,65 @@ final class PingToolUITests: IOSUITestCase {
         }
     }
 
+    // MARK: - TTL (#724)
+
+    /// Texts in the result rows whose label matches the regular expression.
+    private func rowTexts(matching pattern: String) -> XCUIElementQuery {
+        app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'pingTool_row_' AND label MATCHES %@", pattern))
+    }
+
+    /// A reply's row shows the TTL the reply arrived with. On the simulator that is the host's own
+    /// 64, so this can't tell the real value from the old fixed one (the unit tests do); it shows
+    /// the label is there to be read, which the no-reply test below depends on.
+    func testReplyRowShowsATTL() throws {
+        navigateToPingTool()
+        clearAndTypeText("127.0.0.1", into: app.textFields["pingTool_input_host"])
+        app.buttons["pingTool_button_run"].tap()
+        XCTAssertTrue(rowTexts(matching: "TTL \\d+").firstMatch.waitForExistence(timeout: 10), "A reply's row should show its TTL")
+        captureScreenshot(named: "PingTool_ReplyRow_TTL")
+    }
+
+    /// A loopback address this machine does not hold, so nothing answers a ping to it and the
+    /// packet never leaves the machine: all of 127/8 routes to loopback, on any network. The
+    /// simulator shares the host's interfaces, so the test process sees the host's addresses.
+    /// Nil when the machine's addresses can't be read or every candidate is taken.
+    private func unassignedLoopbackAddress() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        var assigned: Set<String> = []
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                assigned.insert(String(cString: host))
+            }
+        }
+        // 127.0.0.1 listed proves the loopback addresses were read.
+        guard assigned.contains("127.0.0.1") else { return nil }
+        return (2...20).map { "127.0.0.\($0)" }.first { !assigned.contains($0) }
+    }
+
+    /// A row with no reply shows no TTL: there is no packet to read one from. Before #724 it said
+    /// "TTL 64". Host-dependent assumption: a ping to a 127/8 address no interface holds gets no
+    /// reply (true on macOS, where the simulator's packets go through the host's loopback).
+    func testRowWithNoReplyShowsNoTTL() throws {
+        let silentAddress = try XCTUnwrap(
+            unassignedLoopbackAddress(), "Could not find a loopback address this machine does not hold"
+        )
+        navigateToPingTool()
+        clearAndTypeText(silentAddress, into: app.textFields["pingTool_input_host"])
+        app.buttons["pingTool_button_run"].tap()
+        // The row's size label is drawn next to where the TTL would be, with detailed results on.
+        XCTAssertTrue(rowTexts(matching: "\\d+ bytes").firstMatch.waitForExistence(timeout: 15), "The first probe should time out into a row")
+        // A reply here would mean the assumption above is wrong on this host, not that the app is.
+        XCTAssertTrue(
+            rowTexts(matching: "timeout").firstMatch.exists, "\(silentAddress) answered a ping: this host breaks the test's assumption"
+        )
+        XCTAssertTrue(rowTexts(matching: "TTL.*").hasNoMatches, "A row with no reply should show no TTL")
+        captureScreenshot(named: "PingTool_NoReplyRow_NoTTL")
+    }
+
     // MARK: - Ping Execution
 
     func testStartPingProducesResults() throws {

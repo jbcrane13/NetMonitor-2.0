@@ -191,20 +191,7 @@ public struct ICMPLatencyPhase: ScanPhase, Sendable {
 
                 guard received > 0 else { break } // EWOULDBLOCK = no more data
 
-                // Parse: skip IP header if present
-                var offset = 0
-                if received >= 20 && (buf[0] >> 4) == 4 {
-                    offset = Int(buf[0] & 0x0F) * 4
-                }
-
-                guard received > offset + 7 else { continue }
-                let icmpType = buf[offset]
-                guard icmpType == 0 else { continue } // Echo Reply only
-
-                // Sequence number matching only — the kernel already filters SOCK_DGRAM
-                // ICMP responses to our socket, and remaps the identifier field internally.
-                let respSeq = UInt16(buf[offset + 6]) << 8 | UInt16(buf[offset + 7])
-                guard let probe = pending.removeValue(forKey: respSeq) else { continue }
+                guard let probe = takeProbe(answeredBy: buf[0..<received], from: sourceIP(of: fromAddr), pending: &pending) else { continue }
 
                 let elapsed = recvTime - probe.sendTime
                 let rtt = Double(elapsed.components.seconds) * 1000.0
@@ -215,6 +202,40 @@ public struct ICMPLatencyPhase: ScanPhase, Sendable {
         }
 
         return results
+    }
+
+    // MARK: - Reply matching
+
+    typealias PendingProbe = (ip: String, sendTime: ContinuousClock.Instant)
+
+    /// The probe a received packet answers, removed from `pending`; nil when it answers none.
+    /// The reply must come from the address the probe went to: the kernel can deliver another
+    /// socket's echo replies, and a sequence number alone would give that reply's time to the
+    /// wrong device (#724, as `ICMPSocket.isOwnEchoReply` does for Ping, #435).
+    static func takeProbe(
+        answeredBy packet: ArraySlice<UInt8>,
+        from sourceIP: String?,
+        pending: inout [UInt16: PendingProbe]
+    ) -> PendingProbe? {
+        let buf = Array(packet)
+        // Skip the IP header if present
+        var offset = 0
+        if buf.count >= 20 && (buf[0] >> 4) == 4 {
+            offset = Int(buf[0] & 0x0F) * 4
+        }
+
+        guard buf.count > offset + 7, buf[offset] == 0 else { return nil } // Echo Reply only
+
+        let respSeq = UInt16(buf[offset + 6]) << 8 | UInt16(buf[offset + 7])
+        guard let sourceIP, pending[respSeq]?.ip == sourceIP else { return nil }
+        return pending.removeValue(forKey: respSeq)
+    }
+
+    private static func sourceIP(of addr: sockaddr_in) -> String? {
+        var address = addr.sin_addr
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &address, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+        return String(bytes: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, encoding: .utf8)
     }
 
     // MARK: - Min-RTT reduction

@@ -304,7 +304,7 @@ struct PingToolView: View {
                     } else {
                         let ip = result.ipAddress ?? result.host
                         outputLines.append(
-                            "\(result.size) bytes from \(ip): icmp_seq=\(result.sequence) ttl=\(result.ttl) time=\(result.timeText)"
+                            "\(result.size) bytes from \(ip): icmp_seq=\(result.sequence)\(result.ttl.map { " ttl=\($0)" } ?? "") time=\(result.timeText)"
                         )
                     }
                 }
