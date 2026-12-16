@@ -149,6 +149,100 @@ struct TCPProbeLatencyPassTests {
         #expect(elapsed < .seconds(5))
     }
 
+    @Test("run by the scan engine, a new device is found even when many listed devices never answer")
+    func silentListedDevicesDoNotStarveDiscovery() async {
+        // 100 listed devices never answer, 2 at a time (as under thermal pressure): asking
+        // them all would take 25 s. One unlisted host answers at once.
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 2,
+            timing: .init(phase: .seconds(10), discovery: .milliseconds(500), listedDevicePorts: .milliseconds(300))
+        ) { ip, _, timeout, _ in
+            if ip == "10.0.9.9" { return 5 }
+            try? await Task.sleep(for: timeout)
+            return nil
+        }
+        let listed = (1...100).map { "10.0.0.\($0)" }
+        let engine = ScanEngine()
+        for ip in listed {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let started = ContinuousClock.now
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: listed + ["10.0.9.9"])) { _, _ in }
+        let elapsed = ContinuousClock.now - started
+
+        let found = devices.first { $0.ipAddress == "10.0.9.9" }
+        #expect(found?.latency == 5)
+        #expect(devices.count == 101)
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test("while probing runs to its deadline, a listed device is asked alongside it and a device listed meanwhile is asked after it")
+    func listedDevicesHaveTheirOwnWindows() async throws {
+        // 50 unlisted hosts never answer, 2 at a time, so probing runs to its 0.5 s deadline.
+        // 10.0.8.8 was listed before the phase; another phase (SSDP, say) lists 10.0.9.9
+        // while probing runs. Both answer on port 80 only.
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.knownDevice("10.0.8.8"), confirmsPresence: false)
+        let connects = ConnectOrder()
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 2,
+            timing: .init(
+                phase: .seconds(10),
+                discovery: .milliseconds(500),
+                listedDevicePorts: .milliseconds(300),
+                lateListedDevicePorts: .seconds(2)
+            )
+        ) { ip, port, timeout, _ in
+            await connects.record(ip)
+            if ip == "10.0.8.8" || ip == "10.0.9.9" { return port == 80 ? 4 : nil }
+            await accumulator.upsert(Self.knownDevice("10.0.9.9"), confirmsPresence: false)
+            try? await Task.sleep(for: timeout)
+            await connects.record("unlisted host done")
+            return nil
+        }
+        let hosts = (1...50).map { "10.0.0.\($0)" }
+
+        await phase.execute(context: Self.context(hosts: hosts), accumulator: accumulator) { _ in }
+
+        let devices = await accumulator.snapshot()
+        let listedBefore = devices.first { $0.ipAddress == "10.0.8.8" }
+        let listedMeanwhile = devices.first { $0.ipAddress == "10.0.9.9" }
+        #expect(listedBefore?.latency == 4)
+        #expect(listedMeanwhile?.latency == 4)
+        #expect(listedMeanwhile?.isCached == false)
+        // Asked while probing was still running, not once it had finished: connects to
+        // unlisted hosts were still timing out after the listed device was first asked.
+        let order = await connects.order
+        let firstAsked = try #require(order.firstIndex(of: "10.0.8.8"))
+        #expect(order[firstAsked...].contains("unlisted host done"))
+    }
+
+    @Test("a listed device whose turn for a connection comes after the window has closed is not connected to")
+    func listedDeviceWaitingPastTheWindowIsNotAsked() async {
+        // 100 listed devices never answer and all want a connection at once; the app allows
+        // 60 at a time, so the last 40 get their turn after the 0.2 s window has closed.
+        let asked = ConnectCounter()
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 100,
+            timing: .init(listedDevicePorts: .milliseconds(200))
+        ) { ip, _, timeout, _ in
+            await asked.record(ip)
+            try? await Task.sleep(for: timeout)
+            return nil
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (1...100).map { "10.0.0.\($0)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+
+        #expect(await asked.addresses.count <= 60)
+    }
+
     @Test("run by the scan engine, 512 answering devices are all measured, 16 at a time")
     func largeNetworkIsMeasuredSixteenAtATime() async {
         // Counts, not a stopwatch: a slow test host changes how long this takes, not how
@@ -177,7 +271,7 @@ struct TCPProbeLatencyPassTests {
         // 400 devices answer in 50 ms. Reading them all takes at least 1.5 s at 13 at a
         // time, and the phase has 1.5 s for finding their ports as well.
         let phase = TCPProbeScanPhase(
-            timing: .init(phase: .milliseconds(1500), discovery: .milliseconds(500), latencyRefinement: .zero)
+            timing: .init(phase: .milliseconds(1500), listedDevicePorts: .milliseconds(500), latencyRefinement: .zero)
         ) { _, port, _, _ in
             guard port == 80 else { return nil }
             try? await Task.sleep(for: .milliseconds(50))
@@ -228,9 +322,55 @@ struct TCPProbeLatencyPassTests {
         #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 32_766) == 16)
     }
 
-    @Test("the phase asks the engine for 60 s: discovery plus the latency pass")
+    @Test("run by the scan engine, a network where every step is slow still ends on the phase deadline")
+    func everyStepSlowStillEndsOnTheDeadline() async {
+        // 100 unlisted hosts and 100 listed devices never answer; 200 listed devices answer
+        // in 50 ms. Each step runs out its share of a 3 s phase. The listed devices' window
+        // is longer than a connect timeout: they queue for connections behind the probing.
+        let phase = TCPProbeScanPhase(
+            timing: .init(
+                phase: .seconds(3),
+                discovery: .milliseconds(400),
+                listedDevicePorts: .milliseconds(1500),
+                lateListedDevicePorts: .milliseconds(200)
+            )
+        ) { ip, port, timeout, _ in
+            guard ip.hasPrefix("10.1."), port == 80 else {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+            return 50
+        }
+        let unlisted = (1...100).map { "10.0.0.\($0)" }
+        let silent = (1...100).map { "10.2.0.\($0)" }
+        let answering = (1...200).map { "10.1.0.\($0)" }
+        let engine = ScanEngine()
+        // Listed devices are asked in the order they were listed; the answering ones first,
+        // or the silent ones would use up the window.
+        for ip in answering + silent {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let started = ContinuousClock.now
+        let devices = await engine.scan(
+            pipeline: pipeline,
+            context: Self.context(hosts: unlisted + silent + answering)
+        ) { _, _ in }
+        let elapsed = ContinuousClock.now - started
+
+        #expect(elapsed < .seconds(8))
+        #expect(devices.count == 300)
+        #expect(devices.contains { $0.latency == 50 })
+    }
+
+    @Test("the phase asks the engine for 60 s, and discovery plus late-listed devices leave the latency pass 25 s")
     func phaseDeadline() {
+        let timing = TCPProbeScanPhase.Timing()
         #expect(TCPProbeScanPhase().timeout == .seconds(60))
+        #expect(timing.listedDevicePorts <= timing.discovery)
+        #expect(timing.phase - timing.discovery - timing.lateListedDevicePorts == .seconds(25))
     }
 
     /// A device an earlier phase listed without a latency.
@@ -287,6 +427,15 @@ private actor ReadingLoad {
     }
 }
 
+/// The addresses connected to, in order, with any other event a test records.
+private actor ConnectOrder {
+    private(set) var order: [String] = []
+
+    func record(_ ip: String) {
+        order.append(ip)
+    }
+}
+
 /// Hands out the given readings in order, then stops answering.
 private actor ScriptedReadings {
     private var remaining: [Double]
@@ -310,5 +459,9 @@ private actor ConnectCounter {
 
     func count(for ip: String) -> Int {
         counts[ip, default: 0]
+    }
+
+    var addresses: Set<String> {
+        Set(counts.keys)
     }
 }
