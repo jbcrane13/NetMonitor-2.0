@@ -90,6 +90,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private var scanTask: Task<Void, Never>?
     /// The latest scan to take the scan slot (`reserveScan`).
     private var reservedScan = 0
+    /// How many times the phone has joined another network (`rescanAfterNetworkChange`).
+    private var networkChanges = 0
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
     private var progressCoalescer = ScanProgressCoalescer()
 
@@ -234,6 +236,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             if reservedScan == scan {
                 isScanning = false
                 scanPhase = .idle
+                scanTask = nil
             }
         }
 
@@ -413,20 +416,6 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     public func stopScan() {
         isScanning = false
         scanTask?.cancel()
-    }
-
-    /// Called when the device has joined a different network: drops the old network's
-    /// devices from the list, lets a scan of the old network wind down (it shares `engine`),
-    /// then scans the new one. The old network's devices stay in its cache for next time.
-    public func rescanAfterNetworkChange(profile: NetworkProfile?) async {
-        let running = scanTask
-        running?.cancel()
-        await running?.value
-        isScanning = false
-        discoveredDevices = []
-        scanProgress = 0
-        scanPhase = .idle
-        await scanNetwork(profile: profile)
     }
 
     public func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {
@@ -644,5 +633,28 @@ extension DeviceDiscoveryService {
         isScanning = true
         reservedScan += 1
         return reservedScan
+    }
+
+    /// Called when the device has joined a different network: drops the old network's
+    /// devices from the list, lets a scan of the old network wind down (it shares `engine`),
+    /// then scans the new one. The old network's devices stay in its cache for next time.
+    ///
+    /// Changes that arrive while one waits share its wait, and only the last network joined is
+    /// scanned. Whatever scan holds the slot when the wait ends is ended too (another change's, or
+    /// one that was waiting its turn), so no two scans hold the slot at once (#718).
+    public func rescanAfterNetworkChange(profile: NetworkProfile?) async {
+        networkChanges += 1
+        let change = networkChanges
+        while let running = scanTask {
+            running.cancel()
+            await running.value
+            guard change == networkChanges else { return }
+        }
+        // No scan's task is left, and nothing was awaited since: the slot is free to take.
+        isScanning = false
+        discoveredDevices = []
+        scanProgress = 0
+        scanPhase = .idle
+        await scanNetwork(profile: profile)
     }
 }
