@@ -318,7 +318,8 @@ final class NetworkMapViewModel {
 
     private func updateScanMetadata(for profile: NetworkProfile?) {
         guard let profile else { return }
-        let scoped = scopedDevices(from: deviceDiscoveryService.discoveredDevices)
+        // The devices the scan of `profile` left, whatever network is picked or being scanned by now.
+        let scoped = deviceDiscoveryService.cachedDevices(for: profile).filter { $0.networkProfileID == profile.id }
         networkProfileManager.updateProfileScanInfo(
             id: profile.id,
             lastScanned: Date(),

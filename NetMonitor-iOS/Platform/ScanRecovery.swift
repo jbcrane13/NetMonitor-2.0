@@ -21,6 +21,9 @@ final class ScanRecovery {
     var rescan: (@MainActor (NetworkProfile?) -> Void)?
     /// Set while a replacement is being started, for the UI-test discovery's path-change seam.
     private var startingReplacement = false
+    /// The manual network whose replacement is waiting out the quiet period. A scan of another
+    /// network does not stand in for it.
+    private var waitingManual: NetworkProfile?
 
     var attempts: Int {
         replacements.attempts
@@ -56,22 +59,41 @@ final class ScanRecovery {
     func scanDropped(_ profile: NetworkProfile?) {
         guard isActive(), rescan != nil else { return }
         let target = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
+        let before = replacements.attempts
         replacements.scanDropped { [weak self] in
-            guard let self, isActive(), let rescan else { return false }
+            guard let self else { return false }
+            waitingManual = nil
+            guard isActive(), let rescan else { return false }
             startingReplacement = true
             rescan(target)
             return true
         }
+        // Only the drop that scheduled the replacement names its network: one already waiting
+        // covers this drop with its own.
+        if replacements.attempts > before {
+            waitingManual = target
+        }
     }
 
-    /// The automatic refresh is starting a scan (#718): it stands in for a replacement still
-    /// waiting, and starts a new chain.
+    /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for a
+    /// replacement still waiting, and starts a new chain. A manual network's replacement goes on
+    /// waiting: that scan is not of it.
     func scanSuperseded() {
-        replacements.reset()
+        newChain(covering: [])
     }
 
-    /// A scan's rows were reconciled, for `networks`: a new chain.
+    /// A scan's rows were reconciled, for `networks`: a new chain. A manual network's replacement
+    /// still waiting stays unless the scan was of that network.
     func scanSaved(networks: Set<UUID>) {
+        newChain(covering: networks)
+    }
+
+    private func newChain(covering networks: Set<UUID>) {
+        let owed = waitingManual.flatMap { networks.contains($0.id) ? nil : $0 }
         replacements.reset()
+        waitingManual = nil
+        if let owed {
+            scanDropped(owed)
+        }
     }
 }

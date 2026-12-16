@@ -109,9 +109,14 @@ final class DiscoveryRefresh {
     }
 
     /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil
-    /// the network the phone is on.
+    /// the network the phone is on. A manual network waits its turn behind a running scan, which
+    /// may be of another network; a scan already running covers the phone's own.
     func replaceDroppedScan(of manual: NetworkProfile?) async {
-        await discovery.scanNetwork(profile: manual ?? network())
+        if let manual {
+            await scan(manual)
+        } else {
+            await discovery.scanNetwork(profile: network())
+        }
     }
 
     private func needsScan(_ trigger: Trigger) -> Bool {
