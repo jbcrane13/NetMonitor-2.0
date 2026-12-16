@@ -14,6 +14,7 @@ final class MockInsightService: InsightServiceProtocol, @unchecked Sendable {
     private var received: [InsightRequest] = []
     /// Updates sent to a request that hasn't been made yet, delivered when it is (#606).
     private var early: [Int: [InsightUpdate]] = [:]
+    private var stopped: [Int] = []
     private var evidence: [DeviceEvidence] = []
     private var scripted: DeviceSuggestion?
 
@@ -28,6 +29,9 @@ final class MockInsightService: InsightServiceProtocol, @unchecked Sendable {
     }
 
     var requests: [InsightRequest] { lock.withLock { received } }
+    /// The requests, by index, whose reader stopped listening before an answer ended them:
+    /// the model would stop generating.
+    var cancelledRequests: [Int] { lock.withLock { stopped } }
     var suggestionRequests: [DeviceEvidence] { lock.withLock { evidence } }
 
     /// The answer to every later `suggestIdentity` call.
@@ -38,10 +42,14 @@ final class MockInsightService: InsightServiceProtocol, @unchecked Sendable {
 
     func explain(_ request: InsightRequest) -> AsyncStream<InsightUpdate> {
         AsyncStream { continuation in
-            let queued: [InsightUpdate] = lock.withLock {
+            let (index, queued): (Int, [InsightUpdate]) = lock.withLock {
                 received.append(request)
                 continuations.append(continuation)
-                return early.removeValue(forKey: continuations.count - 1) ?? []
+                return (continuations.count - 1, early.removeValue(forKey: continuations.count - 1) ?? [])
+            }
+            continuation.onTermination = { [weak self] termination in
+                guard case .cancelled = termination, let self else { return }
+                self.lock.withLock { self.stopped.append(index) }
             }
             for update in queued {
                 Self.deliver(update, on: continuation)

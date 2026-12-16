@@ -62,10 +62,13 @@ final class GeoTraceViewModel {
     private let geoLocationService: any GeoLocationServiceProtocol
     private let activityLog: ToolActivityLog
     private var traceTask: Task<Void, Never>?
+    /// The place lookups still in flight, by hop. They outlive the trace: the last hop's
+    /// starts just before the hop stream ends.
+    private var placeLookups: [UUID: Task<Void, Never>] = [:]
 
     init(
-        tracerouteService: any TracerouteServiceProtocol = TracerouteService(),
-        geoLocationService: any GeoLocationServiceProtocol = GeoLocationService(),
+        tracerouteService: any TracerouteServiceProtocol = UITestGeoTrace.tracerouteService ?? TracerouteService(),
+        geoLocationService: any GeoLocationServiceProtocol = UITestGeoTrace.geoLocationService ?? GeoLocationService(),
         activityLog: ToolActivityLog = .shared
     ) {
         self.tracerouteService = tracerouteService
@@ -75,9 +78,11 @@ final class GeoTraceViewModel {
 
     // MARK: - Computed
 
-    /// What the "Explain" card explains: the finished result on screen (#448).
+    /// What the "Explain" card explains: the finished result on screen (#448). Nil until every
+    /// place lookup has ended too: a place that arrived later would change the result, and the
+    /// card drops an explanation of a result that changed (#723).
     var insightRequest: InsightRequest? {
-        guard !isRunning, !hops.isEmpty else { return nil }
+        guard !isRunning, placeLookups.isEmpty, !hops.isEmpty else { return nil }
         let places = hops.reduce(into: [Int: String]()) { places, hop in
             if let location = hop.location {
                 places[hop.hop.hopNumber] = "\(location.city), \(location.country)"
@@ -118,12 +123,13 @@ final class GeoTraceViewModel {
 
                 if let ip = hop.ipAddress, !hop.isTimeout {
                     let hopId = geoHop.id
-                    Task {
+                    placeLookups[hopId] = Task {
                         if let location = try? await geoLocationService.lookup(ip: ip) {
                             if let idx = hops.firstIndex(where: { $0.id == hopId }) {
                                 hops[idx].location = location
                             }
                         }
+                        placeLookups[hopId] = nil
                     }
                 }
             }
@@ -150,6 +156,9 @@ final class GeoTraceViewModel {
     }
 
     func clearResults() {
+        // Their hops are going, so their answers have nowhere to land.
+        placeLookups.values.forEach { $0.cancel() }
+        placeLookups.removeAll()
         hops.removeAll()
         selectedHop = nil
         errorMessage = nil

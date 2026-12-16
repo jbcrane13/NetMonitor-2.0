@@ -70,7 +70,7 @@ public enum InsightSummarizer {
         case let .finished(answer)?:
             // An answer cut off by the token cap ends mid-sentence; it is dropped like any other.
             let text = usable(answer, for: request.kind)
-            guard let last = text.last, ".!?".contains(last),
+            guard endsSentence(text),
                   InsightGrounding.isGrounded(text, in: request),
                   InsightTextFilter.isClean(text, in: request)
             else {
@@ -83,6 +83,36 @@ public enum InsightSummarizer {
     /// How long a request through a Mac may take: the phone client's limit, which is past the
     /// Mac's 20 s, plus time for its reply.
     public static let macWait: Duration = CompanionInsightClient.defaultTimeout + .seconds(2)
+
+    /// Whether `text` stops at the end of a sentence: a full stop, question mark, exclamation
+    /// mark or ellipsis, then nothing but marks that close a quote, a bracket or emphasis
+    /// (`."`, `.)`, `.**`). An ellipsis counts because the model wrote it; a cut leaves none.
+    /// Text can end this way and still be cut, as in "The next hop is 192.", so where the
+    /// model's token count is known, `ending(of:for:outputTokens:)` goes by that first.
+    static func endsSentence(_ text: String) -> Bool {
+        let closers: Set<Character> = ["\"", "'", "\u{201D}", "\u{2019}", ")", "]", "*", "_", "`"]
+        guard let last = text.last(where: { !closers.contains($0) }) else { return false }
+        return ".!?\u{2026}".contains(last)
+    }
+
+    /// The last update of a stream that stopped with `text`, for a service that shows the answer
+    /// as it arrives (#723): `.finished` with the text unchanged, or `.failed` for a cut answer,
+    /// so one is never shown as complete. The model stops at its token cap without an error, so:
+    /// - an answer that used `outputTokens` up to the kind's cap was cut, however it ends
+    ///   (measured on the system model: a capped answer reports the cap or a few tokens more,
+    ///   a whole explanation about 105 of its 220);
+    ///   unless the cut fell in text that isn't used: a notification is its first line, and
+    ///   a cap reached on a later line leaves that line whole;
+    /// - otherwise the part that is used must end a sentence.
+    /// Without `outputTokens` only the second test applies.
+    static func ending(of text: String, for kind: InsightRequest.Kind, outputTokens: Int? = nil) -> InsightUpdate {
+        let used = usable(text, for: kind)
+        if let outputTokens, outputTokens >= kind.responseTokenLimit,
+           used == text.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return .failed
+        }
+        return endsSentence(used) ? .finished(text) : .failed
+    }
 
     /// The part of `answer` that is checked and used. A notification body is one line: the
     /// model sometimes goes on to recite its facts on further lines, and those are dropped.

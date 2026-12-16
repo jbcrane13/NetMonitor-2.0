@@ -44,6 +44,7 @@ struct ToolInsightCard: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("\(screen)_insight_card")
             .onDisappear { state.reset() }
+            .onChange(of: request) { _, shown in state.resultChanged(to: shown) }
             .modifier(MacInsightConsentAlert(isPresented: $isAskingForMac, consent: routed.consent) {
                 state.explain(request)
             })

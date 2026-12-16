@@ -71,6 +71,15 @@ public final class ToolInsightState {
         return task
     }
 
+    /// Call when the result on screen becomes `request`. An explanation of any other result is
+    /// cleared and the model stops writing it (#723); without this it ran on unseen, because
+    /// `phase(for:)` only hides it.
+    public func resultChanged(to request: InsightRequest?) {
+        if request != explained {
+            reset()
+        }
+    }
+
     /// Clears the explanation, for when the result it described is replaced.
     public func reset() {
         task?.cancel()

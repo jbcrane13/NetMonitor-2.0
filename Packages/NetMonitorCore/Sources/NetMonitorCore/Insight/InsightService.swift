@@ -110,17 +110,31 @@ struct SystemInsightService: InsightServiceProtocol {
                 do {
                     let session = LanguageModelSession(instructions: request.kind.instructions)
                     var text = ""
+                    var outputTokens: Int?
                     // Greedy sampling: the same result gets the same explanation, and the model
                     // stays closest to the facts it was given.
                     let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: request.kind.responseTokenLimit)
                     for try await snapshot in session.streamResponse(to: request.prompt, options: options) {
                         text = snapshot.content
+                        outputTokens = Self.outputTokens(of: snapshot)
                         continuation.yield(.partial(text))
                     }
-                    continuation.yield(text.isEmpty ? .failed : .finished(text))
+                    // The model stops at the token cap without an error: a cut answer isn't finished (#723).
+                    continuation.yield(InsightSummarizer.ending(of: text, for: request.kind, outputTokens: outputTokens))
                 } catch {
                     continuation.yield(.failed)
                 }
+    }
+
+    /// How many tokens the model has written, where the SDK reports it. `Snapshot.usage` came
+    /// with the iOS 27 SDK (Swift 6.4): built with an older Xcode, as CI's coverage job is, this
+    /// is nil and a cut answer is judged by its text alone.
+    private static func outputTokens(of snapshot: LanguageModelSession.ResponseStream<String>.Snapshot) -> Int? {
+        #if compiler(>=6.4)
+        snapshot.usage.output.totalTokenCount
+        #else
+        nil
+        #endif
     }
 
     func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? {
