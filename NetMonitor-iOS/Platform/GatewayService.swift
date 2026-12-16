@@ -15,7 +15,9 @@ final class GatewayService: GatewayServiceProtocol {
     private(set) var latencyHistory: [Double] = []
 
     private let pingService: any PingServiceProtocol
+    /// The default gateway from the routing table; nil when there is no default route.
     private let routedGatewayProvider: @Sendable () -> String?
+    /// The fallback when there is no route: a guess from the subnet.
     private let guessedGatewayProvider: @Sendable () -> String?
     private static let maxHistory = 60
 
@@ -35,13 +37,25 @@ final class GatewayService: GatewayServiceProtocol {
 
         defer { isLoading = false }
 
-        guard let gatewayIP = routedGatewayProvider() ?? guessedGatewayProvider() else {
+        let routedGateway = routedGatewayProvider()
+        guard let gatewayIP = routedGateway ?? guessedGatewayProvider() else {
             lastError = "Could not detect gateway"
             gateway = nil
             return
         }
 
         let latency = await measureLatency(to: gatewayIP)
+
+        // A probe cut short has measured nothing: the last measurement stands.
+        guard !Task.isCancelled else { return }
+
+        // Without a default route the address is only the subnet's first host, so it counts as
+        // the gateway only if something answers there. A routed gateway may just ignore pings.
+        guard routedGateway != nil || latency != nil else {
+            lastError = "Could not detect gateway"
+            gateway = nil
+            return
+        }
 
         if let latency {
             latencyHistory.insert(latency, at: 0)

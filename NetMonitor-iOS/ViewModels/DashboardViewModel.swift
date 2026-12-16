@@ -247,8 +247,15 @@ final class DashboardViewModel {
         }
 
         let join = joinClock.token(for: nil)
+        let path = (isConnected: isConnected, connectionType: connectionType)
         await gatewayService.detectGateway()
-        recordGatewayResult(startedUnder: join)
+        if Task.isCancelled {
+            // Leaving Home cuts the probe short: it says nothing about the router, so what was
+            // known stands and the look is still owed.
+            gatewayNeedsAnotherLook = true
+        } else {
+            recordGatewayResult(startedUnder: join, on: path)
+        }
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -490,9 +497,10 @@ extension DashboardViewModel {
     /// The gateway's address is still known, or guessed from the subnet, when the router is down:
     /// so a gateway that answered before on this network and did not this time counts as not
     /// found. One that has never answered may only ignore pings. A detection the phone changed
-    /// network during describes neither network and is dropped.
-    private func recordGatewayResult(startedUnder join: JoinToken) {
-        guard joinClock.isCurrent(join) else {
+    /// network or path during describes neither and is dropped: the path monitor's first report
+    /// is not a join, so the path is compared too.
+    private func recordGatewayResult(startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType)) {
+        guard joinClock.isCurrent(join), path == (isConnected, connectionType) else {
             gatewayResult = nil
             answeringGateway = nil
             gatewayNeedsAnotherLook = true
