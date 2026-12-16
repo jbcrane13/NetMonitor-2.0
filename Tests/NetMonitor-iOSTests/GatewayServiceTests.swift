@@ -14,7 +14,7 @@ struct GatewayServiceTests {
     ) -> GatewayService {
         let ping = MockPingService()
         ping.mockResults = pingResults
-        return GatewayService(pingService: ping, gatewayIPProvider: { gatewayIP })
+        return GatewayService(pingService: ping, routedGatewayProvider: { gatewayIP }, guessedGatewayProvider: { nil })
     }
 
     @Test func latencyHistoryAccumulatesOnDetectGateway() async {
@@ -57,10 +57,54 @@ struct GatewayServiceTests {
 
     @Test func detectGatewayWithNoGatewayDoesNotAddToHistory() async {
         let ping = MockPingService()
-        let svc = GatewayService(pingService: ping, gatewayIPProvider: { nil })
+        let svc = GatewayService(pingService: ping, routedGatewayProvider: { nil }, guessedGatewayProvider: { nil })
 
         await svc.detectGateway()
 
         #expect(svc.latencyHistory.isEmpty)
+    }
+
+    // MARK: - A routed gateway and a guessed address (#722, lead review round 3 on PR #738)
+
+    private let reply = PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 10.0, isTimeout: false)
+
+    /// No default route: the address is only the subnet's first host. Nothing answering there is
+    /// no evidence of a gateway.
+    @Test func aGuessedAddressThatDoesNotAnswerIsNoGateway() async {
+        let svc = GatewayService(pingService: MockPingService(), routedGatewayProvider: { nil }, guessedGatewayProvider: { "192.168.1.1" })
+        await svc.detectGateway()
+        #expect(svc.gateway == nil)
+    }
+
+    @Test func aGuessedAddressThatAnswersIsTheGateway() async {
+        let ping = MockPingService()
+        ping.mockResults = [reply]
+        let svc = GatewayService(pingService: ping, routedGatewayProvider: { nil }, guessedGatewayProvider: { "192.168.1.1" })
+        await svc.detectGateway()
+        #expect(svc.gateway == GatewayInfo(ipAddress: "192.168.1.1", latency: 10.0))
+    }
+
+    /// The routing table names it, so it is the gateway whether or not it answers pings.
+    @Test func aRoutedGatewayThatIgnoresPingsIsStillTheGateway() async {
+        let svc = makeService()
+        await svc.detectGateway()
+        #expect(svc.gateway == GatewayInfo(ipAddress: "192.168.1.1", latency: nil))
+    }
+
+    /// A probe cut short has measured nothing: the last measurement stands.
+    @Test func aCancelledProbeLeavesTheLastGateway() async {
+        let ping = MockPingService()
+        ping.mockResults = [reply]
+        let svc = GatewayService(pingService: ping, routedGatewayProvider: { "192.168.1.1" }, guessedGatewayProvider: { nil })
+        await svc.detectGateway()
+
+        ping.holdsStreamOpen = true
+        let probe = Task { await svc.detectGateway() }
+        while ping.pingCallCount < 2 {
+            await Task.yield()
+        }
+        probe.cancel()
+        await probe.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: "192.168.1.1", latency: 10.0))
     }
 }

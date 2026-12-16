@@ -15,15 +15,18 @@ final class GatewayService: GatewayServiceProtocol {
     private(set) var latencyHistory: [Double] = []
 
     private let pingService: any PingServiceProtocol
-    private let gatewayIPProvider: @Sendable () -> String?
+    private let routedGatewayProvider: @Sendable () -> String?
+    private let guessedGatewayProvider: @Sendable () -> String?
     private static let maxHistory = 60
 
     init(
         pingService: any PingServiceProtocol = PingService(),
-        gatewayIPProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectDefaultGateway() }
+        routedGatewayProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() },
+        guessedGatewayProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectDefaultGateway() }
     ) {
         self.pingService = pingService
-        self.gatewayIPProvider = gatewayIPProvider
+        self.routedGatewayProvider = routedGatewayProvider
+        self.guessedGatewayProvider = guessedGatewayProvider
     }
 
     func detectGateway() async {
@@ -32,7 +35,7 @@ final class GatewayService: GatewayServiceProtocol {
 
         defer { isLoading = false }
 
-        guard let gatewayIP = gatewayIPProvider() else {
+        guard let gatewayIP = routedGatewayProvider() ?? guessedGatewayProvider() else {
             lastError = "Could not detect gateway"
             gateway = nil
             return

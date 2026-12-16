@@ -22,11 +22,11 @@ struct DashboardMonitoringBadgeTests {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    private func makeVM() -> DashboardViewModel {
+    private func makeVM(gatewayService: (any GatewayServiceProtocol)? = nil) -> DashboardViewModel {
         DashboardViewModel(
             networkMonitor: monitor,
             wifiService: MockWiFiInfoService(),
-            gatewayService: gateway,
+            gatewayService: gatewayService ?? gateway,
             publicIPService: publicIP,
             deviceDiscoveryService: discovery,
             macConnectionService: MockMacConnectionService(),
@@ -294,5 +294,64 @@ struct DashboardMonitoringBadgeTests {
         await vm.autoRefreshTick()
         #expect(gateway.detectCallCount == 2)
         #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    // MARK: - Lead review round 3 on PR #738
+
+    /// The path monitor's first report lands while the gateway is being looked for. It is not a
+    /// join, so only the path says the result was measured somewhere else.
+    @Test func aPathChangeDuringDetectionDropsTheResultAndLooksAgain() async {
+        monitor.connectionType = .ethernet
+        let vm = makeVM()
+        gateway.onDetect = { [monitor] in monitor.connectionType = .wifi }
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        gateway.onDetect = nil
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// Leaving Home cancels the refresh under way. Its ping stream ends without a reply, which
+    /// says nothing about the router.
+    @Test func aCancelledProbeIsNotAGatewayThatStoppedAnswering() async {
+        let ping = MockPingService()
+        ping.mockResults = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 10.0, isTimeout: false)]
+        let service = GatewayService(pingService: ping, routedGatewayProvider: { "192.168.1.1" }, guessedGatewayProvider: { nil })
+        let vm = makeVM(gatewayService: service)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        ping.holdsStreamOpen = true
+        let refresh = Task { await vm.refresh() }
+        while ping.pingCallCount < 2 {
+            await Task.yield()
+        }
+        refresh.cancel()
+        await refresh.value
+        #expect(vm.monitoringBadge == .live)
+
+        // The look that was cut short is still owed.
+        ping.holdsStreamOpen = false
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 3)
+    }
+
+    /// With the real gateway service: no default route, and nothing answers at the subnet's
+    /// first host.
+    @Test func aNetworkWithNoRouteAndASilentFirstHostHasNoGateway() async {
+        let service = GatewayService(pingService: MockPingService(), routedGatewayProvider: { nil }, guessedGatewayProvider: { "192.168.1.1" })
+        let vm = makeVM(gatewayService: service)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// With the real gateway service: a router in the routing table that ignores pings is there.
+    @Test func aRoutedGatewayThatIgnoresPingsIsNotAFailure() async {
+        let service = GatewayService(pingService: MockPingService(), routedGatewayProvider: { "192.168.1.1" }, guessedGatewayProvider: { nil })
+        let vm = makeVM(gatewayService: service)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
     }
 }

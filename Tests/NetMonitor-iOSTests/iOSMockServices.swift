@@ -25,10 +25,15 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     var mockStatistics: PingStatistics?
     var pingCallCount = 0
     var stopCallCount = 0
+    /// The stream yields nothing and stays open, as a probe still waiting for its reply does.
+    var holdsStreamOpen = false
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         pingCallCount += 1
         let results = mockResults
+        if holdsStreamOpen {
+            return AsyncStream { _ in }
+        }
         return AsyncStream { continuation in
             for result in results { continuation.yield(result) }
             continuation.finish()
