@@ -33,13 +33,50 @@ public actor ConnectionBudget {
 
     private var waiters: [Waiter] = []
 
+    /// Whether thermal pressure lowers the limit. Off only for tests, whose slot counts
+    /// must not depend on how hot the test host runs.
+    private let appliesThermalLimit: Bool
+
     public init(limit: Int) {
+        self.init(limit: limit, appliesThermalLimit: true)
+    }
+
+    init(limit: Int, appliesThermalLimit: Bool) {
         self.limit = limit
+        self.appliesThermalLimit = appliesThermalLimit
     }
 
     /// Effective limit factoring in device thermal state.
     private var effectiveLimit: Int {
-        ThermalThrottleMonitor.shared.effectiveLimit(from: limit)
+        throttled(limit)
+    }
+
+    /// `count` lowered for thermal pressure, as this budget's own limit is.
+    nonisolated func throttled(_ count: Int) -> Int {
+        appliesThermalLimit ? ThermalThrottleMonitor.shared.effectiveLimit(from: count) : count
+    }
+
+    /// Waits for a slot no longer than `deadline`. `acquire()` alone waits until a slot is
+    /// released, however long another phase holds it.
+    nonisolated func acquire(until deadline: ContinuousClock.Instant) async -> Bool {
+        guard ContinuousClock.now < deadline else { return false }
+        return await withTaskGroup(of: Bool?.self, returning: Bool.self) { group in
+            group.addTask { await self.acquire() }
+            group.addTask {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                return nil
+            }
+            // Whichever finishes first cancels the other. A cancelled `acquire()` gives back
+            // a slot it was handed meanwhile and returns false.
+            var acquired = false
+            for await result in group {
+                if let result {
+                    acquired = result
+                }
+                group.cancelAll()
+            }
+            return acquired
+        }
     }
 
     /// Wait until a connection slot is available, then claim it.
@@ -131,6 +168,18 @@ public func withConnectionSlot<T: Sendable>(
     _ body: @Sendable () async -> T
 ) async -> T? {
     guard await budget.acquire() else { return nil }
+    let value = await body()
+    await budget.release()
+    return value
+}
+
+/// As ``withConnectionSlot(budget:_:)``, but gives up waiting for a slot at `deadline`.
+func withConnectionSlot<T: Sendable>(
+    budget: ConnectionBudget,
+    until deadline: ContinuousClock.Instant,
+    _ body: @Sendable () async -> T
+) async -> T? {
+    guard await budget.acquire(until: deadline) else { return nil }
     let value = await body()
     await budget.release()
     return value

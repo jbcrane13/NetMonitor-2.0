@@ -105,7 +105,7 @@ struct TCPProbeLatencyPassTests {
     func lateDevicesGetOneReading() async {
         // Only port 80 answers. The window is already over when the latency pass starts.
         let connects = ConnectCounter()
-        let phase = TCPProbeScanPhase(timing: .init(latencyRefinement: .zero)) { ip, port, _, _ in
+        let phase = TCPProbeScanPhase(timing: .init(latencyRefinement: .zero), budget: Self.fixedBudget()) { ip, port, _, _ in
             guard port == 80 else { return nil }
             await connects.record(ip)
             return 20
@@ -131,7 +131,8 @@ struct TCPProbeLatencyPassTests {
         // thermal pressure), which would take minutes. Discovery has 0.3 s of a 10 s phase.
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 2,
-            timing: .init(phase: .seconds(10), discovery: .milliseconds(300))
+            timing: .init(phase: .seconds(10), discovery: .milliseconds(300)),
+            budget: Self.fixedBudget()
         ) { ip, _, timeout, _ in
             if ip == "10.0.0.1" { return 5 }
             try? await Task.sleep(for: timeout)
@@ -155,7 +156,8 @@ struct TCPProbeLatencyPassTests {
         // them all would take 25 s. One unlisted host answers at once.
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 2,
-            timing: .init(phase: .seconds(10), discovery: .milliseconds(500), listedDevicePorts: .milliseconds(300))
+            timing: .init(phase: .seconds(10), discovery: .milliseconds(500), listedDevicePorts: .milliseconds(300)),
+            budget: Self.fixedBudget()
         ) { ip, _, timeout, _ in
             if ip == "10.0.9.9" { return 5 }
             try? await Task.sleep(for: timeout)
@@ -189,7 +191,8 @@ struct TCPProbeLatencyPassTests {
         let connects = ConnectOrder()
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 2,
-            timing: .init(phase: .seconds(10), discovery: .milliseconds(500), listedDevicePorts: .seconds(2))
+            timing: .init(phase: .seconds(10), discovery: .milliseconds(500), listedDevicePorts: .seconds(2)),
+            budget: Self.fixedBudget()
         ) { ip, port, timeout, _ in
             await connects.record(ip)
             if ip == "10.0.8.8" || ip == "10.0.9.9" { return port == 80 ? 4 : nil }
@@ -221,7 +224,8 @@ struct TCPProbeLatencyPassTests {
         let asked = ConnectCounter()
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 100,
-            timing: .init(discovery: .milliseconds(200), listedDevicePorts: .milliseconds(200))
+            timing: .init(discovery: .milliseconds(200), listedDevicePorts: .milliseconds(200)),
+            budget: Self.fixedBudget()
         ) { ip, _, timeout, _ in
             await asked.record(ip)
             try? await Task.sleep(for: timeout)
@@ -242,12 +246,10 @@ struct TCPProbeLatencyPassTests {
     func largeNetworkIsMeasuredSixteenAtATime() async {
         // Counts, not a stopwatch: a slow test host changes how long this takes, not how
         // many readings are in flight.
-        // Its own 240 connection slots: the app's 60 drop to 15 on a test host under critical
-        // thermal pressure, below the 16 this expects; 240 leave 60 even then.
         let network = ReadingLoad()
         let phase = TCPProbeScanPhase(
             timing: .init(latencyRefinement: .zero),
-            budget: ConnectionBudget(limit: 240)
+            budget: Self.fixedBudget(240)
         ) { ip, port, _, _ in
             guard port == 80 else { return nil }
             return await network.connect(to: ip)
@@ -271,7 +273,8 @@ struct TCPProbeLatencyPassTests {
         // 400 devices answer in 50 ms. Reading them all takes at least 1.5 s at 13 at a
         // time, and the phase has 1.5 s for finding their ports as well.
         let phase = TCPProbeScanPhase(
-            timing: .init(phase: .milliseconds(1500), listedDevicePorts: .milliseconds(500), latencyRefinement: .zero)
+            timing: .init(phase: .milliseconds(1500), listedDevicePorts: .milliseconds(500), latencyRefinement: .zero),
+            budget: Self.fixedBudget()
         ) { _, port, _, _ in
             guard port == 80 else { return nil }
             try? await Task.sleep(for: .milliseconds(50))
@@ -331,7 +334,8 @@ struct TCPProbeLatencyPassTests {
                 phase: .seconds(3),
                 discovery: .milliseconds(400),
                 listedDevicePorts: .milliseconds(1500)
-            )
+            ),
+            budget: Self.fixedBudget()
         ) { ip, port, timeout, _ in
             guard ip.hasPrefix("10.1."), port == 80 else {
                 try? await Task.sleep(for: timeout)
@@ -363,11 +367,17 @@ struct TCPProbeLatencyPassTests {
         #expect(devices.contains { $0.latency == 50 })
     }
 
-    @Test("the phase asks the engine for 60 s, and discovery plus the listed devices' extra time leave the latency pass 25 s")
+    @Test("the phase asks the engine for 60 s; discovery's 30 s and the listed devices' 5 s leave 25 s before connects in flight are counted")
     func phaseDeadline() {
         let timing = TCPProbeScanPhase.Timing()
         #expect(TCPProbeScanPhase().timeout == .seconds(60))
         #expect(timing.phase - timing.discovery - timing.listedDevicePorts == .seconds(25))
+    }
+
+    /// Connection slots that thermal pressure on the test host doesn't reduce (the app's 60
+    /// by default). The phase takes its hosts-at-a-time limit from the same budget.
+    fileprivate static func fixedBudget(_ slots: Int = 60) -> ConnectionBudget {
+        ConnectionBudget(limit: slots, appliesThermalLimit: false)
     }
 
     /// A device an earlier phase listed without a latency.
@@ -391,16 +401,84 @@ struct TCPProbeLatencyPassTests {
 // MARK: - Discovery on shared connection slots (review round 4)
 
 extension TCPProbeLatencyPassTests {
+    @Test("when something else holds every connection slot, discovery still stops at its deadlines")
+    func waitForASlotEndsAtTheDeadline() async {
+        // Another phase holds every slot for 4 s. Probing has 0.3 s and the listed devices
+        // 0.3 s more, so the phase must give up waiting long before the slots come back.
+        let budget = Self.fixedBudget(4)
+        let slots = 4
+        for _ in 0..<slots {
+            await budget.acquire()
+        }
+        let holder = Task {
+            try? await Task.sleep(for: .seconds(4))
+            for _ in 0..<slots {
+                await budget.release()
+            }
+        }
+        let asked = ConnectCounter()
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 4,
+            timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
+            budget: budget
+        ) { ip, _, _, _ in
+            await asked.record(ip)
+            return nil
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (1...5).map { "10.1.0.\($0)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let unlisted = (1...5).map { "10.0.0.\($0)" }
+
+        let started = ContinuousClock.now
+        await phase.execute(context: Self.context(hosts: unlisted + listed), accumulator: accumulator) { _ in }
+        let elapsed = ContinuousClock.now - started
+        holder.cancel()
+        await holder.value
+
+        #expect(elapsed < .seconds(2))
+        #expect(await asked.addresses.isEmpty)
+    }
+
+    @Test("listed devices that answer slowly raise the timeout for the next one, as on main")
+    func listedDeviceTimeoutAdaptsToEarlierAnswers() async {
+        // One device at a time. Three listed devices answer port 80 in 300 ms, then one in
+        // 600 ms: past the 500 ms the check starts with, inside what three 300 ms answers
+        // adapt it to. The fake gives up when its timeout runs out, as a connect does.
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: 1, budget: Self.fixedBudget(240)) { ip, port, timeout, _ in
+            let answersIn: Duration = ip == "10.1.0.4" ? .milliseconds(600) : .milliseconds(300)
+            guard port == 80, answersIn <= timeout else {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            try? await Task.sleep(for: answersIn)
+            return ip == "10.1.0.4" ? 600 : 300
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (1...4).map { "10.1.0.\($0)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+
+        let slow = await accumulator.snapshot().first { $0.ipAddress == "10.1.0.4" }
+        #expect(slow?.latency == 600)
+        #expect(slow?.isCached == false)
+    }
+
     @Test("with no host to probe, a listed device behind 300 that never answer is still reached, as on main")
     func listedDeviceBehindSilentOnesIsReached() async {
         // Slots as under critical thermal pressure: 15 connections, 10 hosts at a time. 300
         // listed devices fail their connects after 20 ms each (0.6 s for all of them), then
         // comes one that answers. Nothing is unlisted, so the listed devices have until the
-        // 3 s discovery mark.
+        // 30 s discovery mark, however slowly the test host runs.
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 10,
-            timing: .init(phase: .seconds(8), discovery: .seconds(3), listedDevicePorts: .milliseconds(400)),
-            budget: ConnectionBudget(limit: 15)
+            timing: .init(listedDevicePorts: .milliseconds(400)),
+            budget: Self.fixedBudget(15)
         ) { ip, port, _, _ in
             if ip == "10.9.9.9" { return port == 80 ? 6 : nil }
             try? await Task.sleep(for: .milliseconds(20))
@@ -428,7 +506,7 @@ extension TCPProbeLatencyPassTests {
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 10,
             timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
-            budget: ConnectionBudget(limit: 240)
+            budget: Self.fixedBudget(240)
         ) { ip, _, timeout, _ in
             await asked.record(ip)
             try? await Task.sleep(for: timeout)
@@ -448,44 +526,36 @@ extension TCPProbeLatencyPassTests {
         #expect(listedAsked <= 20)
     }
 
-    @Test("listed devices that never answer don't cost the probe loop a host it reaches without them")
-    func listedDevicesDoNotSlowTheProbeLoop() async throws {
-        // 15 connection slots, 10 hosts at a time, 1 s of discovery. Unlisted hosts fail
-        // their connects after 20 ms; listed devices hold a connection for 200 ms.
-        func run(listed: [String], answering: String?) async -> (asked: Set<String>, devices: [DiscoveredDevice]) {
-            let asked = ConnectCounter()
-            let phase = TCPProbeScanPhase(
-                maxConcurrentHosts: 10,
-                timing: .init(phase: .seconds(8), discovery: .seconds(1), listedDevicePorts: .seconds(1)),
-                budget: ConnectionBudget(limit: 15)
-            ) { ip, port, _, _ in
-                await asked.record(ip)
-                if ip == answering { return port == 80 ? 5 : nil }
-                try? await Task.sleep(for: .milliseconds(ip.hasPrefix("10.1.") ? 200 : 20))
-                return nil
-            }
-            let accumulator = ScanAccumulator()
-            for ip in listed {
-                await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
-            }
-            let unlisted = (0..<2000).map { "10.0.\($0 / 250).\($0 % 250 + 1)" }
-            await phase.execute(context: Self.context(hosts: unlisted + listed), accumulator: accumulator) { _ in }
-            return await (asked.addresses, accumulator.snapshot())
+    @Test("on 15 connection slots, no listed device is connected to while unknown hosts are still being probed")
+    func listedDevicesTakeNoSlotFromTheProbeLoop() async throws {
+        // 15 slots, 10 hosts at a time, as under critical thermal pressure. 2,000 unlisted
+        // hosts keep the probe loop busy for its whole 0.5 s; 200 listed devices wait and
+        // are then given far longer than they need (0.4 s), so a slow test host still asks them.
+        // An order, not a stopwatch: every connect to a listed device comes after the last
+        // connect to an unlisted host.
+        let connects = ConnectOrder()
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: 10,
+            timing: .init(discovery: .milliseconds(500), listedDevicePorts: .seconds(5)),
+            budget: Self.fixedBudget(15)
+        ) { ip, _, _, _ in
+            await connects.record(ip)
+            try? await Task.sleep(for: .milliseconds(20))
+            return nil
         }
+        let accumulator = ScanAccumulator()
+        let listed = (1...200).map { "10.1.0.\($0)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let unlisted = (0..<2000).map { "10.0.\($0 / 250).\($0 % 250 + 1)" }
 
-        // Without listed devices, how far down the list does the probe loop get?
-        let alone = await run(listed: [], answering: nil)
-        let reach = alone.asked.count
-        try #require(reach >= 20 && reach < 2000)
+        await phase.execute(context: Self.context(hosts: unlisted + listed), accumulator: accumulator) { _ in }
 
-        // The host 70% of the way there answers. With 200 silent listed devices in the same
-        // scan it must still be found.
-        let index = reach * 7 / 10
-        let answering = "10.0.\(index / 250).\(index % 250 + 1)"
-        let listed = (0..<200).map { "10.1.0.\($0 + 1)" }
-        let together = await run(listed: listed, answering: answering)
-
-        #expect(together.devices.first { $0.ipAddress == answering }?.latency == 5)
+        let order = await connects.order
+        let firstListed = try #require(order.firstIndex { $0.hasPrefix("10.1.") })
+        #expect(order[..<firstListed].contains { $0.hasPrefix("10.0.") })
+        #expect(!order[firstListed...].contains { $0.hasPrefix("10.0.") })
     }
 }
 

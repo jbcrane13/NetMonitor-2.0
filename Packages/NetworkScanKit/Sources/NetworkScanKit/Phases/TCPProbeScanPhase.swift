@@ -86,6 +86,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
     let timing: Timing
 
+    /// How long a connect already in flight when its step ends can still take: the ceiling
+    /// of the adaptive timeout.
+    private static let connectTail: Duration = .seconds(1)
+
     /// The connection slots every step draws on. Tests pass their own.
     private let budget: ConnectionBudget
 
@@ -146,7 +150,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let probed = Set(answered.map(\.ip))
         let listed = await accumulator.ipsWithoutLatency().filter { !probed.contains($0) }
         if !listed.isEmpty {
-            let deadline = max(discoveryEnd, ContinuousClock.now + timing.listedDevicePorts)
+            // Counted from the discovery mark when the probing overran it, so nothing before
+            // this step can push it into the latency pass's time.
+            let probingEnded = min(ContinuousClock.now, discoveryEnd + Self.connectTail)
+            let deadline = max(discoveryEnd, probingEnded + timing.listedDevicePorts)
             answered += await findAnsweringPorts(
                 ips: listed,
                 discovery: Discovery(deadline: deadline, budget: budget, tracker: tracker, requiredInterfaceType: interface),
@@ -192,7 +199,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         onProgress: @Sendable (Double) async -> Void
     ) async -> [AnsweredHost] {
         let total = hostsToProbe.count
-        let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
+        let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         var scannedCount = 0
         var found: [AnsweredHost] = []
         let started = ContinuousClock.now
@@ -281,8 +288,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 pending += 1
                 group.addTask {
                     guard !Task.isCancelled else { return (port, nil) }
-                    let latency = await withConnectionSlot(budget: discovery.budget) { () async -> Double? in
-                        // The wait for a slot can outlast the deadline.
+                    let latency = await withConnectionSlot(budget: discovery.budget, until: deadline) { () async -> Double? in
+                        // A slot handed over just as the wait ran out.
                         guard ContinuousClock.now < deadline else { return nil }
                         return await timedConnect(ip, port, timeout, discovery.requiredInterfaceType)
                     }
@@ -369,11 +376,11 @@ extension TCPProbeScanPhase {
         discovery: Discovery,
         accumulator: ScanAccumulator
     ) async -> [AnsweredHost] {
-        let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
+        let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         let timedConnect = self.timedConnect
         var found: [AnsweredHost] = []
 
-        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
+        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> (host: AnsweredHost, connectMs: Double)? in
             guard ContinuousClock.now < discovery.deadline else { return nil }
             let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
             return await Self.firstAnsweringPort(
@@ -382,10 +389,13 @@ extension TCPProbeScanPhase {
                 discovery: discovery,
                 timedConnect: timedConnect
             )
-        }, onResult: { host in
-            if let host {
-                found.append(host)
-                await accumulator.confirmPresence(ips: [host.ip])
+        }, onResult: { answer in
+            if let answer {
+                found.append(answer.host)
+                await accumulator.confirmPresence(ips: [answer.host.ip])
+                // Taken under load, so not the device's latency; it does show how long this
+                // network takes to answer, which sets the next device's timeout.
+                await discovery.tracker.recordRTT(answer.connectMs)
             }
         })
         return found
@@ -442,27 +452,30 @@ extension TCPProbeScanPhase {
         timeout: Duration,
         discovery: Discovery,
         timedConnect: @escaping TimedConnect
-    ) async -> AnsweredHost? {
-        guard !Task.isCancelled, let port = await withConnectionSlot(budget: discovery.budget, { () async -> UInt16? in
-            // The wait for a slot can outlast the deadline.
+    ) async -> (host: AnsweredHost, connectMs: Double)? {
+        typealias Answer = (port: UInt16, connectMs: Double)
+        guard !Task.isCancelled else { return nil }
+        let answer = await withConnectionSlot(budget: discovery.budget, until: discovery.deadline) { () async -> Answer? in
+            // A slot handed over just as the wait ran out.
             guard ContinuousClock.now < discovery.deadline else { return nil }
-            return await withTaskGroup(of: UInt16?.self, returning: UInt16?.self) { group in
+            return await withTaskGroup(of: Answer?.self, returning: Answer?.self) { group in
                 for port in latencyProbePorts {
                     group.addTask {
-                        await timedConnect(ip, port, timeout, discovery.requiredInterfaceType) == nil ? nil : port
+                        await timedConnect(ip, port, timeout, discovery.requiredInterfaceType).map { (port, $0) }
                     }
                 }
 
-                for await port in group {
-                    if let port {
+                for await answer in group {
+                    if let answer {
                         group.cancelAll()
-                        return port
+                        return answer
                     }
                 }
                 return nil
             }
-        }) else { return nil }
-        return port.map { AnsweredHost(ip: ip, port: $0) }
+        }
+        // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
+        return answer.flatMap(\.self).map { (AnsweredHost(ip: ip, port: $0.port), $0.connectMs) }
     }
 
     /// The time of one TCP connect that was answered, by a handshake or a reset.
