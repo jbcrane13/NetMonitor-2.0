@@ -1,0 +1,213 @@
+import Foundation
+import NetMonitorCore
+import NetworkScanKit
+import Testing
+@testable import NetMonitor_iOS
+
+/// #718, review round 5: which network a scan was of, a replacement that has to wait, and a request
+/// cancelled behind the automatic scans.
+@Suite("Discovery refresh and other networks")
+@MainActor
+struct DiscoveryRefreshNetworkTests {
+    private static let branch = NetworkProfile(
+        id: UUID(), interfaceName: "en0", ipAddress: "172.16.1.7",
+        network: NetworkUtilities.IPv4Network(
+            networkAddress: 0xAC10_0100, broadcastAddress: 0xAC10_01FF, interfaceAddress: 0xAC10_0107, netmask: 0xFFFF_FF00
+        ),
+        connectionType: .wifi, name: "Branch", gatewayIP: "172.16.1.1", subnet: "172.16.1.0/24", isLocal: false, discoveryMethod: .manual
+    )
+
+    private let discovery = GatedDiscoveryService()
+
+    @MainActor
+    private final class Count {
+        var value = 0
+    }
+
+    /// The quiet period before a replacement: over when the test says so.
+    private final class Quiet: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                lock.withLock { waiting.append(continuation) }
+            }
+        }
+
+        func end() {
+            let ended = lock.withLock {
+                defer { waiting = [] }
+                return waiting
+            }
+            ended.forEach { $0.resume() }
+        }
+    }
+
+    /// Ends every scan (and quiet period) until `requests` have returned, so a failing run ends too.
+    private func end(_ requests: [Task<Void, Never>], _ quiet: Quiet? = nil) async {
+        let opener = Task {
+            while !Task.isCancelled {
+                quiet?.end()
+                discovery.endScan()
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        for request in requests {
+            await request.value
+        }
+        opener.cancel()
+    }
+
+    // MARK: - A scan of another network is not the refresh
+
+    @Test(.timeLimit(.minutes(1))) func aManualNetworksScanEndingDuringARequestIsNotTheRefresh() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let manual = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        // Waits for the manual network's scan, which is not of the phone's network.
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(50))
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([manual, launch])
+
+        #expect(scanned == [Self.branch.id, nil], "the phone's network is still scanned")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFreshScanOfAManualNetworkDoesNotExcuseAMapEntry() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let manual = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan()
+        await manual.value
+
+        let entry = Task { await refresh.request(.mapEntry) }
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([entry])
+
+        #expect(scanned == [Self.branch.id, nil], "a minute-old scan of another network is not a scan of this one")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFreshScanOfThePhonesNetworkByItsSavedProfileExcusesAMapEntry() async {
+        let home = NetworkProfile(
+            id: UUID(), interfaceName: "en0", ipAddress: "192.168.1.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0xC0A8_0100, broadcastAddress: 0xC0A8_01FF, interfaceAddress: 0xC0A8_0107, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi, name: "Home", gatewayIP: "192.168.1.1", subnet: "192.168.1.0/24", isLocal: true, discoveryMethod: .auto
+        )
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { home })
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan()
+        await launch.value
+
+        let entry = Task { await refresh.request(.mapEntry) }
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(100))
+        let started = discovery.scans.count
+        await end([entry])
+
+        #expect(started == 1)
+    }
+
+    // MARK: - A replacement for the phone's network waits its turn (#628)
+
+    private func recovery(_ quiet: Quiet, _ refresh: DiscoveryRefresh) -> ScanRecovery {
+        let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
+        recovery.rescan = { profile in Task { await refresh.replaceDroppedScan(of: profile) } }
+        discovery.onDropped = { recovery.scanDropped($0) }
+        return recovery
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aDroppedLocalScansReplacementWaitsForAManualNetworksScan() async {
+        let quiet = Quiet()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        _ = recovery(quiet, refresh)
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan(dropped: true)
+        await launch.value
+
+        // A manual network is scanned during the quiet period, and still is when it ends.
+        let manual = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        quiet.end()
+        await waitUntil({ discovery.scans.count > 2 }, timeout: .milliseconds(100))
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([manual], quiet)
+
+        #expect(scanned == [nil, Self.branch.id, nil], "the manual network's scan does not cover the phone's network")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aDroppedLocalScansReplacementIsNotRunAfterAnotherScanOfThePhonesNetwork() async {
+        let quiet = Quiet()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        _ = recovery(quiet, refresh)
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan(dropped: true)
+        await launch.value
+
+        // Such as the Tools scan, started during the quiet period.
+        let other = Task { await discovery.scanNetwork(profile: nil) }
+        await waitUntil { discovery.isScanning }
+        quiet.end()
+        await waitUntil({ discovery.scans.count > 2 }, timeout: .milliseconds(100))
+        discovery.endScan()
+        await other.value
+        await waitUntil({ discovery.scans.count > 2 }, timeout: .milliseconds(200))
+        let started = discovery.scans.count
+        await end([], quiet)
+
+        #expect(started == 2, "that scan is the replacement")
+    }
+
+    // MARK: - Cancelled behind the automatic scans
+
+    @Test(.timeLimit(.minutes(1))) func aScanRequestCancelledBehindTheLaunchScanReturnsWithoutEndingIt() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let returned = Count()
+        let picked = Task {
+            _ = await refresh.scan(Self.branch)
+            returned.value += 1
+        }
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(50))
+
+        picked.cancel()
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(500))
+        let returnedInTime = returned.value
+        let stillScanning = discovery.isScanning
+        await end([launch, picked])
+
+        #expect(returnedInTime == 1, "a cancelled request does not wait out the launch scan")
+        #expect(stillScanning, "which goes on")
+        #expect(discovery.scans.count == 1, "and the cancelled request starts no scan")
+        #expect(discovery.lastScanDate != nil)
+    }
+
+    // MARK: - What a scan asked for reports
+
+    @Test(.timeLimit(.minutes(1))) func aStoppedScanIsNotReportedAsOneThatRanToTheEnd() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        // An earlier scan ran to the end and is still current.
+        let earlier = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan()
+        await earlier.value
+
+        let outcome = Count()
+        let asked = Task { outcome.value = await refresh.scan(Self.branch) ? 1 : -1 }
+        await waitUntil { discovery.isScanning }
+        discovery.stopScan()
+        await asked.value
+
+        #expect(outcome.value == -1)
+    }
+}

@@ -39,7 +39,13 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// What a scan of a network finds, by the network's ID.
     var results: [UUID: [DiscoveredDevice]] = [:]
     private var cache: [UUID: [DiscoveredDevice]] = [:]
-    private var gate: CheckedContinuation<Bool, Never>?
+    /// The token of the last scan that ran to the end: it names that scan's network.
+    private(set) var completedScanToken: JoinToken?
+    private var gate: CheckedContinuation<ScanEnd, Never>?
+
+    private enum ScanEnd {
+        case completed, dropped, stopped
+    }
 
     func scanNetwork(subnet: String?) async {
         await scan(nil)
@@ -53,16 +59,20 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
         guard !isScanning else { return }
         scanning = true
         scans.append(profile)
-        let completed = await withCheckedContinuation { gate = $0 }
-        if completed {
+        let end = await withCheckedContinuation { gate = $0 }
+        switch end {
+        case .completed:
             lastScanDate = clock()
+            completedScanToken = JoinToken(generation: 0, networkID: profile?.id)
             if let profile, let found = results[profile.id] {
                 discoveredDevices = found
                 cache[profile.id] = found
             }
-        } else {
+        case .dropped:
             droppedScanCount += 1
             onDropped?(profile)
+        case .stopped:
+            break
         }
         scanning = false
     }
@@ -71,14 +81,19 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
     func endScan(dropped: Bool = false) {
         let running = gate
         gate = nil
-        running?.resume(returning: !dropped)
+        running?.resume(returning: dropped ? .dropped : .completed)
     }
 
     func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {
         profile.flatMap { cache[$0.id] } ?? discoveredDevices
     }
 
-    func stopScan() {}
+    /// Ends the running scan as stopped: nothing is published and nothing is dropped.
+    func stopScan() {
+        let running = gate
+        gate = nil
+        running?.resume(returning: .stopped)
+    }
 }
 
 /// #718: when the iPhone refreshes device discovery by itself.
