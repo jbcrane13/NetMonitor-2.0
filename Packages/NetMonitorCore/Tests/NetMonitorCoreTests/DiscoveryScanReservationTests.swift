@@ -97,6 +97,8 @@ struct DiscoveryScanReservationTests {
 
     private func makeService(_ scans: Scans, mac: SlowMac? = nil) throws -> DeviceDiscoveryService {
         let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        // Every network scanned here is one the phone can reach, so a scan that ends is not dropped.
+        clock.networkIsCurrent = { _ in true }
         let defaults = try #require(UserDefaults(suiteName: "discovery-reservation-\(UUID().uuidString)"))
         return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock) { _, _ in
             scans.started += 1
@@ -106,7 +108,7 @@ struct DiscoveryScanReservationTests {
         }
     }
 
-    private static func network(_ third: UInt32) -> NetworkProfile {
+    private static func network(_ third: UInt32, manual: Bool = false) -> NetworkProfile {
         let base: UInt32 = 0x0A00_0000 | (third << 8)
         return NetworkProfile(
             id: UUID(), interfaceName: "en0", ipAddress: "10.0.\(third).7",
@@ -114,7 +116,7 @@ struct DiscoveryScanReservationTests {
                 networkAddress: base, broadcastAddress: base | 0xFF, interfaceAddress: base | 0x07, netmask: 0xFFFF_FF00
             ),
             connectionType: .wifi, name: "Net \(third)", gatewayIP: "10.0.\(third).1", subnet: "10.0.\(third).0/24",
-            isLocal: true, discoveryMethod: .auto
+            isLocal: !manual, discoveryMethod: manual ? .manual : .auto
         )
     }
 
@@ -252,5 +254,74 @@ struct DiscoveryScanReservationTests {
         #expect(heldTogether == 1, "one scan owns the engine")
         #expect(scans.gates.last?.firstHost?.hasPrefix("10.0.2.") == true, "the network joined is the last one scanned")
         #expect(!service.isScanning)
+    }
+
+    // MARK: - A stopped scan still winding down
+
+    @Test(.timeLimit(.minutes(1))) func aScanAskedForAfterAStopWaitsForTheStoppedScanToLeave() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        let stopped = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+        service.stopScan()
+        #expect(!service.isScanning, "the stop shows at once")
+
+        let next = Task { await service.scanNetwork(profile: Self.network(2)) }
+        try? await Task.sleep(for: .milliseconds(50))
+        let startedBeforeTheStoppedScanLeft = scans.started
+        let reserved = service.isScanning
+        mac.gate.finish()
+        await stopped.value
+        await waitUntil { scans.gates.contains { $0.isHolding } }
+        let held = scans.gates.filter(\.isHolding).compactMap(\.firstHost)
+        let started = scans.started
+        await end(scans, next)
+
+        #expect(reserved, "the scan asked for is not lost")
+        #expect(startedBeforeTheStoppedScanLeft == 0, "but it leaves the engine alone until the stopped scan has left")
+        #expect(started == 1, "the stopped scan starts no pipeline once it is let go")
+        #expect(held.first?.hasPrefix("10.0.2.") == true)
+        #expect(!service.isScanning)
+    }
+
+    // MARK: - A manual network's scan ended by a network change
+
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeDuringAManualNetworksScanReportsThatScanDroppedOnce() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        var dropped: [UUID?] = []
+        service.onScanDropped = { dropped.append($0?.id) }
+        let office = Self.network(9, manual: true)
+        let manual = Task { await service.scanNetwork(profile: office) }
+        await waitUntil { mac.isSending }
+
+        let first = Task { await service.rescanAfterNetworkChange(profile: Self.network(1)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        let latest = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        let droppedCount = service.droppedScanCount
+        mac.gate.finish()
+        await end(scans, manual, first, latest)
+
+        #expect(dropped == [office.id], "the manual network is owed a scan; the old local network's is not")
+        #expect(droppedCount == 1, "so its caller leaves no trace of it")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeDuringTheOldLocalNetworksScanReportsNoDrop() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        var dropped = 0
+        service.onScanDropped = { _ in dropped += 1 }
+        let old = Task { await service.scanNetwork(profile: Self.network(1)) }
+        await waitUntil { mac.isSending }
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        try? await Task.sleep(for: .milliseconds(20))
+        mac.gate.finish()
+        await end(scans, old, change)
+
+        #expect(dropped == 0, "the new network's scan replaces it")
     }
 }
