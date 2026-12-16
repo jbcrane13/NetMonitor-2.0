@@ -422,17 +422,28 @@ struct DiscoveryRefreshTests {
         #expect(replacements == 0, "one scan after the dropped one, not two")
         #expect(discovery.scans.count == 2)
     }
+}
 
-    // MARK: - A manual network's dropped scan and a return (#628)
+// MARK: - A manual network's dropped scan and a return (#628)
 
+extension DiscoveryRefreshTests {
     /// The quiet period before a replacement: over when the test says so.
     private final class Quiet: @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var started = 0
+
+        /// How many quiet periods have started.
+        var periods: Int {
+            lock.withLock { started }
+        }
 
         func wait() async {
             await withCheckedContinuation { continuation in
-                lock.withLock { waiting.append(continuation) }
+                lock.withLock {
+                    started += 1
+                    waiting.append(continuation)
+                }
             }
         }
 
@@ -502,7 +513,10 @@ struct DiscoveryRefreshTests {
         // The scan of the phone's network ends and is saved before the quiet period is over.
         discovery.endScan()
         await waitUntil { !discovery.isScanning }
+        let periods = quiet.periods
         recovery.scanSaved(networks: [UUID()])
+        // The replacement that is still owed starts its quiet period again.
+        await waitUntil({ quiet.periods > periods }, timeout: .milliseconds(500))
         quiet.end()
         await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
         let scanned = discovery.scans.map { $0?.id }
