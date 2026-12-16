@@ -270,9 +270,9 @@ struct TCPProbeLatencyPassTests {
 
     @Test("run by the scan engine, a network too slow to measure in time ends on the deadline with every device still listed")
     func overCapacityEndsOnTheDeadline() async {
-        // 400 devices answer port 80: at once when first asked, in 50 ms for each latency
+        // 400 devices answer port 80: at once when first asked, in 100 ms for each latency
         // reading. So the latency pass starts right away, whatever the test host's speed,
-        // and reading all 400 takes at least 1.6 s at 12 at a time, past the 1.5 s phase.
+        // and reading all 400 takes at least 3 s at 13 at a time, twice the 1.5 s phase.
         let seen = FirstConnects()
         let phase = TCPProbeScanPhase(
             timing: .init(phase: .milliseconds(1500), latencyRefinement: .zero),
@@ -280,7 +280,7 @@ struct TCPProbeLatencyPassTests {
         ) { ip, port, _, _ in
             guard port == 80 else { return nil }
             if await seen.isFirst(ip) { return 50 }
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(100))
             return 50
         }
         let ips = (0..<400).map { "10.0.\($0 / 256).\($0 % 256)" }
@@ -331,14 +331,14 @@ struct TCPProbeLatencyPassTests {
     @Test("run by the scan engine, when both discovery steps run out their time, the latency pass still reads the devices that answered")
     func everyStepSlowStillEndsOnTheDeadline() async {
         // 100 unlisted hosts and 100 listed devices never answer, so the probing runs out
-        // its 0.4 s and the listed devices their 0.5 s more. 200 listed devices answer at
-        // once, so nothing here depends on how fast the test host is: the pass starts about
-        // 2 s into a 6 s phase.
+        // its 0.4 s and the listed devices their 2 s more. 200 listed devices answer at
+        // once and are asked first, so they need a small part of those 2 s; the pass
+        // starts about 3.5 s into a 10 s phase.
         let phase = TCPProbeScanPhase(
             timing: .init(
-                phase: .seconds(6),
+                phase: .seconds(10),
                 discovery: .milliseconds(400),
-                listedDevicePorts: .milliseconds(500)
+                listedDevicePorts: .seconds(2)
             ),
             budget: Self.fixedBudget()
         ) { ip, port, timeout, _ in
@@ -366,7 +366,7 @@ struct TCPProbeLatencyPassTests {
         ) { _, _ in }
         let elapsed = ContinuousClock.now - started
 
-        #expect(elapsed < .seconds(10))
+        #expect(elapsed < .seconds(15))
         #expect(devices.count == 300)
         #expect(devices.filter { $0.latency == 50 }.count == 200)
     }

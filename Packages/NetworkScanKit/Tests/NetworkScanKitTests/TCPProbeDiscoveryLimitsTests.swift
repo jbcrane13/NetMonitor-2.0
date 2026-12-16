@@ -86,24 +86,23 @@ struct TCPProbeDiscoveryLimitsTests {
         #expect(await asked.addresses.count < 10000)
     }
 
-    @Test("a cancelled scan gives back every connection slot")
-    func cancelledScanReleasesItsSlots() async {
-        let budget = Self.fixedBudget(15)
-        let phase = TCPProbeScanPhase(maxConcurrentHosts: 10, budget: budget) { _, _, timeout, _ in
-            try? await Task.sleep(for: timeout)
+    @Test("a scan cancelled with every connection slot in use and more connects waiting gives them all back", arguments: [60, 15])
+    func cancelledScanReleasesItsSlots(slots: Int) async {
+        // Connects never finish until the scan is cancelled, so the budget fills and stays full.
+        let budget = Self.fixedBudget(slots)
+        let gate = Gate()
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: slots * 2, budget: budget) { _, _, _, _ in
+            await gate.wait()
             return nil
         }
-        let accumulator = ScanAccumulator()
-        let listed = (1...50).map { "10.1.0.\($0)" }
-        for ip in listed {
-            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
-        }
-        let unlisted = (1...200).map { "10.0.0.\($0)" }
+        let unlisted = (0..<400).map { "10.0.\($0 / 250).\($0 % 250 + 1)" }
 
         let scan = Task {
-            await phase.execute(context: Self.context(hosts: unlisted + listed), accumulator: accumulator) { _ in }
+            await phase.execute(context: Self.context(hosts: unlisted), accumulator: ScanAccumulator()) { _ in }
         }
-        try? await Task.sleep(for: .milliseconds(150))
+        await Self.waitUntilFull(budget, slots: slots)
+        #expect(await budget.activeCount == slots)
+        #expect(await budget.waitingCount > 0)
         scan.cancel()
         await scan.value
 
@@ -111,57 +110,238 @@ struct TCPProbeDiscoveryLimitsTests {
         #expect(await budget.waitingCount == 0)
     }
 
+    @Test("a scan cancelled while listed devices fill every connection slot gives them all back", arguments: [60, 15])
+    func scanCancelledInTheListedSweepReleasesItsSlots(slots: Int) async {
+        // Nothing unlisted, so the scan is in the listed sweep when it is cancelled.
+        let budget = Self.fixedBudget(slots)
+        let gate = Gate()
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: slots * 2, budget: budget) { _, _, _, _ in
+            await gate.wait()
+            return nil
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (0..<400).map { "10.1.\($0 / 250).\($0 % 250 + 1)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        let scan = Task {
+            await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+        }
+        await Self.waitUntilFull(budget, slots: slots)
+        #expect(await budget.activeCount == slots)
+        #expect(await budget.waitingCount > 0)
+        scan.cancel()
+        await scan.value
+
+        #expect(await budget.activeCount == 0)
+        #expect(await budget.waitingCount == 0)
+    }
+
+    @Test("run by the scan engine, 20,000 silent listed devices past their deadline don't cost the one that answered its latency")
+    func listedDevicesPastTheDeadlineAreNotAsked() async {
+        // The first listed device answers; the other 20,000 never do. They have 0.3 s.
+        let asked = ConnectLog()
+        let phase = TCPProbeScanPhase(
+            timing: .init(phase: .seconds(6), discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
+            budget: Self.fixedBudget()
+        ) { ip, port, _, _ in
+            await asked.record(ip)
+            if ip == "10.1.0.1" { return port == 80 ? 5 : nil }
+            try? await Task.sleep(for: .milliseconds(20))
+            return nil
+        }
+        let listed = (0...20000).map { "10.1.\($0 / 250).\($0 % 250 + 1)" }
+        let engine = ScanEngine()
+        for ip in listed {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: listed)) { _, _ in
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(devices.first { $0.ipAddress == "10.1.0.1" }?.latency == 5)
+        #expect(await asked.addresses.count < 10000)
+    }
+
     // MARK: - Every connect holds a connection slot
 
-    @Test("asking listed devices for a port never has more connects in flight than connection slots", arguments: [60, 15])
+    @Test("asking listed devices for a port fills the connection slots and never has more connects in flight", arguments: [60, 15])
     func listedSweepStaysInsideTheBudget(slots: Int) async {
-        // 60 slots and 40 hosts at a time, or 15 and 10 as under critical thermal pressure.
-        // Each listed device is tried on four ports.
+        // More devices at a time than slots, so only the budget holds the connects back.
+        // What is counted is fake connects in flight, not sockets.
         let load = ConnectLog()
-        let phase = TCPProbeScanPhase(maxConcurrentHosts: slots == 60 ? 40 : 10, budget: Self.fixedBudget(slots)) { ip, _, _, _ in
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: slots * 2, budget: Self.fixedBudget(slots)) { ip, _, _, _ in
             await load.begin(ip)
             try? await Task.sleep(for: .milliseconds(30))
             await load.end()
             return nil
         }
         let accumulator = ScanAccumulator()
-        let listed = (1...120).map { "10.1.0.\($0)" }
+        let listed = (0..<300).map { "10.1.\($0 / 250).\($0 % 250 + 1)" }
         for ip in listed {
             await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
         }
 
         await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
 
-        #expect(await load.peakInFlight <= slots)
-        #expect(await load.addresses.count == 120)
+        #expect(await load.peakInFlight == slots)
+        #expect(await load.addresses.count == 300)
     }
 
-    @Test("while listed devices are asked, something else waiting for a connection slot gets one before they are done")
-    func anotherWaiterGetsASlotDuringTheListedSweep() async {
-        let budget = Self.fixedBudget(15)
-        let load = ConnectLog()
-        let phase = TCPProbeScanPhase(maxConcurrentHosts: 10, budget: budget) { ip, _, _, _ in
-            await load.begin(ip)
-            try? await Task.sleep(for: .milliseconds(30))
-            await load.end()
+    @Test(
+        "with listed devices filling every slot and more waiting, something else that asks for a slot gets one before they are done",
+        arguments: [60, 15]
+    )
+    func anotherWaiterGetsASlotDuringTheListedSweep(slots: Int) async {
+        let budget = Self.fixedBudget(slots)
+        let gate = Gate()
+        let asked = ConnectLog()
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: slots * 2, budget: budget) { ip, _, _, _ in
+            await asked.record(ip)
+            await gate.wait()
             return nil
         }
         let accumulator = ScanAccumulator()
-        let listed = (1...200).map { "10.1.0.\($0)" }
+        let listed = (0..<2000).map { "10.1.\($0 / 250).\($0 % 250 + 1)" }
         for ip in listed {
             await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
         }
 
+        let scan = Task {
+            await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+        }
+        await Self.waitUntilFull(budget, slots: slots)
+        #expect(await budget.activeCount == slots)
+        let sweepWaiters = await budget.waitingCount
+        #expect(sweepWaiters > 0)
+
+        // The other asker queues behind the sweep's waiters; then connects start finishing.
         let other = Task { () -> Int in
-            try? await Task.sleep(for: .milliseconds(100))
             await budget.acquire()
-            let askedSoFar = await load.addresses.count
+            let askedSoFar = await asked.addresses.count
             await budget.release()
             return askedSoFar
         }
+        await Self.waitUntil { await budget.waitingCount > sweepWaiters }
+        #expect(await budget.waitingCount > sweepWaiters)
+        await gate.open()
+
+        #expect(await other.value < 2000)
+        await scan.value
+        #expect(await budget.activeCount == 0)
+    }
+
+    // MARK: - Listed devices are asked one port at a time
+
+    @Test("every listed device is asked on one port before any is asked on a second")
+    func listedDevicesAreAskedBreadthFirst() async {
+        // 60 silent listed devices, then one that answers port 80.
+        let log = ConnectLog()
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: 10, budget: Self.fixedBudget(15)) { ip, port, _, _ in
+            await log.record(ip, port: port)
+            if ip == "10.1.1.1" { return port == 80 ? 5 : nil }
+            try? await Task.sleep(for: .milliseconds(20))
+            return nil
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (1...60).map { "10.1.0.\($0)" } + ["10.1.1.1"]
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
         await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
 
-        #expect(await other.value < 200)
+        let order = await log.order
+        let lastFirstTry = order.firstIndex { $0.ip == "10.1.1.1" }
+        let firstSecondPort = order.firstIndex { $0.port != 80 }
+        #expect(lastFirstTry != nil)
+        #expect(firstSecondPort != nil)
+        if let lastFirstTry, let firstSecondPort {
+            #expect(lastFirstTry < firstSecondPort)
+        }
+        #expect(await accumulator.snapshot().first { $0.ipAddress == "10.1.1.1" }?.latency == 5)
+    }
+
+    @Test(
+        "at real timeouts, a listed device that answers behind silent ones is reached within 5 s",
+        arguments: [(slots: 60, hosts: 40, silent: 300), (slots: 15, hosts: 10, silent: 75)]
+    )
+    func listedDeviceBehindSilentOnesIsReachedAtRealTimeouts(slots: Int, hosts: Int, silent: Int) async {
+        // Silent devices hold each connect for its whole timeout (500 ms). One first try each
+        // takes 3.75 s here; four connects each would take 10 s, past the 5 s they have.
+        let phase = TCPProbeScanPhase(
+            maxConcurrentHosts: hosts,
+            timing: .init(discovery: .seconds(5)),
+            budget: Self.fixedBudget(slots)
+        ) { ip, port, timeout, _ in
+            if ip == "10.9.9.9" { return port == 80 ? 5 : nil }
+            try? await Task.sleep(for: timeout)
+            return nil
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (0..<silent).map { "10.1.\($0 / 250).\($0 % 250 + 1)" } + ["10.9.9.9"]
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+
+        let reached = await accumulator.snapshot().first { $0.ipAddress == "10.9.9.9" }
+        #expect(reached?.latency == 5)
+        #expect(reached?.isCached == false)
+    }
+
+    // MARK: - The latency pass
+
+    @Test("the latency pass reads no more devices at a time than the caller's host limit", arguments: [1, 8])
+    func latencyPassKeepsToTheHostLimit(hostLimit: Int) async {
+        // 512 devices: the pass would read 16 at a time by itself.
+        let load = ConnectLog()
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: hostLimit, budget: Self.fixedBudget()) { ip, port, _, _ in
+            guard port == 80 else { return nil }
+            if await load.isFirst(ip) { return 5 }
+            await load.begin(ip)
+            try? await Task.sleep(for: .milliseconds(2))
+            await load.end()
+            return 5
+        }
+        let accumulator = ScanAccumulator()
+        let listed = (0..<512).map { "10.1.\($0 / 250).\($0 % 250 + 1)" }
+        for ip in listed {
+            await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+
+        await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+
+        #expect(await load.peakInFlight == hostLimit)
+        #expect(await accumulator.snapshot().filter { $0.latency == 5 }.count == 512)
+    }
+
+    @Test("run by the scan engine, every device gets its first reading before any gets a second")
+    func everyDeviceIsReadOnceBeforeAnyIsReadAgain() async {
+        // 128 devices answer at once when found and in 100 ms for each reading. One reading
+        // each takes 3.2 s at 4 at a time; three each for the early ones would take 9.6 s,
+        // past the 8 s phase.
+        let log = ConnectLog()
+        let phase = TCPProbeScanPhase(timing: .init(phase: .seconds(8)), budget: Self.fixedBudget()) { ip, port, _, _ in
+            guard port == 80 else { return nil }
+            if await log.isFirst(ip) { return 100 }
+            try? await Task.sleep(for: .milliseconds(100))
+            return 100
+        }
+        let listed = (0..<128).map { "10.1.0.\($0 + 1)" }
+        let engine = ScanEngine()
+        for ip in listed {
+            await engine.accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+        }
+        let pipeline = ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+
+        let devices = await engine.scan(pipeline: pipeline, context: Self.context(hosts: listed)) { _, _ in }
+
+        #expect(devices.filter { $0.latency == 100 }.count == 128)
     }
 
     // MARK: - Progress
@@ -213,6 +393,22 @@ struct TCPProbeDiscoveryLimitsTests {
         }
     }
 
+    /// Waits, for 10 s at most, until every slot is held and more connects are waiting.
+    private static func waitUntilFull(_ budget: ConnectionBudget, slots: Int) async {
+        await waitUntil {
+            let active = await budget.activeCount
+            let waiting = await budget.waitingCount
+            return active == slots && waiting > 0
+        }
+    }
+
+    private static func waitUntil(_ condition: @Sendable () async -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     /// Connection slots that thermal pressure on the test host doesn't reduce.
     private static func fixedBudget(_ slots: Int = 60) -> ConnectionBudget {
         ConnectionBudget(limit: slots, appliesThermalLimit: false)
@@ -235,11 +431,18 @@ private actor ConnectLog {
     private(set) var connectCount = 0
     private(set) var peakInFlight = 0
     private(set) var progress: [(value: Double, connectsBefore: Int)] = []
+    private(set) var order: [(ip: String, port: UInt16)] = []
     private var inFlight = 0
 
-    func record(_ ip: String) {
+    func record(_ ip: String, port: UInt16 = 0) {
         addresses.insert(ip)
+        order.append((ip, port))
         connectCount += 1
+    }
+
+    /// True for the first connect to `ip` (the one that finds its port), false for readings.
+    func isFirst(_ ip: String) -> Bool {
+        addresses.insert(ip).inserted
     }
 
     func begin(_ ip: String) {
@@ -254,5 +457,20 @@ private actor ConnectLog {
 
     func report(_ value: Double) {
         progress.append((value, connectCount))
+    }
+}
+
+/// Holds fake connects until it is opened or their scan is cancelled.
+private actor Gate {
+    private var isOpen = false
+
+    func open() {
+        isOpen = true
+    }
+
+    nonisolated func wait() async {
+        while await !isOpen, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 }

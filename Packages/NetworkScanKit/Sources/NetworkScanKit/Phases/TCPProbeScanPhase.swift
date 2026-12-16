@@ -427,31 +427,44 @@ extension TCPProbeScanPhase {
     ) async -> [AnsweredHost] {
         let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         let timedConnect = self.timedConnect
-        var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: ips.count)
+        let ports = Self.latencyProbePorts
+        var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: ips.count * ports.count)
         var found: [AnsweredHost] = []
+        var remaining = ips
 
-        // As in the probe loop: no device is started after the deadline.
-        let ipsInTime = ips.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
-        await forEachBounded(ipsInTime, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
-            let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
-            return await Self.firstAnsweringPort(
-                ip: ip,
-                timeout: .milliseconds(timeoutMs),
-                discovery: discovery,
-                timedConnect: timedConnect
-            )
-        }, onResult: { host in
-            if let host {
-                found.append(host)
-                await accumulator.confirmPresence(ips: [host.ip])
-                // Taken under load, so not the device's latency; it does show how long this
-                // network takes to answer, which sets the next device's timeout.
-                await discovery.tracker.recordRTT(host.connectMs)
-            }
-            if let value = progress.advance() {
-                await onProgress(value)
-            }
-        })
+        // One port at a time across every device, not every port on one device: a silent
+        // device then costs one connect before the next device gets its first, and a
+        // refusal is an answer, so the first port finds every device that isn't dropping
+        // packets. The later ports are for the ones still silent, while time is left.
+        for port in ports {
+            guard !remaining.isEmpty, !Task.isCancelled, ContinuousClock.now < discovery.deadline else { break }
+            var answered: Set<String> = []
+            // As in the probe loop: no device is started after the deadline.
+            let ipsInTime = remaining.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
+            await forEachBounded(ipsInTime, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
+                let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
+                return await Self.answer(
+                    from: ip,
+                    port: port,
+                    timeout: .milliseconds(timeoutMs),
+                    discovery: discovery,
+                    timedConnect: timedConnect
+                )
+            }, onResult: { host in
+                if let host {
+                    found.append(host)
+                    answered.insert(host.ip)
+                    await accumulator.confirmPresence(ips: [host.ip])
+                    // Taken under load, so not the device's latency; it does show how long this
+                    // network takes to answer, which sets the next device's timeout.
+                    await discovery.tracker.recordRTT(host.connectMs)
+                }
+                if let value = progress.advance() {
+                    await onProgress(value)
+                }
+            })
+            remaining = remaining.filter { !answered.contains($0) }
+        }
         return found
     }
 
@@ -467,41 +480,57 @@ extension TCPProbeScanPhase {
     ) async {
         let timedConnect = self.timedConnect
         let budget = self.budget
-        var progress = StepProgress(Self.discoveryShare...1, total: hosts.count)
+        var progress = StepProgress(Self.discoveryShare...1, total: hosts.count * Self.latencySampleCount)
         let refineUntil = ContinuousClock.now + timing.latencyRefinement
 
         // Not reduced under thermal pressure: this is already far below what discovery
-        // keeps in flight, and fewer would stretch the pass past the phase deadline.
-        let concurrency = Self.latencyPassConcurrency(deviceCount: hosts.count)
-        await forEachBounded(hosts, limit: concurrency, operation: { host -> (String, Double?) in
-            // The network's timeout can end up far below what this device needs: fast
-            // devices pull it down to 100 ms. The connect that found the device shows how
-            // long it takes, so it gets twice that, up to the 1 s ceiling.
-            let adaptive = await tracker.adaptiveTimeout(base: 500)
-            let timeoutMs = min(Self.latencyTimeoutCeiling, max(adaptive, host.connectMs * Self.latencyTimeoutHeadroom))
-            let readings = ContinuousClock.now < refineUntil ? Self.latencySampleCount : 1
-            let lowest = await withConnectionSlot(budget: budget) { () async -> Double? in
-                var lowest: Double?
-                for _ in 0..<readings {
-                    // A port that stops answering won't answer the next reading either.
-                    guard !Task.isCancelled,
-                          let reading = await timedConnect(host.ip, host.port, .milliseconds(timeoutMs), requiredInterfaceType)
-                    else { break }
-                    lowest = min(lowest ?? reading, reading)
+        // keeps in flight, and fewer would stretch the pass past the phase deadline. The
+        // caller's host limit still holds.
+        let concurrency = min(Self.latencyPassConcurrency(deviceCount: hosts.count), maxConcurrentHosts)
+        var lowest: [String: Double] = [:]
+        var remaining = hosts
+
+        // Every device gets one reading before any gets a second: on a slow network the
+        // extra readings of the early devices would otherwise use the time the late ones
+        // need for their first. The extra readings start only while the refinement lasts.
+        for round in 0..<Self.latencySampleCount {
+            guard !remaining.isEmpty, !Task.isCancelled else { break }
+            var answered: Set<String> = []
+            let hostsInTime = remaining.lazy.prefix { _ in round == 0 || ContinuousClock.now < refineUntil }
+            await forEachBounded(hostsInTime, limit: concurrency, operation: { host -> (String, Double?) in
+                // The network's timeout can end up far below what this device needs: fast
+                // devices pull it down to 100 ms. The connect that found the device shows how
+                // long it takes, so it gets twice that, up to the 1 s ceiling.
+                let adaptive = await tracker.adaptiveTimeout(base: 500)
+                let timeoutMs = min(Self.latencyTimeoutCeiling, max(adaptive, host.connectMs * Self.latencyTimeoutHeadroom))
+                let reading = await withConnectionSlot(budget: budget) { () async -> Double? in
+                    guard !Task.isCancelled else { return nil }
+                    return await timedConnect(host.ip, host.port, .milliseconds(timeoutMs), requiredInterfaceType)
                 }
-                return lowest
-            }
-            // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
-            return (host.ip, lowest.flatMap(\.self))
-        }, onResult: { ip, latency in
-            if let latency {
-                await accumulator.setLatency(ip: ip, value: latency, source: .tcpHandshake)
-                await tracker.recordRTT(latency)
-            }
-            if let value = progress.advance() {
-                await onProgress(value)
-            }
-        })
+                // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
+                return (host.ip, reading.flatMap(\.self))
+            }, onResult: { ip, reading in
+                if let reading {
+                    answered.insert(ip)
+                    if let earlier = lowest[ip] {
+                        if reading < earlier {
+                            lowest[ip] = reading
+                            await accumulator.lowerLatency(ip: ip, to: reading, source: .tcpHandshake)
+                        }
+                    } else {
+                        // Published at once, so a scan cut short keeps it.
+                        lowest[ip] = reading
+                        await accumulator.setLatency(ip: ip, value: reading, source: .tcpHandshake)
+                    }
+                    await tracker.recordRTT(reading)
+                }
+                if let value = progress.advance() {
+                    await onProgress(value)
+                }
+            })
+            // A port that stops answering won't answer the next reading either.
+            remaining = remaining.filter { answered.contains($0.ip) }
+        }
     }
 
     /// Ports to try on a known device — ordered by likelihood of being open on LAN devices.
@@ -509,38 +538,23 @@ extension TCPProbeScanPhase {
     /// even when they silently drop packets on well-known ports.
     private static let latencyProbePorts: [UInt16] = [80, 443, 22, UInt16.random(in: 33_000...44_000)]
 
-    /// Tries the latency ports concurrently and returns the first that answers.
-    private static func firstAnsweringPort(
-        ip: String,
+    /// One connect to `port` on a listed device, on its own connection slot: the budget
+    /// counts connects in flight, and four on one slot ran 160 of them on 60 slots.
+    private static func answer(
+        from ip: String,
+        port: UInt16,
         timeout: Duration,
         discovery: Discovery,
         timedConnect: @escaping TimedConnect
     ) async -> AnsweredHost? {
-        guard !Task.isCancelled else { return nil }
         let deadline = discovery.deadline
-        return await withTaskGroup(of: AnsweredHost?.self, returning: AnsweredHost?.self) { group in
-            for port in latencyProbePorts {
-                group.addTask {
-                    // A slot for each connect, not one for the device: the budget counts
-                    // sockets, and four on one slot ran 160 connects on 60 slots.
-                    let connectMs = await withConnectionSlot(budget: discovery.budget, until: deadline) { () async -> Double? in
-                        // A slot handed over just as the wait ran out, or after another port answered.
-                        guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
-                        return await timedConnect(ip, port, timeout, discovery.requiredInterfaceType)
-                    }
-                    // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
-                    return connectMs.flatMap(\.self).map { AnsweredHost(ip: ip, port: port, connectMs: $0) }
-                }
-            }
-
-            for await answer in group {
-                if let answer {
-                    group.cancelAll()
-                    return answer
-                }
-            }
-            return nil
+        let connectMs = await withConnectionSlot(budget: discovery.budget, until: deadline) { () async -> Double? in
+            // A slot handed over just as the wait ran out, or after the scan was cancelled.
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            return await timedConnect(ip, port, timeout, discovery.requiredInterfaceType)
         }
+        // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
+        return connectMs.flatMap(\.self).map { AnsweredHost(ip: ip, port: port, connectMs: $0) }
     }
 
     /// The time of one TCP connect that was answered, by a handshake or a reset.

@@ -41,19 +41,25 @@ private actor NWConnectionOperationState<Value: Sendable> {
         }
     }
 
-    @discardableResult
-    func resolve(_ value: Value) -> Bool {
+    /// Claims the one resolution. The winner cancels the connection, if it is to be
+    /// cancelled, and only then calls ``deliver(_:)``: the caller must not be resumed
+    /// while the connection has not been told to stop.
+    func claim() -> Bool {
         guard !isResolved else { return false }
         isResolved = true
         timeoutTask?.cancel()
         timeoutTask = nil
+        return true
+    }
+
+    /// Hands the claimed resolution's value to the caller.
+    func deliver(_ value: Value) {
         if let continuation {
             continuation.resume(returning: value)
             self.continuation = nil
         } else {
             pendingValue = StoredValue(value: value)
         }
-        return true
     }
 }
 
@@ -65,8 +71,9 @@ private actor NWConnectionOperationState<Value: Sendable> {
 /// The classifier inspects each `NWConnection.State` and returns either a final
 /// resolution or `nil` to keep waiting for further transitions.
 ///
-/// On timeout and on `.complete(_)` the connection is cancelled before the helper
-/// returns. `.completeKeepAlive(_)` skips cancellation so the caller can continue
+/// On timeout and on `.complete(_)` `cancel()` has been called on the connection before
+/// the helper returns. That starts the teardown; it does not wait for the connection to
+/// report `.cancelled`, so the socket may close a moment after the helper returns. `.completeKeepAlive(_)` skips cancellation so the caller can continue
 /// using the live connection. The caller passes a freshly-constructed `NWConnection`
 /// that has not yet been started.
 ///
@@ -93,8 +100,9 @@ public func withNWConnection<T: Sendable>(
                     } catch {
                         return
                     }
-                    if await operationState.resolve(timeoutValue) {
+                    if await operationState.claim() {
                         connection.cancel()
+                        await operationState.deliver(timeoutValue)
                     }
                 }
                 await operationState.setTimeoutTask(timeoutTask)
@@ -105,10 +113,12 @@ public func withNWConnection<T: Sendable>(
                 Task {
                     switch resolution {
                     case .complete(let value):
-                        guard await operationState.resolve(value) else { return }
+                        guard await operationState.claim() else { return }
                         connection.cancel()
+                        await operationState.deliver(value)
                     case .completeKeepAlive(let value):
-                        _ = await operationState.resolve(value)
+                        guard await operationState.claim() else { return }
+                        await operationState.deliver(value)
                     }
                 }
             }
@@ -118,7 +128,9 @@ public func withNWConnection<T: Sendable>(
     } onCancel: {
         connection.cancel()
         Task {
-            _ = await operationState.resolve(timeoutValue)
+            if await operationState.claim() {
+                await operationState.deliver(timeoutValue)
+            }
         }
     }
 }
