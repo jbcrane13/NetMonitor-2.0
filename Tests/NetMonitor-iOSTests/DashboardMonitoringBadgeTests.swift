@@ -399,4 +399,34 @@ struct DashboardMonitoringBadgeTests {
         #expect(gateway.detectCallCount == 2)
         #expect(vm.monitoringBadge == .live)
     }
+
+    /// A guess claims nothing, but it was still made on one network: after a join the loop
+    /// looks again at once, as it does for any other result.
+    @Test func aJoinAfterAGuessIsFollowedByAnotherLook() async {
+        let ping = MockPingService()
+        let vm = makeVM(gatewayService: gatewayService(ping, route: .unavailable))
+        await vm.refresh()
+        #expect(ping.pingCallCount == 1)
+
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+    }
+
+    /// So too after a path change that is not a join.
+    @Test func aPathChangeAfterAGuessIsFollowedByAnotherLook() async {
+        monitor.connectionType = .ethernet
+        let ping = MockPingService()
+        let vm = makeVM(gatewayService: gatewayService(ping, route: .unavailable))
+        await vm.refresh()
+        #expect(ping.pingCallCount == 1)
+
+        monitor.connectionType = .wifi
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+
+        // Once looked at on this path, the loop goes back to waiting out the interval.
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+    }
 }
