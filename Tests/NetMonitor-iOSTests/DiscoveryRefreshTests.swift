@@ -11,7 +11,20 @@ import Testing
 @Observable
 final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
     var discoveredDevices: [DiscoveredDevice] = []
-    private(set) var isScanning = false
+    var isScanning: Bool {
+        isScanningReads += 1
+        if let limit = runawayReadLimit, isScanningReads > limit {
+            runawayReadLimit = nil
+            scanning = false
+        }
+        return scanning
+    }
+
+    private var scanning = false
+    /// How often `isScanning` was read.
+    @ObservationIgnored private(set) var isScanningReads = 0
+    /// After this many reads `isScanning` turns false, so a caller that spins on it ends.
+    @ObservationIgnored var runawayReadLimit: Int?
     var scanProgress: Double = 0
     var scanPhase: ScanDisplayPhase = .idle
     var lastScanDate: Date?
@@ -34,7 +47,7 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     private func scan(_ profile: NetworkProfile?) async {
         guard !isScanning else { return }
-        isScanning = true
+        scanning = true
         scans.append(profile)
         let completed = await withCheckedContinuation { gate = $0 }
         if completed {
@@ -43,7 +56,7 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
             droppedScanCount += 1
             onDropped?()
         }
-        isScanning = false
+        scanning = false
     }
 
     /// Ends the running scan: it ran to the end, or was dropped as one whose path changed (#628).
@@ -234,14 +247,52 @@ struct DiscoveryRefreshTests {
 
     // MARK: - A scan someone asked for
 
+    private static let branch = NetworkProfile(
+        id: UUID(), interfaceName: "en0", ipAddress: "172.16.1.7",
+        network: NetworkUtilities.IPv4Network(
+            networkAddress: 0xAC10_0100, broadcastAddress: 0xAC10_01FF, interfaceAddress: 0xAC10_0107, netmask: 0xFFFF_FF00
+        ),
+        connectionType: .wifi, name: "Branch", gatewayIP: "172.16.1.1", subnet: "172.16.1.0/24", isLocal: false, discoveryMethod: .manual
+    )
+
+    /// Such as leaving the Map, which cancels its entry, while a picked network waits behind a scan
+    /// from the Dashboard.
+    @Test func aCancelledScanRequestStopsWaitingAndStartsNoScan() async {
+        let refresh = makeRefresh()
+        let running = Task { await discovery.scanNetwork(profile: nil) }
+        await waitUntil { discovery.isScanning }
+        let returned = Count()
+        let picked = Task {
+            await refresh.scan(Self.branch)
+            returned.value += 1
+        }
+        // Lets the request reach its wait.
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(50))
+        #expect(returned.value == 0)
+
+        // A wait that spins on the main actor would never end: the limit ends it, so a failing run ends too.
+        discovery.runawayReadLimit = discovery.isScanningReads + 10000
+        let readsBefore = discovery.isScanningReads
+        picked.cancel()
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(500))
+        let reads = discovery.isScanningReads - readsBefore
+        #expect(returned.value == 1, "a cancelled request stops waiting")
+        #expect(reads < 10, "and does not spin on the main actor")
+        #expect(discovery.scans.count == 1, "nor start its scan")
+        #expect(discovery.isScanning, "the running scan goes on")
+
+        discovery.endScan()
+        await running.value
+        #expect(!discovery.isScanning)
+        #expect(discovery.lastScanDate != nil)
+        #expect(discovery.scans.count == 1)
+        // Ends a scan the cancelled request started, so a failing run ends too.
+        discovery.endScan()
+        await picked.value
+    }
+
     @Test func aScanAskedForDuringARunningScanWaitsItsTurnAndIsOfItsOwnNetwork() async {
-        let branch = NetworkProfile(
-            id: UUID(), interfaceName: "en0", ipAddress: "172.16.1.7",
-            network: NetworkUtilities.IPv4Network(
-                networkAddress: 0xAC10_0100, broadcastAddress: 0xAC10_01FF, interfaceAddress: 0xAC10_0107, netmask: 0xFFFF_FF00
-            ),
-            connectionType: .wifi, name: "Branch", gatewayIP: "172.16.1.1", subnet: "172.16.1.0/24", isLocal: false, discoveryMethod: .manual
-        )
+        let branch = Self.branch
         let refresh = makeRefresh()
         let launch = Task { await refresh.request(.launch) }
         await waitUntil { discovery.isScanning }

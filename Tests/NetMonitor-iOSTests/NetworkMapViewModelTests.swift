@@ -473,4 +473,39 @@ extension NetworkMapViewModelTests {
         #expect(discovery.scans.map { $0?.id } == [nil, branch.id])
         #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned != nil)
     }
+
+    @Test func aPickedNetworkScannedAfterADroppedScanStillRecordsItsOwnScan() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        defaults.set(branch.id.uuidString, forKey: AppSettings.Keys.selectedNetworkProfileID)
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: refresh
+        )
+
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let entered = Task { await vm.enterMap() }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
+        // The scan ahead of the branch's is dropped while the branch waits (#628).
+        discovery.endScan(dropped: true)
+        await launch.value
+        await waitUntil { discovery.scans.count == 2 && discovery.isScanning }
+        discovery.endScan()
+        await entered.value
+        #expect(discovery.scans.map { $0?.id } == [nil, branch.id])
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned != nil, "the branch's own scan ran to the end")
+    }
 }
