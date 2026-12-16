@@ -266,8 +266,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             guard shouldPublish else { return }
 
             let snapshot = await engineRef.accumulator.snapshot()
-            // A stopped scan publishes nothing more.
-            guard let self, !Task.isCancelled else { return }
+            // A stopped scan publishes nothing more, whatever task the engine reports progress on.
+            guard let self, self.holdsSlot(scan) else { return }
             self.scanProgress = progress
             self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
             self.discoveredDevicesToken = token
@@ -291,7 +291,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         guard !Task.isCancelled else { return }
         await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected)
         await identifyDevices(context: context, nameResolver: nameResolver)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, holdsSlot(scan) else { return }
         await flushToMainActor(token: token, progress: 0.95, profileID: profileID)
 
         // Final sort and flush
@@ -640,6 +640,11 @@ extension DeviceDiscoveryService {
         }
         scanTask = task
         await task.value
+    }
+
+    /// Whether `scan` is the running scan: false once it is stopped or a later scan has the slot.
+    private func holdsSlot(_ scan: Int) -> Bool {
+        isScanning && reservedScan == scan
     }
 
     /// Gives the slot back, unless a later scan has taken it: a stopped scan still winding down

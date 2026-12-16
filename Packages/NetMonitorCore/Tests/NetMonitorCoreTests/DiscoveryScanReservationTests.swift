@@ -76,10 +76,16 @@ struct DiscoveryScanReservationTests {
     private final class SlowMac: MacConnectionServiceProtocol {
         let gate = Gate()
         private(set) var isSending = false
-        private var sent = false
+        private var sent = 0
+        /// Which command is held: the first is sent before the engine run, the second after it.
+        private let held: Int
+
+        init(holding held: Int = 1) {
+            self.held = held
+        }
 
         var connectionState: MacConnectionState {
-            sent ? .disconnected : .connected
+            sent >= held ? .disconnected : .connected
         }
 
         let lastDeviceList: DeviceListPayload? = nil
@@ -88,7 +94,8 @@ struct DiscoveryScanReservationTests {
         let discoveredMacs: [DiscoveredMac] = []
 
         func send(command: CommandPayload) async {
-            sent = true
+            sent += 1
+            guard sent == held else { return }
             isSending = true
             await gate.wait()
             isSending = false
@@ -283,6 +290,35 @@ struct DiscoveryScanReservationTests {
         #expect(started == 1, "the stopped scan starts no pipeline once it is let go")
         #expect(held.first?.hasPrefix("10.0.2.") == true)
         #expect(!service.isScanning)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScanStoppedAfterItsEngineRunKeepsTheNextOneWaitingAndPublishesNothingMore() async throws {
+        let scans = Scans()
+        let mac = SlowMac(holding: 2)
+        let service = try makeService(scans, mac: mac)
+        let stopped = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { scans.gates.contains { $0.isHolding } }
+        scans.gates.first?.finish()
+        // Past its engine run, in the step that asks the Mac for its devices.
+        await waitUntil { mac.isSending }
+        service.stopScan()
+
+        let office = Self.network(2)
+        let next = Task { await service.scanNetwork(profile: office) }
+        try? await Task.sleep(for: .milliseconds(50))
+        let startedBeforeTheStoppedScanLeft = scans.started
+        mac.gate.finish()
+        await stopped.value
+        await waitUntil { scans.gates.count == 2 && scans.gates[1].isHolding }
+        let token = service.discoveredDevicesToken
+        let completedBeforeTheNextEnded = service.lastScanDate
+        await end(scans, next)
+
+        #expect(startedBeforeTheStoppedScanLeft == 1, "the next scan leaves the engine alone until the stopped scan has left")
+        #expect(scans.started == 2)
+        #expect(completedBeforeTheNextEnded == nil, "the stopped scan is not published as a finished one")
+        #expect(token?.networkID == nil || token?.networkID == office.id, "nor under its own token once the next scan runs")
+        #expect(service.completedScanToken?.networkID == office.id)
     }
 
     // MARK: - A manual network's scan ended by a network change
