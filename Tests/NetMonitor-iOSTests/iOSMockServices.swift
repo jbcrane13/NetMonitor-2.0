@@ -310,8 +310,12 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
         dropIfAsked()
     }
 
+    /// A scan that is not dropped ran to the end, and is stamped as the real discovery stamps it.
     private func dropIfAsked() {
-        guard dropsNextScan else { return }
+        guard dropsNextScan else {
+            lastScanDate = Date()
+            return
+        }
         dropsNextScan = false
         droppedScanCount += 1
     }
