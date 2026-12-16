@@ -87,16 +87,25 @@ final class DiscoveryRefresh {
     /// Scans a network someone asked for (the Map's button, a network picked or added), once no
     /// other scan runs: the service would ignore it during one, and that scan may be of another
     /// network, such as the launch scan while the Map restores a picked network.
-    func scan(_ profile: NetworkProfile?) async {
+    ///
+    /// A request whose task is cancelled (its view went away) stops waiting and starts no scan.
+    /// - Returns: whether the scan this request started ran to the end on the network the phone is
+    ///   still on. A scan dropped ahead of it, while it waited, does not count against it (#628).
+    @discardableResult
+    func scan(_ profile: NetworkProfile?) async -> Bool {
         while worker != nil || discovery.isScanning {
             if let worker {
                 await worker.value
             } else {
                 await scanEnd()
             }
+            guard !Task.isCancelled else { return false }
         }
+        guard !Task.isCancelled else { return false }
         // No suspension since the check, so the service takes this scan.
+        let dropped = discovery.droppedScanCount
         await discovery.scanNetwork(profile: profile)
+        return discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
     }
 
     private func needsScan(_ trigger: Trigger) -> Bool {
@@ -130,8 +139,10 @@ final class DiscoveryRefresh {
         worker = nil
     }
 
+    /// Returns once no scan runs, or at once when the waiting task is cancelled: the waiter resumes
+    /// a cancelled caller without waiting, so looping on would spin on the main actor.
     private func scanEnd() async {
-        while discovery.isScanning {
+        while discovery.isScanning, !Task.isCancelled {
             let waiter = ObservationChangeWaiter()
             await waiter.wait { onChange in
                 withObservationTracking {

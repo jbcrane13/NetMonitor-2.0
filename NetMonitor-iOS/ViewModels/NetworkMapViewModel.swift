@@ -183,10 +183,9 @@ final class NetworkMapViewModel {
         await gatewayService.detectGateway()
 
         let profile = activeNetwork
-        let dropped = deviceDiscoveryService.droppedScanCount
-        await discoveryRefresh.scan(profile)
-        // A scan dropped because its token went stale leaves no trace (#628).
-        guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
+        // A scan dropped because its token went stale leaves no trace (#628), nor does a request
+        // cancelled while it waited for its turn.
+        guard await discoveryRefresh.scan(profile) else { return }
         updateScanMetadata(for: profile)
         reviewPrompt?.recordScanCompleted()
     }
