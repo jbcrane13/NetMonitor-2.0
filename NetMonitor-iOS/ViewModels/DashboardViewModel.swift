@@ -566,6 +566,8 @@ extension DashboardViewModel {
         }
         secondsSinceRefresh += Self.settingsCheckInterval
         guard gatewayNeedsAnotherLook || secondsSinceRefresh >= interval else { return }
+        // A refresh already running would turn this one away: keep what is owed for the next pass.
+        guard !isRefreshing else { return }
         gatewayNeedsAnotherLook = false
         secondsSinceRefresh = 0
         await refresh()
