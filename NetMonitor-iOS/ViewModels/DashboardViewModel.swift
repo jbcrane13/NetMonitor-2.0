@@ -475,7 +475,9 @@ extension DashboardViewModel {
 
     /// What a refresh learned about the gateway, with the network it was measured on.
     private struct GatewayResult {
-        let found: Bool
+        /// nil when the address was only a guess: the result claims nothing, but still belongs
+        /// to the network it was made on.
+        let found: Bool?
         /// Taken before the detection started: any join since makes the result another network's.
         let join: JoinToken
         let isConnected: Bool
@@ -486,12 +488,17 @@ extension DashboardViewModel {
     /// phone is no longer on the network it ran on. The join says so for a move between two
     /// networks of one type; the path says so at once, since the view observes it.
     private var lastRefreshFoundGateway: Bool? {
+        currentGatewayResult?.found
+    }
+
+    /// The last result, while the phone is still on the network and path it was made on.
+    private var currentGatewayResult: GatewayResult? {
         guard let result = gatewayResult, joinClock.isCurrent(result.join),
               result.isConnected == isConnected, result.connectionType == connectionType
         else {
             return nil
         }
-        return result.found
+        return result
     }
 
     private struct AnsweringGateway {
@@ -517,7 +524,7 @@ extension DashboardViewModel {
         let gateway = gatewayService.gateway
         // A guessed address is no evidence either way, so the badge claims nothing about it.
         if gateway?.isGuessed == true {
-            gatewayResult = nil
+            gatewayResult = GatewayResult(found: nil, join: join, isConnected: isConnected, connectionType: connectionType)
             answeringGateway = nil
             return
         }
@@ -542,7 +549,7 @@ extension DashboardViewModel {
     /// a result from another path: the launch refresh can finish before the path monitor's first
     /// report, which is not a join.
     private func dropGatewayResultFromAnotherNetwork() {
-        if gatewayResult != nil, lastRefreshFoundGateway == nil {
+        if gatewayResult != nil, currentGatewayResult == nil {
             gatewayResult = nil
             gatewayNeedsAnotherLook = true
         }
