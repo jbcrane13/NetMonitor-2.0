@@ -56,7 +56,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     /// How the phase splits its 60 s (#728):
     ///
     ///     0 s ── probe unknown hosts ── 30 s
-    ///            then ports of listed devices: until 30 s, and at least 5 s ── 35 s at most
+    ///            then ports of listed devices: until 30 s, and at least 5 s ── 36 s at most
     ///                                                        latency pass ──── 60 s
     ///
     /// The two discovery steps run one after the other, as on main, because they draw on the
@@ -89,6 +89,11 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     /// How long a connect already in flight when its step ends can still take: the ceiling
     /// of the adaptive timeout.
     private static let connectTail: Duration = .seconds(1)
+
+    /// The latency pass waits this many times the connect that found a device, up to the
+    /// adaptive timeout's own ceiling (ms).
+    private static let latencyTimeoutHeadroom = 2.0
+    private static let latencyTimeoutCeiling = 1000.0
 
     /// The connection slots every step draws on. Tests pass their own.
     private let budget: ConnectionBudget
@@ -142,6 +147,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 onProgress: onProgress
             )
         }
+        await onProgress(Self.probingShare)
 
         // Devices other phases listed (ARP and Bonjour before this one; SSDP and UniFi while
         // the probing ran) need a port and a latency, or they would stay cached (#378). They
@@ -157,9 +163,12 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             answered += await findAnsweringPorts(
                 ips: listed,
                 discovery: Discovery(deadline: deadline, budget: budget, tracker: tracker, requiredInterfaceType: interface),
-                accumulator: accumulator
+                accumulator: accumulator,
+                onProgress: onProgress
             )
         }
+        guard !Task.isCancelled else { return }
+        await onProgress(Self.discoveryShare)
 
         // The steps above run many connections at once, so their timings include the
         // app's own queueing. Read latency again with few connections in flight (#728).
@@ -169,7 +178,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 of: answered,
                 tracker: tracker,
                 accumulator: accumulator,
-                requiredInterfaceType: context.requiredInterfaceType
+                requiredInterfaceType: context.requiredInterfaceType,
+                onProgress: onProgress
             )
         }
 
@@ -180,6 +190,39 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     private struct AnsweredHost: Sendable {
         let ip: String
         let port: UInt16
+        /// How long that connect took. Taken under load, so never published as the device's
+        /// latency; it sets how long the latency pass waits for this device.
+        let connectMs: Double
+    }
+
+    /// The phase's progress when the probing ends and when the listed devices have been
+    /// asked. The latency pass has the rest, so the phase reaches 100% only when it is done.
+    private static let probingShare = 0.5
+    private static let discoveryShare = 0.7
+
+    /// One step's part of the phase's progress. Reports only whole percents, so a slow
+    /// progress callback is paid at most a hundred times, not once per host.
+    private struct StepProgress {
+        let range: ClosedRange<Double>
+        let total: Int
+        private var done = 0
+        private var reported: Double
+
+        init(_ range: ClosedRange<Double>, total: Int) {
+            self.range = range
+            self.total = max(total, 1)
+            reported = range.lowerBound
+        }
+
+        /// Counts one more item; returns the progress to report if it moved a whole percent.
+        mutating func advance() -> Double? {
+            done += 1
+            let fraction = Double(min(done, total)) / Double(total)
+            let value = ((range.lowerBound + (range.upperBound - range.lowerBound) * fraction) * 100).rounded(.down) / 100
+            guard value > reported else { return nil }
+            reported = value
+            return value
+        }
     }
 
     /// What a discovery step needs: when to stop starting connections, the slots it draws
@@ -201,11 +244,15 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let total = hostsToProbe.count
         let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         var scannedCount = 0
+        var progress = StepProgress(0...Self.probingShare, total: total)
         var found: [AnsweredHost] = []
         let started = ContinuousClock.now
         let timedConnect = self.timedConnect
 
-        await forEachBounded(hostsToProbe, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
+        // No host is started after the deadline: on a large subnet, even starting and
+        // dropping each one would run into the latency pass's time.
+        let hostsInTime = hostsToProbe.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
+        await forEachBounded(hostsInTime, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
             await Self.probeHost(ip, discovery: discovery, timedConnect: timedConnect)
         }, onResult: { host in
             scannedCount += 1
@@ -224,14 +271,15 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 ))
             }
 
-            let progress = Double(scannedCount) / Double(max(total, 1))
-            await onProgress(progress)
+            if let value = progress.advance() {
+                await onProgress(value)
+            }
         })
 
         // Counts only, no addresses: how much this step adds over ARP and Bonjour (#380).
         let elapsedMs = Int((ContinuousClock.now - started) / .milliseconds(1))
         logger.notice(
-            "TCP probe: \(found.count, privacy: .public) new of \(total, privacy: .public) probed (\(knownCount, privacy: .public) already known) in \(elapsedMs, privacy: .public) ms"
+            "TCP probe: \(found.count, privacy: .public) new of \(scannedCount, privacy: .public) probed (\(knownCount, privacy: .public) already known) in \(elapsedMs, privacy: .public) ms"
         )
         return found
     }
@@ -255,15 +303,15 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         for (ports, baseTimeout) in [(primaryProbePorts, basePrimaryTimeout), (secondaryProbePorts, baseSecondaryTimeout)] {
             guard !Task.isCancelled else { return nil }
             let timeoutMs = await discovery.tracker.adaptiveTimeout(base: baseTimeout)
-            let port = await probePortGroup(
+            let answer = await probePortGroup(
                 ip: ip,
                 ports: ports,
                 timeout: .milliseconds(timeoutMs),
                 discovery: discovery,
                 timedConnect: timedConnect
             )
-            if let port {
-                return AnsweredHost(ip: ip, port: port)
+            if let answer {
+                return answer
             }
         }
         return nil
@@ -278,9 +326,9 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         timeout: Duration,
         discovery: Discovery,
         timedConnect: @escaping TimedConnect
-    ) async -> UInt16? {
+    ) async -> AnsweredHost? {
         let deadline = discovery.deadline
-        return await withTaskGroup(of: (UInt16, Double?).self, returning: UInt16?.self) { group in
+        return await withTaskGroup(of: (UInt16, Double?).self, returning: AnsweredHost?.self) { group in
             var pending = 0
             var iterator = ports.makeIterator()
 
@@ -309,7 +357,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 if let latency {
                     await discovery.tracker.recordRTT(latency)
                     group.cancelAll()
-                    return port
+                    return AnsweredHost(ip: ip, port: port, connectMs: latency)
                 }
                 if ContinuousClock.now < deadline, let port = iterator.next() {
                     addProbe(port)
@@ -374,14 +422,17 @@ extension TCPProbeScanPhase {
     private func findAnsweringPorts(
         ips: [String],
         discovery: Discovery,
-        accumulator: ScanAccumulator
+        accumulator: ScanAccumulator,
+        onProgress: @Sendable (Double) async -> Void
     ) async -> [AnsweredHost] {
         let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         let timedConnect = self.timedConnect
+        var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: ips.count)
         var found: [AnsweredHost] = []
 
-        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> (host: AnsweredHost, connectMs: Double)? in
-            guard ContinuousClock.now < discovery.deadline else { return nil }
+        // As in the probe loop: no device is started after the deadline.
+        let ipsInTime = ips.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
+        await forEachBounded(ipsInTime, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
             let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
             return await Self.firstAnsweringPort(
                 ip: ip,
@@ -389,13 +440,16 @@ extension TCPProbeScanPhase {
                 discovery: discovery,
                 timedConnect: timedConnect
             )
-        }, onResult: { answer in
-            if let answer {
-                found.append(answer.host)
-                await accumulator.confirmPresence(ips: [answer.host.ip])
+        }, onResult: { host in
+            if let host {
+                found.append(host)
+                await accumulator.confirmPresence(ips: [host.ip])
                 // Taken under load, so not the device's latency; it does show how long this
                 // network takes to answer, which sets the next device's timeout.
-                await discovery.tracker.recordRTT(answer.connectMs)
+                await discovery.tracker.recordRTT(host.connectMs)
+            }
+            if let value = progress.advance() {
+                await onProgress(value)
             }
         })
         return found
@@ -408,17 +462,23 @@ extension TCPProbeScanPhase {
         of hosts: [AnsweredHost],
         tracker: RTTTracker,
         accumulator: ScanAccumulator,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        requiredInterfaceType: NWInterface.InterfaceType?,
+        onProgress: @Sendable (Double) async -> Void
     ) async {
         let timedConnect = self.timedConnect
         let budget = self.budget
+        var progress = StepProgress(Self.discoveryShare...1, total: hosts.count)
         let refineUntil = ContinuousClock.now + timing.latencyRefinement
 
         // Not reduced under thermal pressure: this is already far below what discovery
         // keeps in flight, and fewer would stretch the pass past the phase deadline.
         let concurrency = Self.latencyPassConcurrency(deviceCount: hosts.count)
         await forEachBounded(hosts, limit: concurrency, operation: { host -> (String, Double?) in
-            let timeoutMs = await tracker.adaptiveTimeout(base: 500)
+            // The network's timeout can end up far below what this device needs: fast
+            // devices pull it down to 100 ms. The connect that found the device shows how
+            // long it takes, so it gets twice that, up to the 1 s ceiling.
+            let adaptive = await tracker.adaptiveTimeout(base: 500)
+            let timeoutMs = min(Self.latencyTimeoutCeiling, max(adaptive, host.connectMs * Self.latencyTimeoutHeadroom))
             let readings = ContinuousClock.now < refineUntil ? Self.latencySampleCount : 1
             let lowest = await withConnectionSlot(budget: budget) { () async -> Double? in
                 var lowest: Double?
@@ -438,6 +498,9 @@ extension TCPProbeScanPhase {
                 await accumulator.setLatency(ip: ip, value: latency, source: .tcpHandshake)
                 await tracker.recordRTT(latency)
             }
+            if let value = progress.advance() {
+                await onProgress(value)
+            }
         })
     }
 
@@ -452,30 +515,32 @@ extension TCPProbeScanPhase {
         timeout: Duration,
         discovery: Discovery,
         timedConnect: @escaping TimedConnect
-    ) async -> (host: AnsweredHost, connectMs: Double)? {
-        typealias Answer = (port: UInt16, connectMs: Double)
+    ) async -> AnsweredHost? {
         guard !Task.isCancelled else { return nil }
-        let answer = await withConnectionSlot(budget: discovery.budget, until: discovery.deadline) { () async -> Answer? in
-            // A slot handed over just as the wait ran out.
-            guard ContinuousClock.now < discovery.deadline else { return nil }
-            return await withTaskGroup(of: Answer?.self, returning: Answer?.self) { group in
-                for port in latencyProbePorts {
-                    group.addTask {
-                        await timedConnect(ip, port, timeout, discovery.requiredInterfaceType).map { (port, $0) }
+        let deadline = discovery.deadline
+        return await withTaskGroup(of: AnsweredHost?.self, returning: AnsweredHost?.self) { group in
+            for port in latencyProbePorts {
+                group.addTask {
+                    // A slot for each connect, not one for the device: the budget counts
+                    // sockets, and four on one slot ran 160 connects on 60 slots.
+                    let connectMs = await withConnectionSlot(budget: discovery.budget, until: deadline) { () async -> Double? in
+                        // A slot handed over just as the wait ran out, or after another port answered.
+                        guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+                        return await timedConnect(ip, port, timeout, discovery.requiredInterfaceType)
                     }
+                    // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
+                    return connectMs.flatMap(\.self).map { AnsweredHost(ip: ip, port: port, connectMs: $0) }
                 }
-
-                for await answer in group {
-                    if let answer {
-                        group.cancelAll()
-                        return answer
-                    }
-                }
-                return nil
             }
+
+            for await answer in group {
+                if let answer {
+                    group.cancelAll()
+                    return answer
+                }
+            }
+            return nil
         }
-        // `withConnectionSlot` wraps the body's optional in its own (nil: no slot).
-        return answer.flatMap(\.self).map { (AnsweredHost(ip: ip, port: $0.port), $0.connectMs) }
     }
 
     /// The time of one TCP connect that was answered, by a handshake or a reset.

@@ -181,7 +181,7 @@ struct TCPProbeLatencyPassTests {
     }
 
     @Test("after probing runs to its deadline, devices listed before it and during it are asked, and not while it runs")
-    func listedDevicesHaveTheirOwnWindows() async throws {
+    func listedDevicesAreAskedAfterTheProbing() async throws {
         // 50 unlisted hosts never answer, 2 at a time, so probing runs to its 0.5 s deadline
         // and the listed devices are asked in the time they are given after it.
         // 10.0.8.8 was listed before the phase; another phase (SSDP, say) lists 10.0.9.9
@@ -270,13 +270,16 @@ struct TCPProbeLatencyPassTests {
 
     @Test("run by the scan engine, a network too slow to measure in time ends on the deadline with every device still listed")
     func overCapacityEndsOnTheDeadline() async {
-        // 400 devices answer in 50 ms. Reading them all takes at least 1.5 s at 13 at a
-        // time, and the phase has 1.5 s for finding their ports as well.
+        // 400 devices answer port 80: at once when first asked, in 50 ms for each latency
+        // reading. So the latency pass starts right away, whatever the test host's speed,
+        // and reading all 400 takes at least 1.6 s at 12 at a time, past the 1.5 s phase.
+        let seen = FirstConnects()
         let phase = TCPProbeScanPhase(
-            timing: .init(phase: .milliseconds(1500), listedDevicePorts: .milliseconds(500), latencyRefinement: .zero),
+            timing: .init(phase: .milliseconds(1500), latencyRefinement: .zero),
             budget: Self.fixedBudget()
-        ) { _, port, _, _ in
+        ) { ip, port, _, _ in
             guard port == 80 else { return nil }
+            if await seen.isFirst(ip) { return 50 }
             try? await Task.sleep(for: .milliseconds(50))
             return 50
         }
@@ -325,15 +328,17 @@ struct TCPProbeLatencyPassTests {
         #expect(TCPProbeScanPhase.latencyPassConcurrency(deviceCount: 32_766) == 16)
     }
 
-    @Test("run by the scan engine, a network where every step is slow still ends on the phase deadline")
+    @Test("run by the scan engine, when both discovery steps run out their time, the latency pass still reads the devices that answered")
     func everyStepSlowStillEndsOnTheDeadline() async {
-        // 100 unlisted hosts and 100 listed devices never answer; 200 listed devices answer
-        // in 50 ms. Each step runs out its share of a 3 s phase.
+        // 100 unlisted hosts and 100 listed devices never answer, so the probing runs out
+        // its 0.4 s and the listed devices their 0.5 s more. 200 listed devices answer at
+        // once, so nothing here depends on how fast the test host is: the pass starts about
+        // 2 s into a 6 s phase.
         let phase = TCPProbeScanPhase(
             timing: .init(
-                phase: .seconds(3),
+                phase: .seconds(6),
                 discovery: .milliseconds(400),
-                listedDevicePorts: .milliseconds(1500)
+                listedDevicePorts: .milliseconds(500)
             ),
             budget: Self.fixedBudget()
         ) { ip, port, timeout, _ in
@@ -341,7 +346,6 @@ struct TCPProbeLatencyPassTests {
                 try? await Task.sleep(for: timeout)
                 return nil
             }
-            try? await Task.sleep(for: .milliseconds(50))
             return 50
         }
         let unlisted = (1...100).map { "10.0.0.\($0)" }
@@ -362,9 +366,9 @@ struct TCPProbeLatencyPassTests {
         ) { _, _ in }
         let elapsed = ContinuousClock.now - started
 
-        #expect(elapsed < .seconds(8))
+        #expect(elapsed < .seconds(10))
         #expect(devices.count == 300)
-        #expect(devices.contains { $0.latency == 50 })
+        #expect(devices.filter { $0.latency == 50 }.count == 200)
     }
 
     @Test("the phase asks the engine for 60 s; discovery's 30 s and the listed devices' 5 s leave 25 s before connects in flight are counted")
@@ -592,6 +596,15 @@ private actor ReadingLoad {
             readingsInFlight -= 1
         }
         return 5
+    }
+}
+
+/// Tells a device's first connect (finding its port) from the ones after (latency readings).
+private actor FirstConnects {
+    private var seen: Set<String> = []
+
+    func isFirst(_ ip: String) -> Bool {
+        seen.insert(ip).inserted
     }
 }
 
