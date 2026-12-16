@@ -178,13 +178,14 @@ final class NetworkMapViewModel {
         // Re-detect first: after a move to another network the stored local profile still
         // describes the old one, and scanning it would only find (and keep) its devices.
         refreshAvailableNetworks()
+        // The network picked now: another may be picked while the gateway is detected.
+        let profile = activeNetwork
 
         // Detected again, because the gateway changes with the network.
         await gatewayService.detectGateway()
 
-        let profile = activeNetwork
-        // A scan dropped because its token went stale leaves no trace (#628), nor does a request
-        // cancelled while it waited for its turn.
+        // A scan dropped because its token went stale leaves no trace (#628), nor does one that
+        // was stopped, nor a request cancelled while it waited for its turn.
         guard await discoveryRefresh.scan(profile) else { return }
         updateScanMetadata(for: profile)
         reviewPrompt?.recordScanCompleted()

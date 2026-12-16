@@ -167,6 +167,31 @@ struct DiscoveryRefreshNetworkTests {
         #expect(started == 2, "that scan is the replacement")
     }
 
+    @Test(.timeLimit(.minutes(1))) func aManualNetworksScanEndedByANetworkChangeIsScannedAgainAfterTheNewNetwork() async {
+        let quiet = Quiet()
+        // As the service's network-change scan: the running scan ends as dropped, then the
+        // network joined is scanned.
+        let joined = DiscoveryRefresh(discovery: discovery, network: { nil }, rescan: { [discovery] profile in
+            discovery.endScan(dropped: true)
+            await waitUntil { !discovery.isScanning }
+            await discovery.scanNetwork(profile: profile)
+        })
+        _ = recovery(quiet, joined)
+        let manual = Task { _ = await joined.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+
+        let change = Task { await joined.networkChanged(to: nil) }
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        discovery.endScan()
+        await change.value
+        quiet.end()
+        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([manual], quiet)
+
+        #expect(scanned == [Self.branch.id, nil, Self.branch.id])
+    }
+
     // MARK: - Cancelled behind the automatic scans
 
     @Test(.timeLimit(.minutes(1))) func aScanRequestCancelledBehindTheLaunchScanReturnsWithoutEndingIt() async {

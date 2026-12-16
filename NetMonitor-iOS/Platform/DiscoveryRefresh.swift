@@ -35,6 +35,8 @@ final class DiscoveryRefresh {
     private var worker: Task<Void, Never>?
     /// A return from the background arrived while `worker` was scanning.
     private var scansAgain = false
+    /// Called once when `worker` ends, for the requests waiting their turn behind it.
+    private var workerEnded: [@Sendable () -> Void] = []
 
     /// - Parameters:
     ///   - network: the network to scan; nil scans the subnet the phone detects.
@@ -90,32 +92,57 @@ final class DiscoveryRefresh {
     ///
     /// A request whose task is cancelled (its view went away) stops waiting and starts no scan.
     /// - Returns: whether the scan this request started ran to the end on the network the phone is
-    ///   still on. A scan dropped ahead of it, while it waited, does not count against it (#628).
+    ///   still on: not when it was stopped or dropped. A scan dropped ahead of it, while it waited,
+    ///   does not count against it (#628).
     @discardableResult
     func scan(_ profile: NetworkProfile?) async -> Bool {
-        while worker != nil || discovery.isScanning {
-            if let worker {
-                await worker.value
-            } else {
-                await scanEnd()
-            }
-            guard !Task.isCancelled else { return false }
-        }
+        await turn()
         guard !Task.isCancelled else { return false }
         // No suspension since the check, so the service takes this scan.
         let dropped = discovery.droppedScanCount
+        let last = discovery.lastScanDate
         await discovery.scanNetwork(profile: profile)
-        return discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
+        // A stopped scan stamps no date.
+        return discovery.lastScanDate != last && discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
     }
 
     /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil
-    /// the network the phone is on. A manual network waits its turn behind a running scan, which
-    /// may be of another network; a scan already running covers the phone's own.
+    /// the network the phone is on. Either waits its turn behind a running scan, which may be of
+    /// another network. A scan of the phone's network that ran to the end meanwhile is the
+    /// replacement for it.
     func replaceDroppedScan(of manual: NetworkProfile?) async {
         if let manual {
             await scan(manual)
-        } else {
-            await discovery.scanNetwork(profile: network())
+            return
+        }
+        let last = discovery.lastScanDate
+        await turn()
+        if discovery.lastScanDate != last, lastScanIsOfThePhonesNetwork {
+            return
+        }
+        await discovery.scanNetwork(profile: network())
+    }
+
+    /// Whether the last scan that ran to the end was of the network the phone is on and is still
+    /// current: a scan of a manual or companion network stays current too, but is no refresh of
+    /// this one. A scan with no network named was of the subnet the phone detected.
+    private var lastScanIsOfThePhonesNetwork: Bool {
+        guard discovery.lastScanIsCurrent else { return false }
+        guard let scanned = discovery.completedScanToken?.networkID else { return true }
+        return scanned == network()?.id
+    }
+
+    /// Returns once no scan runs and none is owed to an earlier request, or at once when the
+    /// waiting task is cancelled. The worker is not awaited by its value: that would hold a
+    /// cancelled request until every scan of the worker's has ended.
+    private func turn() async {
+        while !Task.isCancelled, worker != nil || discovery.isScanning {
+            if worker != nil {
+                let waiter = ObservationChangeWaiter()
+                await waiter.wait { workerEnded.append($0) }
+            } else {
+                await scanEnd()
+            }
         }
     }
 
@@ -124,8 +151,9 @@ final class DiscoveryRefresh {
         case .launch, .foregroundReturn, .networkChange:
             return true
         case .mapEntry:
-            // A scan of a network the phone has left since is not a scan of this one.
-            guard let last = discovery.lastScanDate, discovery.lastScanIsCurrent else { return true }
+            // A scan of a network the phone has left since, or of another network picked for the
+            // Map, is not a scan of this one.
+            guard let last = discovery.lastScanDate, lastScanIsOfThePhonesNetwork else { return true }
             return now().timeIntervalSince(last) >= Self.staleAfter
         }
     }
@@ -138,7 +166,7 @@ final class DiscoveryRefresh {
                 // runs to the end on this network it is the refresh; a dropped one is not.
                 let before = discovery.lastScanDate
                 await scanEnd()
-                if discovery.lastScanDate != before, discovery.lastScanIsCurrent {
+                if discovery.lastScanDate != before, lastScanIsOfThePhonesNetwork {
                     continue
                 }
             }
@@ -148,6 +176,9 @@ final class DiscoveryRefresh {
         // Cleared in the same main-actor turn as the loop's last check, so no request joins a
         // worker that has stopped scanning.
         worker = nil
+        let waiting = workerEnded
+        workerEnded = []
+        waiting.forEach { $0() }
     }
 
     /// Returns once no scan runs, or at once when the waiting task is cancelled: the waiter resumes
