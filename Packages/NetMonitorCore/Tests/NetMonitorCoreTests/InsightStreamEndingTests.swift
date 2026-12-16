@@ -20,6 +20,49 @@ struct InsightStreamEndingTests {
         #expect(InsightSummarizer.ending(of: "The trace reached the destination. The slowest hop was", for: .explanation) == .failed)
     }
 
+    @Test("an answer that used its whole token allowance was cut, however it happens to end")
+    func anAnswerThatReachedTheCapIsNotFinished() {
+        // Cut inside an address: the text ends with a full stop, but the model was stopped.
+        #expect(InsightSummarizer.ending(of: "The next hop is 192.", for: .explanation, outputTokens: 220) == .failed)
+        // Cut right after a sentence: nothing in the text shows it, only the count does.
+        #expect(InsightSummarizer.ending(of: "The trace reached the destination.", for: .explanation, outputTokens: 220) == .failed)
+        // The model's count can pass the cap by a few tokens (measured: 16 for a cap of 8).
+        #expect(InsightSummarizer.ending(of: "The trace reached the destination.", for: .explanation, outputTokens: 226) == .failed)
+        #expect(InsightSummarizer.ending(of: "Garage Camera dropped off your network.", for: .notification, outputTokens: 80) == .failed)
+    }
+
+    @Test("an answer that stopped short of its allowance and ends a sentence is finished")
+    func anAnswerUnderTheCapIsFinished() {
+        // Measured on the system model: whole explanations take about 105 of the 220 tokens.
+        let answer = "The trace reached the destination in 6 hops. Nothing on the way was slow."
+        #expect(InsightSummarizer.ending(of: answer, for: .explanation, outputTokens: 105) == .finished(answer))
+        #expect(InsightSummarizer.ending(of: answer, for: .explanation, outputTokens: 219) == .finished(answer))
+        // Under the cap but stopped mid-sentence, as an interruption would leave it.
+        #expect(InsightSummarizer.ending(of: "The trace reached the", for: .explanation, outputTokens: 5) == .failed)
+    }
+
+    @Test("a whole sentence may close a quote, a bracket or emphasis after its full stop")
+    func closingMarksAfterTheFullStopAreComplete() {
+        for answer in [
+            "The router reported \"Destination unreachable.\"",
+            "The router reported \u{201C}Destination unreachable.\u{201D}",
+            "The last hop answered (the destination is up.)",
+            "The path is working. **Nothing here needs attention.**",
+            "The path is working. _Nothing here needs attention._",
+            "The router said 'no route to host.'",
+            "The trace stopped at hop 4, and the hops after it did not answer\u{2026}"
+        ] {
+            #expect(InsightSummarizer.ending(of: answer, for: .explanation) == .finished(answer), "\(answer)")
+        }
+    }
+
+    @Test("closing marks alone, or after an unfinished sentence, are not an ending")
+    func closingMarksWithoutAFullStopAreNotComplete() {
+        #expect(InsightSummarizer.ending(of: "The router reported \"Destination", for: .explanation) == .failed)
+        #expect(InsightSummarizer.ending(of: "The path is **working**", for: .explanation) == .failed)
+        #expect(InsightSummarizer.ending(of: "\")", for: .explanation) == .failed)
+    }
+
     @Test("no text at all is a failure")
     func anEmptyAnswerFails() {
         #expect(InsightSummarizer.ending(of: "", for: .explanation) == .failed)

@@ -110,15 +110,17 @@ struct SystemInsightService: InsightServiceProtocol {
                 do {
                     let session = LanguageModelSession(instructions: request.kind.instructions)
                     var text = ""
+                    var outputTokens = 0
                     // Greedy sampling: the same result gets the same explanation, and the model
                     // stays closest to the facts it was given.
                     let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: request.kind.responseTokenLimit)
                     for try await snapshot in session.streamResponse(to: request.prompt, options: options) {
                         text = snapshot.content
+                        outputTokens = snapshot.usage.output.totalTokenCount
                         continuation.yield(.partial(text))
                     }
                     // The model stops at the token cap without an error: a cut answer isn't finished (#723).
-                    continuation.yield(InsightSummarizer.ending(of: text, for: request.kind))
+                    continuation.yield(InsightSummarizer.ending(of: text, for: request.kind, outputTokens: outputTokens))
                 } catch {
                     continuation.yield(.failed)
                 }
