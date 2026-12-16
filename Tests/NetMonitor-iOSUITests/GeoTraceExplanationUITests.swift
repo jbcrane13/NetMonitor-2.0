@@ -4,6 +4,7 @@ import XCTest
 // places arrive 4 s after the trace ends, as the real lookups do, and a model that answers at
 // once with four sentences. The screen, its view model and the explanation card are the app's own.
 
+/// The same text as `UITestGeoTrace.answer` in the app (this target can't import it): change both.
 private let explanation = "The trace reached the destination in three hops, so the path from this network is working. "
     + "The first hop is your own router, and it answered quickly. "
     + "The middle hop belongs to a carrier along the way, and its delay is normal for that distance. "
@@ -24,9 +25,16 @@ private extension IOSUITestCase {
         return text
     }
 
-    /// Lets the places, which arrive 4 s after the trace ends, land and the screen settle.
-    func waitPastThePlaceLookups() {
-        RunLoop.current.run(until: Date().addingTimeInterval(7))
+    /// Waits until a hop's place is on the map: the lookups, which all answer 4 s after the
+    /// trace ends, have landed, so anything they do to the explanation has happened. Only hops
+    /// inside the map's visible region are in the accessibility tree, as the app's marker or
+    /// as MapKit's own "Map pin" for it, so this waits for the first one of either.
+    func waitForThePlacesOnTheMap() {
+        let placed = NSPredicate(
+            format: "identifier BEGINSWITH 'geoTrace_label_annotation' OR (identifier == 'VKPointFeature' AND label == 'Map pin')"
+        )
+        let marker = app.descendants(matching: .any).matching(placed).firstMatch
+        requireExists(marker, timeout: 30, message: "A hop's place should be on the map")
     }
 }
 
@@ -36,7 +44,7 @@ final class GeoTraceExplanationUITests: IOSUITestCase {
 
     func testExplanationStaysWholeAfterThePlacesArrive() {
         let text = traceAndExplain()
-        waitPastThePlaceLookups()
+        waitForThePlacesOnTheMap()
 
         XCTAssertTrue(text.exists, "The explanation should still be on screen after the places arrived")
         XCTAssertFalse(app.byID("geoTrace_insight_button_explain").exists, "The card should not go back to Explain this result")
@@ -62,7 +70,7 @@ final class GeoTraceExplanationLargeTextUITests: IOSUITestCase {
 
     func testAnExplanationTallerThanItsRoomScrollsToItsLastLine() {
         let text = traceAndExplain()
-        waitPastThePlaceLookups()
+        waitForThePlacesOnTheMap()
         XCTAssertEqual(text.label, explanation)
 
         captureScreenshot(named: "GeoTrace_Explanation_LargeText_Top")

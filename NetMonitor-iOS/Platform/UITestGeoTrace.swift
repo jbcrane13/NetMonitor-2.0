@@ -19,6 +19,7 @@ enum UITestGeoTrace {
     static var insightService: (any InsightServiceProtocol)? { isActive ? FixedAnswerInsightService(answer: answer) : nil }
 
     /// Four sentences, long enough to be cut short where the card has too little room.
+    /// `GeoTraceExplanationUITests` compares against its own copy of this text: change both.
     static let answer = "The trace reached the destination in three hops, so the path from this network is working. "
         + "The first hop is your own router, and it answered quickly. "
         + "The middle hop belongs to a carrier along the way, and its delay is normal for that distance. "
