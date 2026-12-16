@@ -250,6 +250,15 @@ public enum NetworkUtilities {
         return Array(buf.prefix(bufLen))
     }
 
+    /// The IPv4 default gateway named by these gateway-route messages; nil when they name none
+    /// or cannot be trusted.
+    static func routedGateway(inGatewayRoutes buf: [UInt8]) -> String? {
+        if case let .gateway(address) = defaultRoute(inGatewayRoutes: buf) {
+            return address
+        }
+        return nil
+    }
+
     /// Walks the messages for the IPv4 default route. Messages that do not add up are no evidence.
     private static func defaultRoute(inGatewayRoutes buf: [UInt8]) -> DefaultRouteLookup {
         let bufLen = buf.count

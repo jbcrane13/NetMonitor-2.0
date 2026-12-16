@@ -374,49 +374,112 @@ struct IPv4NetworkExtendedTests {
         #expect(net.hostAddresses(limit: 10).isEmpty)
     }
 
-    // MARK: - Default route lookup (#722)
+    // MARK: - Routed gateway (#722)
 
-    private static let gatewayRoutes: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY]
+    // Flags and layout as this Mac's own table gives them: a default route's record is the
+    // header, a 16-byte destination, a 16-byte gateway whose padding carries the interface
+    // index, a zero-length netmask (4 bytes) and the interface's address.
+    private static let up: Int32 = RTF_UP | RTF_GATEWAY | RTF_STATIC
+    private static let scoped: Int32 = 0x1000000
 
-    @Test("A routing table that could not be read is no evidence")
-    func unreadRoutingTableIsUnavailable() {
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: nil, showsAnyRoute: { true }) == .unavailable)
+    private static func address(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8, family: UInt8 = UInt8(AF_INET)) -> [UInt8] {
+        [16, family, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
-    @Test("No gateway routes in a table that shows other routes means no default route")
-    func noGatewayRoutesInAVisibleTableIsNoDefaultRoute() {
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [], showsAnyRoute: { true }) == .noDefaultRoute)
+    /// One routing message. `netmask` is the mask's sockaddr as the system writes it; nil leaves
+    /// the mask out of the message altogether.
+    private static func route(
+        flags: Int32 = up,
+        destination: [UInt8] = address(0, 0, 0, 0),
+        gateway: [UInt8] = address(192, 168, 2, 1),
+        netmask: [UInt8]? = [0, 0, 0, 0]
+    ) -> [UInt8] {
+        let body = destination + gateway + (netmask ?? []) + address(192, 168, 2, 16)
+        var header = rt_msghdr()
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + body.count)
+        header.rtm_version = UInt8(RTM_VERSION)
+        header.rtm_type = UInt8(RTM_GET)
+        header.rtm_flags = flags
+        header.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_IFA | (netmask == nil ? 0 : RTA_NETMASK)
+        return withUnsafeBytes(of: header) { Array($0) } + body
     }
 
-    @Test("No gateway routes in a table that shows nothing at all is no evidence")
-    func anEmptyAnswerFromAHiddenTableIsUnavailable() {
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [], showsAnyRoute: { false }) == .unavailable)
+    @Test("The default route's gateway is found")
+    func defaultRouteGateway() {
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route()) == "192.168.2.1")
     }
 
-    @Test("Messages that do not add up are no evidence")
-    func malformedRoutingMessagesAreUnavailable() {
-        // Shorter than one message header, and a header whose length field is zero.
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [1, 2, 3], showsAnyRoute: { true }) == .unavailable)
-        let zeroLength = [UInt8](repeating: 0, count: 256)
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: zeroLength, showsAnyRoute: { true }) == .unavailable)
+    @Test("A default route with a full-length zero netmask is still the default route")
+    func defaultRouteWithAFullZeroNetmask() {
+        let routes = Self.route(netmask: Self.address(0, 0, 0, 0))
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: routes) == "192.168.2.1")
     }
 
-    /// This machine's own table: the classifier agrees with the lookup, and the same bytes cut
-    /// short are no evidence.
-    @Test("This machine's routing table gives a gateway, and none when cut short")
+    @Test("A 0.0.0.0/1 route, as a VPN adds, is not the default route")
+    func splitPrefixRouteIsNotTheDefaultRoute() {
+        let half = Self.route(gateway: Self.address(10, 8, 0, 1), netmask: [5, 0, 0, 0, 128, 0, 0, 0])
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: half) == nil)
+        // Beside the real default route, it is passed over.
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: half + Self.route()) == "192.168.2.1")
+    }
+
+    @Test("A host route to 0.0.0.0 is not the default route")
+    func hostRouteIsNotTheDefaultRoute() {
+        let host = Self.route(flags: Self.up | RTF_HOST, gateway: Self.address(10, 8, 0, 1), netmask: nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: host) == nil)
+    }
+
+    @Test("A default route scoped to another interface is passed over")
+    func scopedDefaultRouteIsPassedOver() {
+        let other = Self.route(flags: Self.up | Self.scoped, gateway: Self.address(10, 0, 0, 1))
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: other) == nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: other + Self.route()) == "192.168.2.1")
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route() + other) == "192.168.2.1")
+    }
+
+    @Test("Two default routes that disagree name no gateway")
+    func competingDefaultRoutesNameNoGateway() {
+        let other = Self.route(gateway: Self.address(10, 0, 0, 1))
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route() + other) == nil)
+        // The same gateway twice is one gateway.
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route() + Self.route()) == "192.168.2.1")
+    }
+
+    @Test("A default route with no netmask in its message cannot be told from a narrower one")
+    func defaultRouteWithoutANetmaskNamesNoGateway() {
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route(netmask: nil)) == nil)
+    }
+
+    @Test("A default route whose gateway is not an IPv4 address names no gateway")
+    func defaultRouteThroughALinkNamesNoGateway() {
+        let link = Self.route(gateway: Self.address(0, 0, 0, 0, family: UInt8(AF_LINK)))
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: link) == nil)
+    }
+
+    @Test("Gateway routes with no default route among them, or none at all, name no gateway")
+    func noDefaultRouteNamesNoGateway() {
+        let subnet = Self.route(destination: Self.address(10, 1, 0, 0), netmask: [7, 0, 0, 0, 255, 255, 0, 0])
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: subnet) == nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: []) == nil)
+    }
+
+    @Test("Messages that do not add up name no gateway, even after a good default route")
+    func malformedRoutingMessagesNameNoGateway() {
+        let good = Self.route()
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: [1, 2, 3]) == nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Array(good.dropLast())) == nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: good + [UInt8](repeating: 0, count: 256)) == nil)
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: good + [1, 2, 3]) == nil)
+        // A netmask that says it is longer than the message.
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route(netmask: [200, 0, 0, 0])) == nil)
+    }
+
+    /// This machine's own table through the same parser. The test host is on a routed network.
+    @Test("This machine's routing table names its gateway")
     func thisMachinesRoutingTable() throws {
-        let routes = try #require(NetworkUtilities.routingTable(Self.gatewayRoutes))
-        let lookup = NetworkUtilities.classifyDefaultRoute(gatewayRoutes: routes, showsAnyRoute: { true })
-        guard case let .gateway(address) = lookup else {
-            // A test machine with no default route has nothing more to check.
-            #expect(lookup == .noDefaultRoute)
-            return
-        }
-        #expect(NetworkUtilities.ipv4ToUInt32(address) != nil)
-        #expect(NetworkUtilities.detectRoutedGateway() == address)
-        // Only the first message, cut one byte short: nothing in it can be trusted.
-        let firstLength = Int(routes[0]) | Int(routes[1]) << 8
-        let cutShort = Array(routes.prefix(firstLength - 1))
-        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: cutShort, showsAnyRoute: { true }) == .unavailable)
+        let routes = try #require(NetworkUtilities.routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY]))
+        let gateway = try #require(NetworkUtilities.routedGateway(inGatewayRoutes: routes))
+        #expect(NetworkUtilities.ipv4ToUInt32(gateway) != nil)
+        #expect(NetworkUtilities.detectRoutedGateway() == gateway)
     }
 }
