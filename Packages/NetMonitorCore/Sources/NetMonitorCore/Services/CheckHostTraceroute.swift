@@ -17,10 +17,10 @@ struct CheckHostTraceroute: Sendable {
 
     /// What a poll of the result says.
     enum PollResult {
-        /// The node hasn't finished.
+        /// A valid answer whose node hasn't finished.
         case pending
         case hops([TracerouteHop])
-        /// Not a shape this parser knows.
+        /// Not a result and never going to be one: not JSON, not an object, or an unknown shape.
         case unreadable
     }
 
@@ -42,7 +42,9 @@ struct CheckHostTraceroute: Sendable {
         submitRequest.setValue("NetMonitor/2.0", forHTTPHeaderField: "User-Agent")
         submitRequest.timeoutInterval = 15
 
-        guard let (submitData, _) = try? await session.data(for: submitRequest),
+        guard await isRunning(),
+              let (submitData, submitResponse) = try? await session.data(for: submitRequest),
+              Self.isSuccess(submitResponse),
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
               !requestId.isEmpty,
@@ -59,7 +61,9 @@ struct CheckHostTraceroute: Sendable {
             }
             guard await isRunning() else { return nil }
 
-            guard let (pollData, _) = try? await session.data(for: pollRequest) else { continue }
+            guard let (pollData, pollResponse) = try? await session.data(for: pollRequest) else { continue }
+            // An error status won't turn into a route by asking again.
+            guard Self.isSuccess(pollResponse) else { return nil }
             switch Self.parseResult(pollData) {
             case .pending:
                 continue
@@ -73,18 +77,15 @@ struct CheckHostTraceroute: Sendable {
         return nil
     }
 
-    /// Whether a check-host.net node could reach `ipv4` at all. Loopback, private
-    /// (RFC 1918), link-local and carrier-NAT (100.64/10) addresses mean something only on
-    /// this device's own network, so a remote node can't trace them.
+    private static func isSuccess(_ response: URLResponse) -> Bool {
+        (response as? HTTPURLResponse).map { (200 ..< 300).contains($0.statusCode) } ?? false
+    }
+
+    /// Whether a check-host.net node could reach `ipv4` at all. An address that isn't global
+    /// (loopback, private, link-local, carrier-NAT, …) means something only on this device's
+    /// own network, so a remote node can't trace it.
     static func canReach(_ ipv4: String) -> Bool {
-        let octets = ipv4.split(separator: ".").compactMap { UInt8($0) }
-        guard octets.count == 4 else { return true }
-        switch (octets[0], octets[1]) {
-        case (127, _), (10, _), (192, 168), (169, 254), (172, 16...31), (100, 64...127):
-            return false
-        default:
-            return true
-        }
+        NetworkUtilities.isGlobalAddress(ipv4) ?? true
     }
 
     /// Reads a poll of the result. The shape, from a real result (#726):
@@ -95,9 +96,9 @@ struct CheckHostTraceroute: Sendable {
     ///
     /// Times are milliseconds, as strings; numbers are read too.
     static func parseResult(_ data: Data) -> PollResult {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let node = json.values.first(where: { !($0 is NSNull) })
-        else { return .pending }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], !json.isEmpty else { return .unreadable }
+        // Every node still null: the answer is valid and unfinished.
+        guard let node = json.values.first(where: { !($0 is NSNull) }) else { return .pending }
         guard let rawHops = (node as? [Any])?.first as? [Any] else { return .unreadable }
 
         let hops = rawHops.enumerated().map { index, entry -> TracerouteHop in

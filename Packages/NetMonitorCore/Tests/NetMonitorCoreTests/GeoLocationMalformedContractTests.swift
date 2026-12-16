@@ -73,7 +73,7 @@ struct GeoLocationMalformedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "198.51.100.1")
+        let location = try await service.lookup(ip: "8.8.5.1")
 
         #expect(location.latitude == 0.0,
                 "Missing lat field silently defaults to 0.0 — Null Island bug, error not surfaced to caller")
@@ -96,7 +96,7 @@ struct GeoLocationMalformedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "192.0.2.1")
+        let location = try await service.lookup(ip: "8.8.6.1")
 
         #expect(abs(location.latitude - 35.6762) < 0.001)
         #expect(location.longitude == 0.0,
@@ -120,7 +120,7 @@ struct GeoLocationMalformedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "203.0.113.50")
+        let location = try await service.lookup(ip: "8.8.4.50")
 
         #expect(location.latitude == 0.0,
                 "lat as String instead of Double: try? decode(Double) fails, defaults to 0 — silent type coercion gap")
@@ -137,7 +137,7 @@ struct GeoLocationMalformedContractTests {
         {"status": "success"}
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "203.0.113.99")
+        let location = try await service.lookup(ip: "8.8.4.99")
 
         #expect(location.country == "",
                 "Missing country defaults to empty string — silent data loss")
@@ -168,7 +168,7 @@ struct GeoLocationMalformedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "198.51.100.50")
+        let location = try await service.lookup(ip: "8.8.5.50")
 
         #expect(location.latitude == 0.0,
                 "null lat: try? decode(Double) fails for null, defaults to 0")

@@ -2,8 +2,44 @@ import Foundation
 import Testing
 @testable import NetMonitorCore
 
+typealias InterfaceAddress = NetworkUtilities.InterfaceAddress
+typealias LinkEvidence = NetworkUtilities.LinkEvidence
+
 /// A device with Wi-Fi, a site VPN and a mesh VPN, for the tests of what is on its links.
 enum LinkFixtures {
+    static let up: Int32 = 0x1
+    static let gateway: Int32 = 0x2
+    static let host: Int32 = 0x4
+
+    /// One routing-table message: the header, then the destination, a 16-byte IPv4 gateway
+    /// and the netmask.
+    static func routeMessage(flags: Int32, destination: String, netmask: [UInt8]?) -> [UInt8] {
+        func socketAddress(_ ipv4: String) -> [UInt8] {
+            [16, UInt8(AF_INET), 0, 0] + ipv4.split(separator: ".").map { UInt8($0) ?? 0 } + [UInt8](repeating: 0, count: 8)
+        }
+        var addresses = socketAddress(destination) + socketAddress("192.168.1.1")
+        var present: Int32 = 0x1 | 0x2
+        if let netmask {
+            addresses += netmask + [UInt8](repeating: 0, count: (4 - netmask.count % 4) % 4)
+            present |= 0x4
+        }
+        var message = [UInt8](repeating: 0, count: NetworkUtilities.routeMessageHeaderSize) + addresses
+        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        withUnsafeBytes(of: flags) { message.replaceSubrange(8 ..< 12, with: $0) }
+        withUnsafeBytes(of: present) { message.replaceSubrange(12 ..< 16, with: $0) }
+        return message
+    }
+
+    static let defaultMessage = routeMessage(flags: up | gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
+
+    /// A gateway route for 192.168.1.128/25 whose gateway field claims 8 of its 16 bytes: read
+    /// loosely, the gateway's padding passes for an empty netmask and the route becomes /0.
+    static var shortenedGatewayMessage: [UInt8] {
+        var message = routeMessage(flags: up | gateway, destination: "192.168.1.128", netmask: [8, 0, 0, 0, 255, 255, 255, 128])
+        message[NetworkUtilities.routeMessageHeaderSize + 16] = 8
+        return message
+    }
+
     static func address(_ ipv4: String) -> UInt32 {
         NetworkUtilities.ipv4ToUInt32(ipv4) ?? 0
     }
@@ -67,34 +103,17 @@ struct LinkEvidenceTests {
 
     // MARK: - Reading the routing table (#747 round 3)
 
-    /// One routing-table message: the header, then the destination, gateway and netmask.
-    private static func routeMessage(flags: Int32, destination: String, netmask: [UInt8]?) -> [UInt8] {
-        func socketAddress(_ ipv4: String) -> [UInt8] {
-            [16, UInt8(AF_INET), 0, 0] + ipv4.split(separator: ".").map { UInt8($0) ?? 0 } + [UInt8](repeating: 0, count: 8)
-        }
-        var addresses = socketAddress(destination) + socketAddress("192.168.1.1")
-        var present: Int32 = 0x1 | 0x2
-        if let netmask {
-            addresses += netmask + [UInt8](repeating: 0, count: (4 - netmask.count % 4) % 4)
-            present |= 0x4
-        }
-        var message = [UInt8](repeating: 0, count: NetworkUtilities.routeMessageHeaderSize) + addresses
-        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
-        withUnsafeBytes(of: flags) { message.replaceSubrange(8 ..< 12, with: $0) }
-        withUnsafeBytes(of: present) { message.replaceSubrange(12 ..< 16, with: $0) }
-        return message
+    /// An active gateway route's message.
+    private static func route(_ destination: String, netmask: [UInt8]?) -> [UInt8] {
+        LinkFixtures.routeMessage(flags: LinkFixtures.up | LinkFixtures.gateway, destination: destination, netmask: netmask)
     }
-
-    private static let up: Int32 = 0x1
-    private static let gateway: Int32 = 0x2
-    private static let host: Int32 = 0x4
 
     @Test("gateway routes are read from a routing-table dump: default, a /24 with a short netmask, and a host route")
     func gatewayRoutesParse() {
-        let dump = Self.routeMessage(flags: Self.up | Self.gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
-            + Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
-            + Self.routeMessage(flags: Self.up | Self.gateway | Self.host, destination: "192.168.1.40", netmask: nil)
-            + Self.routeMessage(flags: Self.up, destination: "192.168.9.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+        let dump = Self.route("0.0.0.0", netmask: [0, 0, 0, 0])
+            + Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+            + LinkFixtures.routeMessage(flags: LinkFixtures.up | LinkFixtures.gateway | LinkFixtures.host, destination: "192.168.1.40", netmask: nil)
+            + LinkFixtures.routeMessage(flags: LinkFixtures.up, destination: "192.168.9.0", netmask: [7, 0, 0, 0, 255, 255, 255])
 
         #expect(NetworkUtilities.parseGatewayRoutes(dump) == [
             LinkFixtures.defaultRoute,
@@ -103,42 +122,90 @@ struct LinkEvidenceTests {
         ])
     }
 
-    private static let defaultMessage = routeMessage(flags: up | gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
-
     /// An unreadable table must not pass for a table with no such route (#747 round 4).
     @Test("a dump that is empty, cut off, or has no active gateway route can't be read")
     func gatewayRoutesOfABadDump() {
-        let message = Self.defaultMessage
+        let message = LinkFixtures.defaultMessage
 
         #expect(NetworkUtilities.parseGatewayRoutes([]) == nil)
         #expect(NetworkUtilities.parseGatewayRoutes(Array(message.dropLast(6))) == nil)
         #expect(NetworkUtilities.parseGatewayRoutes(Array(message.prefix(20))) == nil)
-        #expect(NetworkUtilities.parseGatewayRoutes(Self.routeMessage(flags: Self.gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])) == nil)
+        let down = LinkFixtures.routeMessage(flags: LinkFixtures.gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
+
+        #expect(NetworkUtilities.parseGatewayRoutes(down) == nil)
     }
 
     /// One entry that can't be read in full spoils the table: the route it held is unknown.
     @Test("a dump with one unreadable gateway entry among good ones can't be read", arguments: [
-        "no netmask", "netmask runs past the message", "netmask longer than an address", "netmask with a gap", "destination cut short"
+        "no netmask", "netmask runs past the message", "netmask longer than an address", "netmask with a gap", "destination cut short",
+        "gateway cut short", "gateway of an unknown family", "netmask of four bytes"
     ])
     func gatewayRoutesOfAPartlyBadDump(fault: String) {
         var bad: [UInt8]
         switch fault {
         case "no netmask":
-            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: nil)
+            bad = Self.route("10.20.0.0", netmask: nil)
         case "netmask runs past the message":
-            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [12, 0, 0, 0, 255, 255, 255, 0])
+            bad = Self.route("10.20.0.0", netmask: [12, 0, 0, 0, 255, 255, 255, 0])
         case "netmask longer than an address":
-            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [20] + [UInt8](repeating: 255, count: 19))
+            bad = Self.route("10.20.0.0", netmask: [20] + [UInt8](repeating: 255, count: 19))
         case "netmask with a gap":
-            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [8, 0, 0, 0, 255, 0, 255, 0])
+            bad = Self.route("10.20.0.0", netmask: [8, 0, 0, 0, 255, 0, 255, 0])
+        case "gateway cut short":
+            bad = LinkFixtures.shortenedGatewayMessage
+        case "gateway of an unknown family":
+            bad = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+            bad[NetworkUtilities.routeMessageHeaderSize + 17] = 99
+        case "netmask of four bytes":
+            bad = Self.route("10.20.0.0", netmask: [4, 0, 0, 0])
         default:
-            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+            bad = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
             bad[NetworkUtilities.routeMessageHeaderSize] = 6
         }
 
-        #expect(NetworkUtilities.parseGatewayRoutes(Self.defaultMessage) == [LinkFixtures.defaultRoute])
-        #expect(NetworkUtilities.parseGatewayRoutes(Self.defaultMessage + bad) == nil)
-        #expect(NetworkUtilities.parseGatewayRoutes(bad + Self.defaultMessage) == nil)
+        #expect(NetworkUtilities.parseGatewayRoutes(LinkFixtures.defaultMessage) == [LinkFixtures.defaultRoute])
+        #expect(NetworkUtilities.parseGatewayRoutes(LinkFixtures.defaultMessage + bad) == nil)
+        #expect(NetworkUtilities.parseGatewayRoutes(bad + LinkFixtures.defaultMessage) == nil)
+    }
+
+    /// A gateway may be a link-layer or an IPv6 address; neither spoils the table.
+    @Test("a gateway route whose gateway is a link-layer or IPv6 address is read", arguments: [20, 28], [AF_LINK, AF_INET6])
+    func otherGatewayFamiliesAreRead(length: Int, family: Int32) {
+        // A link-layer address may be either length; an IPv6 router is always 28 bytes.
+        guard family == AF_LINK || length == 28 else { return }
+        let header = NetworkUtilities.routeMessageHeaderSize
+        var message = Self.route("10.20.0.0", netmask: nil)
+        let gateway = [UInt8(length), UInt8(family)] + [UInt8](repeating: 0, count: length - 2)
+        message.replaceSubrange((header + 16)..., with: gateway + [7, 0, 0, 0, 255, 255, 255, 0])
+        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        withUnsafeBytes(of: Int32(0x1 | 0x2 | 0x4)) { message.replaceSubrange(12 ..< 16, with: $0) }
+
+        #expect(NetworkUtilities.parseGatewayRoutes(message) == [
+            NetworkUtilities.GatewayRoute(destination: LinkFixtures.address("10.20.0.0"), netmask: 0xFFFF_FF00)
+        ])
+    }
+
+    /// Proof of one hop and permission to ask a remote node are separate questions: a target
+    /// inside one of this device's networks may be local even when nothing proves it one hop away.
+    @Test("a target's standing: proven on-link, possibly local, or elsewhere", arguments: [
+        ("192.168.1.40", "wifi", "onLink"), ("192.168.1.40", "site", "possiblyLocal"), ("192.168.1.40", "none", "possiblyLocal"),
+        ("10.8.0.1", "site", "onLink"), ("10.8.0.77", "site", "possiblyLocal"), ("10.8.0.1", "wifi", "possiblyLocal"),
+        ("127.0.0.1", "none", "onLink"), ("8.8.4.9", "wifi", "elsewhere"), ("8.8.4.9", "none", "elsewhere"),
+        ("100.102.2.70", "mesh", "elsewhere"), ("not an address", "wifi", "possiblyLocal")
+    ])
+    func standing(address: String, sentFrom: String, expected: String) {
+        let sources = ["wifi": LinkFixtures.wifi, "site": LinkFixtures.siteTunnel, "mesh": LinkFixtures.meshTunnel]
+        let standings: [String: NetworkUtilities.LinkStanding] = ["onLink": .onLink, "possiblyLocal": .possiblyLocal, "elsewhere": .elsewhere]
+
+        #expect(LinkFixtures.evidence(from: sources[sentFrom]).standing(of: address) == standings[expected])
+    }
+
+    @Test("with no interface listed, every target may be local")
+    func unknownInterfacesMayBeLocal() {
+        let nothing = LinkEvidence(interfaces: [], source: nil, gatewayRoutes: nil)
+
+        #expect(nothing.standing(of: "8.8.4.9") == .possiblyLocal)
+        #expect(nothing.standing(of: "127.0.0.1") == .onLink)
     }
 
     @Test("with no gateway route known, a subnet address is not on-link")
@@ -151,14 +218,14 @@ struct LinkEvidenceTests {
     @Test("this host's routing table and selected source are readable", .enabled(if: LiveTestGate.isEnabled))
     func liveEvidenceIsReadable() throws {
         let routes = try #require(NetworkUtilities.gatewayRoutes())
-        let source = try #require(LinkEvidence.selectedSource(for: "192.0.2.1"))
+        let source = try #require(NetworkUtilities.selectedSource(for: "192.0.2.1"))
 
         #expect(routes.contains { $0.netmask == 0 })
-        #expect(LinkEvidence.currentInterfaces().contains { $0.address == source })
-        #expect(!LinkEvidence.isOnLink("192.0.2.1"))
+        #expect(NetworkUtilities.currentInterfaces().contains { $0.address == source })
+        #expect(LinkEvidence.standing(of: "192.0.2.1") != .onLink)
         // This host's own router is on its link.
         if let router = NetworkUtilities.detectRoutedGateway() {
-            #expect(LinkEvidence.isOnLink(router))
+            #expect(LinkEvidence.standing(of: router) == .onLink)
         }
     }
 }

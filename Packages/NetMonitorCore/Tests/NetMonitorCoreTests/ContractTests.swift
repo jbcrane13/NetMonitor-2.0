@@ -229,7 +229,7 @@ extension GlobalMockURLProtocolSuites {
 
                 let service = GeoLocationService(session: session)
                 do {
-                    _ = try await service.lookup(ip: "192.168.1.1")
+                    _ = try await service.lookup(ip: "9.9.8.1")
                     Issue.record("Expected GeoLocationError.lookupFailed to be thrown")
                 } catch let error as GeoLocationError {
                     if case .lookupFailed(let message) = error {

@@ -46,7 +46,7 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "203.0.113.1")
+        let location = try await service.lookup(ip: "8.8.4.1")
 
         #expect(location.country == "Germany")
         #expect(location.countryCode == "DE")
@@ -66,7 +66,7 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "198.51.100.1")
+        let location = try await service.lookup(ip: "8.8.5.1")
 
         #expect(location.latitude == 0.0)
         #expect(location.longitude == 0.0)
@@ -86,7 +86,7 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "192.0.2.1")
+        let location = try await service.lookup(ip: "8.8.6.1")
 
         #expect(location.city == "")
         #expect(location.country == "Australia")
@@ -148,7 +148,7 @@ struct GeoLocationExtendedContractTests {
         """
         let service = makeService(json: json)
         do {
-            _ = try await service.lookup(ip: "10.0.0.1")
+            _ = try await service.lookup(ip: "9.9.9.1")
             Issue.record("Expected GeoLocationError.lookupFailed to be thrown")
         } catch let error as GeoLocationError {
             if case .lookupFailed(let message) = error {
@@ -184,7 +184,7 @@ struct GeoLocationExtendedContractTests {
     @Test("Empty JSON object with success status: produces GeoLocation with empty strings")
     func emptySuccessResponseProducesDefaults() async throws {
         let service = makeService(json: "{\"status\":\"success\"}")
-        let location = try await service.lookup(ip: "203.0.113.50")
+        let location = try await service.lookup(ip: "8.8.4.50")
 
         // All non-optional fields default to empty string / 0
         #expect(location.country == "")
@@ -199,7 +199,7 @@ struct GeoLocationExtendedContractTests {
     func failureWithoutMessageThrowsUnknownError() async throws {
         let service = makeService(json: "{\"status\":\"fail\"}")
         do {
-            _ = try await service.lookup(ip: "10.0.0.1")
+            _ = try await service.lookup(ip: "9.9.9.1")
             Issue.record("Expected error to be thrown")
         } catch let error as GeoLocationError {
             if case .lookupFailed(let message) = error {
