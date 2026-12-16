@@ -33,12 +33,9 @@ struct GeoTracePrivacyTests {
         viewModel.host = "8.8.8.8"
 
         viewModel.startTrace()
-        // Every lookup has settled when the trace is over and the public hop has its place.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while viewModel.isRunning || viewModel.hops.last?.location == nil, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        try? await Task.sleep(for: .milliseconds(200))
+        // The trace is over and the public hop, the last to be looked up, has its place.
+        await waitUntil({ !viewModel.isRunning && viewModel.hops.last?.location != nil }, timeout: .seconds(5))
+        #expect(!viewModel.isRunning)
 
         #expect(viewModel.hops.map(\.hop.ipAddress) == ["192.168.1.1", "100.64.0.1", "8.8.8.8"])
         #expect(viewModel.hops.map { $0.location?.country } == [nil, nil, "Testland"])

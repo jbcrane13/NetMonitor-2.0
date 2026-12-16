@@ -14,17 +14,23 @@ struct CheckHostTraceroute: Sendable {
     /// result took 27 s to be ready (#726).
     var pollAttempts = 24
     var pollSpacing: Duration = .seconds(2)
+    /// The longest the whole wait for a result may take, however slowly the service
+    /// answers each poll; no single request is given longer than ``requestLimit``.
+    var pollLimit: Duration = .seconds(60)
+    var requestLimit: Duration = .seconds(15)
 
     /// What a poll of the result says.
     enum PollResult {
         /// A valid answer whose node hasn't finished.
         case pending
         case hops([TracerouteHop])
-        /// Not a result and never going to be one: not JSON, not an object, or an unknown shape.
+        /// Not a result and never going to be one: not JSON, not an object, nothing for the
+        /// node that was asked, or an unknown shape.
         case unreadable
     }
 
-    /// Asks a check-host.net node to trace `host` and waits for its route.
+    /// Asks a check-host.net node to trace `host` and waits for its route. `host` is what
+    /// the service is told, so the caller passes the address it has checked, not a name.
     /// - Parameter isRunning: asked before each poll; the wait ends when it says no.
     /// - Returns: the route, or `nil` when the service didn't give one in which a hop answered.
     func hops(to host: String, isRunning: @Sendable () async -> Bool) async -> [TracerouteHop]? {
@@ -43,7 +49,7 @@ struct CheckHostTraceroute: Sendable {
         submitRequest.timeoutInterval = 15
 
         guard await isRunning(),
-              let (submitData, submitResponse) = try? await session.data(for: submitRequest),
+              let (submitData, submitResponse) = await data(for: submitRequest, within: requestLimit),
               Self.isSuccess(submitResponse),
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
@@ -51,20 +57,27 @@ struct CheckHostTraceroute: Sendable {
               let pollURL = URL(string: "https://check-host.net/check-result/\(requestId)") else {
             return nil
         }
+        // The nodes that were given the trace: only their answer is a result. When the
+        // service names none, any key is read as a node, as before.
+        let named = Set((submitJSON["nodes"] as? [String: Any] ?? [:]).keys)
+        let nodes = named.isEmpty ? nil : named
         var pollRequest = URLRequest(url: pollURL)
         pollRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         pollRequest.timeoutInterval = 15
 
+        let clock = ContinuousClock()
+        let deadline = clock.now + pollLimit
         for attempt in 0..<pollAttempts {
             if attempt > 0 {
                 try? await Task.sleep(for: pollSpacing)
             }
-            guard await isRunning() else { return nil }
+            let remaining = deadline - clock.now
+            guard await isRunning(), remaining > .zero else { return nil }
 
-            guard let (pollData, pollResponse) = try? await session.data(for: pollRequest) else { continue }
+            guard let (pollData, pollResponse) = await data(for: pollRequest, within: min(requestLimit, remaining)) else { continue }
             // An error status won't turn into a route by asking again.
             guard Self.isSuccess(pollResponse) else { return nil }
-            switch Self.parseResult(pollData) {
+            switch Self.parseResult(pollData, nodes: nodes) {
             case .pending:
                 continue
             case .hops(let hops):
@@ -75,6 +88,22 @@ struct CheckHostTraceroute: Sendable {
             }
         }
         return nil
+    }
+
+    /// One request, given up on after `limit` or when the task is cancelled, whatever the
+    /// session's own timeout does. Nil when it failed or ran out of time.
+    private func data(for request: URLRequest, within limit: Duration) async -> (Data, URLResponse)? {
+        let session = session
+        return await withTaskGroup(of: (Data, URLResponse)?.self) { group in
+            group.addTask { try? await session.data(for: request) }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next().flatMap { $0 }
+            group.cancelAll()
+            return first
+        }
     }
 
     private static func isSuccess(_ response: URLResponse) -> Bool {
@@ -95,10 +124,14 @@ struct CheckHostTraceroute: Sendable {
     ///             [{"query_times": [null, null, null]}]  or  [{}]  when nothing answered
     ///
     /// Times are milliseconds, as strings; numbers are read too.
-    static func parseResult(_ data: Data) -> PollResult {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], !json.isEmpty else { return .unreadable }
+    /// - Parameter nodes: the nodes that were given the trace; nil reads any key as a node.
+    static func parseResult(_ data: Data, nodes: Set<String>? = nil) -> PollResult {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .unreadable }
+        // `{"error": null}` and the like say nothing of the node that was asked.
+        let answers = json.filter { nodes?.contains($0.key) ?? true }
+        guard !answers.isEmpty else { return .unreadable }
         // Every node still null: the answer is valid and unfinished.
-        guard let node = json.values.first(where: { !($0 is NSNull) }) else { return .pending }
+        guard let node = answers.values.first(where: { !($0 is NSNull) }) else { return .pending }
         guard let rawHops = (node as? [Any])?.first as? [Any] else { return .unreadable }
 
         let hops = rawHops.enumerated().map { index, entry -> TracerouteHop in

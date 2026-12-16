@@ -9,19 +9,33 @@ import Testing
 struct CheckHostTracerouteTests {
 
     /// The requests a stub session received, and the answers it gives.
-    private final class StubCheckHost: @unchecked Sendable {
+    final class StubCheckHost: @unchecked Sendable {
         private let lock = NSLock()
         private var urls: [String] = []
         private let result: @Sendable (_ poll: Int) -> String
         private let pollStatus: Int
         private let submitStatus: Int
+        private let submitBody: String?
+        private let pollDelay: TimeInterval
+        private let requestIDIsHost: Bool
+        /// With `requestIDIsHost`, the body for a poll about that host; set before the first request.
+        nonisolated(unsafe) var resultFor: (@Sendable (_ host: String) -> String)?
 
         /// - Parameter result: the body for the nth poll of the result (from 1).
         /// - Parameter pollStatus: the HTTP status every poll answers with.
         /// - Parameter submitStatus: the HTTP status the request for a trace answers with.
-        init(pollStatus: Int = 200, submitStatus: Int = 200, result: @escaping @Sendable (_ poll: Int) -> String) {
+        /// - Parameter submitBody: what the request for a trace answers with, in place of an accepted one.
+        /// - Parameter pollDelay: how long every poll is held before it answers.
+        /// - Parameter requestIDIsHost: the request id is the host asked about, so polls can be told apart.
+        init(
+            pollStatus: Int = 200, submitStatus: Int = 200, submitBody: String? = nil, pollDelay: TimeInterval = 0, requestIDIsHost: Bool = false,
+            result: @escaping @Sendable (_ poll: Int) -> String
+        ) {
             self.pollStatus = pollStatus
             self.submitStatus = submitStatus
+            self.submitBody = submitBody
+            self.pollDelay = pollDelay
+            self.requestIDIsHost = requestIDIsHost
             self.result = result
         }
 
@@ -40,9 +54,20 @@ struct CheckHostTracerouteTests {
                     self.urls.append(url)
                     return self.urls.filter { $0.contains("/check-result/") }.count
                 }
-                let body = url.contains("/check-traceroute")
-                    ? #"{"ok":1,"request_id":"probe726","nodes":{"ir1.node.check-host.net":["ir","Iran","Tehran"]}}"#
-                    : self.result(polls)
+                let isSubmit = url.contains("/check-traceroute")
+                let asked = URLComponents(string: url)?.queryItems?.first { $0.name == "host" }?.value ?? ""
+                let requestID = self.requestIDIsHost ? asked : "probe726"
+                if !isSubmit, self.pollDelay > 0 {
+                    Thread.sleep(forTimeInterval: self.pollDelay)
+                }
+                let body: String
+                if isSubmit {
+                    body = self.submitBody ?? #"{"ok":1,"request_id":"\#(requestID)","nodes":{"ir1.node.check-host.net":["ir","Iran","Tehran"]}}"#
+                } else if self.requestIDIsHost, let resultFor = self.resultFor {
+                    body = resultFor(request.url?.lastPathComponent ?? "")
+                } else {
+                    body = self.result(polls)
+                }
                 let status = url.contains("/check-traceroute") ? self.submitStatus : self.pollStatus
                 let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: status, httpVersion: nil, headerFields: nil)
                 return (response ?? HTTPURLResponse(), Data(body.utf8))
@@ -50,8 +75,8 @@ struct CheckHostTracerouteTests {
         }
     }
 
-    private static let pending = #"{"ir1.node.check-host.net":null}"#
-    private static let oneHop = #"{"ir1.node.check-host.net":[[[{"host":"8.8.4.1","query_times":["1.5"]}]]]}"#
+    static let pending = #"{"ir1.node.check-host.net":null}"#
+    static let oneHop = #"{"ir1.node.check-host.net":[[[{"host":"8.8.4.1","query_times":["1.5"]}]]]}"#
 
     private static func fixture(_ name: String) throws -> Data {
         let url = try #require(Bundle.module.url(forResource: name, withExtension: nil))
@@ -107,11 +132,11 @@ struct CheckHostTracerouteTests {
 
     // MARK: - A target that answers the first probe (#747)
 
-    private typealias Link = LinkFixtures
+    typealias Link = LinkFixtures
 
     /// The target answers the TTL-1 probe, as every reachable target does on a device that
     /// ignores `IP_TTL`.
-    private static let echo: TracerouteService.Probe = { target, _, _ in
+    static let echo: TracerouteService.Probe = { target, _, _ in
         ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)
     }
 
@@ -286,7 +311,20 @@ struct CheckHostTracerouteTests {
         }
     }
 
-    private static func collect(_ stream: AsyncStream<TracerouteHop>) -> Task<[TracerouteHop], Never> {
+    /// Waits for an event the test depends on, for 5 s at most, and records an issue when
+    /// it never comes: a precondition that doesn't hold fails the test instead of hanging it.
+    static func waitUntil(_ condition: @Sendable () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the awaited event never came", sourceLocation: sourceLocation)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    static func collect(_ stream: AsyncStream<TracerouteHop>) -> Task<[TracerouteHop], Never> {
         Task {
             var hops: [TracerouteHop] = []
             for await hop in stream {
@@ -616,9 +654,11 @@ extension CheckHostTracerouteTests {
 
     /// The shortened-gateway record hides a /25 gateway route; read loosely, 192.168.1.140
     /// would pass for one hop on Wi-Fi's /24.
-    @Test("a dump with a cut-short gateway field proves nothing: no one-hop claim", arguments: [true, false])
-    func shortenedGatewayFieldProvesNothing(hasICMPSocket: Bool) async {
-        let routes = NetworkUtilities.parseGatewayRoutes(Link.defaultMessage + Link.shortenedGatewayMessage)
+    @Test("a dump with a cut-short gateway field proves nothing: no one-hop claim", arguments: [true, false], [AF_INET, AF_LINK])
+    func shortenedGatewayFieldProvesNothing(hasICMPSocket: Bool, family: Int32) async {
+        var shortened = Link.shortenedGatewayMessage
+        shortened[NetworkUtilities.routeMessageHeaderSize + 17] = UInt8(family)
+        let routes = NetworkUtilities.parseGatewayRoutes(Link.defaultMessage + shortened)
         let evidence = Link.evidence(from: Link.wifi, gatewayRoutes: routes)
 
         #expect(routes == nil)
@@ -649,9 +689,7 @@ extension CheckHostTracerouteTests {
         let first = Task {
             for await _ in await service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2) {}
         }
-        while stub.polls < 1 {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await Self.waitUntil { stub.polls >= 1 }
         first.cancel()
         await first.value
 
@@ -671,16 +709,12 @@ extension CheckHostTracerouteTests {
         let consumer = Task {
             for await _ in await service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2) {}
         }
-        while stub.polls < 2 {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await Self.waitUntil { stub.polls >= 2 }
 
         consumer.cancel()
         let pollsAtCancel = stub.polls
-        let deadline = ContinuousClock.now + .seconds(2)
-        while await service.isRunning, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await consumer.value
+        await Self.waitUntil { await !service.isRunning }
         try? await Task.sleep(for: .milliseconds(100))
 
         #expect(await service.isRunning == false)

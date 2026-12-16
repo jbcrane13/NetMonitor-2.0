@@ -19,9 +19,13 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - State
 
-    public private(set) var isRunning = false
-    /// Counts the traces started, so each can tell whether a later one has begun.
-    private var latestTrace = 0
+    /// Whether a trace is under way.
+    public var isRunning: Bool { !producers.isEmpty }
+    /// The task behind each trace under way. A trace is stopped by cancelling its own task,
+    /// so a stopped trace can't be revived by the next one, and one trace ending doesn't
+    /// end another (#751).
+    private var producers: [Int: Task<Void, Never>] = [:]
+    private var lastTraceID = 0
 
     // MARK: - Initialization
 
@@ -30,7 +34,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
     private let linkStanding: Standing
     private let tcpProbeOverride: TCPProbe?
     private let nameOf: NameLookup
+    private let resolve: Resolve
 
+    /// The IPv4 address a host name stands for.
+    typealias Resolve = @Sendable (_ host: String) -> String?
     /// One ICMP probe of a target with a TTL; nil when no ICMP socket opens.
     typealias Probe = @Sendable (_ targetIP: String, _ ttl: Int32, _ timeout: TimeInterval) async -> ICMPResponse?
     /// The name of a hop's address, when it has one.
@@ -46,6 +53,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         linkStanding = NetworkUtilities.LinkEvidence.standing
         tcpProbeOverride = nil
         nameOf = Self.reverseDNS
+        resolve = ServiceUtilities.resolveHostnameSync
     }
 
     /// Test seam: replaces the check-host.net client, the ICMP probe (no ICMP socket is
@@ -55,8 +63,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
         probe: Probe? = nil,
         linkStanding: @escaping Standing = NetworkUtilities.LinkEvidence.standing,
         tcpProbe: TCPProbe? = nil,
-        nameOf: @escaping NameLookup = TracerouteService.reverseDNS
+        nameOf: @escaping NameLookup = TracerouteService.reverseDNS,
+        resolve: @escaping Resolve = ServiceUtilities.resolveHostnameSync
     ) {
+        self.resolve = resolve
         self.checkHost = checkHost
         self.probe = probe
         self.linkStanding = linkStanding
@@ -80,30 +90,33 @@ public actor TracerouteService: TracerouteServiceProtocol {
         let effectiveMaxHops = maxHops ?? defaultMaxHops
         let effectiveTimeout = timeout ?? defaultTimeout
 
-        return AsyncStream { continuation in
-            let producer = Task {
-                await self.performTrace(
-                    host: host,
-                    maxHops: effectiveMaxHops,
-                    timeout: effectiveTimeout,
-                    continuation: continuation
-                )
-            }
-            // A consumer that stops listening (its task is cancelled, its view goes away)
-            // ends this trace: no more probes, no more requests to a remote node.
-            continuation.onTermination = { _ in producer.cancel() }
+        let (stream, continuation) = AsyncStream.makeStream(of: TracerouteHop.self)
+        lastTraceID += 1
+        let traceID = lastTraceID
+        let producer = Task {
+            await performTrace(host: host, maxHops: effectiveMaxHops, timeout: effectiveTimeout, continuation: continuation)
+            producers[traceID] = nil
         }
+        producers[traceID] = producer
+        // A consumer that stops listening (its task is cancelled, its view goes away)
+        // ends this trace: no more probes, no more requests to a remote node.
+        continuation.onTermination = { _ in producer.cancel() }
+        return stream
     }
 
-    /// Stops the current traceroute operation.
+    /// Stops every trace under way.
     public func stop() async {
-        isRunning = false
+        for producer in producers.values {
+            producer.cancel()
+        }
+        producers.removeAll()
     }
 
     // MARK: - Private Implementation
 
-    /// Whether the trace should carry on: not stopped, and its consumer still listening.
-    private var isActive: Bool { isRunning && !Task.isCancelled }
+    /// Whether this trace should carry on: not stopped, and its consumer still listening.
+    /// Both cancel the trace's own task.
+    nonisolated private var isActive: Bool { !Task.isCancelled }
 
     private func performTrace(
         host: String,
@@ -111,20 +124,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
         timeout: TimeInterval,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async {
-        isRunning = true
-        latestTrace += 1
-        let thisTrace = latestTrace
-        defer {
-            // A trace that was cancelled as its consumer left must not end the one started
-            // after it. (A stopped trace that a restart revives is #751.)
-            if thisTrace == latestTrace {
-                isRunning = false
-            }
-            continuation.finish()
-        }
+        defer { continuation.finish() }
 
         // Resolve hostname to IP
-        let resolvedIP = resolveHostname(host)
+        let resolvedIP = resolve(host)
         guard let targetIP = resolvedIP else {
             continuation.yield(TracerouteHop(
                 hopNumber: 1,
@@ -189,7 +192,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // networks. One that is on-link, or that may be local though nothing proves it one
         // hop away, is traced from here whatever its address range (#726).
         if remoteNodeCanReachTarget, standing == .elsewhere {
-            guard await !performHTTPTracerouteFallback(host: host, maxHops: maxHops, continuation: continuation) else { return }
+            // The node is given the address that passed those checks, never the name that
+            // was typed: a name can be private, and can mean another address out there.
+            guard await !performHTTPTracerouteFallback(host: targetIP, maxHops: maxHops, continuation: continuation) else { return }
         } else if firstHopIsUnproven {
             // No remote node can reach a private target, and the TCP fallback relies on
             // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
@@ -316,7 +321,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         maxHops: Int,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async -> Bool {
-        guard let hops = await checkHost.hops(to: host, isRunning: { await self.isRunning && !Task.isCancelled }) else {
+        guard let hops = await checkHost.hops(to: host, isRunning: { !Task.isCancelled }) else {
             return false
         }
         // The trace may have been stopped while the result was on its way.
@@ -351,9 +356,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         let port: UInt16 = 443
 
         for ttl in 1...maxHops {
-            // Check actor-isolated `isRunning` without blocking the cooperative pool
-            let running = await self.isRunning
-            guard running, !Task.isCancelled else { break }
+            guard isActive else { break }
 
             var probeTimes: [Double] = []
             var destinationReached = false
@@ -488,10 +491,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
     }
 
     // MARK: - DNS Resolution
-
-    nonisolated private func resolveHostname(_ hostname: String) -> String? {
-        ServiceUtilities.resolveHostnameSync(hostname)
-    }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
     static func reverseDNS(_ ipAddress: String) async -> String? {

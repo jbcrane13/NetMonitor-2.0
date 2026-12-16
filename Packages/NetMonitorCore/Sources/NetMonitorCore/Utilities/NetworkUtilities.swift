@@ -8,6 +8,8 @@ private let kRTA_DST: Int32     = 0x1
 private let kRTA_GATEWAY: Int32 = 0x2
 private let kRTF_HOST: Int32    = 0x4
 private let kRTA_NETMASK: Int32 = 0x4
+/// Every address bit a route message can carry (RTA_DST … RTA_BRD).
+private let kRTA_KNOWN: Int32   = 0xFF
 
 private struct RouteMetrics {
     var rmx_locks: UInt32
@@ -269,41 +271,73 @@ public enum NetworkUtilities {
         address & netmask == network & netmask
     }
 
-    /// IPv4 ranges that are not global unicast (IANA special-purpose registry): this network,
-    /// private, carrier-NAT, loopback, link-local, protocol assignments, documentation,
-    /// benchmarking, multicast, and reserved with broadcast.
+    /// IPv4 blocks the IANA special-purpose registry marks not globally reachable, and
+    /// multicast (224.0.0.0/4), which is no host's address. 192.88.99.2 is the one address of
+    /// the deprecated 6to4 relay block that the registry gives a value for.
     private static let nonGlobalIPv4: [(network: UInt32, prefix: Int)] = [
         (0x0000_0000, 8), (0x0A00_0000, 8), (0x6440_0000, 10), (0x7F00_0000, 8), (0xA9FE_0000, 16), (0xAC10_0000, 12),
-        (0xC000_0000, 24), (0xC000_0200, 24), (0xC0A8_0000, 16), (0xC612_0000, 15), (0xC633_6400, 24), (0xCB00_7100, 24),
-        (0xE000_0000, 4), (0xF000_0000, 4)
+        (0xC000_0000, 24), (0xC000_0200, 24), (0xC058_6302, 32), (0xC0A8_0000, 16), (0xC612_0000, 15), (0xC633_6400, 24),
+        (0xCB00_7100, 24), (0xE000_0000, 4), (0xF000_0000, 4)
     ]
 
+    /// The two addresses in 192.0.0.0/24 the registry marks globally reachable (.9 and .10).
+    private static let globalIPv4Exceptions: Set<UInt32> = [0xC000_0009, 0xC000_000A]
+
     static func isGlobalIPv4(_ address: UInt32) -> Bool {
-        !nonGlobalIPv4.contains { isAddress(address, inNetwork: $0.network, netmask: UInt32.max << (32 - $0.prefix)) }
+        globalIPv4Exceptions.contains(address)
+            || !nonGlobalIPv4.contains { isAddress(address, inNetwork: $0.network, netmask: UInt32.max << (32 - $0.prefix)) }
     }
 
-    /// Whether `address` is a global unicast address, one that means the same host from
-    /// anywhere on the internet. Nil when it isn't an IPv4 or IPv6 literal (a hostname, say).
+    /// The 16 bytes of an IPv6 literal; nil when it isn't one. A zone (`%en0`) is not read.
+    static func ipv6Bytes(_ address: String) -> [UInt8]? {
+        var parsed = in6_addr()
+        guard inet_pton(AF_INET6, address, &parsed) == 1 else { return nil }
+        return withUnsafeBytes(of: &parsed) { Array($0) }
+    }
+
+    /// Whether the IPv6 address `bytes` is in `prefix`/`length`.
+    static func isAddress(_ bytes: [UInt8], inPrefix prefix: [UInt8], length: Int) -> Bool {
+        let whole = length / 8
+        let rest = length % 8
+        guard bytes.count == 16, prefix.count == 16, (0 ... 128).contains(length), bytes.prefix(whole).elementsEqual(prefix.prefix(whole)) else {
+            return false
+        }
+        guard rest > 0 else { return true }
+        let mask = UInt8(truncatingIfNeeded: 0xFF << (8 - rest))
+        return bytes[whole] & mask == prefix[whole] & mask
+    }
+
+    private static func ipv6Blocks(_ blocks: [(String, Int)]) -> [(prefix: [UInt8], length: Int)] {
+        blocks.compactMap { block in ipv6Bytes(block.0).map { ($0, block.1) } }
+    }
+
+    /// IPv6 space that holds global unicast addresses: 2000::/3, and the well-known NAT64 prefix.
+    private static let globalIPv6 = ipv6Blocks([("2000::", 3), ("64:ff9b::", 96)])
+    /// Blocks inside it that the registry marks not globally reachable, or gives no answer
+    /// for (Teredo inside 2001::/23, and 6to4, which can carry a private IPv4 address).
+    private static let nonGlobalIPv6 = ipv6Blocks([("2001::", 23), ("2001:db8::", 32), ("2002::", 16), ("3fff::", 20)])
+    /// Allocations inside 2001::/23 that the registry marks globally reachable.
+    private static let globalIPv6Exceptions = ipv6Blocks([
+        ("2001:1::1", 128), ("2001:1::2", 128), ("2001:1::3", 128), ("2001:3::", 32), ("2001:4:112::", 48), ("2001:20::", 28), ("2001:30::", 28)
+    ])
+
+    /// Whether `address` is globally reachable by the IANA special-purpose registries
+    /// (IPv4 as of 2026-12-08, IPv6 as of 2025-10-09): it means the same host from anywhere
+    /// on the internet. Nil when it isn't an IPv4 or IPv6 literal (a hostname, say).
     ///
-    /// IPv6: global is 2000::/3 without the protocol assignments (2001::/23, Teredo among
-    /// them), documentation (2001:db8::/32, 3fff::/20) and 6to4 (2002::/16, which can carry a
-    /// private IPv4 address); an IPv4-mapped address goes by its IPv4 address; a scoped
-    /// address (`%en0`) is link-local.
+    /// An IPv4-mapped IPv6 address is not global (the registry says so), nor is a scoped
+    /// one (`%en0`). This says nothing of whether the address is on one of this device's own
+    /// networks: see ``LocalNetworks``.
     public static func isGlobalAddress(_ address: String) -> Bool? {
         if let ipv4 = ipv4ToUInt32(address) {
             return isGlobalIPv4(ipv4)
         }
         guard !address.contains("%") else { return address.contains(":") ? false : nil }
-        var parsed = in6_addr()
-        guard inet_pton(AF_INET6, address, &parsed) == 1 else { return nil }
-        let bytes = withUnsafeBytes(of: &parsed) { Array($0) }
-        if bytes[0 ..< 10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF {
-            return isGlobalIPv4(bytes[12 ..< 16].reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        guard let bytes = ipv6Bytes(address) else { return nil }
+        func isIn(_ blocks: [(prefix: [UInt8], length: Int)]) -> Bool {
+            blocks.contains { isAddress(bytes, inPrefix: $0.prefix, length: $0.length) }
         }
-        let isProtocolAssignment = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] & 0xFE == 0
-        let isDocumentation = bytes[0 ..< 4].elementsEqual([0x20, 0x01, 0x0D, 0xB8]) || (bytes[0] == 0x3F && bytes[1] == 0xFF && bytes[2] & 0xF0 == 0)
-        let isSixToFour = bytes[0] == 0x20 && bytes[1] == 0x02
-        return bytes[0] & 0xE0 == 0x20 && !isProtocolAssignment && !isDocumentation && !isSixToFour
+        return isIn(globalIPv6Exceptions) || (isIn(globalIPv6) && !isIn(nonGlobalIPv6))
     }
 
     private static func ipv4String(from address: in_addr) -> String? {
@@ -345,6 +379,42 @@ extension NetworkUtilities {
         /// The far end of a point-to-point link.
         var peer: UInt32?
         var isPointToPoint = false
+    }
+
+    /// One IPv6 network of an interface that is up.
+    struct IPv6Network: Sendable, Equatable {
+        var address: [UInt8]
+        var prefixLength: Int
+        /// The far end of a point-to-point link.
+        var peer: [UInt8]?
+    }
+
+    /// The networks this device is on. An address inside one of them names something local
+    /// whatever range it is numbered from, so it is nobody else's business.
+    struct LocalNetworks: Sendable {
+        var ipv4: [InterfaceAddress]
+        var ipv6: [IPv6Network] = []
+
+        /// Whether `target` is in one of the IPv4 networks, or is the far end of a link.
+        func holds(_ target: UInt32) -> Bool {
+            ipv4.contains { target == $0.peer || isAddress(target, inNetwork: $0.address, netmask: $0.netmask) }
+        }
+
+        /// Whether `address` may be on one of this device's networks. True as well when no
+        /// network can be listed, or the text isn't an address: unknown is not "elsewhere".
+        func mayHold(_ address: String) -> Bool {
+            guard !(ipv4.isEmpty && ipv6.isEmpty) else { return true }
+            if let target = ipv4ToUInt32(address) {
+                return holds(target)
+            }
+            guard let bytes = ipv6Bytes(String(address.prefix { $0 != "%" })) else { return true }
+            return ipv6.contains { $0.peer == bytes || isAddress(bytes, inPrefix: $0.address, length: $0.prefixLength) }
+        }
+
+        /// The networks of every interface that is up, bar loopback.
+        static func current() -> LocalNetworks {
+            currentNetworks()
+        }
     }
 
     /// An IPv4 route that goes through a gateway.
@@ -396,10 +466,7 @@ extension NetworkUtilities {
             if isAddress(target, inNetwork: 0x7F00_0000, netmask: 0xFF00_0000) || isProvenOnLink(target) {
                 return .onLink
             }
-            let isInANetwork = interfaces.contains { interface in
-                target == interface.peer || isAddress(target, inNetwork: interface.address, netmask: interface.netmask)
-            }
-            return interfaces.isEmpty || isInANetwork ? .possiblyLocal : .elsewhere
+            return interfaces.isEmpty || LocalNetworks(ipv4: interfaces).holds(target) ? .possiblyLocal : .elsewhere
         }
 
         private func isProvenOnLink(_ target: UInt32) -> Bool {
@@ -453,28 +520,48 @@ extension NetworkUtilities {
 
     /// Every IPv4 address of every interface that is up, bar loopback.
     static func currentInterfaces() -> [InterfaceAddress] {
+        currentNetworks().ipv4
+    }
+
+    private static func currentNetworks() -> LocalNetworks {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return LocalNetworks(ipv4: []) }
         defer { freeifaddrs(ifaddr) }
 
         func ipv4(_ address: UnsafeMutablePointer<sockaddr>?) -> UInt32? {
             address.map { UInt32(bigEndian: UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr) }
         }
+        func ipv6(_ address: UnsafeMutablePointer<sockaddr>?) -> [UInt8]? {
+            address.map { pointer in
+                var value = UnsafeRawPointer(pointer).assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_addr
+                return withUnsafeBytes(of: &value) { Array($0) }
+            }
+        }
 
-        var addresses: [InterfaceAddress] = []
+        var networks = LocalNetworks(ipv4: [])
         for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let interface = pointer.pointee
             let flags = Int32(interface.ifa_flags)
-            guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
-                  interface.ifa_addr?.pointee.sa_family == UInt8(AF_INET),
-                  let address = ipv4(interface.ifa_addr), let netmask = ipv4(interface.ifa_netmask)
-            else { continue }
+            guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0 else { continue }
             let isPointToPoint = flags & IFF_POINTOPOINT != 0
-            addresses.append(InterfaceAddress(
-                address: address, netmask: netmask, peer: isPointToPoint ? ipv4(interface.ifa_dstaddr) : nil, isPointToPoint: isPointToPoint
-            ))
+            switch Int32(interface.ifa_addr?.pointee.sa_family ?? 0) {
+            case AF_INET:
+                guard let address = ipv4(interface.ifa_addr), let netmask = ipv4(interface.ifa_netmask) else { continue }
+                networks.ipv4.append(InterfaceAddress(
+                    address: address, netmask: netmask, peer: isPointToPoint ? ipv4(interface.ifa_dstaddr) : nil, isPointToPoint: isPointToPoint
+                ))
+            case AF_INET6:
+                guard let address = ipv6(interface.ifa_addr), let netmask = ipv6(interface.ifa_netmask) else { continue }
+                // A netmask is ones then zeros; a gap only makes the network look wider.
+                let prefixLength = netmask.prefix { $0 == 0xFF }.count * 8 + (netmask.first { $0 != 0xFF }?.leadingZeroBitCount ?? 0)
+                networks.ipv6.append(IPv6Network(
+                    address: address, prefixLength: prefixLength, peer: isPointToPoint ? ipv6(interface.ifa_dstaddr) : nil
+                ))
+            default:
+                continue
+            }
         }
-        return addresses
+        return networks
     }
 
     // MARK: - Gateway routes
@@ -520,35 +607,46 @@ extension NetworkUtilities {
         return routes.isEmpty ? nil : routes
     }
 
-    /// What a socket address in a route message is there for, which fixes the lengths it may have.
+    /// What a socket address in a route message is there for, which fixes the shapes it may have.
     private enum RouteField {
-        case destination, gateway, netmask
+        case destination, gateway, netmask, other
 
-        /// Whether a field of `family` may be `length` bytes long.
-        func allows(length: Int, family: Int32) -> Bool {
+        /// Whether a field may be this socket address (its declared length, unpadded).
+        func allows(_ socketAddress: ArraySlice<UInt8>) -> Bool {
+            let length = socketAddress.count
+            let family = length >= 2 ? Int32(socketAddress[socketAddress.startIndex + 1]) : AF_UNSPEC
             switch self {
             case .destination:
                 // A whole IPv4 address.
                 return family == AF_INET && length == MemoryLayout<sockaddr_in>.size
             case .gateway:
-                // An IPv4 or IPv6 router, or a link-layer address; each whole.
+                // An IPv4 or IPv6 router, each whole; or a link-layer address that holds the
+                // name, address and selector it says it has (bytes 5-7, data from byte 8).
                 switch family {
                 case AF_INET: return length == MemoryLayout<sockaddr_in>.size
                 case AF_INET6: return length == MemoryLayout<sockaddr_in6>.size
-                case AF_LINK: return (8 ... MemoryLayout<sockaddr_storage>.size).contains(length)
+                case AF_LINK:
+                    guard length >= 8 else { return false }
+                    let parts = socketAddress[(socketAddress.startIndex + 5) ..< (socketAddress.startIndex + 8)].reduce(0) { $0 + Int($1) }
+                    return length >= 8 + parts
                 default: return false
                 }
             case .netmask:
                 // Empty (the default route), or cut short after its last set byte, or whole.
                 // Darwin leaves the family of a netmask unset.
                 return length == 0 || (5 ... MemoryLayout<sockaddr_in>.size).contains(length)
+            case .other:
+                return true
             }
         }
     }
 
-    /// One gateway route from the socket addresses that follow its header (destination,
-    /// gateway, netmask; each padded to four bytes). Nil when one is missing, has a length
-    /// its kind can't have, or runs past the message with its padding; or the netmask has a gap.
+    /// One gateway route from the socket addresses that follow its header: one for each bit
+    /// of `rtm_addrs`, in bit order (destination, gateway, netmask, then the rest), each
+    /// padded to four bytes. Nil when one is missing, has a shape its kind can't have or
+    /// runs past the message; when the netmask has a gap; or when the addresses the header
+    /// lists don't account for every byte of the message. A field read short would
+    /// otherwise leave the real netmask unread.
     private static func gatewayRoute(header: RouteMsgHdr, addresses: ArraySlice<UInt8>) -> GatewayRoute? {
         var position = addresses.startIndex
         // A zero-length socket address (the default route's netmask) takes four bytes.
@@ -557,10 +655,10 @@ extension NetworkUtilities {
             let length = Int(addresses[position])
             let padded = max(4, (length + 3) & ~3)
             guard position + padded <= addresses.endIndex else { return nil }
-            let family = length >= 2 ? Int32(addresses[position + 1]) : AF_UNSPEC
-            guard field.allows(length: length, family: family) else { return nil }
-            defer { position += padded }
-            return addresses[position ..< position + length]
+            let socketAddress = addresses[position ..< position + length]
+            guard field.allows(socketAddress) else { return nil }
+            position += padded
+            return socketAddress
         }
         // Bytes 4-7 of a sockaddr_in are the address; a short netmask's missing bytes are zero.
         func address(_ socketAddress: ArraySlice<UInt8>) -> UInt32 {
@@ -568,17 +666,29 @@ extension NetworkUtilities {
                 value << 8 | UInt32(index < socketAddress.count ? socketAddress[socketAddress.startIndex + index] : 0)
             }
         }
-        guard header.rtm_addrs & kRTA_DST != 0, let destination = next(.destination) else { return nil }
+        guard header.rtm_addrs & kRTA_DST != 0, header.rtm_addrs & ~kRTA_KNOWN == 0, let destination = next(.destination) else { return nil }
         if header.rtm_addrs & kRTA_GATEWAY != 0 {
             guard next(.gateway) != nil else { return nil }
         }
+        var netmask: UInt32?
+        if header.rtm_addrs & kRTA_NETMASK != 0 {
+            guard let mask = next(.netmask) else { return nil }
+            netmask = address(mask)
+        }
+        // Whatever else the header lists (genmask, interface, broadcast, …) is stepped over.
+        var bit = kRTA_NETMASK << 1
+        while bit & kRTA_KNOWN != 0 {
+            if header.rtm_addrs & bit != 0 {
+                guard next(.other) != nil else { return nil }
+            }
+            bit <<= 1
+        }
+        guard position == addresses.endIndex else { return nil }
         guard header.rtm_flags & kRTF_HOST == 0 else {
             return GatewayRoute(destination: address(destination), netmask: .max)
         }
-        guard header.rtm_addrs & kRTA_NETMASK != 0, let mask = next(.netmask) else { return nil }
-        let netmask = address(mask)
         // A netmask is ones then zeros.
-        guard ~netmask & (~netmask &+ 1) == 0 else { return nil }
+        guard let netmask, ~netmask & (~netmask &+ 1) == 0 else { return nil }
         return GatewayRoute(destination: address(destination) & netmask, netmask: netmask)
     }
 }

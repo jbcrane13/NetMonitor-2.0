@@ -104,7 +104,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             let result1 = try await service.lookup(ip: "8.8.8.8")
             let result2 = try await service.lookup(ip: "8.8.8.8")
 
@@ -142,7 +142,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             _ = try await service.lookup(ip: "1.1.1.1")
             _ = try await service.lookup(ip: "8.8.8.8")
 
@@ -164,7 +164,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.9.1")
                 Issue.record("Expected GeoLocationError.httpError to be thrown")
@@ -192,7 +192,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.9.2")
                 Issue.record("Expected GeoLocationError.httpError")
@@ -222,7 +222,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data("{ not valid json".utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.9.3")
                 Issue.record("Expected a decoding error to be thrown")
@@ -250,7 +250,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.9.4")
                 Issue.record("Expected error for missing status field")
@@ -280,7 +280,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.8.1")
                 Issue.record("Expected GeoLocationError.lookupFailed")
@@ -308,7 +308,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             do {
                 _ = try await service.lookup(ip: "9.9.9.5")
                 Issue.record("Expected GeoLocationError.httpError for 429")
@@ -351,7 +351,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
             _ = try await service.lookup(ip: "  8.8.8.8  ")
 
             #expect(capturedURL?.contains("8.8.8.8") == true)

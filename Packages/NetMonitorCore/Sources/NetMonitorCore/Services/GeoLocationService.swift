@@ -9,9 +9,17 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     private var cache: [String: GeoLocation] = [:]
     private let baseURL = "http://ip-api.com/json"
     private let session: URLSession
+    private let mayBeLocal: @Sendable (String) -> Bool
 
     public init(session: URLSession = .shared) {
         self.session = session
+        mayBeLocal = { NetworkUtilities.LocalNetworks.current().mayHold($0) }
+    }
+
+    /// Test seam: replaces the check of whether an address may be on one of this device's networks.
+    init(session: URLSession, mayBeLocal: @escaping @Sendable (String) -> Bool) {
+        self.session = session
+        self.mayBeLocal = mayBeLocal
     }
 
     public func lookup(ip: String) async throws -> GeoLocation {
@@ -21,7 +29,10 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
         // network (the router, a LAN device, a carrier-NAT hop, loopback) has no place on a map,
         // and its address is nobody else's business.
         guard let isGlobal = NetworkUtilities.isGlobalAddress(cleanIP) else { throw URLError(.badURL) }
-        guard isGlobal else { throw GeoLocationError.notPublic }
+        // A global address on one of this device's own networks (a LAN numbered from public
+        // space, a tunnel's far end) is as local as a private one. Not knowing the networks
+        // is not knowing it is remote.
+        guard isGlobal, !mayBeLocal(cleanIP) else { throw GeoLocationError.notPublic }
 
         if let cached = cache[cleanIP] {
             return cached

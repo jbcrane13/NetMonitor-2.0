@@ -138,7 +138,8 @@ struct LinkEvidenceTests {
     /// One entry that can't be read in full spoils the table: the route it held is unknown.
     @Test("a dump with one unreadable gateway entry among good ones can't be read", arguments: [
         "no netmask", "netmask runs past the message", "netmask longer than an address", "netmask with a gap", "destination cut short",
-        "gateway cut short", "gateway of an unknown family", "netmask of four bytes"
+        "gateway cut short", "gateway of an unknown family", "netmask of four bytes",
+        "link-layer gateway cut to 8 bytes", "link-layer gateway cut to 12 bytes", "bytes left over"
     ])
     func gatewayRoutesOfAPartlyBadDump(fault: String) {
         var bad: [UInt8]
@@ -153,6 +154,14 @@ struct LinkEvidenceTests {
             bad = Self.route("10.20.0.0", netmask: [8, 0, 0, 0, 255, 0, 255, 0])
         case "gateway cut short":
             bad = LinkFixtures.shortenedGatewayMessage
+        case "link-layer gateway cut to 8 bytes", "link-layer gateway cut to 12 bytes":
+            // Legal as a link-layer address, but the rest of the old field is then left unread.
+            bad = LinkFixtures.shortenedGatewayMessage
+            bad[NetworkUtilities.routeMessageHeaderSize + 16] = fault.hasSuffix("8 bytes") ? 8 : 12
+            bad[NetworkUtilities.routeMessageHeaderSize + 17] = UInt8(AF_LINK)
+        case "bytes left over":
+            bad = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255]) + [0, 0, 0, 0]
+            withUnsafeBytes(of: UInt16(bad.count)) { bad.replaceSubrange(0 ..< 2, with: $0) }
         case "gateway of an unknown family":
             bad = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
             bad[NetworkUtilities.routeMessageHeaderSize + 17] = 99
@@ -166,6 +175,37 @@ struct LinkEvidenceTests {
         #expect(NetworkUtilities.parseGatewayRoutes(LinkFixtures.defaultMessage) == [LinkFixtures.defaultRoute])
         #expect(NetworkUtilities.parseGatewayRoutes(LinkFixtures.defaultMessage + bad) == nil)
         #expect(NetworkUtilities.parseGatewayRoutes(bad + LinkFixtures.defaultMessage) == nil)
+    }
+
+    /// Addresses the header lists after the netmask (here an interface name and address) are
+    /// stepped over; one it lists that isn't there spoils the entry.
+    @Test("a route message with interface addresses after its netmask is read; one it lists but lacks is not")
+    func laterAddressesAreWalked() {
+        var message = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+        message += [20, UInt8(AF_LINK), 4, 0, 6, 3, 6, 0] + Array("en0".utf8) + [UInt8](repeating: 0, count: 9)
+        message += [16, UInt8(AF_INET), 0, 0, 192, 168, 1, 20] + [UInt8](repeating: 0, count: 8)
+        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        var missing = message
+        withUnsafeBytes(of: Int32(0x1 | 0x2 | 0x4 | 0x10 | 0x20)) { message.replaceSubrange(12 ..< 16, with: $0) }
+        withUnsafeBytes(of: Int32(0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x80)) { missing.replaceSubrange(12 ..< 16, with: $0) }
+
+        #expect(NetworkUtilities.parseGatewayRoutes(message) == [
+            NetworkUtilities.GatewayRoute(destination: LinkFixtures.address("10.20.0.0"), netmask: 0xFFFF_FF00)
+        ])
+        #expect(NetworkUtilities.parseGatewayRoutes(missing) == nil)
+    }
+
+    /// A link-layer address must hold the name, address and selector it says it has.
+    @Test("a link-layer gateway shorter than its own parts spoils the entry")
+    func linkLayerGatewayMustHoldItsParts() {
+        let header = NetworkUtilities.routeMessageHeaderSize
+        var message = Self.route("10.20.0.0", netmask: nil)
+        // 12 bytes, but a 3-byte name and a 6-byte address need 17.
+        message.replaceSubrange((header + 16)..., with: [12, UInt8(AF_LINK), 4, 0, 6, 3, 6, 0, 0, 0, 0, 0] + [7, 0, 0, 0, 255, 255, 255, 0])
+        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        withUnsafeBytes(of: Int32(0x1 | 0x2 | 0x4)) { message.replaceSubrange(12 ..< 16, with: $0) }
+
+        #expect(NetworkUtilities.parseGatewayRoutes(message) == nil)
     }
 
     /// A gateway may be a link-layer or an IPv6 address; neither spoils the table.
@@ -198,6 +238,15 @@ struct LinkEvidenceTests {
         let standings: [String: NetworkUtilities.LinkStanding] = ["onLink": .onLink, "possiblyLocal": .possiblyLocal, "elsewhere": .elsewhere]
 
         #expect(LinkFixtures.evidence(from: sources[sentFrom]).standing(of: address) == standings[expected])
+    }
+
+    /// Disclosed cost: an interface that claims every address leaves nothing provably elsewhere.
+    @Test("an interface whose netmask covers everything makes every target possibly local")
+    func catchAllInterfaceMayHoldAnything() {
+        let catchAll = InterfaceAddress(address: LinkFixtures.address("10.9.0.2"), netmask: 0)
+        let evidence = LinkEvidence(interfaces: [catchAll], source: catchAll.address, gatewayRoutes: [LinkFixtures.defaultRoute])
+
+        #expect(evidence.standing(of: "8.8.4.9") == .possiblyLocal)
     }
 
     @Test("with no interface listed, every target may be local")

@@ -1,0 +1,172 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import NetMonitorCore
+
+// MARK: - Round 6 (#747): what the remote node is told, how long it is waited for, and whose trace it is
+
+extension CheckHostTracerouteTests {
+
+    /// The checks look at the address a name resolved to here; the node must get that
+    /// address. A search-domain label is nobody else's business, and out there the name
+    /// could mean another host.
+    @Test("check-host.net is given the resolved address, never the name that was typed", arguments: ["payroll", "intranet.corp.example"])
+    func remoteNodeGetsTheCheckedAddress(name: String) async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
+            resolve: { $0 == name ? "8.8.4.9" : nil }
+        )
+
+        let hops = await Self.collect(service.trace(host: name, maxHops: 3, timeout: 0.2)).value
+
+        #expect(hops.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(stub.requests.first?.contains("host=8.8.4.9&") == true)
+        #expect(stub.requests.allSatisfy { !$0.contains(name) })
+    }
+
+    /// A name that resolves to a local address is traced from here, and not named to anyone.
+    @Test("a name that resolves to a private address is not sent to check-host.net")
+    func privateNameStaysHere() async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: Self.echo, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
+            resolve: { _ in "192.168.1.40" }
+        )
+
+        let hops = await Self.collect(service.trace(host: "printer", maxHops: 3, timeout: 0.2)).value
+
+        #expect(hops.map(\.ipAddress) == ["192.168.1.40"])
+        #expect(stub.requests.isEmpty)
+    }
+
+    /// The result endpoint accepts the request and then says nothing. The wait is bounded
+    /// by time, not by 24 polls each with its own timeout.
+    @Test("a result endpoint that stops answering is given up on at the time limit")
+    func stalledTransportIsBounded() async {
+        let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .milliseconds(10))
+        checkHost.pollLimit = .milliseconds(300)
+        let started = ContinuousClock.now
+
+        let hops = await checkHost.hops(to: "8.8.4.9") { true }
+
+        #expect(hops == nil)
+        #expect(ContinuousClock.now - started < .milliseconds(2500))
+        #expect(stub.polls <= 2)
+    }
+
+    @Test("a single stalled request doesn't use more than its own limit")
+    func stalledRequestIsGivenUpOn() async {
+        let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 1, pollSpacing: .milliseconds(10))
+        checkHost.requestLimit = .milliseconds(200)
+        let started = ContinuousClock.now
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(ContinuousClock.now - started < .milliseconds(2500))
+    }
+
+    /// Cancelling the trace ends a request that is in flight, not only the gap between polls.
+    @Test("cancelling during a stalled request ends the wait at once")
+    func cancellingAStalledRequestEndsTheWait() async {
+        let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .milliseconds(10))
+        let wait = Task { await checkHost.hops(to: "8.8.4.9") { !Task.isCancelled } }
+        await Self.waitUntil { stub.polls >= 1 }
+        let cancelled = ContinuousClock.now
+
+        wait.cancel()
+
+        #expect(await wait.value == nil)
+        #expect(ContinuousClock.now - cancelled < .milliseconds(2500))
+    }
+
+    /// Only the node that was given the trace can say it is unfinished.
+    @Test("a poll with nothing for the node that was asked ends the wait at the first poll", arguments: [
+        #"{"error":null}"#, #"{"unrelated":null}"#, #"{"us1.node.check-host.net":null}"#, #"{"error":"limit exceeded"}"#
+    ])
+    func pollForAnotherNodeEndsTheWait(body: String) async {
+        let stub = StubCheckHost { _ in body }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 5, pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(stub.polls == 1)
+    }
+
+    /// Node identity is kept where the service supplies it; without it, any key is a node.
+    @Test("an accepted request that names no node still reads its result")
+    func submitWithoutNodesReadsAnyNode() async {
+        let stub = StubCheckHost(submitBody: #"{"ok":1,"request_id":"probe726"}"#) { poll in poll < 2 ? Self.pending : Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 5, pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true }?.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(stub.polls == 2)
+    }
+
+    // MARK: Each trace is its own (#751)
+
+    private static func polling(_ stub: StubCheckHost) -> TracerouteService {
+        TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 200, pollSpacing: .milliseconds(20)),
+            probe: echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
+        )
+    }
+
+    /// Stop, with the consumer still listening and a poll in flight, then start another
+    /// trace. The stopped trace's poll then brings a route: it must show none of it, and
+    /// the new trace still gets its own.
+    @Test("a stopped trace is not revived by the next one, which gets its route")
+    func stoppedTraceStaysStopped() async {
+        let release = DispatchSemaphore(value: 0)
+        let secondMayFinish = Mutex(false)
+        let stub = StubCheckHost(requestIDIsHost: true) { _ in Self.pending }
+        stub.resultFor = { host in
+            guard host == "8.8.4.9" else { return secondMayFinish.withLock { $0 } ? Self.oneHop : Self.pending }
+            // The first trace's poll is held until it has been stopped and the second is under way (10 s at most).
+            _ = release.wait(timeout: .now() + 10)
+            return Self.oneHop
+        }
+        let service = Self.polling(stub)
+        let first = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2))
+        await Self.waitUntil { stub.polls >= 1 }
+
+        await service.stop()
+        #expect(await service.isRunning == false)
+        let second = await Self.collect(service.trace(host: "8.8.5.9", maxHops: 2, timeout: 0.2))
+        // The stub answers one request at a time, so the second trace can't poll while the
+        // first one's poll is held; that it is under way is what would revive the first.
+        await Self.waitUntil { await service.isRunning }
+        release.signal()
+
+        #expect(await first.value.isEmpty)
+        secondMayFinish.withLock { $0 = true }
+        #expect(await second.value.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(await service.isRunning == false)
+    }
+
+    /// Two traces at once: whichever ends first, the other still gets its route.
+    @Test("one trace ending doesn't end another", arguments: [true, false])
+    func tracesEndIndependently(firstEndsFirst: Bool) async {
+        // Each trace is told apart by the address it asks about; one gets its route at once,
+        // the other only after the first has ended.
+        let released = Mutex(false)
+        let early = firstEndsFirst ? "8.8.4.9" : "8.8.5.9"
+        let stub = StubCheckHost(requestIDIsHost: true) { _ in Self.pending }
+        stub.resultFor = { host in host == early || released.withLock { $0 } ? Self.oneHop : Self.pending }
+        let service = Self.polling(stub)
+
+        let first = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2))
+        let second = await Self.collect(service.trace(host: "8.8.5.9", maxHops: 2, timeout: 0.2))
+        let earlyHops = await (firstEndsFirst ? first : second).value
+        #expect(await service.isRunning)
+        released.withLock { $0 = true }
+        let lateHops = await (firstEndsFirst ? second : first).value
+
+        #expect(earlyHops.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(lateHops.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(await service.isRunning == false)
+    }
+}

@@ -27,7 +27,7 @@ struct GeoLocationExtendedContractTests {
             )!
             return (response, Data(json.utf8))
         }
-        return GeoLocationService(session: session)
+        return GeoLocationService(session: session, mayBeLocal: { _ in false })
     }
 
     // MARK: - Missing Optional Fields
@@ -130,7 +130,7 @@ struct GeoLocationExtendedContractTests {
             return (response, Data(json.utf8))
         }
 
-        let service = GeoLocationService(session: session)
+        let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
         let loc1 = try await service.lookup(ip: "8.8.8.8")
         let loc2 = try await service.lookup(ip: "1.2.3.4")
 
@@ -170,7 +170,7 @@ struct GeoLocationExtendedContractTests {
             return (response, Data("{}".utf8))
         }
 
-        let service = GeoLocationService(session: session)
+        let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
         do {
             _ = try await service.lookup(ip: "1.2.3.4")
             Issue.record("Expected error to be thrown for HTTP 403")
