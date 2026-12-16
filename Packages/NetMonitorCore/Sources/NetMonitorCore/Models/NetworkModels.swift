@@ -134,17 +134,22 @@ public struct GatewayInfo: Sendable, Equatable {
     public let macAddress: String?
     public let vendor: String?
     public let latency: Double?
+    /// The address is the subnet's first host, taken because the routing table could not be
+    /// read. It may not be a router, whether or not it answers (#722).
+    public let isGuessed: Bool
 
     public init(
         ipAddress: String,
         macAddress: String? = nil,
         vendor: String? = nil,
-        latency: Double? = nil
+        latency: Double? = nil,
+        isGuessed: Bool = false
     ) {
         self.ipAddress = ipAddress
         self.macAddress = macAddress
         self.vendor = vendor
         self.latency = latency
+        self.isGuessed = isGuessed
     }
 
     public var latencyText: String? {

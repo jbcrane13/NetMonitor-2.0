@@ -18,6 +18,27 @@ func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(
     }
 }
 
+/// Waits for `count` signals; false if they have not all arrived within the timeout.
+func received(_ count: Int, from signals: AsyncStream<Void>, timeout: Duration = .seconds(2)) async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+            var seen = 0
+            for await _ in signals {
+                seen += 1
+                if seen == count { return true }
+            }
+            return false
+        }
+        group.addTask {
+            try? await Task.sleep(for: timeout)
+            return false
+        }
+        let first = await group.next() ?? false
+        group.cancelAll()
+        return first
+    }
+}
+
 // MARK: - Mock Ping Service
 
 final class MockPingService: PingServiceProtocol, @unchecked Sendable {
@@ -27,9 +48,12 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     var stopCallCount = 0
     /// The stream yields nothing and stays open, as a probe still waiting for its reply does.
     var holdsStreamOpen = false
+    /// One signal as each probe starts, for a test that must wait for one from another task.
+    let probeStarts = AsyncStream<Void>.makeStream()
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         pingCallCount += 1
+        probeStarts.continuation.yield()
         let results = mockResults
         if holdsStreamOpen {
             return AsyncStream { _ in }

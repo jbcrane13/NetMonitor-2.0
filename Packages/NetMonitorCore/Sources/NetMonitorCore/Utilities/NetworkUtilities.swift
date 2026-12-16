@@ -182,13 +182,25 @@ public enum NetworkUtilities {
         return "\(parts[0]).\(parts[1]).\(parts[2])"
     }
 
+    /// What the routing table says about the IPv4 default route (#722).
+    public enum DefaultRouteLookup: Sendable, Equatable {
+        /// A default route through this gateway.
+        case gateway(String)
+        /// The table was read and shows routes, none of them a default route.
+        case noDefaultRoute
+        /// The table could not be read, or showed this app nothing at all: no evidence either way.
+        case unavailable
+    }
+
     /// Detects the default gateway IP by reading the BSD routing table via sysctl.
     /// Falls back to a subnet heuristic if the routing table query fails.
     public static func detectDefaultGateway(interface: String = "en0") -> String? {
-        if let gw = detectDefaultGatewayViaSysctl() {
-            return gw
-        }
-        // Fallback: derive from subnet (works for most /24 home networks)
+        detectRoutedGateway() ?? guessGatewayFromSubnet(interface: interface)
+    }
+
+    /// The subnet's first host, which is the router on most home networks. A guess: it reads no
+    /// routing table and proves nothing about a gateway.
+    public static func guessGatewayFromSubnet(interface: String = "en0") -> String? {
         if let network = detectLocalIPv4Network(interface: interface),
            network.broadcastAddress > network.networkAddress {
             return uint32ToIPv4(network.networkAddress &+ 1)
@@ -200,30 +212,56 @@ public enum NetworkUtilities {
     /// The IPv4 default gateway from the routing table only; nil when the lookup fails, never a
     /// guess from the subnet. For checks that must fail closed (#585: is the Mac on this network).
     public static func detectRoutedGateway() -> String? {
-        detectDefaultGatewayViaSysctl()
+        if case let .gateway(address) = lookUpDefaultRoute() {
+            return address
+        }
+        return nil
     }
 
-    /// Reads the BSD routing table via sysctl and returns the IPv4 default gateway.
-    private static func detectDefaultGatewayViaSysctl() -> String? {
-        var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
-        var bufLen = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &bufLen, nil, 0) == 0, bufLen > 0 else {
-            return nil
+    /// One read of the routing table, saying which of the three it found. An empty answer counts
+    /// as no default route only if the table shows this app any route at all: a system may hide
+    /// entries from a sandboxed app while the call succeeds (macOS 27 does so for ARP entries).
+    public static func lookUpDefaultRoute() -> DefaultRouteLookup {
+        classifyDefaultRoute(
+            gatewayRoutes: routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]),
+            showsAnyRoute: { routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0])?.isEmpty == false }
+        )
+    }
+
+    /// `gatewayRoutes` is the table's gateway routes as the system returned them; nil when the
+    /// read failed.
+    static func classifyDefaultRoute(gatewayRoutes: [UInt8]?, showsAnyRoute: () -> Bool) -> DefaultRouteLookup {
+        guard let gatewayRoutes else { return .unavailable }
+        let found = defaultRoute(inGatewayRoutes: gatewayRoutes)
+        if found == .noDefaultRoute, !showsAnyRoute() {
+            return .unavailable
         }
+        return found
+    }
+
+    /// Reads routing-table messages via sysctl; nil when the call fails, empty when it returns none.
+    static func routingTable(_ query: [Int32]) -> [UInt8]? {
+        var mib = query
+        var bufLen = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &bufLen, nil, 0) == 0 else { return nil }
+        guard bufLen > 0 else { return [] }
         var buf = [UInt8](repeating: 0, count: bufLen)
         guard sysctl(&mib, UInt32(mib.count), &buf, &bufLen, nil, 0) == 0 else { return nil }
+        return Array(buf.prefix(bufLen))
+    }
 
+    /// Walks the messages for the IPv4 default route. Messages that do not add up are no evidence.
+    private static func defaultRoute(inGatewayRoutes buf: [UInt8]) -> DefaultRouteLookup {
+        let bufLen = buf.count
         let hdrSize = MemoryLayout<RouteMsgHdr>.size
         var offset = 0
 
         while offset + hdrSize <= bufLen {
-            guard let msgLen = buf.withUnsafeBufferPointer({ ptr -> Int? in
+            let length = buf.withUnsafeBufferPointer { ptr -> Int? in
                 guard let baseAddress = ptr.baseAddress else { return nil }
                 return Int(UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self).rtm_msglen)
-            }) else {
-                return nil
             }
-            guard msgLen > hdrSize, offset + msgLen <= bufLen else { break }
+            guard let msgLen = length, msgLen > hdrSize, offset + msgLen <= bufLen else { return .unavailable }
             defer { offset += msgLen }
 
             let result: String? = buf.withUnsafeBufferPointer { ptr in
@@ -231,10 +269,10 @@ public enum NetworkUtilities {
                 return defaultGateway(fromRouteMessage: UnsafeRawPointer(baseAddress + offset), messageLength: msgLen, headerSize: hdrSize)
             }
             if let ip = result {
-                return ip
+                return .gateway(ip)
             }
         }
-        return nil
+        return offset == bufLen ? .noDefaultRoute : .unavailable
     }
 
     private static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int) -> String? {

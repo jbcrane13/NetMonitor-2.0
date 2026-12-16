@@ -181,7 +181,18 @@ final class BackgroundTaskService {
         setTaskCompleted(success)
     }
 
-    func handleRefreshTask(_ task: some BackgroundTaskHandle) async {
+    /// The widget's gateway latency after a finished detection.
+    func saveWidgetGateway(_ gateway: GatewayInfo?, to defaults: UserDefaults) {
+        if let gateway {
+            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
+        }
+    }
+
+    func handleRefreshTask(
+        _ task: some BackgroundTaskHandle,
+        gatewayService: any GatewayServiceProtocol = GatewayService(),
+        widgetDefaults: UserDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
+    ) async {
         let taskStartTime = Date()
         Self.logger.info("📱 Refresh task started")
 
@@ -218,7 +229,6 @@ final class BackgroundTaskService {
         }
 
         let networkMonitor = NetworkMonitorService.shared
-        let gatewayService = GatewayService()
 
         Self.logger.debug("Detecting gateway...")
         await gatewayService.detectGateway()
@@ -228,12 +238,12 @@ final class BackgroundTaskService {
         }
 
         // Update shared UserDefaults for widget
-        let defaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
+        let defaults = widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
+        saveWidgetGateway(gatewayService.gateway, to: defaults)
 
         if let gateway = gatewayService.gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
             Self.logger.debug("Gateway detected: \(gateway.ipAddress)")
 
             // Trigger high latency notification if above threshold
@@ -267,7 +277,11 @@ final class BackgroundTaskService {
         await recordHealthSample(isCancelled: { taskCancelled })
     }
 
-    func handleSyncTask(_ task: some BackgroundTaskHandle) async {
+    func handleSyncTask(
+        _ task: some BackgroundTaskHandle,
+        gatewayService: any GatewayServiceProtocol = GatewayService(),
+        widgetDefaults: UserDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
+    ) async {
         let taskStartTime = Date()
         Self.logger.info("🔄 Sync task started")
 
@@ -303,7 +317,6 @@ final class BackgroundTaskService {
         }
 
         let networkMonitor = NetworkMonitorService.shared
-        let gatewayService = GatewayService()
         let publicIPService = PublicIPService()
 
         // Full network check
@@ -318,12 +331,12 @@ final class BackgroundTaskService {
         await publicIPService.fetchPublicIP(forceRefresh: true)
 
         // Update shared UserDefaults for widget
-        let defaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
+        let defaults = widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
+        saveWidgetGateway(gatewayService.gateway, to: defaults)
 
         if let gateway = gatewayService.gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
             Self.logger.debug("Gateway: \(gateway.ipAddress)")
         }
 

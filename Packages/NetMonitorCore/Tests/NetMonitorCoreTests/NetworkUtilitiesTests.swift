@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 @testable import NetMonitorCore
 
@@ -371,5 +372,51 @@ struct IPv4NetworkExtendedTests {
             netmask: 0xFFFFFFFF
         )
         #expect(net.hostAddresses(limit: 10).isEmpty)
+    }
+
+    // MARK: - Default route lookup (#722)
+
+    private static let gatewayRoutes: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY]
+
+    @Test("A routing table that could not be read is no evidence")
+    func unreadRoutingTableIsUnavailable() {
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: nil, showsAnyRoute: { true }) == .unavailable)
+    }
+
+    @Test("No gateway routes in a table that shows other routes means no default route")
+    func noGatewayRoutesInAVisibleTableIsNoDefaultRoute() {
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [], showsAnyRoute: { true }) == .noDefaultRoute)
+    }
+
+    @Test("No gateway routes in a table that shows nothing at all is no evidence")
+    func anEmptyAnswerFromAHiddenTableIsUnavailable() {
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [], showsAnyRoute: { false }) == .unavailable)
+    }
+
+    @Test("Messages that do not add up are no evidence")
+    func malformedRoutingMessagesAreUnavailable() {
+        // Shorter than one message header, and a header whose length field is zero.
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: [1, 2, 3], showsAnyRoute: { true }) == .unavailable)
+        let zeroLength = [UInt8](repeating: 0, count: 256)
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: zeroLength, showsAnyRoute: { true }) == .unavailable)
+    }
+
+    /// This machine's own table: the classifier agrees with the lookup, and the same bytes cut
+    /// short are no evidence.
+    @Test("This machine's routing table gives a gateway, and none when cut short")
+    func thisMachinesRoutingTable() throws {
+        let routes = try #require(NetworkUtilities.routingTable(Self.gatewayRoutes))
+        let lookup = NetworkUtilities.classifyDefaultRoute(gatewayRoutes: routes, showsAnyRoute: { true })
+        guard case let .gateway(address) = lookup else {
+            // A test machine with no default route has nothing more to check.
+            #expect(lookup == .noDefaultRoute)
+            return
+        }
+        #expect(NetworkUtilities.ipv4ToUInt32(address) != nil)
+        #expect(NetworkUtilities.detectRoutedGateway() == address)
+        // Only the first message, cut one byte short: nothing in it can be trusted.
+        let firstLength = Int(routes[0]) | Int(routes[1]) << 8
+        let cutShort = Array(routes.prefix(firstLength - 1))
+        #expect(NetworkUtilities.classifyDefaultRoute(gatewayRoutes: cutShort, showsAnyRoute: { true }) == .unavailable)
     }
 }

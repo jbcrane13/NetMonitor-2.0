@@ -313,21 +313,30 @@ struct DashboardMonitoringBadgeTests {
         #expect(vm.monitoringBadge == .noGateway)
     }
 
+    private let routerAddress = "192.168.1.1"
+
+    private func answeringPing() -> MockPingService {
+        let ping = MockPingService()
+        ping.mockResults = [PingResult(sequence: 1, host: routerAddress, ttl: 64, time: 10.0, isTimeout: false)]
+        return ping
+    }
+
+    /// The real gateway service over a mock ping.
+    private func gatewayService(_ ping: MockPingService, route: NetworkUtilities.DefaultRouteLookup) -> GatewayService {
+        GatewayService(pingService: ping, routeLookup: { route }, subnetGuess: { [routerAddress] in routerAddress })
+    }
+
     /// Leaving Home cancels the refresh under way. Its ping stream ends without a reply, which
     /// says nothing about the router.
     @Test func aCancelledProbeIsNotAGatewayThatStoppedAnswering() async {
-        let ping = MockPingService()
-        ping.mockResults = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 10.0, isTimeout: false)]
-        let service = GatewayService(pingService: ping, routedGatewayProvider: { "192.168.1.1" }, guessedGatewayProvider: { nil })
-        let vm = makeVM(gatewayService: service)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, route: .gateway(routerAddress)))
         await vm.refresh()
         #expect(vm.monitoringBadge == .live)
 
         ping.holdsStreamOpen = true
         let refresh = Task { await vm.refresh() }
-        while ping.pingCallCount < 2 {
-            await Task.yield()
-        }
+        #expect(await received(2, from: ping.probeStarts.stream))
         refresh.cancel()
         await refresh.value
         #expect(vm.monitoringBadge == .live)
@@ -338,20 +347,56 @@ struct DashboardMonitoringBadgeTests {
         #expect(ping.pingCallCount == 3)
     }
 
-    /// With the real gateway service: no default route, and nothing answers at the subnet's
-    /// first host.
-    @Test func aNetworkWithNoRouteAndASilentFirstHostHasNoGateway() async {
-        let service = GatewayService(pingService: MockPingService(), routedGatewayProvider: { nil }, guessedGatewayProvider: { "192.168.1.1" })
-        let vm = makeVM(gatewayService: service)
+    /// A router in the routing table that ignores pings is there.
+    @Test func aRoutedGatewayThatIgnoresPingsIsNotAFailure() async {
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), route: .gateway(routerAddress)))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    // MARK: - Lead review round 4 on PR #738
+
+    /// The table was read and has no default route. A device answering at the subnet's first
+    /// address does not make one.
+    @Test func aNetworkWithNoDefaultRouteHasNoGatewayEvenIfItsFirstHostAnswers() async {
+        let vm = makeVM(gatewayService: gatewayService(answeringPing(), route: .noDefaultRoute))
         await vm.refresh()
         #expect(vm.monitoringBadge == .noGateway)
     }
 
-    /// With the real gateway service: a router in the routing table that ignores pings is there.
-    @Test func aRoutedGatewayThatIgnoresPingsIsNotAFailure() async {
-        let service = GatewayService(pingService: MockPingService(), routedGatewayProvider: { "192.168.1.1" }, guessedGatewayProvider: { nil })
-        let vm = makeVM(gatewayService: service)
+    /// The table could not be read. A silent first host is no evidence that the router is gone.
+    @Test func aGuessedAddressThatIsSilentIsNotAFailure() async {
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), route: .unavailable))
         await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// Nor is a guessed address that answered and then stopped: it may never have been the router.
+    @Test func aGuessedAddressThatStopsAnsweringIsNotAFailure() async {
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, route: .unavailable))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        ping.mockResults = []
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// A probe finishes and the router answers; then the path monitor's first report changes
+    /// the path without a join. On the new path a router at the same address ignores pings: the
+    /// answer on the other path is not its history.
+    @Test func anAnswerOnAnotherPathIsNotHistoryForThisOne() async {
+        monitor.connectionType = .ethernet
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 5)
+        let vm = makeVM()
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        monitor.connectionType = .wifi
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
         #expect(vm.monitoringBadge == .live)
     }
 }

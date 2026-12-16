@@ -15,20 +15,18 @@ final class GatewayService: GatewayServiceProtocol {
     private(set) var latencyHistory: [Double] = []
 
     private let pingService: any PingServiceProtocol
-    /// The default gateway from the routing table; nil when there is no default route.
-    private let routedGatewayProvider: @Sendable () -> String?
-    /// The fallback when there is no route: a guess from the subnet.
-    private let guessedGatewayProvider: @Sendable () -> String?
+    private let routeLookup: @Sendable () -> NetworkUtilities.DefaultRouteLookup
+    private let subnetGuess: @Sendable () -> String?
     private static let maxHistory = 60
 
     init(
         pingService: any PingServiceProtocol = PingService(),
-        routedGatewayProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() },
-        guessedGatewayProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectDefaultGateway() }
+        routeLookup: @escaping @Sendable () -> NetworkUtilities.DefaultRouteLookup = { NetworkUtilities.lookUpDefaultRoute() },
+        subnetGuess: @escaping @Sendable () -> String? = { NetworkUtilities.guessGatewayFromSubnet() }
     ) {
         self.pingService = pingService
-        self.routedGatewayProvider = routedGatewayProvider
-        self.guessedGatewayProvider = guessedGatewayProvider
+        self.routeLookup = routeLookup
+        self.subnetGuess = subnetGuess
     }
 
     func detectGateway() async {
@@ -37,8 +35,11 @@ final class GatewayService: GatewayServiceProtocol {
 
         defer { isLoading = false }
 
-        let routedGateway = routedGatewayProvider()
-        guard let gatewayIP = routedGateway ?? guessedGatewayProvider() else {
+        var routedGateway: String?
+        if case let .gateway(address) = routeLookup() {
+            routedGateway = address
+        }
+        guard let gatewayIP = routedGateway ?? subnetGuess() else {
             lastError = "Could not detect gateway"
             gateway = nil
             return
