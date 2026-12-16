@@ -101,13 +101,17 @@ public enum InsightSummarizer {
     /// - an answer that used `outputTokens` up to the kind's cap was cut, however it ends
     ///   (measured on the system model: a capped answer reports the cap or a few tokens more,
     ///   a whole explanation about 105 of its 220);
+    ///   unless the cut fell in text that isn't used: a notification is its first line, and
+    ///   a cap reached on a later line leaves that line whole;
     /// - otherwise the part that is used must end a sentence.
     /// Without `outputTokens` only the second test applies.
     static func ending(of text: String, for kind: InsightRequest.Kind, outputTokens: Int? = nil) -> InsightUpdate {
-        if let outputTokens, outputTokens >= kind.responseTokenLimit {
+        let used = usable(text, for: kind)
+        if let outputTokens, outputTokens >= kind.responseTokenLimit,
+           used == text.trimmingCharacters(in: .whitespacesAndNewlines) {
             return .failed
         }
-        return endsSentence(usable(text, for: kind)) ? .finished(text) : .failed
+        return endsSentence(used) ? .finished(text) : .failed
     }
 
     /// The part of `answer` that is checked and used. A notification body is one line: the

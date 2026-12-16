@@ -31,6 +31,19 @@ struct InsightStreamEndingTests {
         #expect(InsightSummarizer.ending(of: "Garage Camera dropped off your network.", for: .notification, outputTokens: 80) == .failed)
     }
 
+    @Test("a notification cut on a later line keeps its whole first line")
+    func aNotificationCutAfterItsFirstLineIsFinished() {
+        // Only the first line is used, so a cap reached while reciting facts below it cost nothing.
+        let answer = "Garage Camera dropped off your network.\nFacts: Garage Camera, last seen 10:42, signal"
+        #expect(InsightSummarizer.ending(of: answer, for: .notification, outputTokens: 80) == .finished(answer))
+        #expect(InsightSummarizer.ending(of: answer, for: .notification, outputTokens: 83) == .finished(answer))
+        // The cut is in the first line itself: one line, or a first line that doesn't end a sentence.
+        #expect(InsightSummarizer.ending(of: "Garage Camera dropped off your network.\n", for: .notification, outputTokens: 80) == .failed)
+        #expect(InsightSummarizer.ending(of: "Garage Camera dropped off\nyour network.", for: .notification, outputTokens: 80) == .failed)
+        // Every line of an explanation is used, so the cap still decides.
+        #expect(InsightSummarizer.ending(of: "The trace reached it.\nThe slowest hop was 192.", for: .explanation, outputTokens: 220) == .failed)
+    }
+
     @Test("an answer that stopped short of its allowance and ends a sentence is finished")
     func anAnswerUnderTheCapIsFinished() {
         // Measured on the system model: whole explanations take about 105 of the 220 tokens.
