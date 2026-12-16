@@ -103,13 +103,47 @@ struct LinkEvidenceTests {
         ])
     }
 
-    @Test("an empty dump has no gateway routes; a cut-off one can't be read")
-    func gatewayRoutesOfABadDump() {
-        let message = Self.routeMessage(flags: Self.up | Self.gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
+    private static let defaultMessage = routeMessage(flags: up | gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])
 
-        #expect(NetworkUtilities.parseGatewayRoutes([])?.isEmpty == true)
+    /// An unreadable table must not pass for a table with no such route (#747 round 4).
+    @Test("a dump that is empty, cut off, or has no active gateway route can't be read")
+    func gatewayRoutesOfABadDump() {
+        let message = Self.defaultMessage
+
+        #expect(NetworkUtilities.parseGatewayRoutes([]) == nil)
         #expect(NetworkUtilities.parseGatewayRoutes(Array(message.dropLast(6))) == nil)
         #expect(NetworkUtilities.parseGatewayRoutes(Array(message.prefix(20))) == nil)
+        #expect(NetworkUtilities.parseGatewayRoutes(Self.routeMessage(flags: Self.gateway, destination: "0.0.0.0", netmask: [0, 0, 0, 0])) == nil)
+    }
+
+    /// One entry that can't be read in full spoils the table: the route it held is unknown.
+    @Test("a dump with one unreadable gateway entry among good ones can't be read", arguments: [
+        "no netmask", "netmask runs past the message", "netmask longer than an address", "netmask with a gap", "destination cut short"
+    ])
+    func gatewayRoutesOfAPartlyBadDump(fault: String) {
+        var bad: [UInt8]
+        switch fault {
+        case "no netmask":
+            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: nil)
+        case "netmask runs past the message":
+            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [12, 0, 0, 0, 255, 255, 255, 0])
+        case "netmask longer than an address":
+            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [20] + [UInt8](repeating: 255, count: 19))
+        case "netmask with a gap":
+            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [8, 0, 0, 0, 255, 0, 255, 0])
+        default:
+            bad = Self.routeMessage(flags: Self.up | Self.gateway, destination: "10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+            bad[NetworkUtilities.routeMessageHeaderSize] = 6
+        }
+
+        #expect(NetworkUtilities.parseGatewayRoutes(Self.defaultMessage) == [LinkFixtures.defaultRoute])
+        #expect(NetworkUtilities.parseGatewayRoutes(Self.defaultMessage + bad) == nil)
+        #expect(NetworkUtilities.parseGatewayRoutes(bad + Self.defaultMessage) == nil)
+    }
+
+    @Test("with no gateway route known, a subnet address is not on-link")
+    func emptyTableIsUnknown() {
+        #expect(!LinkFixtures.evidence(from: LinkFixtures.wifi, gatewayRoutes: []).isOnLink("192.168.1.40"))
     }
 
     /// The real lookups on this host, which has a default route: the routing table is readable,

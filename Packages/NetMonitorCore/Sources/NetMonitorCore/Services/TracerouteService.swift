@@ -24,12 +24,15 @@ public actor TracerouteService: TracerouteServiceProtocol {
     // MARK: - Initialization
 
     private let checkHost: CheckHostTraceroute
-    private let peek: Peek?
+    private let probe: Probe?
     private let isOnLink: OnLink
     private let tcpProbeOverride: TCPProbe?
+    private let nameOf: NameLookup
 
-    /// The TTL-1 probe's answer for a target, or nil when no ICMP socket opens.
-    typealias Peek = @Sendable (_ targetIP: String) async -> ICMPResponse?
+    /// One ICMP probe of a target with a TTL; nil when no ICMP socket opens.
+    typealias Probe = @Sendable (_ targetIP: String, _ ttl: Int32, _ timeout: TimeInterval) async -> ICMPResponse?
+    /// The name of a hop's address, when it has one.
+    typealias NameLookup = @Sendable (_ ipAddress: String) async -> String?
     /// Whether there is evidence a target is on a link this device is on.
     typealias OnLink = @Sendable (_ targetIP: String) -> Bool
     /// One TCP probe of a target with a TTL.
@@ -37,23 +40,26 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     public init() {
         checkHost = CheckHostTraceroute()
-        peek = nil
+        probe = nil
         isOnLink = LinkEvidence.isOnLink
         tcpProbeOverride = nil
+        nameOf = Self.reverseDNS
     }
 
-    /// Test seam: replaces the check-host.net client, the TTL-1 probe (no ICMP socket is
-    /// opened when one is given), the on-link evidence and the TCP probe.
+    /// Test seam: replaces the check-host.net client, the ICMP probe (no ICMP socket is
+    /// opened when one is given), the on-link evidence, the TCP probe and the name lookup.
     init(
         checkHost: CheckHostTraceroute,
-        peek: Peek? = nil,
+        probe: Probe? = nil,
         isOnLink: @escaping OnLink = LinkEvidence.isOnLink,
-        tcpProbe: TCPProbe? = nil
+        tcpProbe: TCPProbe? = nil,
+        nameOf: @escaping NameLookup = TracerouteService.reverseDNS
     ) {
         self.checkHost = checkHost
-        self.peek = peek
+        self.probe = probe
         self.isOnLink = isOnLink
         tcpProbeOverride = tcpProbe
+        self.nameOf = nameOf
     }
 
     // MARK: - Public API
@@ -125,37 +131,26 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // destination at TTL=1 — the "only 1 hop" bug. So a TTL=1 peek comes first, and
         // an echo reply to it is believed only with evidence the target is on this device's
         // link (``LinkEvidence``).
-        var icmpSucceeded = false
         // A loopback or private target means nothing to a remote node, so it is never
         // sent to check-host.net (#726).
         let remoteNodeCanReachTarget = CheckHostTraceroute.canReach(targetIP)
-        let socket = peek == nil ? try? ICMPSocket() : nil
-        var peekResponse: ICMPResponse?
-        if let peek {
-            peekResponse = await peek(targetIP)
-        } else if let socket {
-            peekResponse = await socket.sendProbe(to: targetIP, ttl: 1, timeout: 1.5)
+        var send = probe
+        if send == nil, let socket = try? ICMPSocket() {
+            send = { targetIP, ttl, timeout in await socket.sendProbe(to: targetIP, ttl: ttl, timeout: timeout) }
         }
+        let peekResponse = await send?(targetIP, 1, 1.5)
         // Stopped during the peek: nothing it found is shown, and nothing is asked of a remote node.
         guard isRunning else { return }
+        let onLink = isOnLink(targetIP)
 
-        var targetEchoedAtFirstHop = false
-        if let peekResponse {
-            switch (peekResponse.kind, socket) {
-            case (.timeExceeded, let socket?):
-                // TTL=1 correctly expired at a router — ICMP traceroute is working.
-                // Restart the full trace (the peek consumed TTL=1 but we'll re-send it).
-                icmpSucceeded = true
-                await performICMPTrace(
-                    socket: socket,
-                    host: host,
-                    targetIP: targetIP,
-                    maxHops: maxHops,
-                    timeout: timeout,
-                    continuation: continuation
-                )
-            case (.echoReply, _) where isOnLink(targetIP):
-                icmpSucceeded = true
+        // The target answered a TTL-1 probe with nothing to show it is on this device's
+        // link: either setsockopt(IP_TTL) is being ignored, or the target really is one hop
+        // away by a path that proves nothing (a tunnel, a route this device can't read).
+        // The two can't be told apart, so ICMP is not used.
+        var firstHopIsUnproven = false
+        if let send, let peekResponse {
+            switch peekResponse.kind {
+            case .echoReply where onLink:
                 continuation.yield(TracerouteHop(
                     hopNumber: 1,
                     ipAddress: peekResponse.sourceIP ?? targetIP,
@@ -163,35 +158,22 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     times: [peekResponse.rtt],
                     isTimeout: false
                 ))
-            case (.echoReply, _):
-                // The target answered at TTL=1 with nothing to show it is on this device's
-                // link: either setsockopt(IP_TTL) is being ignored, or the target really
-                // is one hop away by a path that proves nothing (a tunnel, a route this
-                // device can't read). The two can't be told apart, so ICMP is not used.
-                // Fall through to the fallbacks.
-                targetEchoedAtFirstHop = true
-            case (_, let socket?):
-                // Timeout/error at TTL=1 on a local network is suspicious but possible
-                // (some routers don't respond). Give ICMP a chance anyway.
-                icmpSucceeded = true
-                await performICMPTrace(
-                    socket: socket,
-                    host: host,
-                    targetIP: targetIP,
-                    maxHops: maxHops,
-                    timeout: timeout,
-                    continuation: continuation
-                )
-            case (_, nil):
-                // A test's peek that timed out: there is no socket to trace with.
-                break
+                return
+            case .echoReply:
+                firstHopIsUnproven = true
+            case .timeExceeded, .timeout, .error:
+                // TTL=1 expired at a router, or nothing answered (some routers don't):
+                // trace by ICMP. The trace holds its own TTL-1 answers to the same rule.
+                let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
+                guard await !performICMPTrace(request, send: send, onLink: onLink, continuation: continuation), isRunning else { return }
+                firstHopIsUnproven = true
             }
         }
-        guard !icmpSucceeded else { return }
 
-        if remoteNodeCanReachTarget {
-            guard await !performHTTPTracerouteFallback(host: host, continuation: continuation) else { return }
-        } else if targetEchoedAtFirstHop {
+        // An on-link target is traced from here whatever its address range (#726).
+        if remoteNodeCanReachTarget, !onLink {
+            guard await !performHTTPTracerouteFallback(host: host, maxHops: maxHops, continuation: continuation) else { return }
+        } else if firstHopIsUnproven {
             // No remote node can reach a private target, and the TCP fallback relies on
             // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
             // ends with one unanswered hop: it claims no route, and can't say why (#750).
@@ -203,8 +185,16 @@ public actor TracerouteService: TracerouteServiceProtocol {
             targetIP: targetIP,
             maxHops: maxHops,
             timeout: timeout,
+            onLink: onLink,
             continuation: continuation
         )
+    }
+
+    private struct TraceRequest {
+        let host: String
+        let targetIP: String
+        let maxHops: Int
+        let timeout: TimeInterval
     }
 
     // MARK: - Real ICMP Traceroute
@@ -223,15 +213,16 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     yield TracerouteHop
     ///     if destination reached: break
     /// ```
+    /// - Returns: `false`, with no hop shown, when the target answered at TTL 1 without
+    ///   being on this device's link: the caller falls back as it does for the peek.
     private func performICMPTrace(
-        socket: ICMPSocket,
-        host: String,
-        targetIP: String,
-        maxHops: Int,
-        timeout: TimeInterval,
+        _ request: TraceRequest,
+        send: Probe,
+        onLink: Bool,
         continuation: AsyncStream<TracerouteHop>.Continuation
-    ) async {
-        for ttl in 1...maxHops {
+    ) async -> Bool {
+        let (host, targetIP, timeout) = (request.host, request.targetIP, request.timeout)
+        for ttl in 1...request.maxHops {
             guard isRunning else { break }
 
             var probeTimes: [Double] = []
@@ -240,15 +231,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Send multiple probes per hop
             for _ in 0..<probesPerHop {
-                guard isRunning else { break }
-
-                let response = await socket.sendProbe(
-                    to: targetIP,
-                    ttl: Int32(ttl),
-                    timeout: timeout
-                )
+                guard isRunning, let response = await send(targetIP, Int32(ttl), timeout) else { break }
 
                 switch response.kind {
+                case .echoReply where ttl == 1 && !onLink:
+                    return false
+
                 case .echoReply:
                     probeTimes.append(response.rtt)
                     hopIP = response.sourceIP ?? targetIP
@@ -281,7 +269,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // Reverse DNS lookup for the hop IP (non-blocking, best-effort)
             var hostname: String?
             if let ip = hopIP {
-                hostname = await reverseDNS(ip)
+                hostname = await nameOf(ip)
                 // Don't set hostname if it matches the original host (redundant)
                 if hostname == host {
                     hostname = nil
@@ -298,6 +286,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             guard !destinationReached else { break }
         }
+        return true
     }
 
     // MARK: - HTTP Traceroute Fallback (check-host.net)
@@ -307,13 +296,14 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///   so the caller can fall back to a TCP probe.
     private func performHTTPTracerouteFallback(
         host: String,
+        maxHops: Int,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async -> Bool {
         guard let hops = await checkHost.hops(to: host, isRunning: { await self.isRunning }) else {
             return false
         }
         // The trace may have been stopped while the result was on its way.
-        for hop in hops {
+        for hop in hops where hop.hopNumber <= maxHops {
             guard isRunning else { return false }
             continuation.yield(hop)
         }
@@ -337,6 +327,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         targetIP: String,
         maxHops: Int,
         timeout: TimeInterval,
+        onLink: Bool,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async {
         // Try port 443 first; common ports most likely to elicit a reply at the destination
@@ -367,7 +358,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // Reached at TTL 1 without being on this device's link: the probe wasn't held to
             // one hop, or the target is one hop through a tunnel. A TCP probe can't tell
             // which, so no route is claimed.
-            if destinationReached, ttl == 1, !isOnLink(targetIP) {
+            if destinationReached, ttl == 1, !onLink {
                 continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
                 break
             }
@@ -486,7 +477,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
-    private func reverseDNS(_ ipAddress: String) async -> String? {
+    static func reverseDNS(_ ipAddress: String) async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 var addr = sockaddr_in()
@@ -553,8 +544,10 @@ struct InterfaceAddress: Sendable, Equatable {
 /// - the target is in that interface's subnet or, for a point-to-point interface, is one
 ///   of the link's two ends. A tunnel's netmask and routes say what is sent into it, not
 ///   what is at its far end;
-/// - the routing table can be read, and no route through a gateway that is at least as
-///   specific as the link's own route covers the target.
+/// - exactly one interface has that address (two that share it can't be told apart);
+/// - the routing table can be read and lists at least one route through a gateway, and
+///   none that is at least as specific as the link's own route covers the target. An
+///   empty table is not taken as proof of a network with no router: a sandbox can hide it.
 ///
 /// Loopback needs none of it. Anything else is unknown, not a hop count: when the source
 /// address or the routing table can't be read, nothing is claimed. It cannot show a mesh
@@ -572,9 +565,9 @@ struct LinkEvidence: Sendable {
         if target >> 24 == 127 {
             return true
         }
-        guard let source, let gatewayRoutes, let interface = interfaces.first(where: { $0.address == source }) else {
-            return false
-        }
+        guard let source, let gatewayRoutes, !gatewayRoutes.isEmpty else { return false }
+        let sending = interfaces.filter { $0.address == source }
+        guard let interface = sending.first, sending.count == 1 else { return false }
         let linkMask: UInt32
         if interface.isPointToPoint {
             guard target == interface.address || target == interface.peer else { return false }

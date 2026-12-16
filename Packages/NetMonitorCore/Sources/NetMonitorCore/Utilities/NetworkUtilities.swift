@@ -273,17 +273,20 @@ public enum NetworkUtilities {
     /// The size of a routing-table message's header.
     static let routeMessageHeaderSize = MemoryLayout<RouteMsgHdr>.size
 
-    /// Every IPv4 route through a gateway, from the routing table; nil when it can't be read.
+    /// Every active IPv4 route through a gateway, from the routing table. Nil when the table
+    /// can't be read, is empty, or holds an entry that can't be read in full: a missing
+    /// route must not pass for a route that isn't there.
     static func gatewayRoutes() -> [GatewayRoute]? {
         var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
         var length = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0 else { return nil }
+        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return nil }
         var buffer = [UInt8](repeating: 0, count: length)
-        guard length == 0 || sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return nil }
+        guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return nil }
         return parseGatewayRoutes(Array(buffer.prefix(length)))
     }
 
-    /// Reads the routes through a gateway out of a routing-table dump; nil when the dump is malformed.
+    /// Reads the active gateway routes out of a routing-table dump; nil when it has none or
+    /// any of it is malformed.
     static func parseGatewayRoutes(_ buffer: [UInt8]) -> [GatewayRoute]? {
         let headerSize = MemoryLayout<RouteMsgHdr>.size
         var routes: [GatewayRoute] = []
@@ -294,35 +297,46 @@ public enum NetworkUtilities {
             let end = offset + Int(header.rtm_msglen)
             guard Int(header.rtm_msglen) >= headerSize, end <= buffer.count else { return nil }
             defer { offset = end }
-            guard header.rtm_flags & kRTF_UP != 0, header.rtm_flags & kRTF_GATEWAY != 0, header.rtm_addrs & kRTA_DST != 0 else { continue }
-
-            // The addresses follow the header in flag order, each padded to four bytes.
-            var position = offset + headerSize
-            func next() -> ArraySlice<UInt8>? {
-                guard position < end else { return nil }
-                let length = Int(buffer[position])
-                let slice = buffer[position ..< min(end, position + max(length, 1))]
-                position += length == 0 ? 4 : (length + 3) & ~3
-                return slice
-            }
-            // Bytes 4-7 of a sockaddr_in are the address; a netmask may be cut short.
-            func address(_ socketAddress: ArraySlice<UInt8>) -> UInt32 {
-                (4 ..< 8).reduce(UInt32(0)) { value, index in
-                    value << 8 | UInt32(index < socketAddress.count ? socketAddress[socketAddress.startIndex + index] : 0)
-                }
-            }
-            guard let destination = next(), destination.count >= 8, destination[destination.startIndex + 1] == UInt8(AF_INET) else { continue }
-            if header.rtm_addrs & kRTA_GATEWAY != 0 {
-                _ = next()
-            }
-            var netmask = UInt32.max
-            if header.rtm_flags & kRTF_HOST == 0 {
-                guard header.rtm_addrs & kRTA_NETMASK != 0, let mask = next() else { continue }
-                netmask = address(mask)
-            }
-            routes.append(GatewayRoute(destination: address(destination), netmask: netmask))
+            guard header.rtm_flags & kRTF_UP != 0, header.rtm_flags & kRTF_GATEWAY != 0 else { continue }
+            guard let route = gatewayRoute(header: header, addresses: buffer[(offset + headerSize) ..< end]) else { return nil }
+            routes.append(route)
         }
-        return routes
+        return routes.isEmpty ? nil : routes
+    }
+
+    /// One gateway route from the socket addresses that follow its header (destination,
+    /// gateway, netmask; each padded to four bytes). Nil when one is missing or runs past
+    /// the message, the destination isn't a whole IPv4 address, or the netmask has a gap.
+    private static func gatewayRoute(header: RouteMsgHdr, addresses: ArraySlice<UInt8>) -> GatewayRoute? {
+        var position = addresses.startIndex
+        // A zero-length socket address (the default route's netmask) takes four bytes.
+        func next() -> ArraySlice<UInt8>? {
+            guard position < addresses.endIndex else { return nil }
+            let length = Int(addresses[position])
+            guard position + length <= addresses.endIndex, length <= MemoryLayout<sockaddr_in>.size else { return nil }
+            defer { position += max(4, (length + 3) & ~3) }
+            return addresses[position ..< position + length]
+        }
+        // Bytes 4-7 of a sockaddr_in are the address; Darwin cuts a netmask short after its last set byte.
+        func address(_ socketAddress: ArraySlice<UInt8>) -> UInt32 {
+            (4 ..< 8).reduce(UInt32(0)) { value, index in
+                value << 8 | UInt32(index < socketAddress.count ? socketAddress[socketAddress.startIndex + index] : 0)
+            }
+        }
+        guard header.rtm_addrs & kRTA_DST != 0, let destination = next(), destination.count >= 8,
+              destination[destination.startIndex + 1] == UInt8(AF_INET)
+        else { return nil }
+        if header.rtm_addrs & kRTA_GATEWAY != 0 {
+            guard next() != nil else { return nil }
+        }
+        guard header.rtm_flags & kRTF_HOST == 0 else {
+            return GatewayRoute(destination: address(destination), netmask: .max)
+        }
+        guard header.rtm_addrs & kRTA_NETMASK != 0, let mask = next() else { return nil }
+        let netmask = address(mask)
+        // A netmask is ones then zeros.
+        guard ~netmask & (~netmask &+ 1) == 0 else { return nil }
+        return GatewayRoute(destination: address(destination) & netmask, netmask: netmask)
     }
 
     private static func ipv4String(from address: in_addr) -> String? {

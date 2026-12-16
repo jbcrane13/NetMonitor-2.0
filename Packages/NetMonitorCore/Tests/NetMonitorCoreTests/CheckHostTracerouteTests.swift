@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import NetMonitorCore
 
@@ -102,22 +103,22 @@ struct CheckHostTracerouteTests {
 
     /// The target answers the TTL-1 probe, as every reachable target does on a device that
     /// ignores `IP_TTL`.
-    private static let echo: TracerouteService.Peek = { target in
+    private static let echo: TracerouteService.Probe = { target, _, _ in
         ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)
     }
 
     /// Traces `host` and returns its hops and the requests made of check-host.net.
     private static func trace(
-        _ host: String, peek: @escaping TracerouteService.Peek, evidence: LinkEvidence,
-        tcpProbe: TracerouteService.TCPProbe? = nil
+        _ host: String, probe: @escaping TracerouteService.Probe, evidence: LinkEvidence, maxHops: Int = 3,
+        remote: String = oneHop, tcpProbe: TracerouteService.TCPProbe? = nil
     ) async -> (hops: [TracerouteHop], requests: [String]) {
-        let stub = StubCheckHost { _ in Self.oneHop }
+        let stub = StubCheckHost { _ in remote }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            peek: peek, isOnLink: evidence.isOnLink, tcpProbe: tcpProbe
+            probe: probe, isOnLink: evidence.isOnLink, tcpProbe: tcpProbe, nameOf: { _ in nil }
         )
         var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: host, maxHops: 3, timeout: 0.2) {
+        for await hop in await service.trace(host: host, maxHops: maxHops, timeout: 0.2) {
             hops.append(hop)
         }
         return (hops, stub.requests)
@@ -141,7 +142,7 @@ struct CheckHostTracerouteTests {
 
     @Test("a target in the Wi-Fi subnet, sent from Wi-Fi with no gateway on its route, is one hop")
     func connectedTargetIsOneHop() async {
-        let trace = await Self.trace("192.168.1.40", peek: Self.echo, evidence: Link.evidence(from: Link.wifi))
+        let trace = await Self.trace("192.168.1.40", probe: Self.echo, evidence: Link.evidence(from: Link.wifi))
 
         Self.expectOneHop(trace, at: "192.168.1.40")
     }
@@ -151,7 +152,7 @@ struct CheckHostTracerouteTests {
     func loopbackNeedsNoEvidence() async {
         let nothing = LinkEvidence(interfaces: [], source: nil, gatewayRoutes: nil)
 
-        await Self.expectOneHop(Self.trace("127.0.0.1", peek: Self.echo, evidence: nothing), at: "127.0.0.1")
+        await Self.expectOneHop(Self.trace("127.0.0.1", probe: Self.echo, evidence: nothing), at: "127.0.0.1")
     }
 
     /// The target answers the first probe only because this device ignored `IP_TTL`; it is
@@ -160,7 +161,7 @@ struct CheckHostTracerouteTests {
         "192.168.2.40", "10.20.0.10", "172.16.4.1", "100.64.0.9", "169.254.10.20"
     ])
     func routedPrivateTargetIsNotOneHop(address: String) async {
-        await Self.expectNoRoute(Self.trace(address, peek: Self.echo, evidence: Link.evidence(from: Link.wifi)))
+        await Self.expectNoRoute(Self.trace(address, probe: Self.echo, evidence: Link.evidence(from: Link.wifi)))
     }
 
     // MARK: - Tunnels (#747 rounds 2-3)
@@ -173,17 +174,17 @@ struct CheckHostTracerouteTests {
     func targetBehindATunnelIsNotOneHop(address: String, tunnel: String) async {
         let source = tunnel == "mesh" ? Link.meshTunnel : Link.siteTunnel
 
-        await Self.expectNoRoute(Self.trace(address, peek: Self.echo, evidence: Link.evidence(from: source)))
+        await Self.expectNoRoute(Self.trace(address, probe: Self.echo, evidence: Link.evidence(from: source)))
     }
 
     @Test("a site VPN's server, the tunnel's far end, is one hop")
     func tunnelFarEndIsOneHop() async {
-        await Self.expectOneHop(Self.trace("10.8.0.1", peek: Self.echo, evidence: Link.evidence(from: Link.siteTunnel)), at: "10.8.0.1")
+        await Self.expectOneHop(Self.trace("10.8.0.1", probe: Self.echo, evidence: Link.evidence(from: Link.siteTunnel)), at: "10.8.0.1")
     }
 
     // MARK: - The selected route must agree with the link (#747 round 3)
 
-    private static let noSocket: TracerouteService.Peek = { _ in nil }
+    private static let noSocket: TracerouteService.Probe = { _, _, _ in nil }
     /// With no ICMP socket, on a device that ignores `IP_TTL` on TCP too: reached at any TTL.
     private static let tcpReached: TracerouteService.TCPProbe = { _, _ in .connected(3) }
 
@@ -195,7 +196,7 @@ struct CheckHostTracerouteTests {
 
         #expect(!evidence.isOnLink("192.168.1.40"))
         await Self.expectNoRoute(
-            Self.trace("192.168.1.40", peek: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+            Self.trace("192.168.1.40", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
         )
     }
 
@@ -208,30 +209,40 @@ struct CheckHostTracerouteTests {
         #expect(!evidence.isOnLink("192.168.1.40"))
         #expect(evidence.isOnLink("192.168.1.41"))
         await Self.expectNoRoute(
-            Self.trace("192.168.1.40", peek: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+            Self.trace("192.168.1.40", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
         )
     }
 
     /// When the selected source or the routing table can't be read, the distance is unknown.
-    @Test("without the selected source or the routing table, a subnet address is not on-link")
-    func unreadableEvidenceIsUnknown() async {
-        #expect(!Link.evidence(from: nil).isOnLink("192.168.1.40"))
-        #expect(!Link.evidence(from: Link.wifi, gatewayRoutes: nil).isOnLink("192.168.1.40"))
-        await Self.expectNoRoute(Self.trace("192.168.1.40", peek: Self.echo, evidence: Link.evidence(from: Link.wifi, gatewayRoutes: nil)))
+    /// An empty table is unreadable too: a sandbox can hide it (#747 round 4).
+    @Test("without the selected source or any gateway route, a subnet address gets no route", arguments: [
+        ("no source", true), ("no source", false), ("no table", true), ("no table", false), ("empty table", true), ("empty table", false)
+    ])
+    func unreadableEvidenceIsUnknown(missing: String, hasICMPSocket: Bool) async {
+        let evidence = switch missing {
+        case "no source": Link.evidence(from: nil)
+        case "no table": Link.evidence(from: Link.wifi, gatewayRoutes: nil)
+        default: Link.evidence(from: Link.wifi, gatewayRoutes: [])
+        }
+
+        #expect(!evidence.isOnLink("192.168.1.40"))
+        await Self.expectNoRoute(
+            Self.trace("192.168.1.40", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+        )
     }
 
     // MARK: - No ICMP socket (#747 round 2)
 
     @Test("with no ICMP socket, a private target reached at TTL 1 over TCP gets no route")
     func tcpReachAtFirstHopIsNotARoute() async {
-        let trace = await Self.trace("10.20.0.10", peek: Self.noSocket, evidence: Link.evidence(from: Link.wifi), tcpProbe: Self.tcpReached)
+        let trace = await Self.trace("10.20.0.10", probe: Self.noSocket, evidence: Link.evidence(from: Link.wifi), tcpProbe: Self.tcpReached)
 
         Self.expectNoRoute(trace)
     }
 
     @Test("with no ICMP socket, a target in the Wi-Fi subnet reached at TTL 1 over TCP is one hop")
     func tcpReachOfAConnectedTargetIsOneHop() async {
-        let trace = await Self.trace("192.168.1.40", peek: Self.noSocket, evidence: Link.evidence(from: Link.wifi)) { _, _ in .refused(3) }
+        let trace = await Self.trace("192.168.1.40", probe: Self.noSocket, evidence: Link.evidence(from: Link.wifi)) { _, _ in .refused(3) }
 
         Self.expectOneHop(trace, at: "192.168.1.40")
     }
@@ -239,7 +250,7 @@ struct CheckHostTracerouteTests {
     /// A device that honours the TTL keeps its trace: silent routers, then the target.
     @Test("with no ICMP socket, a private target reached at TTL 3 over TCP is traced")
     func tcpTraceBeyondARouterIsKept() async {
-        let trace = await Self.trace("10.20.0.10", peek: Self.noSocket, evidence: Link.evidence(from: Link.wifi)) { _, ttl in
+        let trace = await Self.trace("10.20.0.10", probe: Self.noSocket, evidence: Link.evidence(from: Link.wifi)) { _, ttl in
             ttl < 3 ? .timeout : .connected(9)
         }
 
@@ -249,7 +260,7 @@ struct CheckHostTracerouteTests {
 
     // MARK: - Stopping (#747)
 
-    /// Holds a peek's answer until it is released (10 s at most).
+    /// Holds a probe's answer until it is released (10 s at most).
     private actor HeldPeek {
         private var released = false
         private(set) var isWaiting = false
@@ -287,7 +298,7 @@ struct CheckHostTracerouteTests {
         let stub = StubCheckHost { _ in Self.oneHop }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            peek: { target in await held.answer(ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)) },
+            probe: { target, _, _ in await held.answer(ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)) },
             isOnLink: Link.evidence(from: Link.wifi).isOnLink, tcpProbe: Self.tcpReached
         )
 
@@ -313,7 +324,7 @@ struct CheckHostTracerouteTests {
         }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            peek: Self.echo, isOnLink: { _ in false }, tcpProbe: { _, _ in .timeout }
+            probe: Self.echo, isOnLink: { _ in false }, tcpProbe: { _, _ in .timeout }
         )
 
         let collected = await Self.collect(service.trace(host: "203.0.113.9", maxHops: 2, timeout: 0.2))
@@ -407,5 +418,104 @@ struct CheckHostTracerouteTests {
 
         #expect(hops == nil)
         #expect(stub.polls == 2)
+    }
+}
+
+// MARK: - Round 4 (#747)
+
+extension CheckHostTracerouteTests {
+
+    /// A probe whose first answer is lost: a timeout, then the target's echo every time.
+    private static func lostThenEcho() -> TracerouteService.Probe {
+        let calls = Mutex(0)
+        return { target, _, _ in
+            let call = calls.withLock { count in
+                count += 1
+                return count
+            }
+            return ICMPResponse(kind: call == 1 ? .timeout : .echoReply(sequence: 1), sourceIP: call == 1 ? nil : target, rtt: 4.2)
+        }
+    }
+
+    /// On a device that ignores `IP_TTL`, the first probe is lost and the trace's own TTL-1
+    /// probe reaches the target. That answer is no more proof than the first would have been.
+    @Test("a routed private target that answers TTL 1 after a lost first probe gets no route")
+    func lostProbeThenEchoIsNotOneHop() async {
+        await Self.expectNoRoute(Self.trace("10.20.0.10", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi)))
+    }
+
+    @Test("a public target that answers TTL 1 after a lost first probe is handed to check-host.net")
+    func lostProbeThenEchoOfAPublicTargetGoesRemote() async {
+        let trace = await Self.trace("203.0.113.9", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi))
+
+        #expect(trace.hops.map(\.ipAddress) == ["203.0.113.1"])
+        #expect(trace.requests.isEmpty == false)
+    }
+
+    @Test("an on-link target that answers TTL 1 after a lost first probe is one hop")
+    func lostProbeThenEchoOfAnOnLinkTargetIsOneHop() async {
+        let trace = await Self.trace("192.168.1.40", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi))
+
+        Self.expectOneHop(trace, at: "192.168.1.40")
+    }
+
+    /// Routers that answer, or stay silent, before the target: the ICMP trace is kept.
+    @Test("a trace through routers to a target at TTL 3 is kept", arguments: [true, false])
+    func multiHopICMPTraceIsKept(routersAnswer: Bool) async {
+        let probe: TracerouteService.Probe = { target, ttl, _ in
+            if ttl == 3 {
+                return ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 9)
+            }
+            let router = "10.0.\(ttl).1"
+            return routersAnswer
+                ? ICMPResponse(kind: .timeExceeded(routerIP: router, originalSequence: 1), sourceIP: router, rtt: 2)
+                : ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
+        }
+
+        let trace = await Self.trace("10.20.0.10", probe: probe, evidence: Link.evidence(from: Link.wifi))
+
+        #expect(trace.hops.map(\.ipAddress) == (routersAnswer ? ["10.0.1.1", "10.0.2.1", "10.20.0.10"] : [nil, nil, "10.20.0.10"]))
+        #expect(trace.requests.isEmpty)
+    }
+
+    /// Wi-Fi and a point-to-point VPN carry the same address: the selected source doesn't
+    /// say which one sends, whatever order they are listed in.
+    @Test("a source address two interfaces share identifies neither", arguments: [
+        (true, true), (true, false), (false, true), (false, false)
+    ])
+    func sharedSourceAddressIsUnknown(wifiFirst: Bool, hasICMPSocket: Bool) async {
+        let tunnel = InterfaceAddress(address: Link.wifi.address, netmask: .max, peer: Link.address("10.8.0.1"), isPointToPoint: true)
+        let evidence = LinkEvidence(
+            interfaces: wifiFirst ? [Link.wifi, tunnel] : [tunnel, Link.wifi], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute]
+        )
+
+        #expect(!evidence.isOnLink("192.168.1.40"))
+        await Self.expectNoRoute(
+            Self.trace("192.168.1.40", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+        )
+    }
+
+    /// A network that uses public addresses: its own subnet is still traced from here (#726).
+    @Test("with no ICMP socket, an on-link public target is traced locally and check-host.net is not asked")
+    func onLinkPublicTargetStaysLocal() async {
+        let lan = InterfaceAddress(address: Link.address("203.0.113.20"), netmask: 0xFFFF_FF00)
+        let evidence = LinkEvidence(interfaces: [lan], source: lan.address, gatewayRoutes: [Link.defaultRoute])
+
+        let trace = await Self.trace("203.0.113.9", probe: Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+
+        Self.expectOneHop(trace, at: "203.0.113.9")
+    }
+
+    /// A remote route of five hops.
+    private static let fiveHops = #"{"ir1.node.check-host.net":[["#
+        + (1 ... 5).map { #"[{"host":"203.0.113.\#($0)","query_times":["1.5"]}]"# }.joined(separator: ",") + "]]}"
+
+    @Test("a remote route is cut at the hop limit asked for", arguments: [(3, 3), (5, 5), (8, 5)])
+    func remoteRouteHonoursMaxHops(maxHops: Int, shown: Int) async {
+        let trace = await Self.trace(
+            "203.0.113.9", probe: Self.echo, evidence: Link.evidence(from: Link.wifi), maxHops: maxHops, remote: Self.fiveHops
+        )
+
+        #expect(trace.hops.map(\.hopNumber) == Array(1 ... shown))
     }
 }
