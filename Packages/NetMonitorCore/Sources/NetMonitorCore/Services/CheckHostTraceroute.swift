@@ -26,7 +26,7 @@ struct CheckHostTraceroute: Sendable {
 
     /// Asks a check-host.net node to trace `host` and waits for its route.
     /// - Parameter isRunning: asked before each poll; the wait ends when it says no.
-    /// - Returns: the route, or `nil` when the service didn't give one.
+    /// - Returns: the route, or `nil` when the service didn't give one in which a hop answered.
     func hops(to host: String, isRunning: @Sendable () async -> Bool) async -> [TracerouteHop]? {
         guard var components = URLComponents(string: "https://check-host.net/check-traceroute") else {
             return nil
@@ -64,7 +64,8 @@ struct CheckHostTraceroute: Sendable {
             case .pending:
                 continue
             case .hops(let hops):
-                return hops.isEmpty ? nil : hops
+                // An error or empty result reads as hops that never answered: not a route.
+                return hops.contains { !$0.isTimeout } ? hops : nil
             case .unreadable:
                 return nil
             }
@@ -92,7 +93,7 @@ struct CheckHostTraceroute: Sendable {
     ///     <hop>:  [{"host": "185.105.238.193", "query_times": ["0.23", "0.35", "0.25"]}]
     ///             [{"query_times": [null, null, null]}]  or  [{}]  when nothing answered
     ///
-    /// Times are milliseconds, as strings.
+    /// Times are milliseconds, as strings; numbers are read too.
     static func parseResult(_ data: Data) -> PollResult {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let node = json.values.first(where: { !($0 is NSNull) })
@@ -105,7 +106,9 @@ struct CheckHostTraceroute: Sendable {
             let answer = answers.first { $0["host"] is String } ?? [:]
             let host = answer["host"] as? String
             let isAddress = host.map { IPv4Address($0) != nil } ?? false
-            let times = (answer["query_times"] as? [Any] ?? []).compactMap { ($0 as? String).flatMap(Double.init) }
+            let times = (answer["query_times"] as? [Any] ?? []).compactMap { time in
+                (time as? String).flatMap(Double.init) ?? (time as? NSNumber)?.doubleValue
+            }
             return TracerouteHop(
                 hopNumber: index + 1,
                 ipAddress: isAddress ? host : nil,

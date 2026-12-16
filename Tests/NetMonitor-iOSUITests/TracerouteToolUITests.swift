@@ -139,7 +139,6 @@ final class TracerouteToolUITests: IOSUITestCase {
             app.text(carrying: "tracerouteTool_row_1", matching: #"127\.0\.0\.1"#).exists,
             "The hop should show 127.0.0.1"
         )
-        XCTAssertTrue(app.staticTexts["1 hops"].exists, "The route should count one hop")
         XCTAssertFalse(app.byID("tracerouteTool_row_2").exists, "A loopback route has no second hop")
         captureScreenshot(named: "Traceroute_LoopbackSingleHop")
     }

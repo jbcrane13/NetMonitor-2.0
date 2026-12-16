@@ -96,6 +96,101 @@ struct CheckHostTracerouteTests {
         #expect(CheckHostTraceroute.canReach(address))
     }
 
+    // MARK: - A target that answers the first probe (#747 round 1)
+
+    /// A device that ignores `IP_TTL`: every target that answers at all answers the TTL-1 probe.
+    private static let echoAtFirstHop: TracerouteService.Peek = { target in
+        ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)
+    }
+
+    /// 192.168.1.0/24, this device at .20.
+    private static let homeNetwork = NetworkUtilities.IPv4Network(
+        networkAddress: 0xC0A8_0100, broadcastAddress: 0xC0A8_01FF, interfaceAddress: 0xC0A8_0114, netmask: 0xFFFF_FF00
+    )
+
+    /// Traces `host` on a device connected to `networks` whose TTL-1 probe is answered by the target.
+    private static func traceAnsweredAtFirstHop(
+        _ host: String, connectedTo networks: [NetworkUtilities.IPv4Network]
+    ) async -> (hops: [TracerouteHop], requests: [String]) {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            peek: echoAtFirstHop, connectedNetworks: { networks }
+        )
+        var hops: [TracerouteHop] = []
+        for await hop in await service.trace(host: host, maxHops: 2, timeout: 0.2) {
+            hops.append(hop)
+        }
+        return (hops, stub.requests)
+    }
+
+    @Test("a target on a connected network that answers the first probe is one hop")
+    func connectedTargetIsOneHop() async {
+        let trace = await Self.traceAnsweredAtFirstHop("192.168.1.40", connectedTo: [Self.homeNetwork])
+
+        #expect(trace.hops.map(\.hopNumber) == [1])
+        #expect(trace.hops.first?.ipAddress == "192.168.1.40")
+        #expect(trace.hops.first?.times == [4.2])
+        #expect(trace.requests.isEmpty)
+    }
+
+    @Test("loopback and link-local targets are one hop whatever the device is connected to", arguments: ["127.0.0.1", "169.254.10.20"])
+    func onLinkTargetIsOneHop(address: String) async {
+        let trace = await Self.traceAnsweredAtFirstHop(address, connectedTo: [])
+
+        #expect(trace.hops.map(\.ipAddress) == [address])
+        #expect(trace.requests.isEmpty)
+    }
+
+    /// The first probe's answer proves nothing when the target is beyond a router: on a device
+    /// that ignores `IP_TTL` it comes back from any distance. No route is claimed, and the
+    /// target still isn't sent to check-host.net.
+    @Test("a private target on no connected network gets no route, and no remote request", arguments: [
+        "10.20.0.10", "192.168.2.40", "172.16.5.1", "100.64.0.9"
+    ])
+    func routedPrivateTargetIsNotOneHop(address: String) async {
+        let trace = await Self.traceAnsweredAtFirstHop(address, connectedTo: [Self.homeNetwork])
+
+        #expect(trace.hops.map(\.hopNumber) == [1])
+        #expect(trace.hops.first?.isTimeout == true)
+        #expect(trace.hops.first?.ipAddress == nil)
+        #expect(trace.hops.first?.times.isEmpty == true)
+        #expect(trace.requests.isEmpty)
+    }
+
+    // MARK: - Stopping during a poll (#747 round 1)
+
+    @Test("a trace stopped while a poll is in flight shows none of the hops that poll returns")
+    func stoppingDuringAPollShowsNoHops() async {
+        let release = DispatchSemaphore(value: 0)
+        // The poll's answer is held until the trace has been stopped (10 s at most).
+        let stub = StubCheckHost { _ in
+            _ = release.wait(timeout: .now() + 10)
+            return Self.oneHop
+        }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            peek: Self.echoAtFirstHop, connectedNetworks: { [] }
+        )
+
+        let stream = await service.trace(host: "203.0.113.9", maxHops: 2, timeout: 0.2)
+        let collected = Task { () -> [TracerouteHop] in
+            var hops: [TracerouteHop] = []
+            for await hop in stream {
+                hops.append(hop)
+            }
+            return hops
+        }
+        for _ in 0 ..< 5000 where stub.polls == 0 {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(stub.polls == 1)
+        await service.stop()
+        release.signal()
+
+        #expect(await collected.value.isEmpty)
+    }
+
     // MARK: - Result shape
 
     /// The fixture is rebuilt from the three hop forms quoted in #726 (a real result from
@@ -113,6 +208,31 @@ struct CheckHostTracerouteTests {
         #expect(hops.map(\.ipAddress) == ["185.105.238.193", nil, nil])
         #expect(hops.map(\.times) == [[0.23, 0.35, 0.25], [], []])
         #expect(hops.map(\.isTimeout) == [false, true, true])
+    }
+
+    /// An error or an empty result is not a route: the caller falls back to its own probes.
+    @Test("a result in which no hop answered is no route", arguments: [
+        #"{"ir1.node.check-host.net":[[null]]}"#,
+        #"{"ir1.node.check-host.net":[[[{}],[{}],[{"query_times":[null,null,null]}]]]}"#
+    ])
+    func silentResultIsNoRoute(body: String) async {
+        let stub = StubCheckHost { _ in body }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "203.0.113.9") { true } == nil)
+        #expect(stub.polls == 1)
+    }
+
+    @Test("times given as numbers are read like times given as strings")
+    func numericTimesAreRead() {
+        let body = #"{"ir1.node.check-host.net":[[[{"host":"203.0.113.1","query_times":[1.5,"2.25",null,3]}]]]}"#
+
+        guard case .hops(let hops) = CheckHostTraceroute.parseResult(Data(body.utf8)) else {
+            Issue.record("the result did not parse into hops")
+            return
+        }
+
+        #expect(hops.map(\.times) == [[1.5, 2.25, 3]])
     }
 
     @Test("a result whose node is still null is pending")
