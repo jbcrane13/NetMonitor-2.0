@@ -123,8 +123,14 @@ final class DashboardViewModel {
         wifiService.currentWiFi
     }
 
+    /// The routed gateway, or a guessed address: for showing an address.
     var gateway: GatewayInfo? {
         gatewayService.gateway
+    }
+
+    /// The gateway the routing table named; nil for a guessed address, which may not be a router.
+    var routedGateway: GatewayInfo? {
+        gatewayService.detection?.routedGateway
     }
 
     /// SF Symbol name for the current connection type (used by iPad sidebar)
@@ -146,6 +152,11 @@ final class DashboardViewModel {
     /// Gateway latency in milliseconds (nil if not available)
     var gatewayLatency: Double? {
         gateway?.latency
+    }
+
+    /// Whether the router answered, for the Health Checks' Router row; nil when no router is known.
+    var routerReachable: Bool? {
+        gateway.map { $0.latency != nil }
     }
 
     /// Rolling latency history from GatewayService (for jitter visualization).
@@ -523,7 +534,7 @@ extension DashboardViewModel {
         gatewayNeedsAnotherLook = false
         let gateway = gatewayService.gateway
         // A guessed address is no evidence either way, so the badge claims nothing about it.
-        if gateway?.isGuessed == true {
+        if case .unavailable(guess: _?) = gatewayService.detection {
             gatewayResult = GatewayResult(found: nil, join: join, isConnected: isConnected, connectionType: connectionType)
             answeringGateway = nil
             return

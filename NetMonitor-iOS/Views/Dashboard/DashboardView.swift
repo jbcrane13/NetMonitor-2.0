@@ -123,7 +123,7 @@ struct DashboardView: View {
         }
         lastHealthRefresh = now
         healthViewModel.refresh(localInputs: HealthCheckInputs(
-            gatewayReachable: viewModel.gateway.map { $0.latency != nil },
+            gatewayReachable: viewModel.routerReachable,
             wifiRSSI: viewModel.currentWiFi?.signalDBm,
             deviceCount: viewModel.deviceCount,
             linkSpeedMbps: viewModel.currentWiFi?.linkSpeed

@@ -1,0 +1,225 @@
+import Testing
+import Foundation
+@testable import NetMonitor_iOS
+import NetMonitorCore
+
+/// #722: what the Home badge and the dashboard make of a gateway detection, by where the
+/// address came from: the routing table, or a guess from the subnet when the table named none.
+@Suite("Dashboard gateway provenance")
+@MainActor
+struct DashboardGatewayProvenanceTests {
+    private let defaults: UserDefaults
+    private let monitor = MockNetworkMonitorService()
+    private let gateway = MockGatewayService()
+    /// The network joins the app has seen; a test's `noteResume()` is a move to another network.
+    private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+    private let routerAddress = "192.168.1.1"
+
+    init() throws {
+        let suiteName = "DashboardGatewayProvenanceTests.\(UUID().uuidString)"
+        defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private func makeVM(gatewayService: (any GatewayServiceProtocol)? = nil) -> DashboardViewModel {
+        DashboardViewModel(
+            networkMonitor: monitor,
+            wifiService: MockWiFiInfoService(),
+            gatewayService: gatewayService ?? gateway,
+            publicIPService: MockPublicIPService(),
+            deviceDiscoveryService: MockDeviceDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            pingService: MockPingService(),
+            activityLog: ToolActivityLog(),
+            userDefaults: defaults,
+            joinClock: join
+        )
+    }
+
+    /// The last look was recorded for the network the phone is on: the next pass does not look again.
+    private func expectNoFurtherLook(_ vm: DashboardViewModel) async {
+        let looks = gateway.detectCallCount
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == looks)
+    }
+
+    private func answeringPing() -> MockPingService {
+        let ping = MockPingService()
+        ping.mockResults = [PingResult(sequence: 1, host: routerAddress, ttl: 64, time: 10.0, isTimeout: false)]
+        return ping
+    }
+
+    /// The real gateway service over a mock ping. `routed` is what the routing table names;
+    /// `guess` is the subnet's first host, nil when the phone has no IPv4 address.
+    private func gatewayService(_ ping: MockPingService, routed: String?, guess: String? = "192.168.1.1") -> GatewayService {
+        GatewayService(pingService: ping, routedGateway: { routed }, subnetGuess: { guess }, joinClock: join)
+    }
+
+    /// Leaving Home cancels the refresh under way. Its ping stream ends without a reply, which
+    /// says nothing about the router.
+    @Test func aCancelledProbeIsNotAGatewayThatStoppedAnswering() async {
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        ping.holdsStreamOpen = true
+        let refresh = Task { await vm.refresh() }
+        #expect(await received(2, from: ping.probeStarts.stream))
+        refresh.cancel()
+        await refresh.value
+        #expect(vm.monitoringBadge == .live)
+
+        // The look that was cut short is still owed.
+        ping.holdsStreamOpen = false
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 3)
+    }
+
+    /// A router in the routing table that ignores pings is there.
+    @Test func aRoutedGatewayThatIgnoresPingsIsNotAFailure() async {
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), routed: routerAddress))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    // MARK: - A guess, or nothing at all (lead review rounds 4 and 5 on PR #738)
+
+    /// The routing table named no gateway. A silent first host is no evidence that a router is gone.
+    @Test func aGuessedAddressThatIsSilentIsNotAFailure() async {
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), routed: nil))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// Nor is a guessed address that answered and then stopped: it may never have been the router.
+    @Test func aGuessedAddressThatStopsAnsweringIsNotAFailure() async {
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: nil))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        ping.mockResults = []
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// No route and no IPv4 address to guess from, through the real service: nothing is known.
+    @Test func noRouteAndNoAddressIsNotAFailure() async {
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), routed: nil, guess: nil))
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// A probe finishes and the router answers; then the path monitor's first report changes
+    /// the path without a join. On the new path a router at the same address ignores pings: the
+    /// answer on the other path is not its history.
+    @Test func anAnswerOnAnotherPathIsNotHistoryForThisOne() async {
+        monitor.connectionType = .ethernet
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 5)
+        let vm = makeVM()
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        monitor.connectionType = .wifi
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .live)
+    }
+
+    /// An inconclusive look was still made on one network: after a join the loop looks again at
+    /// once, as it does for any other result.
+    @Test func aJoinAfterAGuessIsFollowedByAnotherLook() async {
+        let ping = MockPingService()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: nil))
+        await vm.refresh()
+        #expect(ping.pingCallCount == 1)
+
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+    }
+
+    /// So too after a path change that is not a join.
+    @Test func aPathChangeAfterAGuessIsFollowedByAnotherLook() async {
+        monitor.connectionType = .ethernet
+        let ping = MockPingService()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: nil))
+        await vm.refresh()
+        #expect(ping.pingCallCount == 1)
+
+        monitor.connectionType = .wifi
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+
+        // Once looked at on this path, the loop goes back to waiting out the interval.
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+    }
+
+    /// And when there was not even an address to guess: the look still belongs to its network.
+    @Test func aJoinAfterALookWithNoAddressIsFollowedByAnotherLook() async {
+        let vm = makeVM()
+        await vm.refresh()
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        await expectNoFurtherLook(vm)
+    }
+
+    /// The router answers; one read of the routing table then names no gateway; the next names
+    /// the router again and it is silent. The inconclusive look in between neither made nor
+    /// erased the router's history on this network.
+    @Test func anInconclusiveLookDoesNotEraseAnEarlierAnswer() async {
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 2)
+        await vm.refresh()
+
+        gateway.isGuess = true
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        gateway.isGuess = false
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// The same when the inconclusive look had no address to guess.
+    @Test func aLookWithNoAddressDoesNotEraseAnEarlierAnswer() async {
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 2)
+        await vm.refresh()
+
+        gateway.gateway = nil
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .live)
+
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// A guessed address is shown as an address. Its reply is not the router's latency, and
+    /// neither its reply nor its silence says whether the router can be reached.
+    @Test func aGuessedAddressIsNotARouterMeasurement() async {
+        let vm = makeVM()
+        gateway.isGuess = true
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 5)
+        await vm.refresh()
+        #expect(vm.gateway?.ipAddress == routerAddress)
+        #expect(vm.routedGateway == nil)
+        #expect(vm.gatewayLatency == nil)
+        #expect(vm.routerReachable == nil)
+        #expect(vm.recentEvents.contains { $0.tool == "Gateway" } == false)
+
+        gateway.isGuess = false
+        await vm.refresh()
+        #expect(vm.routedGateway == GatewayInfo(ipAddress: routerAddress, latency: 5))
+        #expect(vm.gatewayLatency == 5)
+        #expect(vm.routerReachable == true)
+        #expect(vm.recentEvents.contains { $0.tool == "Gateway" })
+    }
+}

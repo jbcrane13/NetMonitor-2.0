@@ -13,6 +13,7 @@ final class UITestNoGatewayService: GatewayServiceProtocol {
     }
 
     let gateway: GatewayInfo? = nil
+    let detection: GatewayDetection? = .unavailable(guess: nil)
     let isLoading = false
     let latencyHistory: [Double] = []
 

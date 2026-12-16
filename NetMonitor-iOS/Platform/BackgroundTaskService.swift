@@ -183,15 +183,20 @@ final class BackgroundTaskService {
 
     /// The widget's gateway latency after a finished detection. No gateway, or one that did not
     /// answer, removes the value, so the widget never shows the last network's latency (#722).
-    func saveWidgetGateway(_ gateway: GatewayInfo?, to defaults: UserDefaults) {
+    private func saveWidgetGateway(_ detection: GatewayDetection?, gateway: GatewayInfo?, to defaults: UserDefaults) {
         defaults.set(gateway?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
     }
 
-    func handleRefreshTask(
-        _ task: some BackgroundTaskHandle,
-        gatewayService: any GatewayServiceProtocol = GatewayService(),
-        widgetDefaults: UserDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
-    ) async {
+    /// The gateway latency worth an alert, if any.
+    func highLatencyAlert(
+        for detection: GatewayDetection?, gateway: GatewayInfo?, threshold: Int?
+    ) -> (host: String, latency: Double, threshold: Int)? {
+        guard let gateway, let latency = gateway.latency, let threshold, latency > Double(threshold) else { return nil }
+        return (gateway.ipAddress, latency, threshold)
+    }
+
+    func handleRefreshTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
+        let gatewayService = environment.gatewayService
         let taskStartTime = Date()
         Self.logger.info("📱 Refresh task started")
 
@@ -237,17 +242,17 @@ final class BackgroundTaskService {
         }
 
         // Update shared UserDefaults for widget
-        let defaults = widgetDefaults
+        let defaults = environment.widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        saveWidgetGateway(gatewayService.gateway, to: defaults)
+        saveWidgetGateway(gatewayService.detection, gateway: gatewayService.gateway, to: defaults)
 
         if let gateway = gatewayService.gateway {
             Self.logger.debug("Gateway detected: \(gateway.ipAddress)")
 
             // Trigger high latency notification if above threshold
-            if let latency = gateway.latency, let threshold = notifications.highLatencyAlertThreshold, latency > Double(threshold) {
-                let host = gateway.ipAddress
+            let alert = highLatencyAlert(for: gatewayService.detection, gateway: gateway, threshold: notifications.highLatencyAlertThreshold)
+            if let (host, latency, threshold) = alert {
                 await post([(.highLatency(name: nil, host: host, latencyMs: latency, thresholdMs: threshold), { [notifications] body in
                     notifications.notifyHighLatency(host: host, latency: latency, generatedBody: body)
                 })], wordBodies: !taskCancelled)
@@ -262,7 +267,7 @@ final class BackgroundTaskService {
             return
         }
         Self.logger.debug("Checking monitoring targets...")
-        await checkMonitoringTargets()
+        await checkMonitoringTargets(in: environment)
 
         guard !taskCancelled else {
             Self.logger.info("Task cancelled before widget reload")
@@ -270,17 +275,14 @@ final class BackgroundTaskService {
         }
         // Reload widget timeline
         Self.logger.debug("Reloading widget timelines")
-        WidgetCenter.shared.reloadAllTimelines()
+        environment.reloadWidgets()
 
         // Last, so a slow probe never delays the widget (#491).
-        await recordHealthSample(isCancelled: { taskCancelled })
+        await recordHealthSample(in: environment) { taskCancelled }
     }
 
-    func handleSyncTask(
-        _ task: some BackgroundTaskHandle,
-        gatewayService: any GatewayServiceProtocol = GatewayService(),
-        widgetDefaults: UserDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
-    ) async {
+    func handleSyncTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
+        let gatewayService = environment.gatewayService
         let taskStartTime = Date()
         Self.logger.info("🔄 Sync task started")
 
@@ -316,7 +318,7 @@ final class BackgroundTaskService {
         }
 
         let networkMonitor = NetworkMonitorService.shared
-        let publicIPService = PublicIPService()
+        let publicIPService = environment.publicIPService
 
         // Full network check
         Self.logger.debug("Detecting gateway...")
@@ -330,10 +332,10 @@ final class BackgroundTaskService {
         await publicIPService.fetchPublicIP(forceRefresh: true)
 
         // Update shared UserDefaults for widget
-        let defaults = widgetDefaults
+        let defaults = environment.widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        saveWidgetGateway(gatewayService.gateway, to: defaults)
+        saveWidgetGateway(gatewayService.detection, gateway: gatewayService.gateway, to: defaults)
 
         if let gateway = gatewayService.gateway {
             Self.logger.debug("Gateway: \(gateway.ipAddress)")
@@ -350,7 +352,7 @@ final class BackgroundTaskService {
             return
         }
         Self.logger.debug("Checking monitoring targets...")
-        await checkMonitoringTargets()
+        await checkMonitoringTargets(in: environment)
 
         guard !taskCancelled else {
             Self.logger.info("Task cancelled before widget reload")
@@ -358,7 +360,7 @@ final class BackgroundTaskService {
         }
         // Reload widget timeline
         Self.logger.debug("Reloading widget timelines")
-        WidgetCenter.shared.reloadAllTimelines()
+        environment.reloadWidgets()
     }
 
     func scheduleNetworkScanTask() {
@@ -617,7 +619,7 @@ extension BackgroundTaskService {
 // MARK: - Monitoring Target Checks
 
 extension BackgroundTaskService {
-    private func checkMonitoringTargets() async {
+    func checkMonitoringTargets() async {
         let checkStartTime = Date()
 
         // The app's own container (or the one kept fallback), never a second one over the same file.

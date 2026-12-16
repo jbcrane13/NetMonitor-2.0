@@ -6,7 +6,7 @@ import NetworkScanKit
 @MainActor
 @Observable
 final class GatewayService: GatewayServiceProtocol {
-    private(set) var gateway: GatewayInfo?
+    private(set) var detection: GatewayDetection?
     private(set) var isLoading: Bool = false
     private(set) var lastError: String?
 
@@ -15,20 +15,30 @@ final class GatewayService: GatewayServiceProtocol {
     private(set) var latencyHistory: [Double] = []
 
     private let pingService: any PingServiceProtocol
-    /// One read of the routing table for each detection.
-    private let routeLookup: @Sendable () -> NetworkUtilities.DefaultRouteLookup
-    /// The subnet's first host, used only when the table could not be read.
+    /// The default gateway the routing table names, read once for each detection; nil when it
+    /// names none the app can be sure of, which is not evidence that there is none.
+    private let routedGateway: @Sendable () -> String?
+    /// The subnet's first host, used only when the table named no gateway.
     private let subnetGuess: @Sendable () -> String?
     private static let maxHistory = 60
 
     init(
         pingService: any PingServiceProtocol = PingService(),
-        routeLookup: @escaping @Sendable () -> NetworkUtilities.DefaultRouteLookup = { NetworkUtilities.lookUpDefaultRoute() },
-        subnetGuess: @escaping @Sendable () -> String? = { NetworkUtilities.guessGatewayFromSubnet() }
+        routedGateway: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() },
+        subnetGuess: @escaping @Sendable () -> String? = { NetworkUtilities.guessGatewayFromSubnet() },
+        joinClock: NetworkJoinClock = .shared
     ) {
         self.pingService = pingService
-        self.routeLookup = routeLookup
+        self.routedGateway = routedGateway
         self.subnetGuess = subnetGuess
+    }
+
+    var gateway: GatewayInfo? {
+        switch detection {
+        case let .routed(gateway): gateway
+        case let .unavailable(guess): guess
+        case nil: nil
+        }
     }
 
     func detectGateway() async {
@@ -37,28 +47,14 @@ final class GatewayService: GatewayServiceProtocol {
 
         defer { isLoading = false }
 
-        // A routed gateway is the gateway even if it ignores pings. A table with no default
-        // route has none, whatever answers nearby. A table that could not be read leaves only
-        // a guess, marked as one: answering does not make it a router.
-        let gatewayIP: String
-        let isGuessed: Bool
-        switch routeLookup() {
-        case let .gateway(address):
-            (gatewayIP, isGuessed) = (address, false)
-        case .noDefaultRoute:
+        let routed = routedGateway()
+        guard let address = routed ?? subnetGuess() else {
             lastError = "Could not detect gateway"
-            gateway = nil
+            detection = .unavailable(guess: nil)
             return
-        case .unavailable:
-            guard let guess = subnetGuess() else {
-                lastError = "Could not detect gateway"
-                gateway = nil
-                return
-            }
-            (gatewayIP, isGuessed) = (guess, true)
         }
 
-        let latency = await measureLatency(to: gatewayIP)
+        let latency = await measureLatency(to: address)
 
         // A probe cut short has measured nothing: the last measurement stands.
         guard !Task.isCancelled else { return }
@@ -70,13 +66,8 @@ final class GatewayService: GatewayServiceProtocol {
             }
         }
 
-        gateway = GatewayInfo(
-            ipAddress: gatewayIP,
-            macAddress: nil,
-            vendor: nil,
-            latency: latency,
-            isGuessed: isGuessed
-        )
+        let measured = GatewayInfo(ipAddress: address, macAddress: nil, vendor: nil, latency: latency)
+        detection = routed == nil ? .unavailable(guess: measured) : .routed(measured)
     }
 
     /// Measure gateway latency via ICMP ping (3 probes, best of 3).
