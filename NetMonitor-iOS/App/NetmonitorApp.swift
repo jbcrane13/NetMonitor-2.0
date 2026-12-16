@@ -159,7 +159,10 @@ struct NetmonitorApp: App {
     /// are up, and again when onboarding is dismissed. Not before onboarding has asked for local
     /// network access: the scan would raise that prompt first.
     private func scanAtLaunch() {
-        guard environment.discoveryRefresh.allowsAutomaticScan(.launch) else { return }
+        // Not for a launch in the background (a refresh task, a Shortcut): that work runs its own
+        // scan, which the service would ignore during this one. The first time the app is opened
+        // then counts as a return, which scans.
+        guard scenePhase != .background, environment.discoveryRefresh.allowsAutomaticScan(.launch) else { return }
         // Detects and saves the local network first, so the scan's devices are filed under it. On a
         // network other than the one last saved, the network change scans it itself.
         if networkChangeMonitor?.checkNow() == true {

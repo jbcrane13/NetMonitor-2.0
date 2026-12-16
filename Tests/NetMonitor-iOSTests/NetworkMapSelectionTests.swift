@@ -41,7 +41,8 @@ struct NetworkMapSelectionTests {
 
     private func makeMap(
         _ discovery: GatedDiscoveryService, _ manager: NetworkProfileManager, _ defaults: UserDefaults,
-        gateway: any GatewayServiceProtocol = MockGatewayService()
+        gateway: any GatewayServiceProtocol = MockGatewayService(),
+        phonesNetwork: @escaping @MainActor () -> NetworkProfile? = { nil }
     ) -> NetworkMapViewModel {
         NetworkMapViewModel(
             deviceDiscoveryService: discovery,
@@ -51,7 +52,7 @@ struct NetworkMapSelectionTests {
             networkProfileManager: manager,
             pingService: MockPingService(),
             userDefaults: defaults,
-            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: { nil })
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: phonesNetwork)
         )
     }
 
@@ -90,6 +91,37 @@ struct NetworkMapSelectionTests {
         #expect(discovery.scans.map { $0?.id } == [office.id, lab.id], "each pick scans the network that was picked")
         #expect(manager.profiles.first { $0.id == office.id }?.deviceCount == 1)
         #expect(manager.profiles.first { $0.id == lab.id }?.deviceCount == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theScanButtonsScanOfThePhonesNetworkExcusesTheNextMapEntry() async {
+        let defaults = makeDefaults()
+        let home = NetworkProfile(
+            id: UUID(), interfaceName: "en0", ipAddress: "192.168.1.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0xC0A8_0100, broadcastAddress: 0xC0A8_01FF, interfaceAddress: 0xC0A8_0107, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi, name: "Home", gatewayIP: "192.168.1.1", subnet: "192.168.1.0/24", isLocal: true, discoveryMethod: .auto
+        )
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [home] })
+        let discovery = GatedDiscoveryService()
+        // The phone's network as the app detects it: the saved local network, while an interface is on it.
+        let map = makeMap(discovery, manager, defaults, phonesNetwork: {
+            NetworkProfileManager.currentProfile(active: { [home] }, saved: { manager.localProfile })
+        })
+        let ender = Task {
+            while !Task.isCancelled {
+                discovery.endScan()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await map.refresh()
+        let scannedByTheButton = discovery.scans.map { $0?.id }
+
+        await map.enterMap()
+        ender.cancel()
+
+        #expect(scannedByTheButton.count == 1 && scannedByTheButton.first != .some(nil), "the button scans the saved local network")
+        #expect(discovery.scans.count == 1, "which is the phone's network, so entering the Map does not scan it again")
     }
 
     @Test(.timeLimit(.minutes(1))) func aStoppedScanLeavesNoLastScannedOnItsNetwork() async {
