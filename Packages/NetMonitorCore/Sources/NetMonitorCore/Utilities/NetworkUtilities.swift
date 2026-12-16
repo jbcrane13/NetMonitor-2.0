@@ -6,6 +6,8 @@ private let kRTF_UP: Int32      = 0x1
 private let kRTF_GATEWAY: Int32 = 0x2
 private let kRTA_DST: Int32     = 0x1
 private let kRTA_GATEWAY: Int32 = 0x2
+private let kRTF_HOST: Int32    = 0x4
+private let kRTA_NETMASK: Int32 = 0x4
 
 private struct RouteMetrics {
     var rmx_locks: UInt32
@@ -258,6 +260,69 @@ public enum NetworkUtilities {
         guard gateway.sin_family == sa_family_t(AF_INET) else { return nil }
 
         return ipv4String(from: gateway.sin_addr)
+    }
+
+    // MARK: - Gateway routes
+
+    /// An IPv4 route that goes through a gateway.
+    struct GatewayRoute: Sendable, Equatable {
+        var destination: UInt32
+        var netmask: UInt32
+    }
+
+    /// The size of a routing-table message's header.
+    static let routeMessageHeaderSize = MemoryLayout<RouteMsgHdr>.size
+
+    /// Every IPv4 route through a gateway, from the routing table; nil when it can't be read.
+    static func gatewayRoutes() -> [GatewayRoute]? {
+        var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
+        var length = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: length)
+        guard length == 0 || sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return nil }
+        return parseGatewayRoutes(Array(buffer.prefix(length)))
+    }
+
+    /// Reads the routes through a gateway out of a routing-table dump; nil when the dump is malformed.
+    static func parseGatewayRoutes(_ buffer: [UInt8]) -> [GatewayRoute]? {
+        let headerSize = MemoryLayout<RouteMsgHdr>.size
+        var routes: [GatewayRoute] = []
+        var offset = 0
+        while offset < buffer.count {
+            guard offset + headerSize <= buffer.count else { return nil }
+            let header = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: RouteMsgHdr.self) }
+            let end = offset + Int(header.rtm_msglen)
+            guard Int(header.rtm_msglen) >= headerSize, end <= buffer.count else { return nil }
+            defer { offset = end }
+            guard header.rtm_flags & kRTF_UP != 0, header.rtm_flags & kRTF_GATEWAY != 0, header.rtm_addrs & kRTA_DST != 0 else { continue }
+
+            // The addresses follow the header in flag order, each padded to four bytes.
+            var position = offset + headerSize
+            func next() -> ArraySlice<UInt8>? {
+                guard position < end else { return nil }
+                let length = Int(buffer[position])
+                let slice = buffer[position ..< min(end, position + max(length, 1))]
+                position += length == 0 ? 4 : (length + 3) & ~3
+                return slice
+            }
+            // Bytes 4-7 of a sockaddr_in are the address; a netmask may be cut short.
+            func address(_ socketAddress: ArraySlice<UInt8>) -> UInt32 {
+                (4 ..< 8).reduce(UInt32(0)) { value, index in
+                    value << 8 | UInt32(index < socketAddress.count ? socketAddress[socketAddress.startIndex + index] : 0)
+                }
+            }
+            guard let destination = next(), destination.count >= 8, destination[destination.startIndex + 1] == UInt8(AF_INET) else { continue }
+            if header.rtm_addrs & kRTA_GATEWAY != 0 {
+                _ = next()
+            }
+            var netmask = UInt32.max
+            if header.rtm_flags & kRTF_HOST == 0 {
+                guard header.rtm_addrs & kRTA_NETMASK != 0, let mask = next() else { continue }
+                netmask = address(mask)
+            }
+            routes.append(GatewayRoute(destination: address(destination), netmask: netmask))
+        }
+        return routes
     }
 
     private static func ipv4String(from address: in_addr) -> String? {

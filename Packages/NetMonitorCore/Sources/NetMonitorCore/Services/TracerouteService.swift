@@ -25,27 +25,35 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     private let checkHost: CheckHostTraceroute
     private let peek: Peek?
-    private let connectedNetworks: @Sendable () -> [NetworkUtilities.IPv4Network]
+    private let isOnLink: OnLink
+    private let tcpProbeOverride: TCPProbe?
 
-    /// The TTL-1 probe's answer for a target.
-    typealias Peek = @Sendable (_ targetIP: String) async -> ICMPResponse
+    /// The TTL-1 probe's answer for a target, or nil when no ICMP socket opens.
+    typealias Peek = @Sendable (_ targetIP: String) async -> ICMPResponse?
+    /// Whether there is evidence a target is on a link this device is on.
+    typealias OnLink = @Sendable (_ targetIP: String) -> Bool
+    /// One TCP probe of a target with a TTL.
+    typealias TCPProbe = @Sendable (_ targetIP: String, _ ttl: Int32) -> TCPProbeResult
 
     public init() {
         checkHost = CheckHostTraceroute()
         peek = nil
-        connectedNetworks = Self.connectedIPv4Networks
+        isOnLink = LinkEvidence.isOnLink
+        tcpProbeOverride = nil
     }
 
     /// Test seam: replaces the check-host.net client, the TTL-1 probe (no ICMP socket is
-    /// opened when one is given) and the networks this device is directly connected to.
+    /// opened when one is given), the on-link evidence and the TCP probe.
     init(
         checkHost: CheckHostTraceroute,
         peek: Peek? = nil,
-        connectedNetworks: @escaping @Sendable () -> [NetworkUtilities.IPv4Network] = TracerouteService.connectedIPv4Networks
+        isOnLink: @escaping OnLink = LinkEvidence.isOnLink,
+        tcpProbe: TCPProbe? = nil
     ) {
         self.checkHost = checkHost
         self.peek = peek
-        self.connectedNetworks = connectedNetworks
+        self.isOnLink = isOnLink
+        tcpProbeOverride = tcpProbe
     }
 
     // MARK: - Public API
@@ -109,28 +117,29 @@ public actor TracerouteService: TracerouteServiceProtocol {
         }
 
         // Try ICMP traceroute first; fall back to HTTP (check-host.net) when ICMP
-        // sockets are unavailable, then to TCP probing as last resort.
+        // can't trace, then to TCP probing as last resort.
         //
         // iOS sandbox caveat: ICMPSocket() may succeed (SOCK_DGRAM/IPPROTO_ICMP is
         // allowed) but setsockopt(IP_TTL) can be silently ignored on some iOS builds,
         // causing TTL to remain at the system default (64) so the probe reaches the
-        // destination at TTL=1 — the "only 1 hop" bug. Detect this by checking
-        // whether the first probe returned echoReply (destination reached) at TTL=1:
-        // if so, TTL setting is broken and we fall through to the HTTP fallback.
+        // destination at TTL=1 — the "only 1 hop" bug. So a TTL=1 peek comes first, and
+        // an echo reply to it is believed only with evidence the target is on this device's
+        // link (``LinkEvidence``).
         var icmpSucceeded = false
         // A loopback or private target means nothing to a remote node, so it is never
         // sent to check-host.net (#726).
         let remoteNodeCanReachTarget = CheckHostTraceroute.canReach(targetIP)
         let socket = peek == nil ? try? ICMPSocket() : nil
-        // Peek: send a TTL=1 probe and check if we get Time Exceeded back.
-        // If we get echoReply at TTL=1, the packet bypassed TTL limiting → ICMP
-        // is unusable for traceroute on this device; fall through to HTTP fallback.
         var peekResponse: ICMPResponse?
         if let peek {
             peekResponse = await peek(targetIP)
         } else if let socket {
             peekResponse = await socket.sendProbe(to: targetIP, ttl: 1, timeout: 1.5)
         }
+        // Stopped during the peek: nothing it found is shown, and nothing is asked of a remote node.
+        guard isRunning else { return }
+
+        var targetEchoedAtFirstHop = false
         if let peekResponse {
             switch (peekResponse.kind, socket) {
             case (.timeExceeded, let socket?):
@@ -145,9 +154,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     timeout: timeout,
                     continuation: continuation
                 )
-            case (.echoReply, _) where isDirectlyConnected(targetIP):
-                // A target on a network this device is connected to answers at TTL=1
-                // because it is one hop away.
+            case (.echoReply, _) where isOnLink(targetIP):
                 icmpSucceeded = true
                 continuation.yield(TracerouteHop(
                     hopNumber: 1,
@@ -156,18 +163,13 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     times: [peekResponse.rtt],
                     isTimeout: false
                 ))
-            case (.echoReply, _) where !remoteNodeCanReachTarget:
-                // A private target beyond a router answered at TTL=1, so this device
-                // ignores IP_TTL and can't trace the route itself. A remote node can't
-                // reach the target, and the TCP fallback relies on IP_TTL too: it would
-                // report the target as hop 1. The trace ends with one unanswered hop,
-                // which claims no route but doesn't say why (#747).
-                icmpSucceeded = true
-                continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
             case (.echoReply, _):
-                // Destination replied at TTL=1 — setsockopt(IP_TTL) is being ignored.
-                // Fall through to HTTP fallback below.
-                icmpSucceeded = false
+                // The target answered at TTL=1 with nothing to show it is on this device's
+                // link: either setsockopt(IP_TTL) is being ignored, or the target really
+                // is one hop away by a path that proves nothing (a tunnel, a route this
+                // device can't read). The two can't be told apart, so ICMP is not used.
+                // Fall through to the fallbacks.
+                targetEchoedAtFirstHop = true
             case (_, let socket?):
                 // Timeout/error at TTL=1 on a local network is suspicious but possible
                 // (some routers don't respond). Give ICMP a chance anyway.
@@ -181,41 +183,28 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     continuation: continuation
                 )
             case (_, nil):
-                // Only a test's peek has no socket to trace with.
+                // A test's peek that timed out: there is no socket to trace with.
                 break
             }
         }
+        guard !icmpSucceeded else { return }
 
-        // Remaining case (#747): with no ICMP socket nothing shows whether this device honours
-        // IP_TTL, so a private target beyond a router still goes to the TCP fallback, which
-        // reports it as hop 1 if the device ignores IP_TTL.
-        if !icmpSucceeded {
-            let httpSucceeded = remoteNodeCanReachTarget
-                ? await performHTTPTracerouteFallback(host: host, continuation: continuation)
-                : false
-            if !httpSucceeded {
-                await performTCPFallback(
-                    host: host,
-                    targetIP: targetIP,
-                    maxHops: maxHops,
-                    timeout: timeout,
-                    continuation: continuation
-                )
-            }
+        if remoteNodeCanReachTarget {
+            guard await !performHTTPTracerouteFallback(host: host, continuation: continuation) else { return }
+        } else if targetEchoedAtFirstHop {
+            // No remote node can reach a private target, and the TCP fallback relies on
+            // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
+            // ends with one unanswered hop: it claims no route, and can't say why (#750).
+            continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
+            return
         }
-    }
-
-    // MARK: - Connected Networks
-
-    /// Whether `ipv4` is one hop away by its address alone: loopback, link-local, or on a
-    /// network this device is connected to.
-    private func isDirectlyConnected(_ ipv4: String) -> Bool {
-        guard let address = NetworkUtilities.ipv4ToUInt32(ipv4) else { return false }
-        // 127.0.0.0/8 and 169.254.0.0/16 are never routed.
-        if address >> 24 == 127 || address >> 16 == 0xA9FE {
-            return true
-        }
-        return connectedNetworks().contains { $0.contains(ipAddress: ipv4) }
+        await performTCPFallback(
+            host: host,
+            targetIP: targetIP,
+            maxHops: maxHops,
+            timeout: timeout,
+            continuation: continuation
+        )
     }
 
     // MARK: - Real ICMP Traceroute
@@ -363,7 +352,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Send probesPerHop probes at this TTL, matching standard traceroute behaviour
             for _ in 0..<probesPerHop {
-                let result = tcpProbe(host: targetIP, port: port, timeout: timeout, ttl: Int32(ttl))
+                let result = tcpProbeOverride?(targetIP, Int32(ttl))
+                    ?? tcpProbe(host: targetIP, port: port, timeout: timeout, ttl: Int32(ttl))
                 switch result {
                 case .connected(let rtt), .refused(let rtt):
                     probeTimes.append(rtt)
@@ -372,6 +362,14 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     // Intermediate hop dropped packet (TTL expired) or no response — keep going
                     break
                 }
+            }
+
+            // Reached at TTL 1 without being on this device's link: the probe wasn't held to
+            // one hop, or the target is one hop through a tunnel. A TCP probe can't tell
+            // which, so no route is claimed.
+            if destinationReached, ttl == 1, !isOnLink(targetIP) {
+                continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
+                break
             }
 
             let allTimeout = probeTimes.isEmpty
@@ -391,13 +389,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - TCP Probe
 
-    private enum ProbeResult {
-        case connected(Double)   // RTT in milliseconds
-        case refused(Double)     // Host responded with RST (still reachable)
-        case timeout
-        case error
-    }
-
     /// Attempts a TCP connection to measure reachability and latency.
     ///
     /// - Parameters:
@@ -413,7 +404,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         port: UInt16,
         timeout: TimeInterval,
         ttl: Int32? = nil
-    ) -> ProbeResult {
+    ) -> TCPProbeResult {
         let startTime = ContinuousClock.now
 
         let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -422,7 +413,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // Set IP TTL before connecting when performing traceroute probes
         if let ttlValue = ttl {
             var ttlOption = ttlValue
-            setsockopt(fd, IPPROTO_IP, IP_TTL, &ttlOption, socklen_t(MemoryLayout<Int32>.size))
+            // A probe sent with the default TTL would reach the target at any hop.
+            guard setsockopt(fd, IPPROTO_IP, IP_TTL, &ttlOption, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                close(fd)
+                return .error
+            }
         }
 
         // Set non-blocking
@@ -528,38 +523,124 @@ public actor TracerouteService: TracerouteServiceProtocol {
     }
 }
 
-// MARK: - Connected Networks
+// MARK: - TCP probe result
 
-extension TracerouteService {
-    /// The IPv4 network of every address on every interface that is up, VPN tunnels
-    /// included, and the far end of each point-to-point link.
-    static func connectedIPv4Networks() -> [NetworkUtilities.IPv4Network] {
+enum TCPProbeResult: Sendable {
+    /// Connected; round-trip time in milliseconds.
+    case connected(Double)
+    /// The host answered with a reset: still reached.
+    case refused(Double)
+    case timeout
+    case error
+}
+
+// MARK: - Link evidence
+
+/// One IPv4 address of an interface that is up.
+struct InterfaceAddress: Sendable, Equatable {
+    var address: UInt32
+    var netmask: UInt32
+    /// The far end of a point-to-point link.
+    var peer: UInt32?
+    var isPointToPoint = false
+}
+
+/// What this device knows about how it would reach a target, and what that proves.
+///
+/// A target is on a link this device is on, one hop away, only when all of this holds:
+/// - the kernel sends to it from an interface's own address (the route it selected uses
+///   that interface);
+/// - the target is in that interface's subnet or, for a point-to-point interface, is one
+///   of the link's two ends. A tunnel's netmask and routes say what is sent into it, not
+///   what is at its far end;
+/// - the routing table can be read, and no route through a gateway that is at least as
+///   specific as the link's own route covers the target.
+///
+/// Loopback needs none of it. Anything else is unknown, not a hop count: when the source
+/// address or the routing table can't be read, nothing is claimed. It cannot show a mesh
+/// VPN peer is one hop away (it is on no interface's subnet), so such a peer is unknown too.
+struct LinkEvidence: Sendable {
+    var interfaces: [InterfaceAddress]
+    /// The address the kernel sends from to reach the target; nil when it couldn't be learned.
+    var source: UInt32?
+    /// The routes that go through a gateway; nil when the routing table couldn't be read.
+    var gatewayRoutes: [NetworkUtilities.GatewayRoute]?
+
+    func isOnLink(_ ipv4: String) -> Bool {
+        guard let target = NetworkUtilities.ipv4ToUInt32(ipv4) else { return false }
+        // 127.0.0.0/8 never leaves the device.
+        if target >> 24 == 127 {
+            return true
+        }
+        guard let source, let gatewayRoutes, let interface = interfaces.first(where: { $0.address == source }) else {
+            return false
+        }
+        let linkMask: UInt32
+        if interface.isPointToPoint {
+            guard target == interface.address || target == interface.peer else { return false }
+            linkMask = .max
+        } else {
+            guard target & interface.netmask == interface.address & interface.netmask else { return false }
+            linkMask = interface.netmask
+        }
+        return !gatewayRoutes.contains { route in
+            route.netmask.nonzeroBitCount >= linkMask.nonzeroBitCount && target & route.netmask == route.destination & route.netmask
+        }
+    }
+
+    /// The evidence this device has now for `ipv4`.
+    static func isOnLink(_ ipv4: String) -> Bool {
+        LinkEvidence(interfaces: currentInterfaces(), source: selectedSource(for: ipv4), gatewayRoutes: NetworkUtilities.gatewayRoutes())
+            .isOnLink(ipv4)
+    }
+
+    /// The address the kernel would send from to reach `ipv4`: connecting a UDP socket picks
+    /// the route and sends nothing.
+    static func selectedSource(for ipv4: String) -> UInt32? {
+        var target = sockaddr_in()
+        target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        target.sin_family = sa_family_t(AF_INET)
+        target.sin_port = UInt16(33434).bigEndian
+        guard inet_pton(AF_INET, ipv4, &target.sin_addr) == 1 else { return nil }
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        let connected = withUnsafePointer(to: &target) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        var local = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &local) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        guard connected == 0, named == 0, local.sin_addr.s_addr != 0 else { return nil }
+        return UInt32(bigEndian: local.sin_addr.s_addr)
+    }
+
+    /// Every IPv4 address of every interface that is up, bar loopback.
+    static func currentInterfaces() -> [InterfaceAddress] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
         defer { freeifaddrs(ifaddr) }
 
         func ipv4(_ address: UnsafeMutablePointer<sockaddr>?) -> UInt32? {
-            guard let address, address.pointee.sa_family == UInt8(AF_INET) else { return nil }
-            return UInt32(bigEndian: UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr)
-        }
-        func network(_ address: UInt32, _ mask: UInt32) -> NetworkUtilities.IPv4Network {
-            NetworkUtilities.IPv4Network(
-                networkAddress: address & mask, broadcastAddress: address & mask | ~mask, interfaceAddress: address, netmask: mask
-            )
+            address.map { UInt32(bigEndian: UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr) }
         }
 
-        var networks: [NetworkUtilities.IPv4Network] = []
+        var addresses: [InterfaceAddress] = []
         for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let interface = pointer.pointee
             let flags = Int32(interface.ifa_flags)
             guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
-                  let address = ipv4(interface.ifa_addr), let mask = ipv4(interface.ifa_netmask)
+                  interface.ifa_addr?.pointee.sa_family == UInt8(AF_INET),
+                  let address = ipv4(interface.ifa_addr), let netmask = ipv4(interface.ifa_netmask)
             else { continue }
-            networks.append(network(address, mask))
-            if flags & IFF_POINTOPOINT != 0, let peer = ipv4(interface.ifa_dstaddr) {
-                networks.append(network(peer, .max))
-            }
+            let isPointToPoint = flags & IFF_POINTOPOINT != 0
+            addresses.append(InterfaceAddress(
+                address: address, netmask: netmask, peer: isPointToPoint ? ipv4(interface.ifa_dstaddr) : nil, isPointToPoint: isPointToPoint
+            ))
         }
-        return networks
+        return addresses
     }
 }
