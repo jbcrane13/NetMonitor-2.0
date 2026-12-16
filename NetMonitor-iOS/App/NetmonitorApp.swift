@@ -148,9 +148,9 @@ struct NetmonitorApp: App {
     /// scanned or the network the phone is on now. Not under unit tests.
     private func startScanRecovery() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        let discovery = environment.deviceDiscovery
+        let refresh = environment.discoveryRefresh
         ScanRecovery.shared.rescan = { profile in
-            Task { await discovery.scanNetwork(profile: profile ?? CurrentNetwork.detected()) }
+            Task { await refresh.replaceDroppedScan(of: profile) }
         }
         DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
     }
@@ -183,7 +183,7 @@ struct NetmonitorApp: App {
             clock: UITestBootstrap.scanClock ?? Date.init,
             onSaved: { [presence, sharedModelContainer] networks, devices in
                 // Rows were reconciled: a new replacement chain (#628).
-                ScanRecovery.shared.scanSaved()
+                ScanRecovery.shared.scanSaved(networks: networks)
                 presence.refresh()
                 // The dashboard count and the widget, from the saved devices this scan updated (#594).
                 SavedDeviceSummaryModel.shared.publish(

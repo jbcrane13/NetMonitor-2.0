@@ -70,8 +70,8 @@ final class ScanRecovery {
         replacements.reset()
     }
 
-    /// A scan's rows were reconciled: a new chain.
-    func scanSaved() {
+    /// A scan's rows were reconciled, for `networks`: a new chain.
+    func scanSaved(networks: Set<UUID>) {
         replacements.reset()
     }
 }

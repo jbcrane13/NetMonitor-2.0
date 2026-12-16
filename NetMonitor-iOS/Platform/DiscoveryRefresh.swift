@@ -108,6 +108,12 @@ final class DiscoveryRefresh {
         return discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
     }
 
+    /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil
+    /// the network the phone is on.
+    func replaceDroppedScan(of manual: NetworkProfile?) async {
+        await discovery.scanNetwork(profile: manual ?? network())
+    }
+
     private func needsScan(_ trigger: Trigger) -> Bool {
         switch trigger {
         case .launch, .foregroundReturn, .networkChange:

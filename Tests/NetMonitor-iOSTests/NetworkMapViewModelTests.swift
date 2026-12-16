@@ -508,4 +508,62 @@ extension NetworkMapViewModelTests {
         #expect(discovery.scans.map { $0?.id } == [nil, branch.id])
         #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned != nil, "the branch's own scan ran to the end")
     }
+
+    @Test(.timeLimit(.minutes(1))) func twoNetworksPickedDuringAScanEachRecordTheirOwnScan() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let office = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Office"),
+              let lab = manager.addProfile(gateway: "172.16.2.1", subnet: "172.16.2.0/24", name: "Lab") else {
+            Issue.record("no manual networks")
+            return
+        }
+        let discovery = GatedDiscoveryService()
+        discovery.results = [
+            office.id: ["172.16.1.1", "172.16.1.20"].map {
+                DiscoveredDevice(ipAddress: $0, latency: 1, discoveredAt: Date(), networkProfileID: office.id)
+            },
+            // The gateway does not answer here.
+            lab.id: [DiscoveredDevice(ipAddress: "172.16.2.30", latency: 1, discoveredAt: Date(), networkProfileID: lab.id)]
+        ]
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: refresh
+        )
+
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        // Both are picked, one after the other, while the launch scan still runs.
+        let pickedOffice = Task { _ = await vm.selectNetwork(id: office.id) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(50))
+        let pickedLab = Task { _ = await vm.selectNetwork(id: lab.id) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(50))
+        // Ends each scan in turn until both picks have returned, so a failing run ends too.
+        let ender = Task {
+            while !Task.isCancelled {
+                discovery.endScan()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await launch.value
+        await pickedOffice.value
+        await pickedLab.value
+        ender.cancel()
+
+        #expect(Set(discovery.scans.dropFirst().compactMap { $0?.id }) == [office.id, lab.id])
+        let savedOffice = manager.profiles.first { $0.id == office.id }
+        let savedLab = manager.profiles.first { $0.id == lab.id }
+        #expect(savedOffice?.lastScanned != nil)
+        #expect(savedOffice?.deviceCount == 2, "the Office scan's devices, though the Lab is the one picked now")
+        #expect(savedOffice?.gatewayReachable == true)
+        #expect(savedLab?.lastScanned != nil)
+        #expect(savedLab?.deviceCount == 1)
+        #expect(savedLab?.gatewayReachable == false)
+    }
 }
