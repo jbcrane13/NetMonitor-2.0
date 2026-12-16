@@ -29,9 +29,9 @@ final class DashboardViewModel {
     /// Whether the last finished refresh found a gateway, and the network it ran on; nil until
     /// one finishes (#722).
     private var gatewayResult: GatewayResult?
-    /// The last gateway that answered on this network, so one that stops answering is told from
-    /// one that never does.
-    private var answeringGateway: (ip: String, join: JoinToken)?
+    /// The last gateway that answered on this network and path, so one that stops answering is
+    /// told from one that never does.
+    private var answeringGateway: AnsweringGateway?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -494,11 +494,18 @@ extension DashboardViewModel {
         return result.found
     }
 
-    /// The gateway's address is still known, or guessed from the subnet, when the router is down:
-    /// so a gateway that answered before on this network and did not this time counts as not
-    /// found. One that has never answered may only ignore pings. A detection the phone changed
-    /// network or path during describes neither and is dropped: the path monitor's first report
-    /// is not a join, so the path is compared too.
+    private struct AnsweringGateway {
+        let ip: String
+        let join: JoinToken
+        let isConnected: Bool
+        let connectionType: ConnectionType
+    }
+
+    /// A routed gateway's address is still known when the router is down: so one that answered
+    /// before on this network and path and did not this time counts as not found. One that has
+    /// never answered may only ignore pings. A detection the phone changed network or path
+    /// during describes neither and is dropped: the path monitor's first report is not a join,
+    /// so the path is compared too.
     private func recordGatewayResult(startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType)) {
         guard joinClock.isCurrent(join), path == (isConnected, connectionType) else {
             gatewayResult = nil
@@ -507,12 +514,22 @@ extension DashboardViewModel {
             return
         }
         gatewayNeedsAnotherLook = false
-        if answeringGateway?.join != join {
+        let gateway = gatewayService.gateway
+        // A guessed address is no evidence either way, so the badge claims nothing about it.
+        if gateway?.isGuessed == true {
+            gatewayResult = nil
+            answeringGateway = nil
+            return
+        }
+        // An answer under another join or on another path is not this network's history.
+        if let answered = answeringGateway,
+           answered.join != join || (answered.isConnected, answered.connectionType) != path {
             answeringGateway = nil
         }
-        let gateway = gatewayService.gateway
         if let gateway, gateway.latency != nil {
-            answeringGateway = (gateway.ipAddress, join)
+            answeringGateway = AnsweringGateway(
+                ip: gateway.ipAddress, join: join, isConnected: path.isConnected, connectionType: path.connectionType
+            )
         }
         let stoppedAnswering = gateway?.latency == nil && gateway?.ipAddress == answeringGateway?.ip
         gatewayResult = GatewayResult(

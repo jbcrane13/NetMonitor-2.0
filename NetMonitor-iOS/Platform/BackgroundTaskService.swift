@@ -181,11 +181,10 @@ final class BackgroundTaskService {
         setTaskCompleted(success)
     }
 
-    /// The widget's gateway latency after a finished detection.
+    /// The widget's gateway latency after a finished detection. No gateway, or one that did not
+    /// answer, removes the value, so the widget never shows the last network's latency (#722).
     func saveWidgetGateway(_ gateway: GatewayInfo?, to defaults: UserDefaults) {
-        if let gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
-        }
+        defaults.set(gateway?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
     }
 
     func handleRefreshTask(
