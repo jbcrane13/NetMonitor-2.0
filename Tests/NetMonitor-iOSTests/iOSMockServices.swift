@@ -264,8 +264,13 @@ final class MockPublicIPService: PublicIPServiceProtocol {
     var ispInfo: ISPInfo? = nil
     var isLoading: Bool = false
     var fetchCallCount = 0
+    /// Awaited inside each fetch: a test holds a refresh open with it.
+    var onFetch: (@MainActor () async -> Void)?
 
-    func fetchPublicIP(forceRefresh: Bool) async { fetchCallCount += 1 }
+    func fetchPublicIP(forceRefresh: Bool) async {
+        fetchCallCount += 1
+        await onFetch?()
+    }
 }
 
 // MARK: - Mock Device Discovery Service

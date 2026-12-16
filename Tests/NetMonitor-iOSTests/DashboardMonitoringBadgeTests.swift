@@ -12,6 +12,7 @@ struct DashboardMonitoringBadgeTests {
     private let monitor = MockNetworkMonitorService()
     private let gateway = MockGatewayService()
     private let discovery = MockDeviceDiscoveryService()
+    private let publicIP = MockPublicIPService()
     /// The network joins the app has seen; a test's `noteResume()` is a move to another network.
     private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
 
@@ -26,7 +27,7 @@ struct DashboardMonitoringBadgeTests {
             networkMonitor: monitor,
             wifiService: MockWiFiInfoService(),
             gatewayService: gateway,
-            publicIPService: MockPublicIPService(),
+            publicIPService: publicIP,
             deviceDiscoveryService: discovery,
             macConnectionService: MockMacConnectionService(),
             networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
@@ -222,6 +223,74 @@ struct DashboardMonitoringBadgeTests {
         let vm = makeVM()
         await vm.refresh()
         monitor.isConnected = true
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// Lead review round 2 on PR #738: the phone changes network while a refresh is looking for
+    /// the gateway, and that refresh is still waiting for the public IP at the loop's next pass.
+    /// The pass can't refresh, so the look it owes must wait for the next one, not the interval.
+    @Test func aLookOwedWhileARefreshIsRunningIsKeptForTheNextPass() async {
+        let vm = makeVM()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        gateway.onDetect = { [join] in join.noteResume() }
+        let refresh = Task { await vm.refresh() }
+        while publicIP.fetchCallCount == 0 {
+            await Task.yield()
+        }
+        gateway.onDetect = nil
+
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 1)
+
+        release.finish()
+        await refresh.value
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// The same when a join drops a finished gateway result while the refresh is still running.
+    @Test func aJoinAfterDetectionInARunningRefreshIsFollowedByAnotherLook() async {
+        let vm = makeVM()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let refresh = Task { await vm.refresh() }
+        while publicIP.fetchCallCount == 0 {
+            await Task.yield()
+        }
+        join.noteResume()
+
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 1)
+
+        release.finish()
+        await refresh.value
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 2)
+        #expect(vm.monitoringBadge == .noGateway)
+    }
+
+    /// And for a path change: the launch refresh has its gateway result and is waiting for the
+    /// public IP when the path monitor's first report lands.
+    @Test func aPathChangeInARunningRefreshIsFollowedByAnotherLook() async {
+        monitor.isConnected = false
+        let vm = makeVM()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let refresh = Task { await vm.refresh() }
+        while publicIP.fetchCallCount == 0 {
+            await Task.yield()
+        }
+        monitor.isConnected = true
+
+        await vm.autoRefreshTick()
+        #expect(gateway.detectCallCount == 1)
+
+        release.finish()
+        await refresh.value
         await vm.autoRefreshTick()
         #expect(gateway.detectCallCount == 2)
         #expect(vm.monitoringBadge == .noGateway)
