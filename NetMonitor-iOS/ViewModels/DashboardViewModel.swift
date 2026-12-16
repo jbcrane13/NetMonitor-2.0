@@ -151,12 +151,12 @@ final class DashboardViewModel {
 
     /// Gateway latency in milliseconds (nil if not available)
     var gatewayLatency: Double? {
-        gateway?.latency
+        routedGateway?.latency
     }
 
     /// Whether the router answered, for the Health Checks' Router row; nil when no router is known.
     var routerReachable: Bool? {
-        gateway.map { $0.latency != nil }
+        routedGateway.map { $0.latency != nil }
     }
 
     /// Rolling latency history from GatewayService (for jitter visualization).
@@ -269,7 +269,7 @@ final class DashboardViewModel {
         }
 
         // Log gateway check — only on significant change
-        if let gw = gatewayService.gateway {
+        if let gw = routedGateway {
             let shouldLog: Bool
             if let latency = gw.latency, let last = lastLoggedGatewayLatency {
                 // Log if latency changed by >30% or crossed a threshold
@@ -486,8 +486,9 @@ extension DashboardViewModel {
 
     /// What a refresh learned about the gateway, with the network it was measured on.
     private struct GatewayResult {
-        /// nil when the address was only a guess: the result claims nothing, but still belongs
-        /// to the network it was made on.
+        /// false when a routed gateway that answered on this network and path did not answer
+        /// this time. nil when the routing table named no gateway: the look claims nothing,
+        /// but still belongs to the network it was made on.
         let found: Bool?
         /// Taken before the detection started: any join since makes the result another network's.
         let join: JoinToken
@@ -495,9 +496,10 @@ extension DashboardViewModel {
         let connectionType: ConnectionType
     }
 
-    /// Whether the last finished refresh found a gateway; nil until one finishes, and once the
-    /// phone is no longer on the network it ran on. The join says so for a move between two
-    /// networks of one type; the path says so at once, since the view observes it.
+    /// Whether the last finished refresh found the gateway answering (see `GatewayResult.found`);
+    /// nil until one finishes, and once the phone is no longer on the network it ran on. The
+    /// join says so for a move between two networks of one type; the path says so at once,
+    /// since the view observes it.
     private var lastRefreshFoundGateway: Bool? {
         currentGatewayResult?.found
     }
@@ -521,9 +523,10 @@ extension DashboardViewModel {
 
     /// A routed gateway's address is still known when the router is down: so one that answered
     /// before on this network and path and did not this time counts as not found. One that has
-    /// never answered may only ignore pings. A detection the phone changed network or path
-    /// during describes neither and is dropped: the path monitor's first report is not a join,
-    /// so the path is compared too.
+    /// never answered may only ignore pings. A look that named no routed gateway says nothing
+    /// either way, and leaves an earlier answer on this network and path standing. A detection
+    /// the phone changed network or path during describes neither and is dropped: the path
+    /// monitor's first report is not a join, so the path is compared too.
     private func recordGatewayResult(startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType)) {
         guard joinClock.isCurrent(join), path == (isConnected, connectionType) else {
             gatewayResult = nil
@@ -532,27 +535,21 @@ extension DashboardViewModel {
             return
         }
         gatewayNeedsAnotherLook = false
-        let gateway = gatewayService.gateway
-        // A guessed address is no evidence either way, so the badge claims nothing about it.
-        if case .unavailable(guess: _?) = gatewayService.detection {
-            gatewayResult = GatewayResult(found: nil, join: join, isConnected: isConnected, connectionType: connectionType)
-            answeringGateway = nil
-            return
-        }
         // An answer under another join or on another path is not this network's history.
         if let answered = answeringGateway,
            answered.join != join || (answered.isConnected, answered.connectionType) != path {
             answeringGateway = nil
         }
-        if let gateway, gateway.latency != nil {
-            answeringGateway = AnsweringGateway(
-                ip: gateway.ipAddress, join: join, isConnected: path.isConnected, connectionType: path.connectionType
-            )
+        var found: Bool?
+        if let router = gatewayService.detection?.routedGateway {
+            if router.latency != nil {
+                answeringGateway = AnsweringGateway(
+                    ip: router.ipAddress, join: join, isConnected: path.isConnected, connectionType: path.connectionType
+                )
+            }
+            found = router.latency != nil || router.ipAddress != answeringGateway?.ip
         }
-        let stoppedAnswering = gateway?.latency == nil && gateway?.ipAddress == answeringGateway?.ip
-        gatewayResult = GatewayResult(
-            found: gateway != nil && !stoppedAnswering, join: join, isConnected: isConnected, connectionType: connectionType
-        )
+        gatewayResult = GatewayResult(found: found, join: join, isConnected: isConnected, connectionType: connectionType)
     }
 
     /// The join clock is not observed, so the loop drops another network's result within a few

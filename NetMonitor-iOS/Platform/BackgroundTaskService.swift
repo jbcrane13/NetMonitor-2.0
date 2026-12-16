@@ -181,18 +181,11 @@ final class BackgroundTaskService {
         setTaskCompleted(success)
     }
 
-    /// The widget's gateway latency after a finished detection. No gateway, or one that did not
-    /// answer, removes the value, so the widget never shows the last network's latency (#722).
-    private func saveWidgetGateway(_ detection: GatewayDetection?, gateway: GatewayInfo?, to defaults: UserDefaults) {
-        defaults.set(gateway?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
-    }
-
-    /// The gateway latency worth an alert, if any.
-    func highLatencyAlert(
-        for detection: GatewayDetection?, gateway: GatewayInfo?, threshold: Int?
-    ) -> (host: String, latency: Double, threshold: Int)? {
-        guard let gateway, let latency = gateway.latency, let threshold, latency > Double(threshold) else { return nil }
-        return (gateway.ipAddress, latency, threshold)
+    /// The widget's gateway latency after a finished detection: the routed gateway's. No such
+    /// gateway, or one that did not answer, removes the value, so the widget never shows the
+    /// last network's latency or a guessed host's (#722).
+    private func saveWidgetGateway(_ router: GatewayInfo?, to defaults: UserDefaults) {
+        defaults.set(router?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
     }
 
     func handleRefreshTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
@@ -245,14 +238,16 @@ final class BackgroundTaskService {
         let defaults = environment.widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        saveWidgetGateway(gatewayService.detection, gateway: gatewayService.gateway, to: defaults)
+        // A guessed host may not be the router: its latency is neither saved nor alerted on.
+        let router = gatewayService.detection?.routedGateway
+        saveWidgetGateway(router, to: defaults)
 
-        if let gateway = gatewayService.gateway {
+        if let gateway = router {
             Self.logger.debug("Gateway detected: \(gateway.ipAddress)")
 
             // Trigger high latency notification if above threshold
-            let alert = highLatencyAlert(for: gatewayService.detection, gateway: gateway, threshold: notifications.highLatencyAlertThreshold)
-            if let (host, latency, threshold) = alert {
+            if let latency = gateway.latency, let threshold = notifications.highLatencyAlertThreshold, latency > Double(threshold) {
+                let host = gateway.ipAddress
                 await post([(.highLatency(name: nil, host: host, latencyMs: latency, thresholdMs: threshold), { [notifications] body in
                     notifications.notifyHighLatency(host: host, latency: latency, generatedBody: body)
                 })], wordBodies: !taskCancelled)
@@ -330,12 +325,17 @@ final class BackgroundTaskService {
         }
         Self.logger.debug("Fetching public IP...")
         await publicIPService.fetchPublicIP(forceRefresh: true)
+        // An expired task writes nothing more: the widget may hold newer data by now.
+        guard !taskCancelled else {
+            Self.logger.info("Task cancelled after public IP fetch")
+            return
+        }
 
         // Update shared UserDefaults for widget
         let defaults = environment.widgetDefaults
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        saveWidgetGateway(gatewayService.detection, gateway: gatewayService.gateway, to: defaults)
+        saveWidgetGateway(gatewayService.detection?.routedGateway, to: defaults)
 
         if let gateway = gatewayService.gateway {
             Self.logger.debug("Gateway: \(gateway.ipAddress)")

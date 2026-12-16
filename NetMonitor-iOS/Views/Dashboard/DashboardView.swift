@@ -334,12 +334,12 @@ struct TacticalHUDHeader: View {
                                             endPoint: .bottom
                                         )
                                     )
-                                if let latency = viewModel.gateway?.latency {
+                                if let latency = viewModel.gatewayLatency {
                                     Text("\(latency, specifier: "%.0f") ms")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                                         .foregroundStyle(Theme.Colors.textSecondary)
                                 }
-                            } else if let latency = viewModel.gateway?.latency {
+                            } else if let latency = viewModel.gatewayLatency {
                                 // No WiFi info — show latency as hero
                                 Text("\(latency, specifier: "%.0f") ms")
                                     .font(.system(size: 24, weight: .semibold, design: .rounded))
@@ -489,7 +489,7 @@ struct RefinedNetworkHealthCard: View {
         }
         var parts: [String] = []
         parts.append("\(viewModel.deviceCount) devices")
-        if let latency = viewModel.gateway?.latency {
+        if let latency = viewModel.gatewayLatency {
             parts.append("Gateway \(Int(latency))ms")
         }
         if let signal = viewModel.currentWiFi?.signalStrength {

@@ -49,7 +49,8 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     /// is doing now before the result of its last refresh.
     /// - Parameters:
     ///   - autoRefreshInterval: seconds between automatic refreshes; 0 is Manual.
-    ///   - gatewayFound: whether the last finished refresh on this path found a gateway; nil before one finishes.
+    ///   - gatewayFound: false when a routed gateway that answered on this network and path did not
+    ///     answer the last finished refresh; nil when that refresh could name no gateway, and before one finishes.
     static func resolve(
         isConnected: Bool,
         connectionType: ConnectionType,

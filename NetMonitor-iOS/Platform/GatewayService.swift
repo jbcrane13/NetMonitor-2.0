@@ -6,13 +6,18 @@ import NetworkScanKit
 @MainActor
 @Observable
 final class GatewayService: GatewayServiceProtocol {
-    private(set) var detection: GatewayDetection?
     private(set) var isLoading: Bool = false
     private(set) var lastError: String?
 
-    /// Rolling history of recent latency measurements (newest first, max 60).
-    /// Used by the dashboard jitter/stability visualization.
+    /// The routed gateway's recent latencies (newest first, max 60), for the dashboard's jitter
+    /// and stability chart. A guessed host's replies are not among them.
     private(set) var latencyHistory: [Double] = []
+
+    /// The last finished detection and the join it started under. Map, Tools and the dashboard
+    /// each show what their service holds, so a detection on another network that is cut short
+    /// drops it: the old network's gateway is not left standing as this one's (#722).
+    private var finished: (detection: GatewayDetection, join: JoinToken)?
+    private let joinClock: NetworkJoinClock
 
     private let pingService: any PingServiceProtocol
     /// The default gateway the routing table names, read once for each detection; nil when it
@@ -31,6 +36,12 @@ final class GatewayService: GatewayServiceProtocol {
         self.pingService = pingService
         self.routedGateway = routedGateway
         self.subnetGuess = subnetGuess
+        self.joinClock = joinClock
+    }
+
+    /// What the last finished detection established; nil until one finishes.
+    var detection: GatewayDetection? {
+        finished?.detection
     }
 
     var gateway: GatewayInfo? {
@@ -47,27 +58,34 @@ final class GatewayService: GatewayServiceProtocol {
 
         defer { isLoading = false }
 
+        let join = joinClock.token(for: nil)
         let routed = routedGateway()
         guard let address = routed ?? subnetGuess() else {
             lastError = "Could not detect gateway"
-            detection = .unavailable(guess: nil)
+            record(.unavailable(guess: nil), under: join)
             return
         }
 
         let latency = await measureLatency(to: address)
 
-        // A probe cut short has measured nothing: the last measurement stands.
-        guard !Task.isCancelled else { return }
-
-        if let latency {
-            latencyHistory.insert(latency, at: 0)
-            if latencyHistory.count > Self.maxHistory {
-                latencyHistory = Array(latencyHistory.prefix(Self.maxHistory))
+        // A probe cut short has measured nothing, and one the phone changed network during
+        // measured the old network. The last measurement stands only if it is this network's.
+        guard !Task.isCancelled, joinClock.isCurrent(join) else {
+            if finished?.join != join || !joinClock.isCurrent(join) {
+                finished = nil
             }
+            return
         }
 
         let measured = GatewayInfo(ipAddress: address, macAddress: nil, vendor: nil, latency: latency)
-        detection = routed == nil ? .unavailable(guess: measured) : .routed(measured)
+        record(routed == nil ? .unavailable(guess: measured) : .routed(measured), under: join)
+    }
+
+    private func record(_ detection: GatewayDetection, under join: JoinToken) {
+        if let latency = detection.routedGateway?.latency {
+            latencyHistory = Array(([latency] + latencyHistory).prefix(Self.maxHistory))
+        }
+        finished = (detection, join)
     }
 
     /// Measure gateway latency via ICMP ping (3 probes, best of 3).

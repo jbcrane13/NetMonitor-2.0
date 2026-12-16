@@ -150,20 +150,7 @@ struct GatewayServiceTests {
         #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 10.0))
     }
 
-    // MARK: - A gateway belongs to the network it was found on (two-axis review, round 5)
-
-    /// Map and Tools each keep a service of their own and show what it holds. After a move to
-    /// another network that is the old network's router.
-    @Test func aGatewayFoundBeforeAJoinIsNotThisNetworks() async {
-        let svc = service(answeringPing(), routed: router)
-        await svc.detectGateway()
-        #expect(svc.gateway != nil)
-
-        join.noteResume()
-        #expect(svc.gateway == nil)
-        #expect(svc.detection == nil)
-        #expect(svc.latencyHistory.isEmpty)
-    }
+    // MARK: - A detection cut short on another network (two-axis review, round 5)
 
     /// The phone moves, and the detection on the new network is cut short: the old network's
     /// gateway is not left standing as if it were this one's.
@@ -181,30 +168,31 @@ struct GatewayServiceTests {
         #expect(svc.gateway == nil)
     }
 
-    /// The phone moves while the gateway is being measured: the answer is the old network's.
+    /// The phone moves while the gateway is being measured: the answer is the old network's,
+    /// and so is the one held from before.
     @Test func aDetectionThatSpansAJoinIsDropped() async {
         let ping = answeringPing()
-        ping.holdsStreamOpen = true
         let svc = service(ping, routed: router)
+        await svc.detectGateway()
+
+        ping.holdsStreamOpen = true
         let probe = Task { await svc.detectGateway() }
-        #expect(await received(1, from: ping.probeStarts.stream))
+        #expect(await received(2, from: ping.probeStarts.stream))
         join.noteResume()
         ping.finishHeldStreams()
         await probe.value
         #expect(svc.gateway == nil)
-        #expect(svc.latencyHistory.isEmpty)
     }
 
-    /// The Map looks for the gateway only when it has none, so it must not hold on to the last
-    /// network's: after a join, opening the Map looks again.
-    @Test func theMapLooksAgainAfterAJoin() async throws {
+    /// The Map shows what its own service holds. A rescan on a new network that is cut short,
+    /// as when the user leaves the Map, must not leave the old network's gateway on it.
+    @Test func aMapRescanCutShortAfterAJoinShowsNoGateway() async throws {
         let suiteName = "GatewayServiceTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let ping = answeringPing()
-        let discovery = MockDeviceDiscoveryService()
         let map = NetworkMapViewModel(
-            deviceDiscoveryService: discovery,
+            deviceDiscoveryService: MockDeviceDiscoveryService(),
             gatewayService: service(ping, routed: router),
             bonjourService: MockBonjourDiscoveryService(),
             macConnectionService: MockMacConnectionService(),
@@ -214,12 +202,13 @@ struct GatewayServiceTests {
         )
         await map.startScan()
         #expect(map.gateway?.ipAddress == router)
-        #expect(ping.pingCallCount == 1)
 
         join.noteResume()
+        ping.holdsStreamOpen = true
+        let rescan = Task { await map.startScan(forceRefresh: true) }
+        #expect(await received(2, from: ping.probeStarts.stream))
+        rescan.cancel()
+        await rescan.value
         #expect(map.gateway == nil)
-        await map.startScan()
-        #expect(ping.pingCallCount == 2)
-        #expect(map.gateway?.ipAddress == router)
     }
 }

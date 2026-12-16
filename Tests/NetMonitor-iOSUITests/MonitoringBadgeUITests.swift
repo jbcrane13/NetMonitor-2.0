@@ -80,7 +80,7 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
 }
 
 /// The longest word, NO GATEWAY (as long as MONITORING, which was cut short), at an accessibility
-/// text size. `UITEST_NO_GATEWAY` gives the dashboard a refresh that finds no gateway.
+/// text size. `UITEST_NO_GATEWAY` gives the dashboard a router that answers one refresh in four.
 @MainActor
 final class MonitoringBadgeLargeTextNoGatewayUITests: IOSUITestCase {
     override var additionalLaunchArguments: [String] {
@@ -93,9 +93,18 @@ final class MonitoringBadgeLargeTextNoGatewayUITests: IOSUITestCase {
 
     func testNoGatewayIsNotClippedAtAnAccessibilityTextSize() {
         XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
+
+        // Pull to refresh until a refresh finds the router that answered silent.
+        let window = app.windows.firstMatch
+        var wentQuiet = false
+        for _ in 0..<10 where !wentQuiet {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                .press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+            wentQuiet = waitForMonitoringBadge("NO GATEWAY", timeout: 4)
+        }
         XCTAssertTrue(
-            waitForMonitoringBadge("NO GATEWAY", timeout: 20),
-            "After a refresh that found no gateway the badge should say NO GATEWAY, got '\(monitoringBadge.label)'"
+            wentQuiet,
+            "Once the router that answered stops answering the badge should say NO GATEWAY, got '\(monitoringBadge.label)'"
         )
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_NoGateway")
