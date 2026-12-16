@@ -92,6 +92,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private var reservedScan = 0
     /// How many times the phone has joined another network (`rescanAfterNetworkChange`).
     private var networkChanges = 0
+    /// The network of the scan holding the slot, until it ends or is stopped.
+    private var scanningProfile: NetworkProfile?
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
     private var progressCoalescer = ScanProgressCoalescer()
 
@@ -190,24 +192,17 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Public API
 
     public func scanNetwork(subnet: String? = nil) async {
-        guard let scan = reserveScan() else { return }
-        let task = Task {
-            await self.performScan(scan, subnet: subnet, profile: nil)
-        }
-        scanTask = task
-        await task.value
+        await runScan(subnet: subnet, profile: nil)
     }
 
     public func scanNetwork(profile: NetworkProfile?) async {
-        guard let scan = reserveScan() else { return }
-        let task = Task {
-            await self.performScan(scan, subnet: nil, profile: profile)
-        }
-        scanTask = task
-        await task.value
+        await runScan(subnet: nil, profile: profile)
     }
 
     private func performScan(_ scan: Int, subnet: String? = nil, profile: NetworkProfile? = nil) async {
+        defer { releaseScan(scan) }
+        // Stopped, or ended by a network change, while it waited for a stopped scan to leave.
+        guard !Task.isCancelled else { return }
         // The path the scan's device observations start on (#628).
         let token = joinClock.token(for: profile?.id)
         let scanTarget: ScanTarget
@@ -231,20 +226,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         discoveredDevicesToken = cachedTokensByKey[cacheKey] ?? .unverified
         progressCoalescer = ScanProgressCoalescer()
 
-        defer {
-            // A stopped scan still winding down when the next one started leaves that one's state alone.
-            if reservedScan == scan {
-                isScanning = false
-                scanPhase = .idle
-                scanTask = nil
-            }
-        }
-
         // If paired with Mac, kick off its scan early (it runs in parallel)
         let macConnected = macConnectionService?.connectionState.isConnected ?? false
         if macConnected {
             await macConnectionService?.send(command: CommandPayload(action: .scanDevices))
         }
+        guard !Task.isCancelled else { return }
 
         // Start Bonjour discovery early — runs during ARP + TCP phases
         let bonjourService = BonjourDiscoveryService()
@@ -279,7 +266,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             guard shouldPublish else { return }
 
             let snapshot = await engineRef.accumulator.snapshot()
-            guard let self else { return }
+            // A stopped scan publishes nothing more.
+            guard let self, !Task.isCancelled else { return }
             self.scanProgress = progress
             self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
             self.discoveredDevicesToken = token
@@ -303,6 +291,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         guard !Task.isCancelled else { return }
         await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected)
         await identifyDevices(context: context, nameResolver: nameResolver)
+        guard !Task.isCancelled else { return }
         await flushToMainActor(token: token, progress: 0.95, profileID: profileID)
 
         // Final sort and flush
@@ -413,8 +402,11 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         )
     }
 
+    /// Ends the running scan. `isScanning` turns false at once; the scan keeps the engine until
+    /// its task has left, and a scan asked for meanwhile waits for that (`runScan`).
     public func stopScan() {
         isScanning = false
+        scanningProfile = nil
         scanTask?.cancel()
     }
 
@@ -635,6 +627,31 @@ extension DeviceDiscoveryService {
         return reservedScan
     }
 
+    /// Takes the slot and runs the scan, after a stopped scan still winding down has left: that one
+    /// is cancelled but may be in a step that takes a while to notice, and it shares the engine and
+    /// the published list.
+    private func runScan(subnet: String?, profile: NetworkProfile?) async {
+        guard let scan = reserveScan() else { return }
+        scanningProfile = profile
+        let leaving = scanTask
+        let task = Task {
+            await leaving?.value
+            await self.performScan(scan, subnet: subnet, profile: profile)
+        }
+        scanTask = task
+        await task.value
+    }
+
+    /// Gives the slot back, unless a later scan has taken it: a stopped scan still winding down
+    /// when the next one was asked for leaves that one's state alone.
+    private func releaseScan(_ scan: Int) {
+        guard reservedScan == scan else { return }
+        isScanning = false
+        scanPhase = .idle
+        scanTask = nil
+        scanningProfile = nil
+    }
+
     /// Called when the device has joined a different network: drops the old network's
     /// devices from the list, lets a scan of the old network wind down (it shares `engine`),
     /// then scans the new one. The old network's devices stay in its cache for next time.
@@ -646,6 +663,13 @@ extension DeviceDiscoveryService {
         networkChanges += 1
         let change = networkChanges
         while let running = scanTask {
+            // A manual network's scan is not replaced by the scan of the network joined: it counts
+            // as dropped, so its caller leaves no trace of it and it gets its own replacement (#628).
+            if isScanning, let interrupted = scanningProfile, !(interrupted.isLocal && interrupted.discoveryMethod == .auto) {
+                scanningProfile = nil
+                droppedScanCount += 1
+                onScanDropped?(interrupted)
+            }
             running.cancel()
             await running.value
             guard change == networkChanges else { return }

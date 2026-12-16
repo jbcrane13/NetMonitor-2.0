@@ -221,7 +221,7 @@ struct DiscoveryScanReservationTests {
         mac.gate.finish()
         await end(scans, first, latest)
 
-        #expect(started == 2, "the old network's scan, then one scan for both changes")
+        #expect(started == 1, "one scan for both changes; the old network's, ended before its engine run, starts none")
         #expect(held.count == 1, "one scan owns the engine")
         #expect(held.first?.hasPrefix("10.0.2.") == true, "and it is of the network joined last")
         #expect(scanning)
