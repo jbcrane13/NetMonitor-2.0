@@ -156,15 +156,17 @@ final class ToolsViewModel {
     func pingGateway() async {
         await gatewayService.detectGateway()
 
-        if let gateway = gatewayService.gateway {
-            let resultText = "\(gateway.ipAddress) • \(gateway.latencyText ?? "Connected")"
-            lastGatewayResult = resultText
+        // Only the gateway the routing table names is reported: a guessed host may not be the
+        // router. One that did not answer was not reached (#722).
+        if let gateway = gatewayService.detection?.routedGateway {
+            let result = gateway.latencyText ?? "timeout"
+            lastGatewayResult = "\(gateway.ipAddress) • \(result)"
 
             addActivity(
                 tool: "Ping",
                 target: gateway.ipAddress,
-                result: gateway.latencyText ?? "Connected",
-                success: true
+                result: result,
+                success: gateway.latency != nil
             )
 
             // Clear result after 5 seconds
@@ -173,7 +175,7 @@ final class ToolsViewModel {
                 lastGatewayResult = nil
             }
         } else {
-            lastGatewayResult = "No gateway found"
+            lastGatewayResult = "Could not detect gateway"
 
             // Clear result after 5 seconds
             Task {

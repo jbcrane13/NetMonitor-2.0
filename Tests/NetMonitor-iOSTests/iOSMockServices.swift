@@ -66,28 +66,31 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     /// One signal as each probe starts, for a test that must wait for one from another task.
     let probeStarts = AsyncStream<Void>.makeStream()
     /// The held probes, by the number of the `ping` call that started each (1 is the first).
-    private var held: [Int: AsyncStream<PingResult>.Continuation] = [:]
+    private let held = OSAllocatedUnfairLock(initialState: [Int: AsyncStream<PingResult>.Continuation]())
 
     /// Lets every held probe answer with `mockResults` and end.
     func finishHeldStreams() {
-        held.keys.sorted().forEach(finishHeldStream)
+        held.withLock { $0.keys.sorted() }.forEach(finishHeldStream)
     }
 
     /// Lets the held probe that the `call`th `ping` started answer with `mockResults` and end.
     func finishHeldStream(_ call: Int) {
-        guard let probe = held.removeValue(forKey: call) else { return }
+        guard let probe = held.withLock({ $0.removeValue(forKey: call) }) else { return }
         mockResults.forEach { probe.yield($0) }
         probe.finish()
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         pingCallCount += 1
-        probeStarts.continuation.yield()
+        let call = pingCallCount
         let results = mockResults
         if holdsStreamOpen {
-            let call = pingCallCount
-            return AsyncStream { held[call] = $0 }
+            // Held before the start is signalled, so a test that waits for the start can end it.
+            let stream = AsyncStream<PingResult> { probe in held.withLock { $0[call] = probe } }
+            probeStarts.continuation.yield()
+            return stream
         }
+        probeStarts.continuation.yield()
         return AsyncStream { continuation in
             for result in results { continuation.yield(result) }
             continuation.finish()

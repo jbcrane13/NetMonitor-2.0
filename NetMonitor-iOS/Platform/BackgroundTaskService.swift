@@ -181,12 +181,9 @@ final class BackgroundTaskService {
         setTaskCompleted(success)
     }
 
-    /// The widget's gateway latency after a finished detection: the routed gateway's. No such
-    /// gateway, or one that did not answer, removes the value, so the widget never shows the
-    /// last network's latency or a guessed host's (#722).
-    private func saveWidgetGateway(_ router: GatewayInfo?, to defaults: UserDefaults) {
-        defaults.set(router?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
-    }
+    /// Refresh and sync runs, numbered as they start, and the last one to publish to the widget.
+    var widgetRunsStarted = 0
+    var lastWidgetRunPublished = 0
 
     func handleRefreshTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
         let gatewayService = environment.gatewayService
@@ -196,7 +193,8 @@ final class BackgroundTaskService {
         // Schedule the next refresh
         scheduleRefreshTask()
 
-        var taskCancelled = false
+        let run = startWidgetRun(in: environment)
+        let expiry = run.expiry
         let completionGuard = OSAllocatedUnfairLock(initialState: false)
         func complete(_ success: Bool) {
             let shouldComplete = completionGuard.withLock { didComplete -> Bool in
@@ -206,43 +204,38 @@ final class BackgroundTaskService {
             }
             if shouldComplete {
                 let duration = Date().timeIntervalSince(taskStartTime)
-                Self.logger.info("📱 Refresh task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(taskCancelled)")
+                Self.logger.info("📱 Refresh task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(expiry.isExpired)")
                 finish(success: success) { task.setTaskCompleted(success: $0) }
             }
         }
 
         // Ensure we complete the task exactly once
         defer {
-            complete(!taskCancelled)
+            complete(!expiry.isExpired)
         }
 
         // Check network status and update widget data
         task.expirationHandler = {
             Self.logger.warning("⏰ Refresh task expiration handler called")
+            // Recorded here, at once: a hop to the main actor could run after the write.
+            expiry.expire()
             Task { @MainActor in
-                taskCancelled = true
                 complete(false)
             }
         }
 
-        let networkMonitor = NetworkMonitorService.shared
-
         Self.logger.debug("Detecting gateway...")
         await gatewayService.detectGateway()
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled after gateway detection")
             return
         }
 
-        // Update shared UserDefaults for widget
-        let defaults = environment.widgetDefaults
-        defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
-        defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        // A guessed host may not be the router: its latency is neither saved nor alerted on.
-        let router = gatewayService.detection?.routedGateway
-        saveWidgetGateway(router, to: defaults)
+        // Update shared UserDefaults for widget. A guessed host may not be the router: its
+        // latency is neither saved nor alerted on.
+        let snapshot = publishWidgetSnapshot(of: run, in: environment)
 
-        if let gateway = router {
+        if let gateway = snapshot.router {
             Self.logger.debug("Gateway detected: \(gateway.ipAddress)")
 
             // Trigger high latency notification if above threshold
@@ -250,30 +243,32 @@ final class BackgroundTaskService {
                 let host = gateway.ipAddress
                 await post([(.highLatency(name: nil, host: host, latencyMs: latency, thresholdMs: threshold), { [notifications] body in
                     notifications.notifyHighLatency(host: host, latency: latency, generatedBody: body)
-                })], wordBodies: !taskCancelled)
+                })], wordBodies: !expiry.isExpired)
             }
         } else {
             Self.logger.debug("No gateway detected")
         }
 
         // Check monitoring targets
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled before monitoring targets")
             return
         }
         Self.logger.debug("Checking monitoring targets...")
         await checkMonitoringTargets(in: environment)
 
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled before widget reload")
             return
         }
         // Reload widget timeline
-        Self.logger.debug("Reloading widget timelines")
-        environment.reloadWidgets()
+        if snapshot.published {
+            Self.logger.debug("Reloading widget timelines")
+            environment.reloadWidgets()
+        }
 
         // Last, so a slow probe never delays the widget (#491).
-        await recordHealthSample(in: environment) { taskCancelled }
+        await recordHealthSample(in: environment) { expiry.isExpired }
     }
 
     func handleSyncTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
@@ -284,7 +279,8 @@ final class BackgroundTaskService {
         // Schedule the next sync
         scheduleSyncTask()
 
-        var taskCancelled = false
+        let run = startWidgetRun(in: environment)
+        let expiry = run.expiry
         let completionGuard = OSAllocatedUnfairLock(initialState: false)
         func complete(_ success: Bool) {
             let shouldComplete = completionGuard.withLock { didComplete -> Bool in
@@ -294,73 +290,69 @@ final class BackgroundTaskService {
             }
             if shouldComplete {
                 let duration = Date().timeIntervalSince(taskStartTime)
-                Self.logger.info("🔄 Sync task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(taskCancelled)")
+                Self.logger.info("🔄 Sync task completed: success=\(success), duration=\(duration, format: .fixed(precision: 2))s, cancelled=\(expiry.isExpired)")
                 finish(success: success) { task.setTaskCompleted(success: $0) }
             }
         }
 
         // Ensure we complete the task exactly once
         defer {
-            complete(!taskCancelled)
+            complete(!expiry.isExpired)
         }
 
         task.expirationHandler = {
             Self.logger.warning("⏰ Sync task expiration handler called")
+            // Recorded here, at once: a hop to the main actor could run after the write.
+            expiry.expire()
             Task { @MainActor in
-                taskCancelled = true
                 complete(false)
             }
         }
 
-        let networkMonitor = NetworkMonitorService.shared
         let publicIPService = environment.publicIPService
 
         // Full network check
         Self.logger.debug("Detecting gateway...")
         await gatewayService.detectGateway()
 
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled after gateway detection")
             return
         }
         Self.logger.debug("Fetching public IP...")
         await publicIPService.fetchPublicIP(forceRefresh: true)
         // An expired task writes nothing more: the widget may hold newer data by now.
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled after public IP fetch")
             return
         }
 
         // Update shared UserDefaults for widget
-        let defaults = environment.widgetDefaults
-        defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
-        defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
-        saveWidgetGateway(gatewayService.detection?.routedGateway, to: defaults)
-
-        if let gateway = gatewayService.gateway {
+        let snapshot = publishWidgetSnapshot(of: run, in: environment, publicIP: publicIPService.ispInfo?.publicIP)
+        if let gateway = snapshot.router {
             Self.logger.debug("Gateway: \(gateway.ipAddress)")
         }
-
-        if let isp = publicIPService.ispInfo {
-            defaults.set(isp.publicIP, forKey: AppSettings.Keys.widgetPublicIP)
+        if snapshot.published, let isp = publicIPService.ispInfo {
             Self.logger.debug("Public IP: \(isp.publicIP)")
         }
 
         // Check monitoring targets
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled before monitoring targets")
             return
         }
         Self.logger.debug("Checking monitoring targets...")
         await checkMonitoringTargets(in: environment)
 
-        guard !taskCancelled else {
+        guard !expiry.isExpired else {
             Self.logger.info("Task cancelled before widget reload")
             return
         }
         // Reload widget timeline
-        Self.logger.debug("Reloading widget timelines")
-        environment.reloadWidgets()
+        if snapshot.published {
+            Self.logger.debug("Reloading widget timelines")
+            environment.reloadWidgets()
+        }
     }
 
     func scheduleNetworkScanTask() {

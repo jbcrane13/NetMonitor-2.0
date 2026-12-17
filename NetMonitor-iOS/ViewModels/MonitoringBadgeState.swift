@@ -16,7 +16,7 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     /// On a local network and refreshing on the Auto-Refresh interval.
     case live
 
-    /// The word on the badge, and its accessibility label when only the dot fits.
+    /// The word on the badge, which is also its accessibility label.
     var word: String {
         switch self {
         case .offline: "OFFLINE"

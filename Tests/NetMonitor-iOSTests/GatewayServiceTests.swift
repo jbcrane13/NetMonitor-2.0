@@ -306,8 +306,9 @@ struct GatewayServiceTests {
         ping.holdsStreamOpen = true
         let svc = service(ping, routed: router)
         let first = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
         let second = Task { await svc.detectGateway() }
-        #expect(await received(2, from: ping.probeStarts.stream))
+        #expect(await received(1, from: ping.probeStarts.stream))
 
         ping.mockResults = reply(7)
         ping.finishHeldStream(2)

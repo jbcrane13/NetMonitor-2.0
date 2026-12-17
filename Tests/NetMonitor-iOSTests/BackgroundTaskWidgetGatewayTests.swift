@@ -62,8 +62,15 @@ struct BackgroundTaskWidgetGatewayTests {
         return defaults
     }
 
-    /// The network joins the tasks have seen; `noteResume()` is a move to another network.
+    /// The network joins the tasks have seen. The clock also moves on a resume, so the phone's
+    /// addresses say whether it is another network.
     private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+    private let addresses = Shifting("192.168.1.20/24")
+
+    private func moveToAnotherNetwork() {
+        addresses.value = "10.0.0.20/24"
+        join.noteResume()
+    }
 
     private func makeService(defaults: UserDefaults) -> BackgroundTaskService {
         // Never registered, so nothing reaches BGTaskScheduler (#309). "Scanning" keeps the
@@ -79,7 +86,8 @@ struct BackgroundTaskWidgetGatewayTests {
         gateway: MockGatewayService, publicIP: MockPublicIPService, defaults: UserDefaults
     ) -> BackgroundTaskEnvironment {
         BackgroundTaskEnvironment(
-            gatewayService: gateway, publicIPService: publicIP, widgetDefaults: defaults, joinClock: join,
+            gatewayService: gateway, publicIPService: publicIP, widgetDefaults: defaults,
+            joinClock: join, networkIdentity: { [addresses] in addresses.value },
             checkMonitoringTargets: {}, recordHealthSample: { _ in }, reloadWidgets: { [reloads] in reloads.times += 1 }
         )
     }
@@ -255,7 +263,7 @@ struct BackgroundTaskWidgetGatewayTests {
         await waitUntil { publicIP.fetchCallCount == 1 }
         #expect(publicIP.fetchCallCount == 1)
 
-        join.noteResume()
+        moveToAnotherNetwork()
         let networkB = MockGatewayService()
         networkB.gateway = GatewayInfo(ipAddress: "10.0.0.1", latency: 7)
         await run(.refresh, FakeTask(), on: service, in: environment(gateway: networkB, publicIP: MockPublicIPService(), defaults: defaults))
@@ -297,7 +305,10 @@ struct BackgroundTaskWidgetGatewayTests {
         let defaults = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
-        let move: @MainActor () async -> Void = { [join] in join.noteResume() }
+        let move: @MainActor () async -> Void = { [join, addresses] in
+            addresses.value = "10.0.0.20/24"
+            join.noteResume()
+        }
         switch handler {
         case .refresh: gateway.onDetect = move
         case .sync: publicIP.onFetch = move
@@ -307,5 +318,22 @@ struct BackgroundTaskWidgetGatewayTests {
         #expect(defaults.string(forKey: latencyKey) == "12 ms")
         #expect(poster.requests.isEmpty)
         #expect(task.results == [true])
+    }
+
+    /// The app comes to the foreground on the same network while the task waits. The join
+    /// clock moves, the network has not changed, and the task saves what it measured.
+    @Test(arguments: Handler.allCases)
+    func aTaskThatSpansAResumeOnTheSameNetworkStillSaves(_ handler: Handler) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        let resume: @MainActor () async -> Void = { [join] in join.noteResume() }
+        switch handler {
+        case .refresh: gateway.onDetect = resume
+        case .sync: publicIP.onFetch = resume
+        }
+        await run(handler, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "34 ms")
+        #expect(reloads.times == 1)
     }
 }
