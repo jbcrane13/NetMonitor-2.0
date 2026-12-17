@@ -505,4 +505,72 @@ extension CheckHostTracerouteTests {
         #expect(sent.withLock { $0 } == 0)
         #expect(stub.requests.isEmpty)
     }
+
+    // MARK: Round 10: loopback aliases, and hops that name no host
+
+    /// A public address on a loopback interface is this device's own: it is not named to
+    /// the remote node, and no hop count is claimed for it.
+    @Test("an address on a loopback interface is not sent to check-host.net")
+    func loopbackAliasStaysHere() async {
+        let evidence = LinkEvidence(
+            interfaces: [Link.wifi], source: Link.address("8.8.4.77"), gatewayRoutes: [Link.defaultRoute],
+            ownAddresses: [Link.address("8.8.4.77")]
+        )
+
+        await Self.expectNoRoute(Self.trace("8.8.4.77", probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached))
+        await Self.expectNoRoute(Self.trace("8.8.4.77", probe: Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached))
+    }
+
+    /// The same when the alias is known only from the interfaces read as the trace began.
+    @Test("an address held as the trace began is not sent to check-host.net, though every later reading says elsewhere")
+    func addressHeldAtStartStaysHere() async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: Self.tcpReached, nameOf: { _ in nil },
+            localAtStart: { { $0 == "8.8.4.77" } }
+        )
+
+        await Self.expectNoRoute((Self.collect(service.trace(host: "8.8.4.77", maxHops: 3, timeout: 0.2)).value, stub.requests))
+    }
+
+    private static func parsed(_ body: String) -> [TracerouteHop]? {
+        guard case .hops(let hops) = CheckHostTraceroute.parseResult(Data(body.utf8)) else { return nil }
+        return hops
+    }
+
+    @Test("a hop whose host is empty or blank did not answer", arguments: ["", " ", "\\t", " \\n "])
+    func blankHostIsNoAnswer(host: String) {
+        let hops = Self.parsed(#"{"n":[[[{"host":""# + host + #"","query_times":["1.5"]}]]]}"#)
+
+        #expect(hops?.map(\.isTimeout) == [true])
+        #expect(hops?.first?.ipAddress == nil)
+        #expect(hops?.first?.hostname == nil)
+    }
+
+    @Test("a hop shows the first answer that names a host, with its own times, and the host is trimmed")
+    func laterValidAnswerIsShown() {
+        let hops = Self.parsed(#"{"n":[[[{"host":"  ","query_times":["9.9"]},{"host":" 8.8.4.1 ","query_times":["1.5"]}]]]}"#)
+
+        #expect(hops?.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(hops?.first?.times == [1.5])
+        #expect(hops?.first?.isTimeout == false)
+    }
+
+    /// A result whose hops all name no host is no route, so the trace goes on to its TCP fallback.
+    @Test("a remote result of blank hosts is no route, and the TCP fallback runs")
+    func blankRemoteResultFallsBackToTCP() async {
+        let stub = StubCheckHost { _ in #"{"ir1.node.check-host.net":[[[{"host":" ","query_times":["1.5"]}],[{"host":""}]]]}"# }
+        let probes = Mutex(0)
+        let service = Self.service(stub, probe: Self.noSocket, standing: { _ in .elsewhere }, tcpProbe: { _, ttl in
+            probes.withLock { $0 += 1 }
+            return ttl >= 2 ? .connected(3) : .timeout
+        })
+
+        let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
+
+        #expect(!stub.requests.isEmpty)
+        #expect(probes.withLock { $0 } > 0)
+        #expect(hops.last?.ipAddress == "8.8.4.9")
+    }
 }

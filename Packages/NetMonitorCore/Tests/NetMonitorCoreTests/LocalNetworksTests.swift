@@ -220,6 +220,61 @@ struct LocalNetworksTests {
         #expect(Networks.addressBytes(ipv6, family: AF_INET6) == nil)
     }
 
+    // MARK: - This device's own addresses on a loopback interface
+
+    /// Synthetic (from the code, not a reproduced case): a public address added to a
+    /// loopback interface, with a netmask that would cover its neighbours.
+    private static let alias4 = NetworkFixtures.Record(
+        family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.77"), netmask: [255, 255, 255, 0], isLoopback: true
+    )
+    private static let alias6 = NetworkFixtures.Record(
+        family: AF_INET6, address: NetworkFixtures.ipv6("2606:4700:20::7"), netmask: NetworkFixtures.mask(64), isLoopback: true
+    )
+
+    @Test("an address on a loopback interface is held; its netmask covers nothing else, and it is no network")
+    func loopbackAliasIsHeldAlone() {
+        let networks = Networks(records: [Fixtures.wifi, Fixtures.wifi6, Self.alias4, Self.alias6])
+
+        #expect(networks.mayHold("8.8.4.77"))
+        #expect(networks.mayHold("2606:4700:20::7"))
+        #expect(networks.mayHold("64:ff9b::808:44d"))
+        #expect(!networks.mayHold("8.8.4.78"))
+        #expect(!networks.mayHold("2606:4700:20::8"))
+        #expect(networks.ipv4.count == 1)
+        #expect(networks.ipv6.count == 1)
+        #expect(!networks.isIPv4Incomplete)
+        #expect(!networks.isIPv6Incomplete)
+    }
+
+    @Test("loopback addresses alone are not a network: the family still has nothing listed")
+    func loopbackAloneListsNoNetwork() {
+        let networks = Networks(records: [Self.alias4, Self.alias6])
+
+        #expect(networks.mayHold("8.8.8.8"))
+        #expect(networks.mayHold("2606:4700:4700::1111"))
+    }
+
+    @Test("a loopback address that can't be read leaves its family unread")
+    func unreadLoopbackAddressIsIncomplete() {
+        var bad = Self.alias4
+        bad.address = []
+
+        #expect(Networks(records: [Fixtures.wifi, bad]).isIPv4Incomplete)
+    }
+
+    @Test("a loopback address is never elsewhere, and is not proven one hop away")
+    func loopbackAliasIsPossiblyLocal() {
+        let networks = Networks(records: [Fixtures.wifi, Self.alias4])
+        let evidence = LinkEvidence(
+            interfaces: networks.ipv4, source: LinkFixtures.address("8.8.4.77"), gatewayRoutes: [LinkFixtures.defaultRoute],
+            ownAddresses: networks.ownIPv4
+        )
+
+        #expect(evidence.standing(of: "8.8.4.77") == .possiblyLocal)
+        #expect(evidence.standing(of: "8.8.4.78") == .elsewhere)
+        #expect(evidence.standing(of: "127.0.0.1") == .onLink)
+    }
+
     /// Synthetic: no such interface has been seen. Its family can't be known, so it could
     /// be an unread network of either.
     @Test("an interface whose address is too short to name its family leaves both families unread")

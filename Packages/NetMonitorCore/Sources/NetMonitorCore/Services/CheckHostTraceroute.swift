@@ -148,8 +148,12 @@ struct CheckHostTraceroute: Sendable {
         let hops = rawHops.enumerated().map { index, entry -> TracerouteHop in
             // A hop lists each address that answered; the route shows the first.
             let answers = entry as? [[String: Any]] ?? []
-            let answer = answers.first { $0["host"] is String } ?? [:]
-            let host = answer["host"] as? String
+            // An empty or blank host is no answer: the first that names one is shown.
+            func named(_ answer: [String: Any]) -> String? {
+                (answer["host"] as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            let answer = answers.first { named($0) != nil } ?? [:]
+            let host = named(answer)
             let isAddress = host.map { IPv4Address($0) != nil } ?? false
             let times = (answer["query_times"] as? [Any] ?? []).compactMap { time in
                 (time as? String).flatMap(Double.init) ?? (time as? NSNumber)?.doubleValue

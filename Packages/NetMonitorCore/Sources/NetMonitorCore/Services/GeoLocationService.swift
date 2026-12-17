@@ -60,7 +60,10 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
         // A global address on one of this device's own networks (a LAN numbered from public
         // space, a tunnel's far end) is as local as a private one. Not knowing the networks
         // is not knowing it is remote.
-        guard isGlobal, !mayBeLocal(cleanIP, in: trace) else { throw GeoLocationError.notPublic }
+        // Every hop is weighed, private ones too: that is where a change of network under
+        // the trace is seen and marked, and a private hop may be the only one found there.
+        let mayBeLocal = mayBeLocal(cleanIP, in: trace)
+        guard isGlobal, !mayBeLocal else { throw GeoLocationError.notPublic }
 
         if let cached = cache[cleanIP] {
             return cached

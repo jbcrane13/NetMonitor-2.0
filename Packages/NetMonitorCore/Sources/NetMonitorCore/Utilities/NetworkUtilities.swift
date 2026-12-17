@@ -433,6 +433,9 @@ extension NetworkUtilities {
         /// An interface's network couldn't be read, so `interfaces` doesn't show what is
         /// outside them: nothing is proven on-link, and nothing is elsewhere.
         var isInventoryIncomplete = false
+        /// This device's own addresses on loopback interfaces: never elsewhere, and (but
+        /// for 127.0.0.0/8) not proven one hop away either.
+        var ownAddresses: [UInt32] = []
 
         func isOnLink(_ ipv4: String) -> Bool {
             standing(of: ipv4) == .onLink
@@ -444,7 +447,8 @@ extension NetworkUtilities {
             if isAddress(target, inNetwork: 0x7F00_0000, netmask: 0xFF00_0000) || isProvenOnLink(target) {
                 return .onLink
             }
-            return interfaces.isEmpty || isInventoryIncomplete || LocalNetworks(ipv4: interfaces).holds(target) ? .possiblyLocal : .elsewhere
+            let isHeld = ownAddresses.contains(target) || LocalNetworks(ipv4: interfaces).holds(target)
+            return interfaces.isEmpty || isInventoryIncomplete || isHeld ? .possiblyLocal : .elsewhere
         }
 
         private func isProvenOnLink(_ target: UInt32) -> Bool {
@@ -470,7 +474,7 @@ extension NetworkUtilities {
             let networks = LocalNetworks.current()
             return LinkEvidence(
                 interfaces: networks.ipv4, source: selectedSource(for: ipv4), gatewayRoutes: NetworkUtilities.gatewayRoutes(),
-                isInventoryIncomplete: networks.isIPv4Incomplete
+                isInventoryIncomplete: networks.isIPv4Incomplete, ownAddresses: networks.ownIPv4
             ).standing(of: ipv4)
         }
     }

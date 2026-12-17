@@ -19,6 +19,8 @@ extension NetworkUtilities {
         /// The far end of a point-to-point link.
         var peer: [UInt8]?
         var isPointToPoint = false
+        /// On a loopback interface: one of this device's own addresses, not a network.
+        var isLoopback = false
     }
 
     /// The networks this device is on. An address inside one of them names something local
@@ -31,6 +33,11 @@ extension NetworkUtilities {
         var isIPv4Incomplete = false
         /// The same for IPv6.
         var isIPv6Incomplete = false
+        /// Addresses on loopback interfaces. Each is this device's own, whatever range it
+        /// is numbered from, so it is held; its netmask is no network, and it proves nothing
+        /// on-link.
+        var ownIPv4: [UInt32] = []
+        var ownIPv6: [[UInt8]] = []
 
         init(ipv4: [InterfaceAddress], ipv6: [IPv6Network] = [], isIPv4Incomplete: Bool = false, isIPv6Incomplete: Bool = false) {
             self.ipv4 = ipv4
@@ -87,6 +94,10 @@ extension NetworkUtilities {
                         isIPv4Incomplete = true
                         continue
                     }
+                    guard !record.isLoopback else {
+                        ownIPv4.append(address)
+                        continue
+                    }
                     // A netmask is ones then zeros; one with a gap says nothing of the network.
                     let netmask = ipv4Value(record.netmask).flatMap { ~$0 & (~$0 &+ 1) == 0 ? $0 : nil }
                     let hasUnreadPeer = record.isPointToPoint && record.peer != nil && ipv4Value(record.peer) == nil
@@ -98,6 +109,10 @@ extension NetworkUtilities {
                 case AF_INET6:
                     guard record.address.count == 16 else {
                         isIPv6Incomplete = true
+                        continue
+                    }
+                    guard !record.isLoopback else {
+                        ownIPv6.append(record.address)
                         continue
                     }
                     let prefixLength = record.netmask.flatMap(Self.prefixLength(ofNetmask:))
@@ -131,7 +146,7 @@ extension NetworkUtilities {
 
         /// Whether `target` is in one of the IPv4 networks, or is the far end of a link.
         func holds(_ target: UInt32) -> Bool {
-            ipv4.contains { target == $0.peer || isAddress(target, inNetwork: $0.address, netmask: $0.netmask) }
+            ownIPv4.contains(target) || ipv4.contains { target == $0.peer || isAddress(target, inNetwork: $0.address, netmask: $0.netmask) }
         }
 
         /// Whether `address` may be on one of this device's networks. True as well when no
@@ -149,7 +164,7 @@ extension NetworkUtilities {
                 return true
             }
             guard !isIPv6Incomplete, !ipv6.isEmpty else { return true }
-            return ipv6.contains { $0.peer == bytes || isAddress(bytes, inPrefix: $0.address, length: $0.prefixLength) }
+            return ownIPv6.contains(bytes) || ipv6.contains { $0.peer == bytes || isAddress(bytes, inPrefix: $0.address, length: $0.prefixLength) }
         }
 
         /// The networks of every interface that is up, bar loopback.
@@ -167,7 +182,7 @@ extension NetworkUtilities {
             for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
                 let interface = pointer.pointee
                 let flags = Int32(interface.ifa_flags)
-                guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0 else { continue }
+                guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0 else { continue }
                 // No address: nothing to list. One too short to name its family is kept, as
                 // of no family, which marks both families unread.
                 guard let address = declared(interface.ifa_addr) else { continue }
@@ -180,7 +195,7 @@ extension NetworkUtilities {
                     family: family, address: addressBytes(address, family: family) ?? [],
                     netmask: declared(interface.ifa_netmask).flatMap { netmaskBytes($0, family: family) },
                     peer: isPointToPoint ? declared(interface.ifa_dstaddr).flatMap { peerBytes($0, family: family) } : nil,
-                    isPointToPoint: isPointToPoint
+                    isPointToPoint: isPointToPoint, isLoopback: flags & IFF_LOOPBACK != 0
                 ))
             }
             return LocalNetworks(records: records)

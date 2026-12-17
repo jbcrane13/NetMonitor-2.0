@@ -281,6 +281,52 @@ struct GeoLocationPrivacyTests {
         #expect(requests().isEmpty)
     }
 
+    /// Round 10. The trace starts on A. The device moves to B, a LAN numbered from public
+    /// space, and the change count misses it. The only hop asked about on B is private
+    /// (B's router as a carrier-NAT or private address). Back on A, a hop inside B's
+    /// public range is asked about: the private hop must have marked the change.
+    @Test("a private hop looked up on another network marks the change, so a later public hop of that network is not sent", arguments: [
+        "192.168.50.1", "100.64.0.1", "10.0.0.1", "fe80::1"
+    ])
+    func privateHopMarksTheChange(privateHop: String) async {
+        let (session, requests) = Self.countingSession()
+        let isOnB = Mutex(false)
+        let service = GeoLocationService(session: session, networks: { isOnB.withLock { $0 } ? Self.publicLAN : Self.home })
+        let trace = await service.beginTrace()
+
+        isOnB.withLock { $0 = true }
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: privateHop, in: trace)
+        }
+        isOnB.withLock { $0 = false }
+
+        for address in ["8.8.4.9", "9.9.9.9", "8.8.8.8"] {
+            await #expect(throws: GeoLocationError.self) {
+                _ = try await service.lookup(ip: address, in: trace)
+            }
+        }
+        #expect(requests().isEmpty)
+    }
+
+    /// Round 10. A public address on a loopback interface is this device's own.
+    @Test("an address on a loopback interface is not sent, and its neighbours still are", arguments: [
+        ("8.8.4.77", "8.8.4.78"), ("2606:4700:20::7", "2606:4700:20::8")
+    ])
+    func loopbackAliasIsNotSent(alias: String, neighbour: String) async throws {
+        let alias4 = NetworkFixtures.Record(family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.77"), netmask: [255, 255, 255, 0], isLoopback: true)
+        let alias6 = NetworkFixtures.Record(
+            family: AF_INET6, address: NetworkFixtures.ipv6("2606:4700:20::7"), netmask: NetworkFixtures.mask(64), isLoopback: true
+        )
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, NetworkFixtures.wifi6, alias4, alias6]))
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: alias)
+        }
+        #expect(requests().isEmpty)
+        _ = try await service.lookup(ip: neighbour)
+        #expect(requests().count == 1)
+    }
+
     /// Round 9. Trace 1 starts on B (a LAN numbered from public space) and finds B's
     /// router. The device goes back to A and trace 2 begins there. Only then does trace
     /// 1's lookup reach the service, as an untracked lookup task can. It is judged by the
