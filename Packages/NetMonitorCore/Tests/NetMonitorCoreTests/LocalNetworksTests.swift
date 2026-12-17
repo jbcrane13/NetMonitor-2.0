@@ -220,6 +220,19 @@ struct LocalNetworksTests {
         #expect(Networks.addressBytes(ipv6, family: AF_INET6) == nil)
     }
 
+    /// Synthetic: no such interface has been seen. Its family can't be known, so it could
+    /// be an unread network of either.
+    @Test("an interface whose address is too short to name its family leaves both families unread")
+    func addressWithNoFamilyIsIncomplete() {
+        let nameless = NetworkFixtures.Record(family: AF_UNSPEC, address: [], netmask: nil)
+        let networks = Networks(records: [Fixtures.wifi, Fixtures.wifi6, nameless])
+
+        #expect(networks.isIPv4Incomplete)
+        #expect(networks.isIPv6Incomplete)
+        #expect(networks.mayHold("8.8.8.8"))
+        #expect(networks.mayHold("2606:4700:4700::1111"))
+    }
+
     /// Seen on this Mac: an IPv6 tunnel's far end is a socket address of length 0.
     @Test("a far end of no length is no far end; one that has bytes but can't be read is unread")
     func farEndOfNoLengthIsAbsent() {

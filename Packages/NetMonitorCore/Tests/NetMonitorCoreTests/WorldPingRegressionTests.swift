@@ -254,8 +254,9 @@ extension GlobalMockURLProtocolSuites {
 
 struct GeoLocationServiceATSRegressionTests {
 
+    /// A real request to ip-api.com: runs only with `NETMONITOR_PROVIDER_TESTS=1`.
     @Test("GeoLocationService URL scheme is http — Info.plist must have ATS exception",
-          .tags(.integration))
+          .tags(.integration), .enabled(if: LiveTestGate.allowsProviderCalls))
     func geoLookupReturnsRealLocation() async throws {
         // Regression: ATS was blocking http://ip-api.com on iOS.
         // This test FAILS if the NSAppTransportSecurity exception for ip-api.com

@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreLocation
 import Foundation
+import Synchronization
 import NetworkScanKit
 
 // MARK: - Supporting Types for Service Protocols
@@ -424,11 +425,45 @@ public protocol WorldPingServiceProtocol: AnyObject, Sendable {
 
 /// Protocol for IP geolocation lookup.
 public protocol GeoLocationServiceProtocol: AnyObject, Sendable {
-    func lookup(ip: String) async throws -> GeoLocation
-    /// A trace is about to start. The service notes the network this device is on, so that
-    /// a hop found on it is not asked about after the device has moved. Call it before the
-    /// trace, each time.
-    func beginTrace() async
+    /// A trace is about to start: what the service knows of this device's network now.
+    /// Call it before each trace, and pass what it returns with every lookup of that
+    /// trace's hops.
+    func beginTrace() async -> GeoTraceContext
+    /// The place of `ip`, a hop of the trace that `trace` was made for. Nothing is asked
+    /// of the provider once the network is no longer the one that trace began on: the
+    /// hop may be local to a network this device has left.
+    func lookup(ip: String, in trace: GeoTraceContext) async throws -> GeoLocation
+}
+
+/// What a geolocation service knew of this device's network when a trace began. That
+/// never changes, and belongs to the one trace. The only thing added later is a mark that
+/// the network has changed since, which is never taken back.
+public final class GeoTraceContext: Sendable {
+    /// The networks then; nil for a context no service made.
+    let networks: NetworkUtilities.LocalNetworks?
+    /// The count of network changes then.
+    let generation: UInt64
+    private let changed = Mutex(false)
+
+    /// A context no service made, for test doubles. A real service looks nothing up in it.
+    public init() {
+        networks = nil
+        generation = 0
+    }
+
+    init(networks: NetworkUtilities.LocalNetworks, generation: UInt64) {
+        self.networks = networks
+        self.generation = generation
+    }
+
+    /// Whether the network has been seen to change since the trace began. Saying it has
+    /// (`nowChanged`) is remembered for good.
+    func hasChanged(or nowChanged: Bool) -> Bool {
+        changed.withLock { changed in
+            changed = changed || nowChanged
+            return changed
+        }
+    }
 }
 
 /// Protocol for SSL certificate inspection.

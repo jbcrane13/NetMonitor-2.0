@@ -63,9 +63,9 @@ enum UITestGeoTrace {
             self.delay = delay
         }
 
-        func beginTrace() async {}
+        func beginTrace() async -> GeoTraceContext { GeoTraceContext() }
 
-        func lookup(ip: String) async throws -> GeoLocation {
+        func lookup(ip: String, in _: GeoTraceContext) async throws -> GeoLocation {
             try await Task.sleep(for: delay)
             guard let place = UITestGeoTrace.places[ip] else { throw GeoLocationError.lookupFailed("No place for \(ip)") }
             return GeoLocation(

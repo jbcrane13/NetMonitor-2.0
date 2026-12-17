@@ -114,9 +114,9 @@ final class GeoTraceViewModel {
         tracedHost = trimmedHost
 
         traceTask = Task {
-            // The network this trace starts on is noted first, so its local hops stay
-            // unasked if the device moves before their places are looked up.
-            await geoLocationService.beginTrace()
+            // The network this trace starts on is noted first and goes with each of its
+            // lookups, so its local hops stay unasked if the device moves before then.
+            let trace = await geoLocationService.beginTrace()
             let stream = await tracerouteService.trace(host: trimmedHost, maxHops: 30, timeout: nil)
 
             for await hop in stream {
@@ -127,7 +127,7 @@ final class GeoTraceViewModel {
                 if let ip = hop.ipAddress, !hop.isTimeout {
                     let hopId = geoHop.id
                     placeLookups[hopId] = Task {
-                        if let location = try? await geoLocationService.lookup(ip: ip) {
+                        if let location = try? await geoLocationService.lookup(ip: ip, in: trace) {
                             if let idx = hops.firstIndex(where: { $0.id == hopId }) {
                                 hops[idx].location = location
                             }

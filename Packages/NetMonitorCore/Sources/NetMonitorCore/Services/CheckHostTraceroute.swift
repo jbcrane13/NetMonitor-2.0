@@ -31,9 +31,14 @@ struct CheckHostTraceroute: Sendable {
 
     /// Asks a check-host.net node to trace `host` and waits for its route. `host` is what
     /// the service is told, so the caller passes the address it has checked, not a name.
-    /// - Parameter isRunning: asked before each poll; the wait ends when it says no.
+    /// - Parameters:
+    ///   - maySend: asked in the task that sends the submit, with nothing between the
+    ///     answer and the request: the last word on whether `host` may be named to the service.
+    ///   - isRunning: asked before each poll; the wait ends when it says no.
     /// - Returns: the route, or `nil` when the service didn't give one in which a hop answered.
-    func hops(to host: String, isRunning: @Sendable () async -> Bool) async -> [TracerouteHop]? {
+    func hops(
+        to host: String, maySend: @escaping @Sendable () -> Bool = { true }, isRunning: @Sendable () async -> Bool
+    ) async -> [TracerouteHop]? {
         guard var components = URLComponents(string: "https://check-host.net/check-traceroute") else {
             return nil
         }
@@ -49,7 +54,7 @@ struct CheckHostTraceroute: Sendable {
         submitRequest.timeoutInterval = 15
 
         guard await isRunning(),
-              let (submitData, submitResponse) = await data(for: submitRequest, within: requestLimit),
+              let (submitData, submitResponse) = await data(for: submitRequest, within: requestLimit, maySend: maySend),
               Self.isSuccess(submitResponse),
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
@@ -93,10 +98,15 @@ struct CheckHostTraceroute: Sendable {
 
     /// One request, given up on after `limit` or when the task is cancelled, whatever the
     /// session's own timeout does. Nil when it failed or ran out of time.
-    private func data(for request: URLRequest, within limit: Duration) async -> (Data, URLResponse)? {
+    private func data(
+        for request: URLRequest, within limit: Duration, maySend: @escaping @Sendable () -> Bool = { true }
+    ) async -> (Data, URLResponse)? {
         let session = session
         return await withTaskGroup(of: (Data, URLResponse)?.self) { group in
-            group.addTask { try? await session.data(for: request) }
+            group.addTask {
+                guard maySend() else { return nil }
+                return try? await session.data(for: request)
+            }
             group.addTask {
                 try? await Task.sleep(for: limit)
                 return nil
@@ -115,7 +125,7 @@ struct CheckHostTraceroute: Sendable {
     /// (loopback, private, link-local, carrier-NAT, …) means something only on this device's
     /// own network, so a remote node can't trace it.
     static func canReach(_ ipv4: String) -> Bool {
-        NetworkUtilities.isGlobalAddress(ipv4) ?? true
+        NetworkUtilities.isGlobalAddress(ipv4) ?? false
     }
 
     /// Reads a poll of the result. The shape, from a real result (#726):

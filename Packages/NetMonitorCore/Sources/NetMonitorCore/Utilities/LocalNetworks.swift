@@ -108,7 +108,9 @@ extension NetworkUtilities {
                         peer: record.isPointToPoint ? record.peer.flatMap { $0.count == 16 ? $0 : nil } : nil
                     ))
                 default:
-                    continue
+                    // An up interface whose address doesn't name its family: it may be of either.
+                    isIPv4Incomplete = true
+                    isIPv6Incomplete = true
                 }
             }
         }
@@ -166,10 +168,11 @@ extension NetworkUtilities {
                 let interface = pointer.pointee
                 let flags = Int32(interface.ifa_flags)
                 guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0 else { continue }
-                // An address too short to name its family is no IPv4 or IPv6 interface.
-                let address = declared(interface.ifa_addr) ?? []
+                // No address: nothing to list. One too short to name its family is kept, as
+                // of no family, which marks both families unread.
+                guard let address = declared(interface.ifa_addr) else { continue }
                 let family = address.count >= 2 ? Int32(address[1]) : AF_UNSPEC
-                guard family == AF_INET || family == AF_INET6 else { continue }
+                guard family == AF_INET || family == AF_INET6 || address.count < 2 else { continue }
                 let isPointToPoint = flags & IFF_POINTOPOINT != 0
                 // An address or far end that can't be read is kept as no bytes, which marks
                 // the family unread.

@@ -12,18 +12,9 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     private let networks: @Sendable () -> NetworkUtilities.LocalNetworks
     private let generation: JoinGeneration
 
-    /// What was known of this device's network when the trace whose hops are being looked
-    /// up began (or, before any trace is announced, when the service was made).
-    private struct TraceStart {
-        var networks: NetworkUtilities.LocalNetworks
-        /// The count of network changes then.
-        var generation: UInt64
-        /// The network has changed since. A hop found before the change may be local to a
-        /// network this device has left, so nothing more is asked until the next trace.
-        var hasChanged = false
-    }
-
-    private var traceStart: TraceStart
+    /// What was known of this device's network when the service was made: the trace of a
+    /// lookup that names none.
+    private let whenMade: GeoTraceContext
 
     public init(session: URLSession = .shared) {
         self.init(session: session, networks: NetworkUtilities.LocalNetworks.current, generation: NetworkJoinClock.countingGeneration())
@@ -35,27 +26,31 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
         self.session = session
         self.networks = networks
         self.generation = generation
-        traceStart = TraceStart(networks: networks(), generation: generation.value)
+        whenMade = GeoTraceContext(networks: networks(), generation: generation.value)
     }
 
-    public func beginTrace() {
-        traceStart = TraceStart(networks: networks(), generation: generation.value)
+    public func beginTrace() async -> GeoTraceContext {
+        GeoTraceContext(networks: networks(), generation: generation.value)
     }
 
-    /// Whether `address` may be on a network this device is on, or has been on since the
-    /// trace began. A network change is known from the change counter (so going away and
-    /// coming back counts) and from the networks no longer being what they were. Once one
-    /// is seen, every address may be: the hop could have been found on the other network.
-    /// Nothing here suspends, and nothing suspends between this and the request.
-    private func mayBeLocal(_ address: String) -> Bool {
+    /// Whether `address`, a hop of `trace`, may be on a network this device is on or has
+    /// been on since that trace began. A network change is known from the change counter
+    /// (so going away and coming back counts) and from the networks no longer being what
+    /// they were. After one, every address of that trace may be: the hop could have been
+    /// found on the other network. Nothing here suspends, and nothing suspends between
+    /// this and the request.
+    private func mayBeLocal(_ address: String, in trace: GeoTraceContext) -> Bool {
+        guard let start = trace.networks else { return true }
         let current = networks()
-        if generation.value != traceStart.generation || current != traceStart.networks {
-            traceStart.hasChanged = true
-        }
-        return traceStart.hasChanged || current.mayHold(address)
+        return trace.hasChanged(or: generation.value != trace.generation || current != start) || current.mayHold(address)
     }
 
+    /// A lookup that belongs to no announced trace: held to the network the service was made on.
     public func lookup(ip: String) async throws -> GeoLocation {
+        try await lookup(ip: ip, in: whenMade)
+    }
+
+    public func lookup(ip: String, in trace: GeoTraceContext) async throws -> GeoLocation {
         let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Only a global address is ever sent to the provider. A traced hop on this device's own
@@ -65,7 +60,7 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
         // A global address on one of this device's own networks (a LAN numbered from public
         // space, a tunnel's far end) is as local as a private one. Not knowing the networks
         // is not knowing it is remote.
-        guard isGlobal, !mayBeLocal(cleanIP) else { throw GeoLocationError.notPublic }
+        guard isGlobal, !mayBeLocal(cleanIP, in: trace) else { throw GeoLocationError.notPublic }
 
         if let cached = cache[cleanIP] {
             return cached

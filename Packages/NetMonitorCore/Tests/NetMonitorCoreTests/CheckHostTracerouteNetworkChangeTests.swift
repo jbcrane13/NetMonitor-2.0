@@ -396,4 +396,113 @@ extension CheckHostTracerouteTests {
 
         await Self.expectNoRoute(Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached))
     }
+
+    // MARK: Round 9: the last word is at the request, each TCP answer is weighed, stop during resolution
+
+    /// Three readings say elsewhere (before the peek, after it, and where the remote node
+    /// is chosen). The network changes after that choice and before the request is sent:
+    /// by the standing, or only by the change count (the device is back where it was).
+    @Test("a network change after the remote node is chosen and before the request is sent keeps the address here", arguments: [true, false])
+    func networkChangeBetweenTheChoiceAndTheRequest(standingChanges: Bool) async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let readings = Mutex(0)
+        let counter = JoinGeneration()
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: Self.echo,
+            linkStanding: { _ in
+                // The fourth reading is the one taken where the request is sent.
+                let reading = readings.withLock { count in
+                    count += 1
+                    return count
+                }
+                guard reading > 3 else { return .elsewhere }
+                if standingChanges { return .possiblyLocal }
+                counter.advance()
+                return .elsewhere
+            },
+            tcpProbe: Self.tcpReached, nameOf: { _ in nil }, generation: counter
+        )
+
+        let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
+
+        #expect(readings.withLock { $0 } >= 4)
+        #expect(stub.requests.isEmpty)
+        #expect(hops.allSatisfy { $0.ipAddress == nil })
+    }
+
+    @Test("text that isn't an address is not for a remote node", arguments: ["", "printer", "8.8.8", "8.8.8.8.8", "8.8.8.8 "])
+    func unreadableAddressIsNotForARemoteNode(text: String) {
+        #expect(!CheckHostTraceroute.canReach(text))
+        #expect(CheckHostTraceroute.canReach("8.8.8.8"))
+    }
+
+    /// The client itself: told at the request that it may not send, it sends nothing.
+    @Test("check-host.net is sent nothing when the last word at the request is no")
+    func submitIsAuthorisedWhereItIsSent() async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "8.8.4.9", maySend: { false }) { true } == nil)
+        #expect(stub.requests.isEmpty)
+        #expect(await checkHost.hops(to: "8.8.4.9", maySend: { true }) { true }?.map(\.ipAddress) == ["8.8.4.1"])
+    }
+
+    /// No ICMP socket. The first TCP connect at TTL 1 answers while the target reads as
+    /// elsewhere; it reads on-link again before the batch ends, and the change count
+    /// never moves. The reading at the first answer is not forgotten.
+    @Test("a TTL-1 TCP answer that came while the target was elsewhere is not one hop, though it is on-link again after the batch")
+    func tcpAnswerWhileElsewhere() async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let probes = Mutex(0)
+        let service = Self.service(stub, probe: Self.noSocket, standing: { _ in
+            // Elsewhere only between the first connect returning and the second starting.
+            probes.withLock { $0 } == 1 ? .elsewhere : .onLink
+        }, tcpProbe: { _, _ in
+            probes.withLock { $0 += 1 }
+            return .connected(3)
+        })
+
+        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
+
+        await Self.expectNoRoute((hops, stub.requests))
+    }
+
+    /// The name is being resolved when the trace is stopped. Once the answer is back,
+    /// nothing is sent: no probe, no TCP connect, no remote request, and no hop is shown.
+    @Test("a trace stopped while its name is being resolved sends no probe and shows nothing")
+    func stopDuringResolution() async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let release = DispatchSemaphore(value: 0)
+        let isResolving = Mutex(false)
+        let sent = Mutex(0)
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: { target, ttl, timeout in
+                sent.withLock { $0 += 1 }
+                return await Self.echo(target, ttl, timeout)
+            },
+            linkStanding: { _ in .elsewhere },
+            tcpProbe: { _, _ in
+                sent.withLock { $0 += 1 }
+                return .connected(3)
+            },
+            nameOf: { _ in nil },
+            resolve: { _ in
+                isResolving.withLock { $0 = true }
+                // Held until the trace has been stopped (3 s at most).
+                _ = release.wait(timeout: .now() + 3)
+                return "8.8.4.9"
+            }
+        )
+
+        let collected = await Self.collect(service.trace(host: "example.test", maxHops: 3, timeout: 0.2))
+        await Self.waitUntil { isResolving.withLock { $0 } }
+        await service.stop()
+        release.signal()
+
+        #expect(await collected.value.isEmpty)
+        #expect(sent.withLock { $0 } == 0)
+        #expect(stub.requests.isEmpty)
+    }
 }

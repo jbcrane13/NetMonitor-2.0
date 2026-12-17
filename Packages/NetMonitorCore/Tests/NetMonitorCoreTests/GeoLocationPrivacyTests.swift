@@ -211,8 +211,8 @@ struct GeoLocationPrivacyTests {
             _ = try await service.lookup(ip: "8.8.8.8")
         }
         #expect(urls.withLock { $0 }.isEmpty)
-        await service.beginTrace()
-        _ = try await service.lookup(ip: "8.8.8.8")
+        let next = await service.beginTrace()
+        _ = try await service.lookup(ip: "8.8.8.8", in: next)
         #expect(urls.withLock { $0 }.count == 1)
     }
 
@@ -268,14 +268,60 @@ struct GeoLocationPrivacyTests {
         )
         isOnB.withLock { $0 = true }
         if changesAreCounted { counter.advance() }
-        await service.beginTrace()
+        let trace = await service.beginTrace()
 
         isOnB.withLock { $0 = false }
         if changesAreCounted { counter.advance() }
 
         for address in ["8.8.4.1", "8.8.4.9", "8.8.8.8"] {
             await #expect(throws: GeoLocationError.self) {
-                _ = try await service.lookup(ip: address)
+                _ = try await service.lookup(ip: address, in: trace)
+            }
+        }
+        #expect(requests().isEmpty)
+    }
+
+    /// Round 9. Trace 1 starts on B (a LAN numbered from public space) and finds B's
+    /// router. The device goes back to A and trace 2 begins there. Only then does trace
+    /// 1's lookup reach the service, as an untracked lookup task can. It is judged by the
+    /// network trace 1 began on, not by trace 2's.
+    @Test("a hop of an earlier trace, looked up after a newer trace began on another network, is not sent", arguments: [true, false])
+    func lateLookupOfAnEarlierTraceIsNotSent(changesAreCounted: Bool) async throws {
+        let (session, requests) = Self.countingSession()
+        let isOnB = Mutex(true)
+        let counter = JoinGeneration()
+        let service = GeoLocationService(
+            session: session, networks: { isOnB.withLock { $0 } ? Self.publicLAN : Self.home }, generation: counter
+        )
+        let earlier = await service.beginTrace()
+        isOnB.withLock { $0 = false }
+        if changesAreCounted { counter.advance() }
+        let newer = await service.beginTrace()
+
+        for address in ["8.8.4.1", "8.8.4.9", "8.8.8.8"] {
+            await #expect(throws: GeoLocationError.self) {
+                _ = try await service.lookup(ip: address, in: earlier)
+            }
+        }
+        #expect(requests().isEmpty)
+        // The newer trace is still served, before and after the late lookups.
+        _ = try await service.lookup(ip: "8.8.8.8", in: newer)
+        #expect(requests().count == 1)
+    }
+
+    /// Two traces overlap on one network; a change then ends both, and each is refused.
+    @Test("a context no service made, or one from before a counted change, is looked up for nothing")
+    func staleOrForeignContextIsRefused() async {
+        let (session, requests) = Self.countingSession()
+        let counter = JoinGeneration()
+        let service = GeoLocationService(session: session, networks: { Self.home }, generation: counter)
+        let first = await service.beginTrace()
+        let second = await service.beginTrace()
+        counter.advance()
+
+        for trace in [first, second, GeoTraceContext()] {
+            await #expect(throws: GeoLocationError.self) {
+                _ = try await service.lookup(ip: "8.8.8.8", in: trace)
             }
         }
         #expect(requests().isEmpty)
@@ -309,14 +355,14 @@ struct GeoLocationPrivacyTests {
         let (session, requests) = Self.countingSession()
         let counter = JoinGeneration()
         let service = GeoLocationService(session: session, networks: { Self.home }, generation: counter)
-        await service.beginTrace()
-        _ = try await service.lookup(ip: "8.8.8.8")
+        let trace = await service.beginTrace()
+        _ = try await service.lookup(ip: "8.8.8.8", in: trace)
 
         counter.advance()
         counter.advance()
 
         await #expect(throws: GeoLocationError.self) {
-            _ = try await service.lookup(ip: "8.8.4.1")
+            _ = try await service.lookup(ip: "8.8.4.1", in: trace)
         }
         #expect(requests().count == 1)
     }
@@ -330,17 +376,17 @@ struct GeoLocationPrivacyTests {
         let service = GeoLocationService(
             session: session, networks: { isOnB.withLock { $0 } ? Self.publicLAN : Self.home }, generation: counter
         )
-        await service.beginTrace()
+        let first = await service.beginTrace()
         isOnB.withLock { $0 = false }
         counter.advance()
         await #expect(throws: GeoLocationError.self) {
-            _ = try await service.lookup(ip: "8.8.8.8")
+            _ = try await service.lookup(ip: "8.8.8.8", in: first)
         }
 
-        await service.beginTrace()
+        let second = await service.beginTrace()
 
-        _ = try await service.lookup(ip: "8.8.8.8")
-        _ = try await service.lookup(ip: "8.8.4.9")
+        _ = try await service.lookup(ip: "8.8.8.8", in: second)
+        _ = try await service.lookup(ip: "8.8.4.9", in: second)
         #expect(requests().count == 2)
     }
 
@@ -386,9 +432,9 @@ struct GeoLocationPrivacyTests {
         }
 
         isOnline.withLock { $0 = true }
-        await service.beginTrace()
+        let trace = await service.beginTrace()
 
-        #expect(try await service.lookup(ip: "8.8.8.8").country == "Testland")
+        #expect(try await service.lookup(ip: "8.8.8.8", in: trace).country == "Testland")
     }
 
     /// This host's own networks, read for real: its addresses are local, a far one is not.

@@ -29,7 +29,7 @@ struct UITestGeoTraceTests {
 
     @Test func anAddressWithoutAPlaceFails() async {
         await #expect(throws: GeoLocationError.self) {
-            try await UITestGeoTrace.FakeGeoLocation(delay: .zero).lookup(ip: "192.0.2.200")
+            try await UITestGeoTrace.FakeGeoLocation(delay: .zero).lookup(ip: "192.0.2.200", in: GeoTraceContext())
         }
     }
 }

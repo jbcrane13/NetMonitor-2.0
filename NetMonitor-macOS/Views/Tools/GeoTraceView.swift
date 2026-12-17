@@ -202,9 +202,9 @@ struct GeoTraceView: View {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         tracedHost = trimmed
         traceTask = Task {
-            // The network this trace starts on is noted first, so its local hops stay
-            // unasked if the Mac moves before their places are looked up.
-            await geoService.beginTrace()
+            // The network this trace starts on is noted first and goes with each of its
+            // lookups, so its local hops stay unasked if the Mac moves before then.
+            let trace = await geoService.beginTrace()
             let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
             for await hop in stream {
                 guard !Task.isCancelled else { break }
@@ -214,7 +214,7 @@ struct GeoTraceView: View {
                 if let ip = hop.ipAddress, !hop.isTimeout {
                     let hopId = geoHop.id
                     Task {
-                        if let location = try? await geoService.lookup(ip: ip) {
+                        if let location = try? await geoService.lookup(ip: ip, in: trace) {
                             if let idx = hops.firstIndex(where: { $0.id == hopId }) {
                                 hops[idx].location = location
                             }

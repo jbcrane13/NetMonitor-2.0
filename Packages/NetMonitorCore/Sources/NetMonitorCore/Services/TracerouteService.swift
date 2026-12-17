@@ -145,10 +145,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
         let generationAtStart = generation.value
         let mayBeLocalAtStart = localAtStart()
 
-        // Resolve hostname to IP
-        let resolvedIP = resolve(host)
+        // Resolve hostname to IP, off the actor: a stop during it is then seen as soon as
+        // the answer is back, before anything is sent.
+        let resolvedIP = await Self.resolved(host, by: resolve)
+        guard isActive else { return }
         guard let targetIP = resolvedIP else {
-            guard isActive else { return }
             continuation.yield(TracerouteHop(
                 hopNumber: 1,
                 ipAddress: nil,
@@ -188,6 +189,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             return now == .elsewhere && mayBeLocalAtStart(targetIP) ? .possiblyLocal : now
         }
         _ = vantage.reading()
+        guard isActive else { return }
         let peekResponse = await send?(targetIP, 1, 1.5)
         // Stopped during the peek: nothing it found is shown, and nothing is asked of a remote node.
         guard isActive else { return }
@@ -226,7 +228,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
         if remoteNodeCanReachTarget, vantage.reading() == .elsewhere {
             // The node is given the address that passed those checks, never the name that
             // was typed: a name can be private, and can mean another address out there.
-            guard await !performHTTPTracerouteFallback(host: targetIP, maxHops: maxHops, continuation: continuation) else { return }
+            let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
+            guard await !performHTTPTracerouteFallback(request, vantage: vantage, continuation: continuation) else { return }
         } else if firstHopIsUnproven {
             // No remote node can reach a private target, and the TCP fallback relies on
             // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
@@ -356,15 +359,18 @@ public actor TracerouteService: TracerouteServiceProtocol {
     /// - Returns: `true` if at least one hop was yielded, `false` if the API failed
     ///   so the caller can fall back to a TCP probe.
     private func performHTTPTracerouteFallback(
-        host: String,
-        maxHops: Int,
+        _ request: TraceRequest,
+        vantage: Vantage,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async -> Bool {
-        guard let hops = await checkHost.hops(to: host, isRunning: { !Task.isCancelled }) else {
+        // The evidence is read once more where the request is sent: the network can change
+        // between the decision to ask and the asking.
+        let maySend: @Sendable () -> Bool = { !Task.isCancelled && vantage.reading() == .elsewhere }
+        guard let hops = await checkHost.hops(to: request.targetIP, maySend: maySend, isRunning: { !Task.isCancelled }) else {
             return false
         }
         // The trace may have been stopped while the result was on its way.
-        for hop in hops where hop.hopNumber <= maxHops {
+        for hop in hops where hop.hopNumber <= request.maxHops {
             guard isActive else { return false }
             continuation.yield(hop)
         }
@@ -412,6 +418,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 case .connected(let rtt), .refused(let rtt):
                     probeTimes.append(rtt)
                     destinationReached = true
+                    // Each TTL-1 answer is weighed as it comes in: the readings combine,
+                    // so one taken while the target was elsewhere is not forgotten.
+                    if ttl == 1 {
+                        _ = vantage.reading()
+                    }
                 case .timeout, .error:
                     // Intermediate hop dropped packet (TTL expired) or no response — keep going
                     break
@@ -541,6 +552,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
 // MARK: - DNS Resolution
 
 extension TracerouteService {
+    /// Resolves `host` away from the actor, which a blocking lookup would otherwise hold.
+    nonisolated private static func resolved(_ host: String, by resolve: Resolve) async -> String? {
+        resolve(host)
+    }
+
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
     static func reverseDNS(_ ipAddress: String) async -> String? {
         await withCheckedContinuation { continuation in

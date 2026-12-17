@@ -78,11 +78,12 @@ struct GeoTracePrivacyTests {
     private final class RecordingGeoLocation: GeoLocationServiceProtocol, @unchecked Sendable {
         let calls = Mutex<[String]>([])
 
-        func beginTrace() async {
+        func beginTrace() async -> GeoTraceContext {
             calls.withLock { $0.append("beginTrace") }
+            return GeoTraceContext()
         }
 
-        func lookup(ip: String) async throws -> GeoLocation {
+        func lookup(ip: String, in _: GeoTraceContext) async throws -> GeoLocation {
             calls.withLock { $0.append("lookup \(ip)") }
             throw GeoLocationError.notPublic
         }
