@@ -192,6 +192,8 @@ private final class MockGeoLocationService: GeoLocationServiceProtocol, @uncheck
     var successIPs: Set<String> = []
     var shouldFail = false
 
+    func beginTrace() async {}
+
     func lookup(ip: String) async throws -> GeoLocation {
         if shouldFail || (!successIPs.isEmpty && !successIPs.contains(ip)) {
             throw GeoLocationError.lookupFailed("Mock failure")

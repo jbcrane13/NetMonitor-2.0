@@ -425,6 +425,10 @@ public protocol WorldPingServiceProtocol: AnyObject, Sendable {
 /// Protocol for IP geolocation lookup.
 public protocol GeoLocationServiceProtocol: AnyObject, Sendable {
     func lookup(ip: String) async throws -> GeoLocation
+    /// A trace is about to start. The service notes the network this device is on, so that
+    /// a hop found on it is not asked about after the device has moved. Call it before the
+    /// trace, each time.
+    func beginTrace() async
 }
 
 /// Protocol for SSL certificate inspection.

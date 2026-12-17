@@ -31,8 +31,10 @@ enum NetworkFixtures {
     /// An IPv6 interface whose netmask has a gap.
     static let gappedMask6 = Record(family: AF_INET6, address: ipv6("2606:4700:20::5"), netmask: [0xFF, 0xFF, 0, 0xFF] + mask(0).dropLast(4))
 
+    /// The link-local IPv6 network every interface has.
+    static let linkLocal6 = Record(family: AF_INET6, address: ipv6("fe80::1c2d:3e4f:5a6b:7c8d"), netmask: mask(64))
     /// A private Wi-Fi network alone: nothing public is local to it.
-    static let home = NetworkUtilities.LocalNetworks(records: [wifi])
+    static let home = NetworkUtilities.LocalNetworks(records: [wifi, linkLocal6])
 }
 
 /// What is on one of this device's networks, read from interface records (#747 round 7).
@@ -114,6 +116,33 @@ struct LocalNetworksTests {
         #expect(!networks.mayHold("2606:4700:11::9"))
     }
 
+    private static func ipv4Record(_ netmask: [UInt8]) -> NetworkFixtures.Record {
+        NetworkFixtures.Record(family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.20"), netmask: netmask)
+    }
+
+    @Test("an IPv4 netmask of ones then zeros is read", arguments: [
+        0x0000_0000, 0x8000_0000, 0xFFFF_FF00, 0xFFFF_FF80, 0xFFFF_FFFE, 0xFFFF_FFFF
+    ] as [UInt32])
+    func contiguousIPv4Netmask(value: UInt32) {
+        let networks = Networks(records: [Self.ipv4Record((0 ..< 4).map { UInt8(truncatingIfNeeded: value >> (24 - 8 * $0)) })])
+
+        #expect(!networks.isIPv4Incomplete)
+        #expect(networks.ipv4.map(\.netmask) == [value])
+    }
+
+    /// 255.0.255.0 would put 8.8.4.9 outside 8.8.4.20's network though it may be a neighbour.
+    @Test("an IPv4 netmask with a gap leaves every IPv4 address possibly local, beside a good interface or alone", arguments: [
+        [255, 0, 255, 0], [0, 255, 0, 0], [255, 255, 255, 1], [255, 255, 0, 255], [0, 0, 0, 1], [255, 255, 255], [255, 255, 255, 0, 0]
+    ] as [[UInt8]], [true, false])
+    func gappedIPv4NetmaskIsIncomplete(netmask: [UInt8], hasAGoodInterface: Bool) {
+        let networks = Networks(records: (hasAGoodInterface ? [NetworkFixtures.wifi] : []) + [Self.ipv4Record(netmask)])
+
+        #expect(networks.isIPv4Incomplete)
+        #expect(networks.holds(LinkFixtures.address("8.8.4.20")))
+        #expect(networks.mayHold("8.8.4.9"))
+        #expect(networks.mayHold("8.8.8.8"))
+    }
+
     @Test("an IPv6 interface with a malformed or missing netmask leaves every IPv6 address possibly local", arguments: [true, false])
     func unreadIPv6NetmaskIsIncomplete(isMissing: Bool) {
         var bad = Fixtures.gappedMask6
@@ -140,6 +169,104 @@ struct LocalNetworksTests {
         )
 
         #expect(evidence.standing(of: target) == .possiblyLocal)
+    }
+
+    // MARK: - A family with nothing listed
+
+    /// A list with no network of a family doesn't show the device has none: an interface
+    /// may not have been listed. Nothing of that family is called elsewhere.
+    @Test("with no network of a family listed, every address of that family may be local")
+    func familyWithNothingListedIsUnknown() {
+        let onlyIPv6 = Networks(records: [Fixtures.wifi6])
+        let onlyIPv4 = Networks(records: [Fixtures.wifi])
+
+        #expect(onlyIPv6.mayHold("8.8.8.8"))
+        #expect(onlyIPv6.mayHold("64:ff9b::808:808"))
+        #expect(!onlyIPv6.mayHold("2606:4700:11::9"))
+        #expect(onlyIPv4.mayHold("2606:4700:4700::1111"))
+        #expect(!onlyIPv4.mayHold("8.8.8.8"))
+        #expect(Networks(records: []).mayHold("8.8.8.8"))
+    }
+
+    // MARK: - Socket addresses as the system gives them
+
+    private static let wholeIPv4: [UInt8] = [16, UInt8(AF_INET), 0, 0, 192, 168, 1, 20] + [UInt8](repeating: 0, count: 8)
+    private static let wholeIPv6: [UInt8] = [28, UInt8(AF_INET6), 0, 0, 0, 0, 0, 0] + NetworkFixtures.ipv6("2606:4700:10::5") + [0, 0, 0, 0]
+
+    @Test("an address is read from a whole socket address of its family")
+    func wholeSocketAddressIsRead() {
+        #expect(Networks.addressBytes(Self.wholeIPv4, family: AF_INET) == [192, 168, 1, 20])
+        #expect(Networks.addressBytes(Self.wholeIPv6, family: AF_INET6) == NetworkFixtures.ipv6("2606:4700:10::5"))
+        // 8 bytes hold an IPv4 address and 24 an IPv6 one, when the length byte says so.
+        #expect(Networks.addressBytes([8] + Self.wholeIPv4[1 ..< 8], family: AF_INET) == [192, 168, 1, 20])
+        #expect(Networks.addressBytes([24] + Self.wholeIPv6[1 ..< 24], family: AF_INET6) == NetworkFixtures.ipv6("2606:4700:10::5"))
+    }
+
+    @Test("an address is not read from a socket address that is cut short, mislabelled or of another family", arguments: [
+        "cut short", "empty", "length byte says more", "length byte says less", "other family"
+    ])
+    func malformedSocketAddressIsNotRead(fault: String) {
+        var ipv4 = Self.wholeIPv4
+        var ipv6 = Self.wholeIPv6
+        switch fault {
+        case "cut short": (ipv4, ipv6) = ([7] + ipv4[1 ..< 7], [23] + ipv6[1 ..< 23])
+        case "empty": (ipv4, ipv6) = ([], [])
+        case "length byte says more": (ipv4[0], ipv6[0]) = (28, 40)
+        case "length byte says less": (ipv4[0], ipv6[0]) = (8, 24)
+        default: (ipv4[1], ipv6[1]) = (UInt8(AF_INET6), UInt8(AF_INET))
+        }
+
+        #expect(Networks.addressBytes(ipv4, family: AF_INET) == nil)
+        #expect(Networks.addressBytes(ipv6, family: AF_INET6) == nil)
+    }
+
+    /// Seen on this Mac: an IPv6 tunnel's far end is a socket address of length 0.
+    @Test("a far end of no length is no far end; one that has bytes but can't be read is unread")
+    func farEndOfNoLengthIsAbsent() {
+        #expect(Networks.peerBytes([], family: AF_INET6) == nil)
+        #expect(Networks.peerBytes([], family: AF_INET) == nil)
+        #expect(Networks.peerBytes(Self.wholeIPv4, family: AF_INET) == [192, 168, 1, 20])
+        #expect(Networks.peerBytes(Self.wholeIPv4, family: AF_INET6) == [])
+        #expect(Networks.peerBytes([2, 0], family: AF_INET6) == [])
+    }
+
+    /// Darwin can cut an interface netmask short after its last set byte: IPv4 netmasks
+    /// of 6, 7 and 8 bytes were read on a Mac. The family byte isn't relied on.
+    @Test("a netmask is read whole or cut short, the missing bytes as zero")
+    func compactNetmaskIsRead() {
+        #expect(Networks.netmaskBytes([16, UInt8(AF_INET), 0, 0, 255, 255, 255, 0] + [UInt8](repeating: 0, count: 8), family: AF_INET) == [255, 255, 255, 0])
+        #expect(Networks.netmaskBytes([7, 0, 0, 0, 255, 255, 255], family: AF_INET) == [255, 255, 255, 0])
+        #expect(Networks.netmaskBytes([6, 0xFF, 0, 0, 255, 255], family: AF_INET) == [255, 255, 0, 0])
+        #expect(Networks.netmaskBytes([5, 0, 0, 0, 255], family: AF_INET) == [255, 0, 0, 0])
+        #expect(Networks.netmaskBytes([], family: AF_INET) == [0, 0, 0, 0])
+        #expect(Networks.netmaskBytes([16, 0, 0, 0, 0, 0, 0, 0] + [UInt8](repeating: 255, count: 8), family: AF_INET6) == NetworkFixtures.mask(64))
+        #expect(Networks.netmaskBytes([28, 30, 0, 0, 0, 0, 0, 0] + NetworkFixtures.mask(64) + [0, 0, 0, 0], family: AF_INET6) == NetworkFixtures.mask(64))
+    }
+
+    @Test("a netmask longer than a socket address of its family, or with a wrong length byte, is not read")
+    func overlongNetmaskIsNotRead() {
+        #expect(Networks.netmaskBytes([17] + [UInt8](repeating: 255, count: 16), family: AF_INET) == nil)
+        #expect(Networks.netmaskBytes([29] + [UInt8](repeating: 255, count: 28), family: AF_INET6) == nil)
+        #expect(Networks.netmaskBytes([16, 0, 0, 0, 255, 255, 255], family: AF_INET) == nil)
+    }
+
+    /// What `current()` makes of an interface whose address or far end can't be read: the
+    /// record is kept with no bytes, and its family is unread.
+    @Test("an interface whose address or far end can't be read leaves its family unread", arguments: [AF_INET, AF_INET6], [true, false])
+    func unreadAddressIsIncomplete(family: Int32, isThePeer: Bool) {
+        let good = family == AF_INET ? Fixtures.wifi : Fixtures.wifi6
+        var bad = good
+        bad.isPointToPoint = true
+        if isThePeer {
+            bad.peer = []
+        } else {
+            bad.address = []
+        }
+        let networks = Networks(records: [Fixtures.wifi, Fixtures.wifi6, bad])
+
+        #expect(networks.isIPv4Incomplete == (family == AF_INET))
+        #expect(networks.isIPv6Incomplete == (family == AF_INET6))
+        #expect(networks.mayHold(family == AF_INET ? "8.8.8.8" : "2606:4700:4700::1111"))
     }
 
     // MARK: - NAT64

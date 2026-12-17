@@ -11,7 +11,7 @@ struct GeoLocationPrivacyTests {
     private typealias Networks = NetworkUtilities.LocalNetworks
 
     /// A device on an ordinary private Wi-Fi network.
-    private static let home = Networks(ipv4: [LinkFixtures.wifi])
+    private static let home = NetworkFixtures.home
 
     /// A device on a LAN numbered from public space (8.8.4.20/24, 2606:4700:10::5/64), with a
     /// tunnel whose far end has a public address too.
@@ -206,8 +206,12 @@ struct GeoLocationPrivacyTests {
         await #expect(throws: GeoLocationError.self) {
             _ = try await service.lookup(ip: address)
         }
+        // The network changed under the trace, so nothing more is asked until the next one.
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.8.8")
+        }
         #expect(urls.withLock { $0 }.isEmpty)
-        // What was never local is looked up from the new network.
+        await service.beginTrace()
         _ = try await service.lookup(ip: "8.8.8.8")
         #expect(urls.withLock { $0 }.count == 1)
     }
@@ -238,8 +242,137 @@ struct GeoLocationPrivacyTests {
         #expect(urls.withLock { $0 }.isEmpty)
     }
 
+    // MARK: - Round 8: a network joined and left with no lookup in between
+
+    private static func countingSession() -> (session: URLSession, requests: @Sendable () -> [String]) {
+        let urls = Mutex<[String]>([])
+        let session = MockURLProtocol.makeSession { request in
+            urls.withLock { $0.append(request.url?.absoluteString ?? "") }
+            let body = #"{"status":"success","country":"Testland","countryCode":"TL","region":"T","city":"Test","lat":1,"lon":2}"#
+            let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
+            return (response ?? HTTPURLResponse(), Data(body.utf8))
+        }
+        return (session, { urls.withLock { $0 } })
+    }
+
+    /// The screen opens on private Wi-Fi (A). The device joins a LAN numbered from public
+    /// space (B), a trace starts there and finds the LAN's router, and the device is back
+    /// on A before the router's place is asked for. Nothing was looked up while on B.
+    @Test("a hop found on a network the device has since left is not sent, though no lookup ran there", arguments: [true, false])
+    func hopOfANetworkLeftBeforeAnyLookupIsNotSent(changesAreCounted: Bool) async {
+        let (session, requests) = Self.countingSession()
+        let isOnB = Mutex(false)
+        let counter = JoinGeneration()
+        let service = GeoLocationService(
+            session: session, networks: { isOnB.withLock { $0 } ? Self.publicLAN : Self.home }, generation: counter
+        )
+        isOnB.withLock { $0 = true }
+        if changesAreCounted { counter.advance() }
+        await service.beginTrace()
+
+        isOnB.withLock { $0 = false }
+        if changesAreCounted { counter.advance() }
+
+        for address in ["8.8.4.1", "8.8.4.9", "8.8.8.8"] {
+            await #expect(throws: GeoLocationError.self) {
+                _ = try await service.lookup(ip: address)
+            }
+        }
+        #expect(requests().isEmpty)
+    }
+
+    /// The same with a caller that never announces its trace: the service was made on A,
+    /// and by the first lookup the device has been to B and back. The networks read as
+    /// they did when the service was made; only the change counter shows it.
+    @Test("with no trace announced, a hop found on a network joined and left before the first lookup is not sent")
+    func unannouncedTraceAcrossANetworkLeftIsNotSent() async {
+        let (session, requests) = Self.countingSession()
+        let counter = JoinGeneration()
+        let service = GeoLocationService(session: session, networks: { Self.home }, generation: counter)
+
+        counter.advance()
+        counter.advance()
+
+        for address in ["8.8.4.1", "8.8.8.8"] {
+            await #expect(throws: GeoLocationError.self) {
+                _ = try await service.lookup(ip: address)
+            }
+        }
+        #expect(requests().isEmpty)
+    }
+
+    /// The trace starts on A; the device goes to B and comes back between two lookups, so
+    /// the networks read the same both times. Only the change counter shows it, and a hop
+    /// found in between could be B's.
+    @Test("leaving and coming back between two lookups stops lookups, though the networks read the same")
+    func awayAndBackIsAChange() async throws {
+        let (session, requests) = Self.countingSession()
+        let counter = JoinGeneration()
+        let service = GeoLocationService(session: session, networks: { Self.home }, generation: counter)
+        await service.beginTrace()
+        _ = try await service.lookup(ip: "8.8.8.8")
+
+        counter.advance()
+        counter.advance()
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.4.1")
+        }
+        #expect(requests().count == 1)
+    }
+
+    /// Each trace starts afresh: what is remembered is one network reading, not a history.
+    @Test("the next trace is looked up from the network it starts on")
+    func nextTraceStartsAfresh() async throws {
+        let (session, requests) = Self.countingSession()
+        let isOnB = Mutex(true)
+        let counter = JoinGeneration()
+        let service = GeoLocationService(
+            session: session, networks: { isOnB.withLock { $0 } ? Self.publicLAN : Self.home }, generation: counter
+        )
+        await service.beginTrace()
+        isOnB.withLock { $0 = false }
+        counter.advance()
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.8.8")
+        }
+
+        await service.beginTrace()
+
+        _ = try await service.lookup(ip: "8.8.8.8")
+        _ = try await service.lookup(ip: "8.8.4.9")
+        #expect(requests().count == 2)
+    }
+
+    /// A device that lists IPv6 networks and no IPv4 one, or the other way round: nothing
+    /// shows an address of the missing family is outside its networks.
+    @Test("with no network of an address's family listed, the address is not sent", arguments: [
+        ("8.8.8.8", false), ("64:ff9b::808:808", false), ("2606:4700:4700::1111", true)
+    ])
+    func familyWithNothingListedSendsNothing(address: String, hasOnlyIPv4: Bool) async {
+        let networks = Networks(records: [hasOnlyIPv4 ? NetworkFixtures.wifi : NetworkFixtures.wifi6])
+        let (service, requests) = Self.service(on: networks)
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: address)
+        }
+        #expect(requests().isEmpty)
+    }
+
+    /// An IPv4 netmask with a gap says nothing of the interface's network.
+    @Test("with an interface whose IPv4 netmask has a gap, no IPv4 address is sent", arguments: ["8.8.4.9", "8.8.8.8", "1.1.1.1"])
+    func gappedIPv4NetmaskSendsNothing(address: String) async {
+        let gapped = NetworkFixtures.Record(family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.20"), netmask: [255, 0, 255, 0])
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, gapped]))
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: address)
+        }
+        #expect(requests().isEmpty)
+    }
+
     /// A moment with no network listed doesn't switch lookups off for good.
-    @Test("a reading with no network listed stops lookups only while it lasts")
+    @Test("a reading with no network listed stops lookups only until the next trace")
     func unknownReadingDoesNotStick() async throws {
         let isOnline = Mutex(false)
         let session = MockURLProtocol.makeSession { request in
@@ -253,6 +386,7 @@ struct GeoLocationPrivacyTests {
         }
 
         isOnline.withLock { $0 = true }
+        await service.beginTrace()
 
         #expect(try await service.lookup(ip: "8.8.8.8").country == "Testland")
     }

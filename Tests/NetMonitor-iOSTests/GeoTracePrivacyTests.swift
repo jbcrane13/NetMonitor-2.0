@@ -74,6 +74,39 @@ struct GeoTracePrivacyTests {
         #expect(requests.allSatisfy { $0.contains("/8.8.8.8?") })
     }
 
+    /// Records what Geo Trace asks of its geolocation service, in order.
+    private final class RecordingGeoLocation: GeoLocationServiceProtocol, @unchecked Sendable {
+        let calls = Mutex<[String]>([])
+
+        func beginTrace() async {
+            calls.withLock { $0.append("beginTrace") }
+        }
+
+        func lookup(ip: String) async throws -> GeoLocation {
+            calls.withLock { $0.append("lookup \(ip)") }
+            throw GeoLocationError.notPublic
+        }
+    }
+
+    /// The service can only keep a trace's local hops unasked after the device moves if it
+    /// is told when each trace starts.
+    @Test("each trace is announced to the geolocation service before any of its hops is looked up")
+    func traceIsAnnouncedBeforeItsLookups() async {
+        let recorder = RecordingGeoLocation()
+        let traceroute = MockTracerouteService()
+        traceroute.mockHops = [TracerouteHop(hopNumber: 1, ipAddress: "8.8.8.8", hostname: nil, times: [1], isTimeout: false)]
+        let viewModel = GeoTraceViewModel(tracerouteService: traceroute, geoLocationService: recorder)
+        viewModel.host = "8.8.8.8"
+
+        for _ in 0 ..< 2 {
+            viewModel.startTrace()
+            await waitUntil({ !viewModel.isRunning && recorder.calls.withLock { $0.last } == "lookup 8.8.8.8" }, timeout: .seconds(5))
+            recorder.calls.withLock { $0.append("-") }
+        }
+
+        #expect(recorder.calls.withLock { $0 } == ["beginTrace", "lookup 8.8.8.8", "-", "beginTrace", "lookup 8.8.8.8", "-"])
+    }
+
     /// The service as the app makes it, reading this simulator's real interfaces. Whatever
     /// they are, a private hop is never asked about.
     @Test("with this device's real interfaces, private hops are never looked up")

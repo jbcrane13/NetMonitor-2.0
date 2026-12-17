@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 
 /// Service for performing real ICMP traceroute using non-privileged BSD sockets.
 ///
@@ -35,9 +36,13 @@ public actor TracerouteService: TracerouteServiceProtocol {
     private let tcpProbeOverride: TCPProbe?
     private let nameOf: NameLookup
     private let resolve: Resolve
+    private let generation: JoinGeneration
+    private let localAtStart: LocalAtStart
 
     /// The IPv4 address a host name stands for.
     typealias Resolve = @Sendable (_ host: String) -> String?
+    /// Reads this device's networks once, and answers whether an address may be on them.
+    typealias LocalAtStart = @Sendable () -> @Sendable (_ ipv4: String) -> Bool
     /// One ICMP probe of a target with a TTL; nil when no ICMP socket opens.
     typealias Probe = @Sendable (_ targetIP: String, _ ttl: Int32, _ timeout: TimeInterval) async -> ICMPResponse?
     /// The name of a hop's address, when it has one.
@@ -54,6 +59,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
         tcpProbeOverride = nil
         nameOf = Self.reverseDNS
         resolve = ServiceUtilities.resolveHostnameSync
+        generation = NetworkJoinClock.countingGeneration()
+        localAtStart = {
+            let networks = NetworkUtilities.LocalNetworks.current()
+            return { networks.mayHold($0) }
+        }
     }
 
     /// Test seam: replaces the check-host.net client, the ICMP probe (no ICMP socket is
@@ -64,8 +74,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
         linkStanding: @escaping Standing = NetworkUtilities.LinkEvidence.standing,
         tcpProbe: TCPProbe? = nil,
         nameOf: @escaping NameLookup = TracerouteService.reverseDNS,
-        resolve: @escaping Resolve = ServiceUtilities.resolveHostnameSync
+        resolve: @escaping Resolve = ServiceUtilities.resolveHostnameSync,
+        generation: JoinGeneration = JoinGeneration(),
+        localAtStart: @escaping LocalAtStart = { { _ in false } }
     ) {
+        self.generation = generation
+        self.localAtStart = localAtStart
         self.resolve = resolve
         self.checkHost = checkHost
         self.probe = probe
@@ -126,6 +140,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ) async {
         defer { continuation.finish() }
 
+        // What this device's network is, taken before the name is resolved: the address a
+        // name resolves to belongs to the network it was resolved on.
+        let generationAtStart = generation.value
+        let mayBeLocalAtStart = localAtStart()
+
         // Resolve hostname to IP
         let resolvedIP = resolve(host)
         guard let targetIP = resolvedIP else {
@@ -159,13 +178,20 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // What this device knows of the target is read before anything is sent and again
         // after each wait, because the network can change under a trace. The target is one
         // hop only if every reading says on-link, and is named to a remote node only if
-        // every reading, up to the request, says elsewhere.
-        let standingAtStart = linkStanding(targetIP)
+        // every reading, up to the request, says elsewhere. A reading taken after the
+        // network has changed at all (by the change counter, so leaving and coming back
+        // counts) proves neither, and nor does "elsewhere" for an address that may have
+        // been on the networks the trace started on.
+        let vantage = Vantage { [linkStanding, generation] in
+            let now = linkStanding(targetIP)
+            guard generation.value == generationAtStart else { return .possiblyLocal }
+            return now == .elsewhere && mayBeLocalAtStart(targetIP) ? .possiblyLocal : now
+        }
+        _ = vantage.reading()
         let peekResponse = await send?(targetIP, 1, 1.5)
         // Stopped during the peek: nothing it found is shown, and nothing is asked of a remote node.
         guard isActive else { return }
-        var standing = Self.agreed(standingAtStart, linkStanding(targetIP))
-        let onLink = standing == .onLink
+        let onLink = vantage.reading() == .onLink
 
         // The target answered a TTL-1 probe with nothing to show it is on this device's
         // link: either setsockopt(IP_TTL) is being ignored, or the target really is one hop
@@ -189,7 +215,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
                 // trace by ICMP. The trace holds its own TTL-1 answers to the same rule.
                 let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
-                guard await !performICMPTrace(request, send: send, onLink: onLink, continuation: continuation), isActive else { return }
+                guard await !performICMPTrace(request, send: send, vantage: vantage, continuation: continuation), isActive else { return }
                 firstHopIsUnproven = true
             }
         }
@@ -197,8 +223,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // A remote node is asked only about a target that is on none of this device's
         // networks. One that is on-link, or that may be local though nothing proves it one
         // hop away, is traced from here whatever its address range (#726).
-        standing = Self.agreed(standing, linkStanding(targetIP))
-        if remoteNodeCanReachTarget, standing == .elsewhere {
+        if remoteNodeCanReachTarget, vantage.reading() == .elsewhere {
             // The node is given the address that passed those checks, never the name that
             // was typed: a name can be private, and can mean another address out there.
             guard await !performHTTPTracerouteFallback(host: targetIP, maxHops: maxHops, continuation: continuation) else { return }
@@ -214,16 +239,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
             targetIP: targetIP,
             maxHops: maxHops,
             timeout: timeout,
-            // The latest agreed standing, not the one from before the remote request.
-            onLink: standing == .onLink,
+            vantage: vantage,
             continuation: continuation
         )
-    }
-
-    /// What two readings of a target's standing show together: what both say, or else no
-    /// more than that it may be local.
-    private static func agreed(_ earlier: NetworkUtilities.LinkStanding, _ later: NetworkUtilities.LinkStanding) -> NetworkUtilities.LinkStanding {
-        earlier == later ? earlier : .possiblyLocal
     }
 
     private struct TraceRequest {
@@ -254,7 +272,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     private func performICMPTrace(
         _ request: TraceRequest,
         send: Probe,
-        onLink: Bool,
+        vantage: Vantage,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async -> Bool {
         let (host, targetIP, timeout) = (request.host, request.targetIP, request.timeout)
@@ -272,7 +290,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 guard isActive else { return true }
 
                 switch response.kind {
-                case .echoReply where ttl == 1 && !onLink:
+                // The evidence is read again now the answer is in: it may be a different
+                // network that answered.
+                case .echoReply where ttl == 1 && vantage.reading() != .onLink:
                     return false
 
                 case .echoReply:
@@ -368,7 +388,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         targetIP: String,
         maxHops: Int,
         timeout: TimeInterval,
-        onLink: Bool,
+        vantage: Vantage,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async {
         // Try port 443 first; common ports most likely to elicit a reply at the destination
@@ -382,8 +402,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Send probesPerHop probes at this TTL, matching standard traceroute behaviour
             for _ in 0..<probesPerHop {
+                // A probe blocks until it is answered or times out; no more are sent once
+                // the trace is stopped.
+                guard isActive else { break }
                 let result = tcpProbeOverride?(targetIP, Int32(ttl))
                     ?? tcpProbe(host: targetIP, port: port, timeout: timeout, ttl: Int32(ttl))
+                guard isActive else { break }
                 switch result {
                 case .connected(let rtt), .refused(let rtt):
                     probeTimes.append(rtt)
@@ -400,7 +424,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // Reached at TTL 1 without being on this device's link: the probe wasn't held to
             // one hop, or the target is one hop through a tunnel. A TCP probe can't tell
             // which, so no route is claimed.
-            if destinationReached, ttl == 1, !onLink {
+            // The evidence is read again now the answer is in.
+            if destinationReached, ttl == 1, vantage.reading() != .onLink {
                 continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
                 break
             }
@@ -511,9 +536,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
             return .timeout
         }
     }
+}
 
-    // MARK: - DNS Resolution
+// MARK: - DNS Resolution
 
+extension TracerouteService {
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
     static func reverseDNS(_ ipAddress: String) async -> String? {
         await withCheckedContinuation { continuation in
@@ -548,6 +575,30 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     continuation.resume(returning: nil)
                 }
             }
+        }
+    }
+}
+
+// MARK: - What a trace knows of its target
+
+/// What one trace has learned of its target's standing: each new reading is combined
+/// with those before it, and they stand only where they all agree.
+private final class Vantage: Sendable {
+    private let read: @Sendable () -> NetworkUtilities.LinkStanding
+    private let agreed = Mutex<NetworkUtilities.LinkStanding?>(nil)
+
+    init(read: @escaping @Sendable () -> NetworkUtilities.LinkStanding) {
+        self.read = read
+    }
+
+    /// Takes a reading now. What every reading so far says, or else no more than that
+    /// the target may be local.
+    func reading() -> NetworkUtilities.LinkStanding {
+        let now = read()
+        return agreed.withLock { agreed in
+            let standing = agreed.map { $0 == now ? $0 : .possiblyLocal } ?? now
+            agreed = standing
+            return standing
         }
     }
 }
