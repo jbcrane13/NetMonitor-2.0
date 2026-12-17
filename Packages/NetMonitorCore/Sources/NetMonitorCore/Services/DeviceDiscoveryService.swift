@@ -711,8 +711,13 @@ extension DeviceDiscoveryService {
                 onScanDropped?(interrupted)
             }
             running.cancel()
-            await running.value
+            await Self.wait(for: running, atMost: stoppedScanGrace)
             guard change == networkChanges else { return }
+            // Still there after the wait: held in a step with no timeout of its own (a command to
+            // the Mac). It is let go of; cancelled and without the slot, it publishes nothing.
+            if scanTask == running {
+                scanTask = nil
+            }
         }
         // No scan's task is left, and nothing was awaited since: the slot is free to take.
         isScanning = false

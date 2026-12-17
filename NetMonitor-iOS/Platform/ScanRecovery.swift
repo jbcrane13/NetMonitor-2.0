@@ -103,12 +103,14 @@ final class ScanRecovery {
         completed.insert(Self.key(profile))
     }
 
-    /// The app is back in the foreground: a manual network's replacement that could not start in
-    /// the background is scheduled again. The phone's network is covered by the return's own scan.
+    /// The app is active again: a replacement that could not start while it was not is scheduled
+    /// again. After a return from the background the return's own scan of the phone's network
+    /// starts first and stands in for that network's (`scanSuperseded()`); after a spell of being
+    /// only inactive (Control Center, a system alert) no such scan follows.
     func returnedToForeground() {
         let parked = unstarted
         unstarted = []
-        for network in parked where network != nil {
+        for network in parked {
             schedule(network)
         }
     }
