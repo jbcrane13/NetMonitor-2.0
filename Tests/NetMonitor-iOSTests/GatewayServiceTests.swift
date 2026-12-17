@@ -20,7 +20,7 @@ struct GatewayServiceTests {
     }
 
     /// The phone's addresses, which are all the service can read of which network it is on.
-    private let addresses = Shifting("192.168.1.20/24")
+    private let addresses = Shifting<String?>("192.168.1.20/24")
 
     /// A join on which the phone's addresses change too.
     private func moveToAnotherNetwork() {
@@ -190,6 +190,19 @@ struct GatewayServiceTests {
         // And the next detection adds to the same history.
         await svc.detectGateway()
         #expect(svc.latencyHistory == [10.0, 10.0])
+    }
+
+    /// Off Wi-Fi the phone's addresses cannot be read, and nothing then says that a join left
+    /// it on the same network: the result does not stand.
+    @Test func withNoReadableAddressAJoinEndsTheResult() async {
+        addresses.value = nil
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+        #expect(svc.gateway != nil)
+
+        join.noteResume()
+        #expect(svc.gateway == nil)
+        #expect(svc.latencyHistory.isEmpty)
     }
 
     /// The first detection on another network starts its own history.

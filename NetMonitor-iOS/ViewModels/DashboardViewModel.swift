@@ -29,6 +29,8 @@ final class DashboardViewModel {
     /// Whether the last finished refresh found a gateway, and the network it ran on; nil until
     /// one finishes (#722).
     private var gatewayResult: GatewayResult?
+    /// The join clock as the last tick saw it (see `gatewayServiceNow`).
+    private var joinSeen: JoinToken?
     /// The last gateway that answered on this network and path, so one that stops answering is
     /// told from one that never does.
     private var answeringGateway: AnsweringGateway?
@@ -125,12 +127,20 @@ final class DashboardViewModel {
 
     /// The routed gateway, or a guessed address: for showing an address.
     var gateway: GatewayInfo? {
-        gatewayService.gateway
+        gatewayServiceNow.gateway
     }
 
     /// The gateway the routing table named; nil for a guessed address, which may not be a router.
     var routedGateway: GatewayInfo? {
-        gatewayService.detection?.routedGateway
+        gatewayServiceNow.detection?.routedGateway
+    }
+
+    /// The gateway service, for what Home shows of it. The service gives out a result only on
+    /// the network it was measured on, by a join clock that is not observed: reading the last
+    /// join the tick saw makes Home read the service again after each join (#722).
+    private var gatewayServiceNow: any GatewayServiceProtocol {
+        _ = joinSeen
+        return gatewayService
     }
 
     /// SF Symbol name for the current connection type (used by iPad sidebar)
@@ -161,7 +171,7 @@ final class DashboardViewModel {
 
     /// Rolling latency history from GatewayService (for jitter visualization).
     var latencyHistory: [Double] {
-        gatewayService.latencyHistory
+        gatewayServiceNow.latencyHistory
     }
 
     /// Real-time anchor latencies (measured on refresh).
@@ -557,6 +567,10 @@ extension DashboardViewModel {
     /// a result from another path: the launch refresh can finish before the path monitor's first
     /// report, which is not a join.
     private func dropGatewayResultFromAnotherNetwork() {
+        let join = joinClock.token(for: nil)
+        if joinSeen != join {
+            joinSeen = join
+        }
         if gatewayResult != nil, currentGatewayResult == nil {
             gatewayResult = nil
             gatewayNeedsAnotherLook = true

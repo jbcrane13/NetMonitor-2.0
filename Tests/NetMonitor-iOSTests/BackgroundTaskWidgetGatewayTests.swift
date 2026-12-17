@@ -65,7 +65,7 @@ struct BackgroundTaskWidgetGatewayTests {
     /// The network joins the tasks have seen. The clock also moves on a resume, so the phone's
     /// addresses say whether it is another network.
     private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
-    private let addresses = Shifting("192.168.1.20/24")
+    private let addresses = Shifting<String?>("192.168.1.20/24")
 
     private func moveToAnotherNetwork() {
         addresses.value = "10.0.0.20/24"
@@ -285,6 +285,7 @@ struct BackgroundTaskWidgetGatewayTests {
         gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
         let (held, release) = AsyncStream<Void>.makeStream()
         publicIP.onFetch = { for await _ in held {} }
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
         let sync = Task { await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
         await waitUntil { publicIP.fetchCallCount == 1 }
         #expect(publicIP.fetchCallCount == 1)
@@ -296,6 +297,21 @@ struct BackgroundTaskWidgetGatewayTests {
         release.finish()
         await sync.value
         #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        // The refresh saves no public IP, so the sync's, fetched on this network, is the newest.
+        #expect(defaults.string(forKey: publicIPKey) == "203.0.113.9")
+    }
+
+    /// Off Wi-Fi the phone's addresses cannot be read: after a join nothing says the task is
+    /// still on the network it measured, so it writes nothing.
+    @Test func withNoReadableAddressATaskThatSpansAJoinWritesNothing() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        addresses.value = nil
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        gateway.onDetect = { [join] in join.noteResume() }
+        await run(.refresh, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "12 ms")
+        #expect(reloads.times == 0)
     }
 
     /// The phone changes network while the task waits, and nothing newer is written: what the

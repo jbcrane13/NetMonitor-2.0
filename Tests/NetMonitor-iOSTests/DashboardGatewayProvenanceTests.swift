@@ -60,7 +60,7 @@ struct DashboardGatewayProvenanceTests {
     }
 
     /// The phone's addresses, which are all the service can read of which network it is on.
-    private let addresses = Shifting("192.168.1.20/24")
+    private let addresses = Shifting<String?>("192.168.1.20/24")
 
     // MARK: - Measurements belong to the network they were made on (reviews, round 6)
 
@@ -83,6 +83,30 @@ struct DashboardGatewayProvenanceTests {
         #expect(vm.gatewayLatency == nil)
         #expect(vm.routerReachable == nil)
         #expect(vm.latencyHistory.isEmpty)
+    }
+
+    /// Home draws again only when something it observes changes, and the join clock is not
+    /// observed. Every join the dashboard's tick sees must make Home read the gateway again:
+    /// here the second, after a resume has already dropped the badge's own result.
+    @Test func homeReadsTheGatewayAgainAfterEveryJoin() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM(gatewayService: gatewayService(answeringPing(), routed: routerAddress))
+        await vm.refresh()
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(vm.gatewayLatency == 10)
+
+        let readAgain = Shifting(false)
+        withObservationTracking {
+            _ = (vm.gateway, vm.gatewayLatency, vm.routerReachable, vm.latencyHistory)
+        } onChange: {
+            readAgain.value = true
+        }
+        addresses.value = "10.0.0.20/24"
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(readAgain.value)
+        #expect(vm.gatewayLatency == nil)
     }
 
     /// Coming back to the foreground on the same network moves the join clock too. In Manual
