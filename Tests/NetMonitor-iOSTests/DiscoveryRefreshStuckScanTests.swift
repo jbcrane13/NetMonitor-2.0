@@ -116,7 +116,8 @@ struct DiscoveryRefreshStuckScanTests {
         let mac = SlowMac()
         let defaults = try #require(UserDefaults(suiteName: "refresh-stuck-\(UUID().uuidString)"))
         let service = DeviceDiscoveryService(
-            macConnectionService: mac, userDefaults: defaults, joinClock: .forTests, stoppedScanGrace: .milliseconds(50)
+            macConnectionService: mac, userDefaults: defaults, joinClock: .forTests, stoppedScanGrace: .milliseconds(50),
+            surroundings: .isolated
         ) { _, _ in
             let gate = Gate()
             scans.gates.append(gate)

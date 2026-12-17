@@ -59,6 +59,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private let joinClock: NetworkJoinClock
     /// How long a scan asked for after a stop waits for the stopped scan to leave.
     private let stoppedScanGrace: Duration
+    /// What a scan does around its phases that leaves the process; tests pass `.isolated`.
+    private let surroundings: ScanSurroundings
     /// The scan's phases; tests pass a fixture (#628).
     private let pipelineFactory: @MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline
 
@@ -115,8 +117,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         userDefaults: UserDefaults = .standard,
         joinClock: NetworkJoinClock = .shared,
         stoppedScanGrace: Duration = .seconds(5),
+        surroundings: ScanSurroundings = .live,
         pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
+        self.surroundings = surroundings
         self.joinClock = joinClock
         self.stoppedScanGrace = stoppedScanGrace
         self.pipelineFactory = pipelineFactory ?? { Self.makePipeline(bonjourService: $0, nameResolver: $1) }
@@ -224,12 +228,15 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         await runScan(subnet: nil, profile: profile)
     }
 
-    private func performScan(_ scan: Int, subnet: String? = nil, profile: NetworkProfile? = nil) async -> ScanOutcome {
+    /// `token` is the path the scan's device observations start on (#628).
+    private func performScan(_ scan: Int, token: JoinToken, subnet: String? = nil, profile: NetworkProfile? = nil) async -> ScanOutcome {
         defer { releaseScan(scan) }
         // Stopped, or ended by a network change, while it waited for a stopped scan to leave.
         guard !Task.isCancelled else { return .stopped }
-        // The path the scan's device observations start on (#628).
-        let token = joinClock.token(for: profile?.id)
+        return await probe(scan, token: token, subnet: subnet, profile: profile)
+    }
+
+    private func probe(_ scan: Int, token: JoinToken, subnet: String?, profile: NetworkProfile?) async -> ScanOutcome {
         let scanTarget: ScanTarget
         if let profile {
             scanTarget = makeScanTarget(profile: profile)
@@ -262,7 +269,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
         // Start Bonjour discovery early — runs during ARP + TCP phases
         let bonjourService = BonjourDiscoveryService()
-        bonjourService.startDiscovery()
+        surroundings.startBonjour(bonjourService)
         defer { bonjourService.stopDiscovery() }
 
         // Build ScanContext — use the profile's interface for local IP detection
@@ -276,7 +283,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         )
 
         // Names through the gateway's DNS too: a VPN's DNS (Tailscale) knows no LAN names.
-        let nameResolver = GatewayNameResolver(interface: interfaceName)
+        let nameResolver = surroundings.nameResolver(interfaceName)
 
         let pipeline = pipelineFactory(bonjourService, nameResolver)
 
@@ -315,7 +322,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         }
         guard !Task.isCancelled else { return .stopped }
         await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected, into: engine.accumulator)
-        await identifyDevices(context: context, nameResolver: nameResolver, accumulator: engine.accumulator)
+        await surroundings.identify(context, nameResolver, engine.accumulator)
         guard !Task.isCancelled, holdsSlot(scan) else { return .stopped }
         await flushToMainActor(scan, from: engine, token: token, progress: 0.95, profileID: profileID)
 
@@ -398,16 +405,6 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         discoveredDevicesToken = token
         cachedTokensByKey[cacheKey] = token
         lastScanDate = Date()
-    }
-
-    /// Identity after the Mac companion's devices are merged: the enrolled UniFi controller's
-    /// list, then guesses from names, asking DNS for devices whose names don't identify them.
-    /// iOS runs the hostname step here instead of in the pipeline, so a guess sees the
-    /// companion's makers and names, and companion-only devices get a lookup (ADR-022).
-    private func identifyDevices(context: ScanContext, nameResolver: GatewayNameResolver, accumulator: ScanAccumulator) async {
-        await UniFiInventoryPhase().execute(context: context, accumulator: accumulator) { _ in }
-        await HostnameIdentityPhase(lookUpName: { await nameResolver.resolve(ipAddress: $0) })
-            .execute(context: context, accumulator: accumulator) { _ in }
     }
 
     /// The standard pipeline, fed by this scan's Bonjour browser.
@@ -677,7 +674,8 @@ extension DeviceDiscoveryService {
             callers[scan] = caller
             scanTask = Task {
                 await self.wait(forScan: leaving, atMost: grace)
-                let outcome = await self.performScan(scan, subnet: subnet, profile: profile)
+                let token = self.joinClock.token(for: profile?.id)
+                let outcome = await self.performScan(scan, token: token, subnet: subnet, profile: profile)
                 self.answer(scan, outcome)
                 self.taskEnded(scan)
             }
@@ -771,4 +769,34 @@ extension DeviceDiscoveryService {
         scanPhase = .idle
         await scanNetwork(profile: profile)
     }
+}
+
+/// What a scan does around its phases that leaves the process: Bonjour browsing, name lookups
+/// through the system and the gateway, and the UniFi inventory (#718). Tests pass `.isolated`, so
+/// a scan of a fixture pipeline sends nothing.
+public struct ScanSurroundings: Sendable {
+    let startBonjour: @MainActor @Sendable (BonjourDiscoveryService) -> Void
+    let nameResolver: @Sendable (_ interface: String) -> GatewayNameResolver
+    /// Identity after the Mac companion's devices are merged: the enrolled UniFi controller's
+    /// list, then guesses from names, asking DNS for devices whose names don't identify them.
+    /// iOS runs the hostname step here instead of in the pipeline, so a guess sees the
+    /// companion's makers and names, and companion-only devices get a lookup (ADR-022).
+    let identify: @Sendable (ScanContext, GatewayNameResolver, ScanAccumulator) async -> Void
+
+    public static let live = ScanSurroundings(
+        startBonjour: { $0.startDiscovery() },
+        nameResolver: { GatewayNameResolver(interface: $0) },
+        identify: { context, nameResolver, accumulator in
+            await UniFiInventoryPhase().execute(context: context, accumulator: accumulator) { _ in }
+            await HostnameIdentityPhase(lookUpName: { await nameResolver.resolve(ipAddress: $0) })
+                .execute(context: context, accumulator: accumulator) { _ in }
+        }
+    )
+
+    /// No browsing, no lookups, no inventory.
+    public static let isolated = ScanSurroundings(
+        startBonjour: { _ in },
+        nameResolver: { _ in GatewayNameResolver(system: { _ in nil }, gateway: { nil }, query: { _, _ in nil }) },
+        identify: { _, _, _ in }
+    )
 }

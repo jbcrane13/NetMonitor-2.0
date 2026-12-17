@@ -122,12 +122,17 @@ struct DiscoveryScanReservationTests {
         }
     }
 
-    private func makeService(_ scans: Scans, mac: SlowMac? = nil, grace: Duration = .seconds(30)) throws -> DeviceDiscoveryService {
-        let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+    private func makeService(
+        _ scans: Scans, mac: SlowMac? = nil, grace: Duration = .seconds(30), clock: NetworkJoinClock? = nil
+    ) throws -> DeviceDiscoveryService {
+        let clock = clock ?? NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
         // Every network scanned here is one the phone can reach, so a scan that ends is not dropped.
         clock.networkIsCurrent = { _ in true }
         let defaults = try #require(UserDefaults(suiteName: "discovery-reservation-\(UUID().uuidString)"))
-        return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock, stoppedScanGrace: grace) { _, _ in
+        // Isolated: no Bonjour browsing, name lookups or UniFi inventory around the fixture pipeline.
+        return DeviceDiscoveryService(
+            macConnectionService: mac, userDefaults: defaults, joinClock: clock, stoppedScanGrace: grace, surroundings: .isolated
+        ) { _, _ in
             scans.started += 1
             let gate = Gate()
             gate.finds = scans.gates.count < scans.finds.count ? scans.finds[scans.gates.count] : nil
@@ -256,31 +261,35 @@ struct DiscoveryScanReservationTests {
         #expect(!service.isScanning)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aNetworkChangeDoesNotFreeTheSlotOfAScanStartedWhileItWaited() async throws {
+    /// A scan that took the slot behind a stopped one still winding down, and waits for it to
+    /// leave, is the scan a network change finds: it is ended, never started, and the network
+    /// joined is the only one scanned.
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeEndsAScanThatTookTheSlotBehindAStoppedOne() async throws {
         let scans = Scans()
         let mac = SlowMac()
         let service = try makeService(scans, mac: mac)
         let old = Task { await service.scanNetwork(subnet: "192.0.2") }
         await waitUntil { mac.isSending }
-
-        // Such as a scan someone asked for, waiting its turn behind the old network's scan.
-        let queued = Task {
-            await old.value
-            await service.scanNetwork(subnet: "192.0.9")
-        }
-        try? await Task.sleep(for: .milliseconds(20))
-        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
-        try? await Task.sleep(for: .milliseconds(20))
-        mac.gate.finish()
+        service.stopScan()
         await old.value
-        await waitUntil { scans.gates.contains { $0.firstHost?.hasPrefix("10.0.2.") == true } }
-        try? await Task.sleep(for: .milliseconds(50))
-        let heldTogether = scans.gates.filter(\.isHolding).count
+
+        // Such as a scan someone asked for: it takes the slot and waits for the stopped scan to leave.
+        let asked = Asked()
+        let queued = Task { asked.outcome = await service.scan(profile: Self.network(9)) }
+        await waitUntil { service.isScanning }
+        let tookTheSlot = service.isScanning
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        await waitUntil { scans.gates.contains { $0.isHolding } }
+        let held = scans.gates.filter(\.isHolding).compactMap(\.firstHost)
+        let started = scans.started
         mac.gate.finish()
         await end(scans, queued, change)
 
-        #expect(heldTogether == 1, "one scan owns the engine")
-        #expect(scans.gates.last?.firstHost?.hasPrefix("10.0.2.") == true, "the network joined is the last one scanned")
+        #expect(tookTheSlot, "the scan asked for was admitted, not turned away")
+        #expect(asked.name == "stopped", "and ended by the network change")
+        #expect(started == 1, "it started no pipeline")
+        #expect(held.count == 1, "one scan owns the engine")
+        #expect(held.first?.hasPrefix("10.0.2.") == true, "the network joined is the one scanned")
         #expect(!service.isScanning)
     }
 
@@ -625,6 +634,38 @@ extension DiscoveryScanReservationTests {
         #expect(dropped == 0)
         #expect(service.droppedScanCount == 0)
         #expect(service.completedScanToken?.networkID == joined.id)
+    }
+
+    /// The phone joins another network while a scan that has the slot still waits for a stopped
+    /// scan to leave: the addresses asked for may be the old network's, so it must not probe them.
+    @Test(.timeLimit(.minutes(1))) func aScanAskedForBeforeAJoinProbesNothingWhenItsTurnComesAfterIt() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        // The first path update only establishes the path.
+        clock.generation.notePathUpdate()
+        let service = try makeService(scans, mac: mac, clock: clock)
+        var dropped: [UUID?] = []
+        service.onScanDropped = { dropped.append($0?.id) }
+        let old = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+        service.stopScan()
+        await old.value
+
+        let before = Self.network(1)
+        let asked = Asked()
+        let queued = Task { asked.outcome = await service.scan(profile: before) }
+        await waitUntil { service.isScanning }
+        // The join, while it waits for the stopped scan to leave.
+        clock.generation.notePathUpdate()
+        mac.gate.finish()
+        await end(scans, queued)
+
+        #expect(asked.name == "dropped")
+        #expect(scans.started == 0, "the old network's addresses are not probed on the new one")
+        #expect(dropped == [before.id], "and it is replaced as any dropped scan is")
+        #expect(service.lastScanDate == nil)
+        #expect(!service.isScanning)
     }
 
     @Test(.timeLimit(.minutes(1))) func aStoppedScansCallerReturnsWhileItsTaskIsStuck() async throws {
