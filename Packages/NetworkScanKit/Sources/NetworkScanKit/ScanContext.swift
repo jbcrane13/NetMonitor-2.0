@@ -17,22 +17,30 @@ public struct ScanContext: Sendable {
     /// where discovery must not be limited to Wi-Fi.
     public let requiredInterfaceType: NWInterface.InterfaceType?
 
-    /// Which network this scan is of, if the caller knows: any value that is the same for
-    /// every scan of one network and differs between networks. Phases that keep state
-    /// between scans keep it per network; `nil` shares one set of state across networks.
+    /// The caller's name for the network being scanned, if it has one. Phases that keep
+    /// state between scans keep it under this name. It keeps networks the caller can tell
+    /// apart from sharing state; it is not a network's identity. Two networks can have the
+    /// same name, and `nil` is one name, so that state must hold up when scans of different
+    /// networks share it.
     public let networkID: String?
+
+    /// Whether the scan is still of the network it started on. A phase asks before it
+    /// keeps anything it learned for later scans.
+    public let isCurrent: @Sendable () async -> Bool
 
     public init(
         hosts: [String],
         subnetFilter: @escaping @Sendable (String) -> Bool,
         localIP: String?,
         requiredInterfaceType: NWInterface.InterfaceType? = nil,
-        networkID: String? = nil
+        networkID: String? = nil,
+        isCurrent: @escaping @Sendable () async -> Bool = { true }
     ) {
         self.hosts = hosts
         self.subnetFilter = subnetFilter
         self.localIP = localIP
         self.requiredInterfaceType = requiredInterfaceType
         self.networkID = networkID
+        self.isCurrent = isCurrent
     }
 }

@@ -2,8 +2,8 @@ import Foundation
 @testable import NetworkScanKit
 import Testing
 
-/// Which port a listed device is asked on, scan after scan, when a scan has time for one
-/// connect per device (#728, review round 9). Fake connects only; nothing leaves the machine.
+/// Which ports a listed device is asked on, scan after scan, when a scan has time for one
+/// turn per device (#728, review rounds 9 to 11). Fake connects only.
 @Suite("TCPProbeScanPhase port schedule across scans (#728)")
 struct TCPProbePortScheduleTests {
     /// What happens between two scans that list the devices under test.
@@ -45,7 +45,7 @@ struct TCPProbePortScheduleTests {
         #expect(foundBy.keys.sorted() == devices)
     }
 
-    @Test("the only device answering, on another port than the one remembered for it, is found within nine scans and on every scan after")
+    @Test("the only device answering, on another port than the one remembered for it, is found within three scans and on every scan after")
     func staleRememberedPortDoesNotHideTheOnlyResponder() async {
         let memory = AnsweringPortMemory()
         memory.remember(22, connectMs: 5, for: "10.77.7.7")
@@ -60,12 +60,12 @@ struct TCPProbePortScheduleTests {
         let firstFind = found.firstIndex(of: true)
         #expect(firstFind != nil)
         if let firstFind {
-            #expect(firstFind < 9)
+            #expect(firstFind < 3)
             #expect(found[firstFind...].allSatisfy { $0 })
         }
     }
 
-    @Test("a remembered device is found within two scans of the network coming back", arguments: [1, 2, 3, 6])
+    @Test("a remembered device is found on the first scan after the network comes back", arguments: [1, 2, 3, 6])
     func rememberedDeviceReturnsAfterAnOutage(silentScans: Int) async {
         let memory = AnsweringPortMemory()
         memory.remember(443, connectMs: 5, for: "10.77.7.7")
@@ -74,12 +74,9 @@ struct TCPProbePortScheduleTests {
             _ = await Self.scan(listed, memory: memory) { _, _ in false }
         }
 
-        var found: [Bool] = []
-        for _ in 0..<2 {
-            await found.append(Self.scan(listed, memory: memory) { ip, port in ip == "10.77.7.7" && port == 443 } == ["10.77.7.7"])
-        }
+        let found = await Self.scan(listed, memory: memory) { ip, port in ip == "10.77.7.7" && port == 443 }
 
-        #expect(found.contains(true))
+        #expect(found == ["10.77.7.7"])
     }
 
     @Test("two scans in which another listed device answers and a remembered device doesn't: its port is still remembered")
@@ -95,34 +92,34 @@ struct TCPProbePortScheduleTests {
         #expect(memory.answer(for: "10.77.7.7")?.port == 443)
     }
 
-    @Test("after two scans in which nothing answered, a remembered device is asked on another port first, then on the remembered one again")
-    func afterTwoSilentScansAnAlternativeIsTriedFirst() async {
+    @Test("a silent remembered device is asked on its remembered port first on every scan, then on one other port, a different one each scan")
+    func silentRememberedDeviceIsAskedOnItsPortAndOneMore() async {
         let memory = AnsweringPortMemory()
         memory.remember(443, connectMs: 5, for: "10.77.7.7")
         let listed = ["10.77.7.7"] + Self.crowd
-        var firstPorts: [UInt16] = []
+        var asked: [[UInt16]] = []
         for _ in 0..<4 {
             let log = PortLog()
             _ = await Self.scan(listed, memory: memory, log: log) { _, _ in false }
-            await firstPorts.append(log.firstPort(for: "10.77.7.7") ?? 0)
+            await asked.append(log.ports(for: "10.77.7.7"))
         }
 
-        #expect(firstPorts[0] == 443)
-        #expect(firstPorts[1] == 443)
-        #expect(firstPorts[2] != 443)
-        #expect(firstPorts[3] == 443)
+        // 443, then the three other probe ports in turn (the fourth is picked at launch).
+        #expect(asked.map(\.first) == [443, 443, 443, 443])
+        #expect(asked.map(\.count) == [2, 2, 2, 2])
+        #expect(Set(asked.prefix(3).compactMap(\.last)).count == 3)
+        #expect(asked[3].last == asked[0].last)
         #expect(memory.answer(for: "10.77.7.7")?.port == 443)
     }
 
     @Test(
-        "scans given no network share entries by address: the same address on another port is found within nine scans, as is the first one back",
+        "scans given no network share entries by address: the same address on another port is found within three scans, the first one back at once",
         arguments: [false, true]
     )
     func sameAddressOnAnotherNetworkIsFoundWithinNineScans(anotherDeviceAnswers: Bool) async {
         // Network A: 10.77.7.7 answers only on 443. Network B has the same addresses, and
         // its 10.77.7.7 answers only on 22. The scans say nothing of which network they are
-        // of, and B is scanned until the device is found before A is scanned again. Scanned
-        // in turn, with no network given, one of the two can go unfound.
+        // of, and B is scanned until the device is found before A is scanned again.
         let memory = AnsweringPortMemory()
         memory.remember(443, connectMs: 5, for: "10.77.7.7")
         let listed = ["10.77.7.7", "10.77.8.8"] + Self.crowd
@@ -139,13 +136,13 @@ struct TCPProbePortScheduleTests {
         let onNetworkB = await scansUntilFound(on: 22)
         let backOnNetworkA = await scansUntilFound(on: 443)
 
-        #expect(onNetworkB != nil)
-        #expect(backOnNetworkA != nil)
+        #expect((onNetworkB ?? 9) <= 3)
+        #expect(backOnNetworkA == 1)
     }
 
     // MARK: - Review round 10
 
-    @Test("after two silent scans, a device remembered on 8080 is found within two scans of answering again, with another listed device answering")
+    @Test("after two silent scans, a device remembered on 8080 is found on every scan it answers again, with another listed device answering")
     func rememberedPortOutsideTheRotationSurvivesAnOutage() async {
         let memory = AnsweringPortMemory()
         memory.remember(8080, connectMs: 5, for: "10.77.7.7")
@@ -162,8 +159,7 @@ struct TCPProbePortScheduleTests {
             found.append(answered.contains("10.77.7.7"))
         }
 
-        #expect(found.prefix(2).contains(true))
-        #expect(found.dropFirst(2).allSatisfy { $0 })
+        #expect(found.allSatisfy { $0 })
     }
 
     @Test("networks A and B scanned in turn, one address answering on 443 on A and on 22 on B: found on each within four of its scans, then always")
@@ -225,7 +221,7 @@ struct TCPProbePortScheduleTests {
                 await Self.run(phase, listed: listed)
             }
         }
-        await gate.waitUntilWaiting(2)
+        let olderAreWaiting = await gate.waitUntilWaiting(2)
 
         // The newer scan finds the device on 22 while they wait.
         let newer = TCPProbeScanPhase(budget: Self.budget, answeringPorts: memory) { ip, port, _, _ in
@@ -237,8 +233,11 @@ struct TCPProbePortScheduleTests {
             await scan.value
         }
 
-        let found = await Self.scan(listed + Self.crowd, memory: memory) { ip, port in ip == "10.77.7.7" && port == 22 }
+        let log = PortLog()
+        let found = await Self.scan(listed + Self.crowd, memory: memory, log: log) { ip, port in ip == "10.77.7.7" && port == 22 }
+        #expect(olderAreWaiting)
         #expect(found == ["10.77.7.7"])
+        #expect(await log.ports(for: "10.77.7.7").first == 22)
     }
 
     // MARK: - Helpers
@@ -250,8 +249,7 @@ struct TCPProbePortScheduleTests {
     /// Twenty listed devices that never answer.
     private static let crowd = (0..<20).map { "10.77.0.\($0 + 1)" }
 
-    /// One scan of `listed` with time for one connect per device: 15 slots, 10 devices at a
-    /// time, 300 ms, and a connect that isn't answered runs to its 500 ms timeout. The
+    /// One scan of `listed` with time for one turn per device (see `OneTurnScan`). The
     /// addresses found, sorted.
     private static func scan(
         _ listed: [String],
@@ -262,7 +260,7 @@ struct TCPProbePortScheduleTests {
     ) async -> [String] {
         let phase = TCPProbeScanPhase(
             maxConcurrentHosts: 10,
-            timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
+            timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(800)),
             budget: ConnectionBudget(limit: 15, appliesThermalLimit: false),
             answeringPorts: memory
         ) { ip, port, timeout, _ in
@@ -327,39 +325,14 @@ struct TCPProbeRefinementCutoffTests {
 
 /// The first port each address was connected to.
 private actor PortLog {
-    private var first: [String: UInt16] = [:]
+    private var asked: [String: [UInt16]] = [:]
 
     func record(_ ip: String, _ port: UInt16) {
-        if first[ip] == nil {
-            first[ip] = port
-        }
+        asked[ip, default: []].append(port)
     }
 
-    func firstPort(for ip: String) -> UInt16? {
-        first[ip]
-    }
-}
-
-/// Holds fake connects until it is opened, and counts the ones waiting.
-private actor ScanGate {
-    private var isOpen = false
-    private var waiting = 0
-
-    func open() {
-        isOpen = true
-    }
-
-    func wait() async {
-        waiting += 1
-        while !isOpen, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
-    func waitUntilWaiting(_ count: Int) async {
-        while waiting < count, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+    func ports(for ip: String) -> [UInt16] {
+        asked[ip] ?? []
     }
 }
 

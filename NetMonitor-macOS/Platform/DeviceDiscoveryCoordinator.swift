@@ -217,7 +217,7 @@ final class DeviceDiscoveryCoordinator {
         let token = joinClock.token(for: networkProfileManager.localProfile?.id == profileID ? profileID : nil)
         loadPersistedDevices(for: profileID)
 
-        let context = makeScanContext()
+        let context = makeScanContext(isCurrent: { [weak self] in await self?.isCurrent(token) ?? false })
         let bonjourScannerRef = bonjourScanner
         let pipeline = makePipeline()
 
@@ -687,7 +687,9 @@ final class DeviceDiscoveryCoordinator {
         ))
     }
 
-    func makeScanContext() -> ScanContext {
+    /// - Parameter isCurrent: whether the scan is still of the network it started on; the scan
+    ///   phases keep what they learned for later scans only if so.
+    func makeScanContext(isCurrent: @escaping @Sendable () async -> Bool = { true }) -> ScanContext {
         if let profile = networkProfile {
             let hosts = profile.network.hostAddresses(limit: Self.maxHostsPerScan)
             let localIP = NetworkUtilities.detectLocalIPAddress(interface: profile.interfaceName)
@@ -696,7 +698,8 @@ final class DeviceDiscoveryCoordinator {
                 subnetFilter: { profile.network.contains(ipAddress: $0) },
                 localIP: localIP,
                 requiredInterfaceType: nil,
-                networkID: profile.id.uuidString
+                networkID: profile.id.uuidString,
+                isCurrent: isCurrent
             )
         }
 
@@ -714,7 +717,8 @@ final class DeviceDiscoveryCoordinator {
                     hosts: hosts,
                     subnetFilter: { network.contains(ipAddress: $0) },
                     localIP: NetworkUtilities.detectLocalIPAddress(interface: interface),
-                    requiredInterfaceType: nil
+                    requiredInterfaceType: nil,
+                    isCurrent: isCurrent
                 )
             }
         }
@@ -734,7 +738,8 @@ final class DeviceDiscoveryCoordinator {
             hosts: hosts,
             subnetFilter: { $0.hasPrefix(subnet + ".") },
             localIP: localIP,
-            requiredInterfaceType: nil
+            requiredInterfaceType: nil,
+            isCurrent: isCurrent
         )
     }
 

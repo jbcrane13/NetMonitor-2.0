@@ -252,7 +252,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             subnetFilter: { filter.contains(ipAddress: $0) },
             localIP: NetworkUtilities.detectLocalIPAddress(interface: interfaceName),
             requiredInterfaceType: .wifi,
-            networkID: profile?.id.uuidString
+            networkID: profile?.id.uuidString,
+            // The phases keep what a scan learned for later scans only if it is still of
+            // the network it started on (#628): a dropped scan teaches them nothing.
+            isCurrent: { [joinClock] in await MainActor.run { joinClock.isCurrent(token) } }
         )
 
         // Names through the gateway's DNS too: a VPN's DNS (Tailscale) knows no LAN names.

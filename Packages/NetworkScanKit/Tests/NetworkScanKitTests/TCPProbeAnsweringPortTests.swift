@@ -49,7 +49,7 @@ struct TCPProbeAnsweringPortTests {
         }
     }
 
-    @Test("a remembered port that no longer answers costs one connect, and the port that does answer replaces it")
+    @Test("a remembered port that no longer answers costs one connect, and the port that does answer goes ahead of it")
     func staleRememberedPortCostsOneConnect() async {
         let memory = AnsweringPortMemory()
         memory.remember(22, connectMs: 5, for: "10.1.0.1")
@@ -67,7 +67,7 @@ struct TCPProbeAnsweringPortTests {
         #expect(tried.first == 22)
         #expect(tried.filter { $0 == 22 }.count == 1)
         #expect(await accumulator.snapshot().first?.latency == 5)
-        #expect(memory.answer(for: "10.1.0.1")?.port == 443)
+        #expect(memory.answers(for: "10.1.0.1").map(\.port) == [443, 22])
     }
 
     @Test("the port an unlisted host was found on is the first one it is asked on once it is listed")
@@ -182,96 +182,6 @@ struct TCPProbeAnsweringPortTests {
         #expect(memory.answer(for: "host-0") == nil)
         #expect(memory.answer(for: "one-more")?.port == 443)
     }
-
-    @Test("a remembered port is kept however often it misses, and takes turns with the rotation after two misses")
-    func rememberedPortIsNeverDroppedForMissing() {
-        let memory = AnsweringPortMemory()
-        let ports: [UInt16] = [80, 443, 22, 40000]
-        memory.remember(8080, connectMs: 5, for: "a")
-        var firstPorts: [UInt16] = []
-        for _ in 0..<9 {
-            let plan = memory.plan(for: "a", probePorts: ports)
-            firstPorts.append(plan.ports[0])
-            memory.recordUnanswered(plan, connectsMade: 1)
-        }
-
-        #expect(firstPorts == [8080, 8080, 80, 8080, 443, 8080, 22, 8080, 40000])
-        #expect(memory.answer(for: "a")?.port == 8080)
-    }
-
-    @Test("a miss from a plan made before the address answered on a new port changes nothing")
-    func outOfDateMissIsIgnored() {
-        let memory = AnsweringPortMemory()
-        let ports: [UInt16] = [80, 443, 22, 40000]
-        let older = memory.plan(for: "a", probePorts: ports)
-        memory.remember(22, connectMs: 5, for: "a")
-        let afterAnswer = memory.plan(for: "a", probePorts: ports).ports
-
-        memory.recordUnanswered(older, connectsMade: 4)
-        memory.recordUnanswered(older, connectsMade: 4)
-        memory.recordUnanswered(older, connectsMade: 4)
-
-        #expect(memory.plan(for: "a", probePorts: ports).ports == afterAnswer)
-        #expect(afterAnswer.first == 22)
-    }
-
-    @Test("entries are kept per network: what one network's scans learn and try doesn't move another's")
-    func entriesArePerNetwork() {
-        let memory = AnsweringPortMemory()
-        let ports: [UInt16] = [80, 443, 22, 40000]
-        memory.remember(443, connectMs: 5, for: "a", network: "A")
-        let onB = memory.plan(for: "a", network: "B", probePorts: ports)
-        memory.recordUnanswered(onB, connectsMade: 1)
-
-        #expect(onB.ports == ports)
-        #expect(memory.plan(for: "a", network: "B", probePorts: ports).ports.first == 443)
-        #expect(memory.plan(for: "a", network: "A", probePorts: ports).ports.first == 443)
-        #expect(memory.answer(for: "a", network: "B") == nil)
-    }
-
-    @Test(
-        "random scans of two networks, one connect each: a one-port device is found within four scans that ask it, within two once it was found",
-        arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64]
-    )
-    func randomScansOfTwoNetworksKeepTheBounds(seed: UInt64) {
-        // The same address on two networks. On A it answers only on 443. On B it answers
-        // only on 8080, which the probing of unlisted hosts found once and no rotation has.
-        let memory = AnsweringPortMemory()
-        let ports: [UInt16] = [80, 443, 22, 40000]
-        let truePort: [String: UInt16] = ["A": 443, "B": 8080]
-        memory.remember(8080, connectMs: 5, for: "a", network: "B")
-        var everFound: Set = ["B"]
-        var missesInARow: [String: Int] = [:]
-        var random = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-        func next() -> UInt64 {
-            random = random &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return random >> 33
-        }
-        for _ in 0..<4000 {
-            let network = next().isMultiple(of: 2) ? "A" : "B"
-            let answering = !next().isMultiple(of: 3)
-            let plan = memory.plan(for: "a", network: network, probePorts: ports)
-            guard answering else {
-                // A scan the device is silent in: one connect, no answer.
-                memory.recordUnanswered(plan, connectsMade: 1)
-                missesInARow[network] = 0
-                continue
-            }
-            if plan.ports[0] == truePort[network] {
-                memory.remember(plan.ports[0], connectMs: 5, for: "a", network: network)
-                everFound.insert(network)
-                missesInARow[network] = 0
-            } else {
-                memory.recordUnanswered(plan, connectsMade: 1)
-                missesInARow[network, default: 0] += 1
-                #expect(missesInARow[network, default: 0] <= (everFound.contains(network) ? 1 : 3))
-            }
-        }
-
-        #expect(everFound == ["A", "B"])
-    }
-
-    // MARK: - Helpers
 
     private static func fixedBudget(_ slots: Int = 60) -> ConnectionBudget {
         ConnectionBudget(limit: slots, appliesThermalLimit: false)
