@@ -134,17 +134,14 @@ final class ManualIdleGatewayCardUITests: IOSUITestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(waitForMonitoringBadge("MANUAL", timeout: 10), "Back on the dashboard the badge should say MANUAL, got '\(monitoringBadge.label)'")
 
-        let card = app.staticTexts["dashboard_label_gatewayAddress"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5), "The gateway card should show its address line")
-        let idle = NSPredicate(format: "label == %@", "Pull to refresh")
-        XCTAssertEqual(
-            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: idle, object: card)], timeout: 10), .completed,
-            "With nothing running the card should say Pull to refresh, got '\(card.label)'"
-        )
+        // The card's texts carry the card's identifier, so the line is found by what it says.
+        let idle = app.staticTexts["Pull to refresh"]
+        XCTAssertTrue(idle.waitForExistence(timeout: 10), "With nothing running the gateway card should say Pull to refresh")
         // Still so a moment later: nothing is scanning in Manual.
         sleep(6)
-        XCTAssertEqual(card.label, "Pull to refresh")
-        XCTAssertGreaterThanOrEqual(card.frame.maxX, card.frame.minX + 150, "The line should be drawn whole, not cut to a few letters")
+        XCTAssertTrue(idle.exists, "The card should still say Pull to refresh")
+        XCTAssertFalse(app.staticTexts["Scanning…"].exists, "Nothing is scanning in Manual")
+        XCTAssertGreaterThanOrEqual(idle.frame.width, 150, "The line should be drawn whole, not cut to a few letters")
         captureScreenshot(named: "GatewayCard_Manual_Idle_AccessibilityL")
     }
 }

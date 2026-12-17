@@ -290,7 +290,6 @@ struct TacticalHUDHeader: View {
                                     .foregroundStyle(Theme.Colors.accent)
                                     .symbolEffect(.variableColor.reversing, isActive: viewModel.isScanning)
                                 Text(viewModel.gatewayAddressText)
-                                    .accessibilityIdentifier("dashboard_label_gatewayAddress")
                                     .font(.system(size: 18, weight: .bold, design: .monospaced))
                                     .foregroundStyle(
                                         LinearGradient(
