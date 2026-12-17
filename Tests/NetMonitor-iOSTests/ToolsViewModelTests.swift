@@ -336,6 +336,65 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayOutcome == nil)
     }
 
+    /// The same with no earlier result: a dropped probe is not "could not detect" either.
+    @Test func aFirstPingGatewayWhoseProbeIsDroppedSaysNothing() async {
+        let ping = MockPingService()
+        ping.holdsStreamOpen = true
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let gatewayService = GatewayService(
+            pingService: ping, routedGateway: { "192.168.1.1" }, subnetGuess: { nil }, addresses: { "192.168.1.20/24" }, joinClock: join
+        )
+        let log = ToolActivityLog()
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: log
+        )
+        let tap = Task { await vm.pingGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        join.noteResume()
+        ping.finishHeldStreams()
+        await tap.value
+        #expect(log.entries.isEmpty)
+        #expect(vm.lastGatewayResult == nil)
+        #expect(vm.lastGatewayOutcome == nil)
+    }
+
+    /// The result line comes down after a while. An earlier tap's timer must not take down a
+    /// later tap's result.
+    @Test func anEarlierTapsTimerDoesNotClearALaterTapsResult() async throws {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 12)
+        let lifetimes = [AsyncStream<Void>.makeStream(), AsyncStream<Void>.makeStream()]
+        let started = Shifting(0)
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: ToolActivityLog(),
+            gatewayResultLifetime: { [started] in
+                let mine = started.value
+                started.value = mine + 1
+                for await _ in lifetimes[mine].stream {}
+            }
+        )
+        await vm.pingGateway()
+        let firstTimer = try #require(vm.gatewayResultClearing)
+        await waitUntil { started.value == 1 }
+        await vm.pingGateway()
+        let secondTimer = try #require(vm.gatewayResultClearing)
+        await waitUntil { started.value == 2 }
+        #expect(started.value == 2)
+
+        lifetimes[0].continuation.finish()
+        await firstTimer.value
+        #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        #expect(vm.lastGatewayOutcome == .answered)
+
+        lifetimes[1].continuation.finish()
+        await secondTimer.value
+        #expect(vm.lastGatewayResult == nil)
+    }
+
     @Test func pingGatewayCallsDetectGateway() async {
         let gatewayService = MockGatewayService()
         let vm = makeVM(gatewayService: gatewayService)

@@ -269,10 +269,10 @@ struct GatewayServiceTests {
         let ping = MockPingService()
         ping.holdsStreamOpen = true
         let svc = service(ping, routed: router)
-        let old = Task { await svc.detectGateway() }
+        let old = Task { _ = await svc.detectGateway() }
         #expect(await received(1, from: ping.probeStarts.stream))
         moveToAnotherNetwork()
-        let new = Task { await svc.detectGateway() }
+        let new = Task { _ = await svc.detectGateway() }
         #expect(await received(1, from: ping.probeStarts.stream))
         return (svc, ping, old, new)
     }

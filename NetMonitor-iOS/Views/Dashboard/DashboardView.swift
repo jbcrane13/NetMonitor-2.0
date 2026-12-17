@@ -81,8 +81,9 @@ struct DashboardView: View {
                 }
                 .task {
                     viewModel.refreshAvailableNetworks()
-                    await viewModel.refreshThenStartAutoRefresh()
-                    refreshHealthIfNeeded()
+                    if await viewModel.refreshThenStartAutoRefresh() {
+                        refreshHealthIfNeeded()
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
                     viewModel.refreshAvailableNetworks()

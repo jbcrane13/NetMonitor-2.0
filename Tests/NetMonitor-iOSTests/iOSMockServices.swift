@@ -322,9 +322,11 @@ final class MockGatewayService: GatewayServiceProtocol {
     /// Runs while a detection is under way, before it returns.
     var onDetect: (@MainActor () async -> Void)?
 
-    func detectGateway() async {
+    @discardableResult
+    func detectGateway() async -> GatewayDetection? {
         detectCallCount += 1
         await onDetect?()
+        return detection
     }
 }
 

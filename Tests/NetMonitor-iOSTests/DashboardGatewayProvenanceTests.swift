@@ -157,6 +157,26 @@ struct DashboardGatewayProvenanceTests {
 
     // MARK: - Leaving Home during the launch refresh (adversarial review, round 7)
 
+    /// Home goes away while the launch refresh is fetching the public IP: the anchors are not
+    /// measured afterwards and the view is told Home has gone.
+    @Test func leavingHomeDuringThePublicIPFetchStartsNoAnchorMeasurement() async {
+        defaults.set(60, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM(gatewayService: gatewayService(answeringPing(), routed: routerAddress))
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let appear = Task { await vm.refreshThenStartAutoRefresh() }
+        await waitUntil { publicIP.fetchCallCount == 1 }
+        #expect(publicIP.fetchCallCount == 1)
+
+        appear.cancel()
+        vm.stopAutoRefresh()
+        release.finish()
+        #expect(await appear.value == false)
+        await Task.yield()
+        #expect(anchorPing.pingCallCount == 0)
+        #expect(!vm.isAutoRefreshing)
+    }
+
     /// Home disappears while its first refresh is still probing: the view stops the loop and
     /// its task is cancelled. When the probe returns, nothing starts the loop or the
     /// monitoring clock again behind the user's back.

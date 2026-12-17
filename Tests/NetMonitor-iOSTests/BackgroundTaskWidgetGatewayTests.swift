@@ -360,6 +360,9 @@ struct BackgroundTaskWidgetGatewayTests {
         #expect(defaults.string(forKey: latencyKey) == "34 ms")
     }
 
+}
+
+extension BackgroundTaskWidgetGatewayTests {
     // MARK: - The widget shows one network (reviews, round 7)
 
     /// What the tasks can read of which network the phone is on: its addresses and the gateway

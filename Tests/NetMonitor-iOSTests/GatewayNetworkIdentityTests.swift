@@ -14,20 +14,12 @@ struct GatewayNetworkIdentityTests {
     private let router = "192.168.1.1"
     private let addresses = Shifting<String?>("192.168.1.20/24")
     private let route = Shifting<String?>(nil)
-    /// Runs once, just after the service has read the addresses: something that happens on
-    /// another queue between two steps of the service.
-    private let whenAddressesAreRead = Shifting<(@Sendable () -> Void)?>(nil)
 
     private func service(_ ping: MockPingService, routed: String?, guess: String? = nil) -> GatewayService {
         route.value = routed
         return GatewayService(
             pingService: ping, routedGateway: { [route] in route.value }, subnetGuess: { guess },
-            addresses: { [addresses, whenAddressesAreRead] in
-                let read = addresses.value
-                whenAddressesAreRead.value?()
-                return read
-            },
-            joinClock: join
+            addresses: { [addresses] in addresses.value }, joinClock: join
         )
     }
 
@@ -151,27 +143,6 @@ struct GatewayNetworkIdentityTests {
         await probe.value
         #expect(svc.gateway == nil)
         #expect(svc.latencyHistory.isEmpty)
-    }
-
-    /// A probe finishes after a join, and the phone moves again while the service is deciding
-    /// what to do with it. The result was never checked against the newest join and must not
-    /// pass as measured under it.
-    @Test func aResultIsNotStampedWithAJoinItWasNotCheckedAgainst() async {
-        let ping = answeringPing()
-        ping.holdsStreamOpen = true
-        let svc = service(ping, routed: router)
-        let probe = Task { await svc.detectGateway() }
-        #expect(await received(1, from: ping.probeStarts.stream))
-        join.noteResume()
-
-        whenAddressesAreRead.value = { [addresses, whenAddressesAreRead, join] in
-            whenAddressesAreRead.value = nil
-            addresses.value = "10.0.0.20/24"
-            MainActor.assumeIsolated { join.noteResume() }
-        }
-        ping.finishHeldStreams()
-        await probe.value
-        #expect(svc.gateway == nil)
     }
 
     /// Back on the Map behind another router that hands out the same addresses: it looks again.

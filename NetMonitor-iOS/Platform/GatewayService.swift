@@ -87,23 +87,36 @@ final class GatewayService: GatewayServiceProtocol {
         current == nil ? [] : history
     }
 
-    /// The stored result while it is provably this network's. Under the join it was measured
-    /// under, it is. After a join (which is also every resume, and a path update that changes
-    /// nothing) it stands only if the phone's addresses and the routed gateway are both
-    /// readable and read as they did when it started. That is read afresh each time: a join
-    /// can arrive before the interface has its new address. Once it fails, the result is gone.
+    /// The stored result while it is this network's, checked afresh on every read (#722):
+    /// - when the phone's addresses and the routed gateway can be read, both now and when the
+    ///   detection started, they decide: the same, it stands; different, it ends, whatever
+    ///   the join clock says (a join can be reported before the interface and route settle);
+    /// - when either cannot be read, only the join vouches for it: it stands under the join
+    ///   it was measured under (unreadable is not proof of a move) and not after another
+    ///   (nor proof of none; every resume counts as a join).
+    /// Once it ends it is gone, whatever the network reads later.
     private var current: Finished? {
-        guard let finished else { return nil }
-        if finished.join == joinClock.token(for: nil) {
-            return finished
+        guard let finished, !hasLeftItsNetwork else { return nil }
+        let stands = switch reading(of: finished.network) {
+        case .same: true
+        case .different: false
+        case .unknown: finished.join == joinClock.token(for: nil)
         }
-        guard !hasLeftItsNetwork, let network = finished.network,
-              network == Self.network(addresses: addresses(), routedGateway: routedGateway())
-        else {
+        guard stands else {
             hasLeftItsNetwork = true
             return nil
         }
         return finished
+    }
+
+    private enum NetworkReading {
+        case same, different, unknown
+    }
+
+    /// How the network reads now against `network`, as read earlier.
+    private func reading(of network: String?) -> NetworkReading {
+        guard let network, let now = Self.network(addresses: addresses(), routedGateway: routedGateway()) else { return .unknown }
+        return network == now ? .same : .different
     }
 
     var gateway: GatewayInfo? {
@@ -114,7 +127,8 @@ final class GatewayService: GatewayServiceProtocol {
         }
     }
 
-    func detectGateway() async {
+    @discardableResult
+    func detectGateway() async -> GatewayDetection? {
         requestsRunning += 1
         defer { requestsRunning -= 1 }
         lastError = nil
@@ -126,22 +140,24 @@ final class GatewayService: GatewayServiceProtocol {
         guard let address = routed ?? subnetGuess() else {
             lastError = "Could not detect gateway"
             record(Finished(detection: .unavailable(guess: nil), join: join, network: network, request: request))
-            return
+            return .unavailable(guess: nil)
         }
 
         let latency = await measureLatency(to: address)
 
         // A probe cut short has measured nothing. Nothing is cleared here: what is stored is
         // given out only while it is this network's.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         // A join while the probe was out: the phone may have been on another network for part
         // of it, even if it reads the same now (A, then B, then A again). Only the join count
-        // says so, and the result is stored under the one join it was checked against.
-        guard join == joinClock.token(for: nil) else { return }
+        // says so. And under one join, a network that reads differently from when the probe
+        // started is another network. Either way this call established nothing.
+        guard join == joinClock.token(for: nil), reading(of: network) != .different else { return nil }
 
         let measured = GatewayInfo(ipAddress: address, macAddress: nil, vendor: nil, latency: latency)
         let detection: GatewayDetection = routed == nil ? .unavailable(guess: measured) : .routed(measured)
         record(Finished(detection: detection, join: join, network: network, request: request))
+        return detection
     }
 
     /// Stores a finished detection unless one that started later already has: of two that

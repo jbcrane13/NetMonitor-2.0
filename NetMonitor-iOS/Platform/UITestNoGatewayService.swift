@@ -30,18 +30,22 @@ final class UITestNoGatewayService: GatewayServiceProtocol {
     let isLoading = false
     let latencyHistory: [Double] = []
     private var detections = 0
+    @ObservationIgnored private var found: GatewayDetection?
 
     var gateway: GatewayInfo? {
         detection?.routedGateway
     }
 
-    func detectGateway() async {
+    @discardableResult
+    func detectGateway() async -> GatewayDetection? {
         detections += 1
+        defer { detection = found }
         guard !namesNoGateway else {
-            detection = .unavailable(guess: nil)
-            return
+            found = .unavailable(guess: nil)
+            return found
         }
-        detection = .routed(GatewayInfo(ipAddress: "192.168.1.1", latency: detections % 4 == 1 ? 2 : nil))
+        found = .routed(GatewayInfo(ipAddress: "192.168.1.1", latency: detections % 4 == 1 ? 2 : nil))
+        return found
     }
 }
 #endif

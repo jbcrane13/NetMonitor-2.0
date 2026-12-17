@@ -209,7 +209,11 @@ public protocol GatewayServiceProtocol: AnyObject, Sendable {
     /// Rolling history of recent gateway latency measurements (newest first).
     /// Conformers may return an empty array if no history is tracked.
     @MainActor var latencyHistory: [Double] { get }
-    @MainActor func detectGateway() async
+    /// Looks for the gateway and returns what this call established; nil when it established
+    /// nothing (cut short, or dropped because the network changed while it ran). `detection`
+    /// may still hold an earlier call's result, which is not this call's.
+    @discardableResult
+    @MainActor func detectGateway() async -> GatewayDetection?
 }
 
 /// Protocol for public IP / ISP lookup.

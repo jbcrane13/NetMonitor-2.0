@@ -31,6 +31,9 @@ final class DashboardViewModel {
     private var gatewayResult: GatewayResult?
     /// The join clock as the last tick saw it (see `gatewayServiceNow`).
     private var joinSeen: JoinToken?
+    /// Whether the service gave out a result when last asked. It can let one go with no join
+    /// (the network came to read differently), which nothing observed would show.
+    private var gatewayHeld = false
     /// The last gateway that answered on this network and path, so one that stops answering is
     /// told from one that never does.
     private var answeringGateway: AnsweringGateway?
@@ -139,7 +142,7 @@ final class DashboardViewModel {
     /// the network it was measured on, by a join clock that is not observed: reading the last
     /// join the tick saw makes Home read the service again after each join (#722).
     private var gatewayServiceNow: any GatewayServiceProtocol {
-        _ = joinSeen
+        _ = (joinSeen, gatewayHeld)
         return gatewayService
     }
 
@@ -267,19 +270,13 @@ final class DashboardViewModel {
             )
         }
 
-        let join = joinClock.token(for: nil)
-        let path = (isConnected: isConnected, connectionType: connectionType)
-        await gatewayService.detectGateway()
-        if Task.isCancelled {
-            // Leaving Home cuts the probe short: it says nothing about the router, so what was
-            // known stands and the look is still owed.
-            gatewayNeedsAnotherLook = true
-        } else {
-            recordGatewayResult(startedUnder: join, on: path)
-        }
+        // Once Home has gone, the rest of the refresh (the activity line, the public IP, the
+        // anchors) does not go on offscreen.
+        let look = await lookForGateway()
+        if look == .cutShort { return }
 
-        // Log gateway check — only on significant change
-        if let gw = routedGateway {
+        // Log gateway check — only on significant change, and only what this look found
+        if look == .finished, let gw = routedGateway {
             let shouldLog: Bool
             if let latency = gw.latency, let last = lastLoggedGatewayLatency {
                 // Log if latency changed by >30% or crossed a threshold
@@ -304,6 +301,7 @@ final class DashboardViewModel {
 
         // Auto-refresh uses cache (5-min TTL); manual pull-to-refresh forces a fresh fetch
         await publicIPService.fetchPublicIP(forceRefresh: forceIP)
+        guard !Task.isCancelled else { return }
 
         // Measure anchor latencies in background (don't block refresh)
         Task { await measureAnchors() }
@@ -562,21 +560,6 @@ extension DashboardViewModel {
         gatewayResult = GatewayResult(found: found, join: join, isConnected: isConnected, connectionType: connectionType)
     }
 
-    /// The join clock is not observed, so the loop drops another network's result within a few
-    /// seconds and the badge redraws; with automatic refresh on, it then looks again. So too for
-    /// a result from another path: the launch refresh can finish before the path monitor's first
-    /// report, which is not a join.
-    private func dropGatewayResultFromAnotherNetwork() {
-        let join = joinClock.token(for: nil)
-        if joinSeen != join {
-            joinSeen = join
-        }
-        if gatewayResult != nil, currentGatewayResult == nil {
-            gatewayResult = nil
-            gatewayNeedsAnotherLook = true
-        }
-    }
-
     private func readAutoRefreshSetting() {
         let interval = autoRefreshInterval
         // Assigned only on a change: the loop calls this every few seconds.
@@ -714,11 +697,12 @@ extension DashboardViewModel {
     }
 
     /// Home appeared: one refresh, then the auto-refresh loop. If Home went away during the
-    /// refresh (the view's task is cancelled and `stopAutoRefresh()` has run), nothing starts.
+    /// refresh (the view's task is cancelled and `stopAutoRefresh()` has run), nothing starts;
+    /// false then, so the view starts nothing more either.
     @discardableResult
     func refreshThenStartAutoRefresh() async -> Bool {
         await refresh(forceIP: true)
-        guard !Task.isCancelled else { return true }
+        guard !Task.isCancelled else { return false }
         startAutoRefresh()
         return true
     }
@@ -731,5 +715,55 @@ extension DashboardViewModel {
 
     var isCountingMonitoringTime: Bool {
         autoRefreshStartedAt != nil
+    }
+
+    /// The join clock is not observed, so the loop drops another network's result within a few
+    /// seconds and the badge redraws; with automatic refresh on, it then looks again. So too for
+    /// a result from another path: the launch refresh can finish before the path monitor's first
+    /// report, which is not a join.
+    private func dropGatewayResultFromAnotherNetwork() {
+        let join = joinClock.token(for: nil)
+        if joinSeen != join {
+            joinSeen = join
+        }
+        let held = gatewayService.detection != nil
+        if held != gatewayHeld {
+            if gatewayHeld {
+                gatewayNeedsAnotherLook = true
+            }
+            gatewayHeld = held
+        }
+        if gatewayResult != nil, currentGatewayResult == nil {
+            gatewayResult = nil
+            gatewayNeedsAnotherLook = true
+        }
+    }
+
+    private enum GatewayLook {
+        /// Home went away while the probe was out.
+        case cutShort
+        /// The service dropped the probe: the network changed while it was out.
+        case dropped
+        case finished
+    }
+
+    /// One look for the gateway, as part of a refresh.
+    private func lookForGateway() async -> GatewayLook {
+        let join = joinClock.token(for: nil)
+        let path = (isConnected: isConnected, connectionType: connectionType)
+        let found = await gatewayService.detectGateway()
+        if Task.isCancelled {
+            // A probe cut short says nothing about the router, so what was known stands and
+            // the look is still owed.
+            gatewayNeedsAnotherLook = true
+            return .cutShort
+        }
+        gatewayHeld = gatewayService.detection != nil
+        guard found != nil else {
+            gatewayNeedsAnotherLook = true
+            return .dropped
+        }
+        recordGatewayResult(startedUnder: join, on: path)
+        return .finished
     }
 }

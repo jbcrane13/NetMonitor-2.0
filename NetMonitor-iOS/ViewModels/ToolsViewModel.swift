@@ -14,6 +14,9 @@ final class ToolsViewModel {
     /// What the last Ping Gateway found, for the colour of its result line.
     private(set) var lastGatewayOutcome: GatewayPingOutcome?
     private var gatewayPings = 0
+    /// Removes the Ping Gateway result line once it has been up for `gatewayResultLifetime`.
+    private(set) var gatewayResultClearing: Task<Void, Never>?
+    private let gatewayResultLifetime: @Sendable () async -> Void
 
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
@@ -35,8 +38,10 @@ final class ToolsViewModel {
         gatewayService: any GatewayServiceProtocol = GatewayService(),
         activityLog: ToolActivityLog = .shared,
         reviewPrompt: ReviewPromptPolicy? = nil,
+        gatewayResultLifetime: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(5)) },
         currentNetwork: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() }
     ) {
+        self.gatewayResultLifetime = gatewayResultLifetime
         self.currentNetwork = currentNetwork
         self.pingService = pingService
         self.portScannerService = portScannerService
@@ -159,14 +164,20 @@ final class ToolsViewModel {
     func pingGateway() async {
         gatewayPings += 1
         let ping = gatewayPings
-        await gatewayService.detectGateway()
-        // Taps can overlap, and the service holds one result: the later tap's. An earlier tap
-        // has nothing of its own left to report.
+        let found = await gatewayService.detectGateway()
+        // Taps can overlap: only the latest reports, and only what its own detection found.
         guard ping == gatewayPings else { return }
+        // Its probe was dropped (the network changed while it was out): it measured nothing,
+        // and an earlier result the service still holds is not this tap's.
+        guard let found else {
+            lastGatewayResult = nil
+            lastGatewayOutcome = nil
+            return
+        }
 
         // Only the gateway the routing table names is reported: a guessed host may not be the
         // router. One that did not answer was not reached (#722).
-        if let gateway = gatewayService.detection?.routedGateway {
+        if let gateway = found.routedGateway {
             let result = gateway.latencyText ?? "timeout"
             lastGatewayResult = "\(gateway.ipAddress) • \(result)"
             lastGatewayOutcome = gateway.latency == nil ? .timedOut : .answered
@@ -177,21 +188,16 @@ final class ToolsViewModel {
                 result: result,
                 success: gateway.latency != nil
             )
-
-            // Clear result after 5 seconds
-            Task {
-                try? await Task.sleep(for: .seconds(5))
-                lastGatewayResult = nil
-            }
         } else {
             lastGatewayResult = "Could not detect gateway"
             lastGatewayOutcome = .undetected
+        }
 
-            // Clear result after 5 seconds
-            Task {
-                try? await Task.sleep(for: .seconds(5))
-                lastGatewayResult = nil
-            }
+        gatewayResultClearing = Task {
+            await gatewayResultLifetime()
+            // A later tap's result has its own timer.
+            guard ping == gatewayPings else { return }
+            lastGatewayResult = nil
         }
     }
 
