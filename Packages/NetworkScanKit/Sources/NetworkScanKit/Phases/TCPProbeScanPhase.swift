@@ -100,21 +100,34 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
     public var timeout: Duration? { timing.phase }
 
+    /// The port each address last answered on, tried first on the next scan.
+    private let answeringPorts: AnsweringPortMemory
+
+    /// Where the listed devices' port rotation starts. Nil, as in the apps: one further on
+    /// every scan this process runs.
+    private let portRotation: Int?
+
     public init(maxConcurrentHosts: Int = 40) {
-        self.init(maxConcurrentHosts: maxConcurrentHosts, timedConnect: Self.connectAndTime)
+        self.init(maxConcurrentHosts: maxConcurrentHosts, answeringPorts: .shared, portRotation: nil, timedConnect: Self.connectAndTime)
     }
 
     /// Test seam: replaces the timed connect every step uses (finding an answering port and
-    /// reading latency), and lets a test shorten the phase's timing.
+    /// reading latency), and lets a test shorten the phase's timing. A phase built here
+    /// remembers no answering ports from other phases unless it is given their memory, and
+    /// starts every scan's port rotation at the same place unless `portRotation` is nil.
     init(
         maxConcurrentHosts: Int = 40,
         timing: Timing = Timing(),
         budget: ConnectionBudget = .shared,
+        answeringPorts: AnsweringPortMemory = AnsweringPortMemory(),
+        portRotation: Int? = 0,
         timedConnect: @escaping TimedConnect
     ) {
+        self.portRotation = portRotation
         self.maxConcurrentHosts = maxConcurrentHosts
         self.timing = timing
         self.budget = budget
+        self.answeringPorts = answeringPorts
         self.timedConnect = timedConnect
     }
 
@@ -259,6 +272,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
             if let host {
                 found.append(host)
+                answeringPorts.remember(host.port, for: host.ip)
                 // No latency yet: the handshake that found the host was timed under load (#728).
                 await accumulator.upsert(DiscoveredDevice(
                     ipAddress: host.ip,
@@ -428,18 +442,25 @@ extension TCPProbeScanPhase {
         let concurrencyLimit = budget.throttled(maxConcurrentHosts)
         let timedConnect = self.timedConnect
         let ports = Self.latencyProbePorts
+        let answeringPorts = self.answeringPorts
         var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: ips.count * ports.count)
         var found: [AnsweredHost] = []
-        var remaining = Array(ips.enumerated())
         // What each device was first asked with. Fast answers from other devices bring the
         // network's timeout down; a slow device's later ports must not get less time than
         // its first did.
         var firstTimeoutMs: [String: Double] = [:]
         // Which port each device starts on moves on by one every scan, and by one from each
         // device to the next. See the comment on the loop.
-        let rotation = Self.scanCount.withLock { count -> Int in
+        let rotation = portRotation ?? Self.scanCount.withLock { count -> Int in
             count += 1
             return count
+        }
+        // The ports to ask each device on, in order: the one it last answered on, if any,
+        // then the rest from where the rotation puts this device.
+        var remaining = ips.enumerated().map { index, ip -> (ip: String, ports: [UInt16]) in
+            let rotated = ports.indices.map { ports[(index + rotation + $0) % ports.count] }
+            guard let known = answeringPorts.port(for: ip) else { return (ip, rotated) }
+            return (ip, [known] + rotated.filter { $0 != known })
         }
 
         // One port at a time across every device, not every port on one device: a silent
@@ -447,19 +468,21 @@ extension TCPProbeScanPhase {
         // refusal is an answer, so any port finds a device that isn't dropping packets.
         // A device that answers on one port only is found on the round that reaches that
         // port. With too many silent devices for a second round, that is the scan on which
-        // its first port is the right one: one scan in four, not never.
-        for round in ports.indices {
+        // its first port is the right one: one scan in four at first, and every scan once
+        // the port is remembered.
+        for round in 0...ports.count {
+            remaining = remaining.filter { $0.ports.count > round }
             guard !remaining.isEmpty, !Task.isCancelled, ContinuousClock.now < discovery.deadline else { break }
             var answered: Set<String> = []
             let floors = firstTimeoutMs
             // As in the probe loop: no device is started after the deadline.
             let devicesInTime = remaining.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
-            await forEachBounded(devicesInTime, limit: concurrencyLimit, operation: { index, ip -> (String, Double, AnsweredHost?) in
+            await forEachBounded(devicesInTime, limit: concurrencyLimit, operation: { ip, order -> (String, Double, AnsweredHost?) in
                 let adaptive = await discovery.tracker.adaptiveTimeout(base: 500)
                 let timeoutMs = max(adaptive, floors[ip] ?? 0)
                 let host = await Self.answer(
                     from: ip,
-                    port: ports[(index + rotation + round) % ports.count],
+                    port: order[round],
                     timeout: .milliseconds(timeoutMs),
                     discovery: discovery,
                     timedConnect: timedConnect
@@ -472,16 +495,20 @@ extension TCPProbeScanPhase {
                 if let host {
                     found.append(host)
                     answered.insert(ip)
+                    answeringPorts.remember(host.port, for: ip)
                     await accumulator.confirmPresence(ips: [ip])
                     // Taken under load, so not the device's latency; it does show how long this
                     // network takes to answer, which sets the next device's timeout.
                     await discovery.tracker.recordRTT(host.connectMs)
+                } else if round == 0, ContinuousClock.now < discovery.deadline, !Task.isCancelled {
+                    // The remembered port, if there was one, had its turn and didn't answer.
+                    answeringPorts.forget(ip)
                 }
                 if let value = progress.advance() {
                     await onProgress(value)
                 }
             })
-            remaining = remaining.filter { !answered.contains($0.element) }
+            remaining = remaining.filter { !answered.contains($0.ip) }
         }
         return found
     }

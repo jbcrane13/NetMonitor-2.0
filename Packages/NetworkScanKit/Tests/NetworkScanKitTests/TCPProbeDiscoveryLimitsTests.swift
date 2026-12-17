@@ -383,7 +383,7 @@ extension TCPProbeDiscoveryLimitsTests {
         // 100 ms. The fourth answers only 443, in 300 ms: inside the 500 ms it started with.
         // Four scans, so its 443 try comes first, second, third and last.
         for _ in 0..<4 {
-            let phase = TCPProbeScanPhase(budget: Self.fixedBudget()) { ip, port, timeout, _ in
+            let phase = TCPProbeScanPhase(budget: Self.fixedBudget(), portRotation: nil) { ip, port, timeout, _ in
                 guard ip == "10.1.0.4" else {
                     try? await Task.sleep(for: .milliseconds(5))
                     return 5
@@ -426,7 +426,8 @@ extension TCPProbeDiscoveryLimitsTests {
             let phase = TCPProbeScanPhase(
                 maxConcurrentHosts: hosts,
                 timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
-                budget: Self.fixedBudget(slots)
+                budget: Self.fixedBudget(slots),
+                portRotation: nil
             ) { ip, port, timeout, _ in
                 await log.record(ip, port: port)
                 if ip == "10.9.9.9", highPort ? port >= 33000 : port == 443 { return 5 }
@@ -453,6 +454,106 @@ extension TCPProbeDiscoveryLimitsTests {
         #expect(scansThatFoundIt >= 1)
         // Its first try was not on the same port every scan.
         #expect(firstPorts.count > 1)
+    }
+
+    @Test(
+        "once a listed device that answers on one port only is found, every later scan finds it",
+        arguments: [
+            (slots: 60, hosts: 40, highPort: false), (slots: 60, hosts: 40, highPort: true),
+            (slots: 15, hosts: 10, highPort: false), (slots: 15, hosts: 10, highPort: true)
+        ]
+    )
+    func deviceFoundOnceIsFoundOnEveryLaterScan(slots: Int, hosts: Int, highPort: Bool) async {
+        // As above: a scan has time for one connect per device. Eight scans in a row, which
+        // share what they remember, as the apps' scans do.
+        let memory = AnsweringPortMemory()
+        var found: [Bool] = []
+        for _ in 0..<8 {
+            let phase = TCPProbeScanPhase(
+                maxConcurrentHosts: hosts,
+                timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
+                budget: Self.fixedBudget(slots),
+                answeringPorts: memory,
+                portRotation: nil
+            ) { ip, port, timeout, _ in
+                if ip == "10.77.7.7", highPort ? port >= 33000 : port == 443 { return 5 }
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let accumulator = ScanAccumulator()
+            let listed = ["10.77.7.7"] + (0..<(hosts * 2)).map { "10.77.\($0 / 250).\($0 % 250 + 1)" }
+            for ip in listed {
+                await accumulator.upsert(Self.knownDevice(ip), confirmsPresence: false)
+            }
+
+            await phase.execute(context: Self.context(hosts: listed), accumulator: accumulator) { _ in }
+
+            let device = await accumulator.snapshot().first { $0.ipAddress == "10.77.7.7" }
+            found.append(device?.isCached == false && device?.latency == 5)
+        }
+
+        let firstFind = found.firstIndex(of: true)
+        #expect(firstFind != nil)
+        if let firstFind {
+            #expect(firstFind < 4)
+            #expect(found[firstFind...].allSatisfy { $0 })
+        }
+    }
+
+    @Test("a remembered port that no longer answers costs one connect, and the port that does answer replaces it")
+    func staleRememberedPortCostsOneConnect() async {
+        let memory = AnsweringPortMemory()
+        memory.remember(22, for: "10.1.0.1")
+        let log = ConnectLog()
+        let phase = TCPProbeScanPhase(budget: Self.fixedBudget(), answeringPorts: memory) { ip, port, _, _ in
+            await log.record(ip, port: port)
+            return port == 443 ? 5 : nil
+        }
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.knownDevice("10.1.0.1"), confirmsPresence: false)
+
+        await phase.execute(context: Self.context(hosts: ["10.1.0.1"]), accumulator: accumulator) { _ in }
+
+        let tried = await log.order.map(\.port)
+        #expect(tried.first == 22)
+        #expect(tried.filter { $0 == 22 }.count == 1)
+        #expect(await accumulator.snapshot().first?.latency == 5)
+        #expect(memory.port(for: "10.1.0.1") == 443)
+    }
+
+    @Test("the port an unlisted host was found on is the first one it is asked on once it is listed")
+    func portFoundByProbingIsAskedFirstNextScan() async {
+        // Scan 1 finds the host on 8080 by probing. In scan 2 another phase has listed it.
+        let memory = AnsweringPortMemory()
+        let log = ConnectLog()
+        let connect: TCPProbeScanPhase.TimedConnect = { ip, port, _, _ in
+            await log.record(ip, port: port)
+            return port == 8080 ? 5 : nil
+        }
+        let first = TCPProbeScanPhase(budget: Self.fixedBudget(), answeringPorts: memory, timedConnect: connect)
+        await first.execute(context: Self.context(hosts: ["10.0.0.9"]), accumulator: ScanAccumulator()) { _ in }
+        #expect(memory.port(for: "10.0.0.9") == 8080)
+        let connectsInFirstScan = await log.connectCount
+
+        let second = TCPProbeScanPhase(budget: Self.fixedBudget(), answeringPorts: memory, timedConnect: connect)
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.knownDevice("10.0.0.9"), confirmsPresence: false)
+        await second.execute(context: Self.context(hosts: ["10.0.0.9"]), accumulator: accumulator) { _ in }
+
+        #expect(await log.order[connectsInFirstScan].port == 8080)
+        #expect(await accumulator.snapshot().first?.latency == 5)
+    }
+
+    @Test("the memory of answering ports starts again when it is full")
+    func answeringPortMemoryIsBounded() {
+        let memory = AnsweringPortMemory()
+        for index in 0..<AnsweringPortMemory.capacity {
+            memory.remember(80, for: "host-\(index)")
+        }
+        memory.remember(443, for: "one-more")
+
+        #expect(memory.port(for: "host-0") == nil)
+        #expect(memory.port(for: "one-more") == 443)
     }
 
     // MARK: - The latency pass

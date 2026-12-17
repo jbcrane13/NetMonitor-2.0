@@ -448,12 +448,12 @@ extension TCPProbeLatencyPassTests {
 
     @Test("listed devices that answer slowly raise the timeout for the next one, as on main")
     func listedDeviceTimeoutAdaptsToEarlierAnswers() async {
-        // One device at a time. Three listed devices answer port 80 in 300 ms, then one in
+        // One device at a time. Three listed devices answer any port in 300 ms, then one in
         // 600 ms: past the 500 ms the check starts with, inside what three 300 ms answers
         // adapt it to. The fake gives up when its timeout runs out, as a connect does.
-        let phase = TCPProbeScanPhase(maxConcurrentHosts: 1, budget: Self.fixedBudget(240)) { ip, port, timeout, _ in
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: 1, budget: Self.fixedBudget(240)) { ip, _, timeout, _ in
             let answersIn: Duration = ip == "10.1.0.4" ? .milliseconds(600) : .milliseconds(300)
-            guard port == 80, answersIn <= timeout else {
+            guard answersIn <= timeout else {
                 try? await Task.sleep(for: timeout)
                 return nil
             }
