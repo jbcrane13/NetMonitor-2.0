@@ -36,6 +36,8 @@ final class ScanRecovery {
     private var manualNetworks: [UUID: NetworkProfile] = [:]
     /// Networks whose replacement could not start because the app was not in the foreground.
     private var unstarted: Set<UUID?> = []
+    /// Networks whose replacement ran to the end and is not yet known to be saved.
+    private var completed: Set<UUID?> = []
 
     /// Replacements started or waiting, over every network.
     var attempts: Int {
@@ -77,13 +79,14 @@ final class ScanRecovery {
         if let manual {
             manualNetworks[manual.id] = manual
         }
+        completed.remove(manual?.id)
         schedule(manual?.id)
     }
 
     /// Whether a replacement of `profile`'s network, whose turn has come, may start now: only in
     /// the foreground. One that may not gives its attempt back and stays owed.
     func admitReplacement(of profile: NetworkProfile?) -> Bool {
-        let network = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0.id }
+        let network = Self.key(profile)
         guard isActive() else {
             owed[network]?.returnAttempt()
             unstarted.insert(network)
@@ -93,33 +96,46 @@ final class ScanRecovery {
         return true
     }
 
-    /// A replacement of `profile`'s network ran to the end.
-    func replacementCompleted(of profile: NetworkProfile?) {}
+    /// A replacement of `profile`'s network ran to the end. Its network is owed nothing more once
+    /// a scan is next reconciled: a scan that found no devices names no network when it is saved.
+    /// One dropped before it is saved stays counted (`scanDropped`).
+    func replacementCompleted(of profile: NetworkProfile?) {
+        completed.insert(Self.key(profile))
+    }
 
-    /// The app is back in the foreground.
-    func returnedToForeground() {}
-
-    /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for
-    /// that network's replacement. A manual network's replacement goes on waiting, and one that
-    /// could not start in the background is scheduled again.
-    func scanSuperseded() {
-        discharge(nil)
-        let returning = unstarted
+    /// The app is back in the foreground: a manual network's replacement that could not start in
+    /// the background is scheduled again. The phone's network is covered by the return's own scan.
+    func returnedToForeground() {
+        let parked = unstarted
         unstarted = []
-        for network in returning where network != nil && isActive() {
+        for network in parked where network != nil {
             schedule(network)
         }
+    }
+
+    /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for
+    /// that network's replacement. A manual network's replacement goes on waiting.
+    func scanSuperseded() {
+        discharge(nil)
     }
 
     /// A scan's rows were reconciled, for `networks`: the replacements of those networks are no
     /// longer owed. The phone's network is among them when its ID is (`phonesNetwork`).
     func scanSaved(networks: Set<UUID>) {
+        for network in completed {
+            discharge(network)
+        }
         for network in networks where owed[network] != nil || unstarted.contains(network) {
             discharge(network)
         }
         if let home = phonesNetwork(), networks.contains(home) {
             discharge(nil)
         }
+    }
+
+    /// The network a scan of `profile` is counted under: nil for the phone's network.
+    private static func key(_ profile: NetworkProfile?) -> UUID? {
+        profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0.id }
     }
 
     private func schedule(_ network: UUID?) {
@@ -140,6 +156,7 @@ final class ScanRecovery {
         owed[network]?.reset()
         owed[network] = nil
         unstarted.remove(network)
+        completed.remove(network)
         if let network {
             manualNetworks[network] = nil
         }

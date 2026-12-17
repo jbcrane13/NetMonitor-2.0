@@ -94,6 +94,10 @@ struct ScheduledScanViewModelTests {
             scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
             latestScan: { nil }, scan: { await refresh.scan($0) }
         )
+        // What the screen shows before: the stored history can hold an earlier scan.
+        let shownBefore = viewModel.lastDiff?.scannedAt
+        let launchScan = Date(timeIntervalSince1970: 1000)
+        discovery.clock = { launchScan }
         let launch = Task { await refresh.request(.launch) }
         await waitUntil { discovery.isScanning }
         let asked = Task { await viewModel.runScanNow() }
@@ -105,8 +109,9 @@ struct ScheduledScanViewModelTests {
         await asked.value
 
         #expect(discovery.scans.count == 2)
-        #expect(discovery.lastScanDate != nil, "the launch scan ran to the end")
-        #expect(viewModel.lastDiff == nil, "which is not the scan asked for here")
+        #expect(discovery.lastScanDate == launchScan, "the launch scan ran to the end")
+        #expect(viewModel.lastDiff?.scannedAt != launchScan, "which is not the scan asked for here")
+        #expect(viewModel.lastDiff?.scannedAt == shownBefore)
     }
 
     @Test func toggleEnabledFlipsState() {

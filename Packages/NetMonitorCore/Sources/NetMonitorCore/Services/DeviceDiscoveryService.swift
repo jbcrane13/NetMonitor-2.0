@@ -270,16 +270,14 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         // The closure runs on the main actor itself: Swift 6.1 rejects sending the weak `self`
         // into `MainActor.run` from a nonisolated closure (#535).
         _ = await engineRef.scan(pipeline: pipeline, context: context) { @MainActor [weak self] progress, phaseID in
-            let shouldPublish = self?.progressCoalescer.shouldPublish(
-                progress: progress,
-                phase: phaseID.rawValue,
-                timestamp: ProcessInfo.processInfo.systemUptime
-            ) ?? false
-            guard shouldPublish else { return }
+            // A stopped scan's late progress does not count against the next scan's coalescer.
+            guard let self, self.holdsSlot(scan), self.progressCoalescer.shouldPublish(
+                progress: progress, phase: phaseID.rawValue, timestamp: ProcessInfo.processInfo.systemUptime
+            ) else { return }
 
             let snapshot = await engineRef.accumulator.snapshot()
             // A stopped scan publishes nothing more, whatever task the engine reports progress on.
-            guard let self, self.holdsSlot(scan) else { return }
+            guard self.holdsSlot(scan) else { return }
             self.scanProgress = progress
             self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
             self.discoveredDevicesToken = token

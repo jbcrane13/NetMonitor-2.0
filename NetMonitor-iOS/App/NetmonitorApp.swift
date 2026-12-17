@@ -150,7 +150,11 @@ struct NetmonitorApp: App {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         let refresh = environment.discoveryRefresh
         ScanRecovery.shared.rescan = { profile in
-            Task { await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }) }
+            Task {
+                if await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }) {
+                    ScanRecovery.shared.replacementCompleted(of: profile)
+                }
+            }
         }
         // The UI-test devices carry the UI-test network's ID.
         ScanRecovery.shared.phonesNetwork = {
@@ -321,6 +325,10 @@ struct NetmonitorApp: App {
                         networkChanged: { networkChangeMonitor?.checkNow() ?? false },
                         refresh: { Task { await environment.discoveryRefresh.request(.foregroundReturn) } }
                     )
+                    // A manual network's replacement that could not start in the background (#718).
+                    if phase == .active {
+                        ScanRecovery.shared.returnedToForeground()
+                    }
                     // Save events still waiting for the write debounce before iOS suspends the app (#491).
                     if phase == .background {
                         NetworkEventService.shared.flush()
