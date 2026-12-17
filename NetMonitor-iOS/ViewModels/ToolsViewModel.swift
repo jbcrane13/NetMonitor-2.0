@@ -11,6 +11,8 @@ final class ToolsViewModel {
     private(set) var currentPingResults: [PingResult] = []
     private(set) var currentPortScanResults: [PortScanResult] = []
     private(set) var lastGatewayResult: String?
+    /// What the last Ping Gateway found, for the colour of its result line.
+    private(set) var lastGatewayOutcome: GatewayPingOutcome?
 
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
@@ -195,3 +197,13 @@ final class ToolsViewModel {
 }
 
 // ToolActivityItem is defined in NetMonitorCore
+
+/// What a Ping Gateway found.
+enum GatewayPingOutcome: Equatable {
+    /// The routed gateway answered.
+    case answered
+    /// The routed gateway did not answer.
+    case timedOut
+    /// The app could not name the gateway, so it reached nothing it can report.
+    case undetected
+}

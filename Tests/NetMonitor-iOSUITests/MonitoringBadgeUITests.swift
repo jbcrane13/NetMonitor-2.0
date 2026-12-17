@@ -110,3 +110,41 @@ final class MonitoringBadgeLargeTextNoGatewayUITests: IOSUITestCase {
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_NoGateway")
     }
 }
+
+/// Manual with no gateway to show and nothing running (`UITEST_NO_GATEWAY=unavailable`), at an
+/// accessibility text size: the gateway card says how to look, not that a scan is running.
+@MainActor
+final class ManualIdleGatewayCardUITests: IOSUITestCase {
+    override var additionalLaunchArguments: [String] {
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+    }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_NO_GATEWAY": "unavailable"]
+    }
+
+    func testManualWithNoGatewaySaysPullToRefreshNotScanning() {
+        XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
+        app.buttons["dashboard_button_settings"].tap()
+        XCTAssertTrue(app.byID("screen_settings").waitForExistence(timeout: 8), "Settings should open")
+        app.scrollSettings(to: app.buttons["settings_picker_autoRefreshInterval"]).tap()
+        let manual = app.buttons["Manual"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 5), "The Auto-Refresh menu should offer Manual")
+        manual.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(waitForMonitoringBadge("MANUAL", timeout: 10), "Back on the dashboard the badge should say MANUAL, got '\(monitoringBadge.label)'")
+
+        let card = app.staticTexts["dashboard_label_gatewayAddress"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "The gateway card should show its address line")
+        let idle = NSPredicate(format: "label == %@", "Pull to refresh")
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: idle, object: card)], timeout: 10), .completed,
+            "With nothing running the card should say Pull to refresh, got '\(card.label)'"
+        )
+        // Still so a moment later: nothing is scanning in Manual.
+        sleep(6)
+        XCTAssertEqual(card.label, "Pull to refresh")
+        XCTAssertGreaterThanOrEqual(card.frame.maxX, card.frame.minX + 150, "The line should be drawn whole, not cut to a few letters")
+        captureScreenshot(named: "GatewayCard_Manual_Idle_AccessibilityL")
+    }
+}

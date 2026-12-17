@@ -200,7 +200,7 @@ struct BackgroundTaskWidgetGatewayTests {
         await waitUntil { publicIP.fetchCallCount == 1 }
         #expect(publicIP.fetchCallCount == 1)
         task.expire()
-        // The handler marks the task expired on the main actor, then completes it.
+        // The handler records the expiry at once, then completes the task from the main actor.
         #expect(await received(1, from: task.completed.stream))
 
         defaults.removeObject(forKey: latencyKey)
@@ -336,10 +336,11 @@ struct BackgroundTaskWidgetGatewayTests {
         #expect(task.results == [true])
     }
 
-    /// The app comes to the foreground on the same network while the task waits. The join
-    /// clock moves, the network has not changed, and the task saves what it measured.
+    /// A join while the task waits, with the network reading the same afterwards. The phone
+    /// may have been elsewhere in between (A, then B, then A again): the task writes nothing,
+    /// and the next run does.
     @Test(arguments: Handler.allCases)
-    func aTaskThatSpansAResumeOnTheSameNetworkStillSaves(_ handler: Handler) async throws {
+    func aTaskThatSpansAnyJoinWritesNothing(_ handler: Handler) async throws {
         let defaults = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
@@ -349,7 +350,94 @@ struct BackgroundTaskWidgetGatewayTests {
         case .sync: publicIP.onFetch = resume
         }
         await run(handler, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "12 ms")
+        #expect(reloads.times == 0)
+
+        // The next run, wholly on this network, saves.
+        gateway.onDetect = nil
+        publicIP.onFetch = nil
+        await run(handler, defaults: defaults)
         #expect(defaults.string(forKey: latencyKey) == "34 ms")
-        #expect(reloads.times == 1)
+    }
+
+    // MARK: - The widget shows one network (reviews, round 7)
+
+    /// What the tasks can read of which network the phone is on: its addresses and the gateway
+    /// the routing table names. Here, the same addresses behind another router.
+    private func moveBehindAnotherRouter() {
+        addresses.value = "192.168.1.20/24 via 192.168.1.254"
+        join.noteResume()
+    }
+
+    /// Network A's sync has saved its public IP. A second sync on A is held in its fetch, the
+    /// phone moves behind another router that hands out the same addresses, and a refresh
+    /// saves B's latency. A's public IP must not stay beside B's latency, and the held sync
+    /// must not put it back.
+    @Test func aHeldSyncDoesNotLeaveOrPutNetworkAsPublicIPBesideNetworkBsLatency() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+        #expect(defaults.string(forKey: publicIPKey) == "203.0.113.9")
+
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let sync = Task { await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
+        await waitUntil { publicIP.fetchCallCount == 2 }
+        #expect(publicIP.fetchCallCount == 2)
+
+        moveBehindAnotherRouter()
+        let networkB = MockGatewayService()
+        networkB.gateway = GatewayInfo(ipAddress: "192.168.1.254", latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: networkB, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+
+        release.finish()
+        await sync.value
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
+    /// A refresh on the network the public IP was saved on keeps it: after a resume, and after
+    /// the app has been relaunched (a new service, the same saved widget data).
+    @Test(arguments: [false, true])
+    func aRefreshOnTheSameNetworkKeepsThePublicIP(relaunched: Bool) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        let service = makeService(defaults: defaults)
+        await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+
+        join.noteResume()
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 7)
+        let next = relaunched ? makeService(defaults: defaults) : service
+        await run(.refresh, FakeTask(), on: next, in: environment(gateway: gateway, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == "203.0.113.9")
+    }
+
+    /// After a join the tasks cannot read which network the phone is on. A refresh saves what
+    /// it measured, and the public IP, which it cannot say belongs to this network, goes.
+    @Test func aRefreshThatCannotTellItsNetworkClearsThePublicIP() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+
+        addresses.value = nil
+        join.noteResume()
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
     }
 }

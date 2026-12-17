@@ -8,8 +8,7 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     case cellular
     /// A device scan is running.
     case scanning
-    /// The last finished refresh found no gateway on the local network, or the gateway that
-    /// answered before did not.
+    /// The gateway the routing table names answered on this network and then did not.
     case noGateway
     /// Auto-Refresh is Manual: nothing updates until the user refreshes.
     case manual
@@ -33,7 +32,7 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
         self == .scanning || self == .live
     }
 
-    /// The dot's colour: red with no path, orange for a failed refresh, grey when nothing runs by
+    /// The dot's colour: red with no path, orange for a gateway that went quiet, grey when nothing runs by
     /// itself, green when it does.
     var status: StatusType {
         switch self {

@@ -53,10 +53,94 @@ struct DashboardGatewayProvenanceTests {
     /// The real gateway service over a mock ping. `routed` is what the routing table names;
     /// `guess` is the subnet's first host, nil when the phone has no IPv4 address.
     private func gatewayService(_ ping: MockPingService, routed: String?, guess: String? = "192.168.1.1") -> GatewayService {
-        GatewayService(
-            pingService: ping, routedGateway: { routed }, subnetGuess: { guess },
-            networkIdentity: { [addresses] in addresses.value }, joinClock: join
+        route.value = routed
+        return GatewayService(
+            pingService: ping, routedGateway: { [route] in route.value }, subnetGuess: { guess },
+            addresses: { [addresses] in addresses.value }, joinClock: join
         )
+    }
+
+    /// The gateway the routing table names, which with the phone's addresses says which
+    /// network it is on.
+    private let route = Shifting<String?>(nil)
+
+    // MARK: - The same addresses behind another router; Manual stays manual (reviews, round 7)
+
+    /// In Manual, a move behind another router that hands out the same addresses shows none
+    /// of the last network's measurements, and nothing looks by itself. The card says how to
+    /// look, not that a scan is running.
+    @Test func inManualTheSameAddressesBehindAnotherRouterShowNothingAndNothingScans() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+        #expect(vm.gatewayAddressText == routerAddress)
+
+        route.value = "192.168.1.254"
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 1)
+        #expect(vm.gateway == nil)
+        #expect(vm.gatewayLatency == nil)
+        #expect(vm.routerReachable == nil)
+        #expect(vm.latencyHistory.isEmpty)
+        #expect(vm.gatewayAddressText == "Pull to refresh")
+    }
+
+    /// "Scanning…" is for a refresh that is running.
+    @Test func theGatewayCardSaysScanningOnlyWhileARefreshRuns() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        #expect(vm.gatewayAddressText == "Pull to refresh")
+
+        let refresh = Task { await vm.refresh() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        #expect(vm.gatewayAddressText == "Scanning…")
+
+        ping.finishHeldStreams()
+        await refresh.value
+        #expect(vm.gatewayAddressText == routerAddress)
+    }
+
+    /// A lookup that names no gateway leaves the card with nothing to show: once it is over,
+    /// that is not a scan either, in Manual or with Auto-Refresh on.
+    @Test(arguments: [0, 60])
+    func aFinishedLookupWithNoGatewayIsNotAScan(interval: Int) async {
+        defaults.set(interval, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM(gatewayService: gatewayService(MockPingService(), routed: nil, guess: nil))
+        await vm.refresh()
+        #expect(vm.gatewayAddressText == "Pull to refresh")
+    }
+
+    // MARK: - Leaving Home during the launch refresh (adversarial review, round 7)
+
+    /// Home disappears while its first refresh is still probing: the view stops the loop and
+    /// its task is cancelled. When the probe returns, nothing starts the loop or the
+    /// monitoring clock again behind the user's back.
+    @Test func leavingHomeDuringTheLaunchRefreshStartsNothingOffscreen() async {
+        defaults.set(60, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        let appear = Task { await vm.refreshThenStartAutoRefresh() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+
+        vm.stopAutoRefresh()
+        appear.cancel()
+        ping.finishHeldStreams()
+        await appear.value
+        #expect(!vm.isAutoRefreshing)
+        #expect(!vm.isCountingMonitoringTime)
+        #expect(ping.pingCallCount == 1)
+
+        // Back on Home: the loop and the clock start as usual.
+        ping.holdsStreamOpen = false
+        await vm.refreshThenStartAutoRefresh()
+        #expect(vm.isAutoRefreshing)
+        #expect(vm.isCountingMonitoringTime)
+        vm.stopAutoRefresh()
     }
 
     /// The phone's addresses, which are all the service can read of which network it is on.

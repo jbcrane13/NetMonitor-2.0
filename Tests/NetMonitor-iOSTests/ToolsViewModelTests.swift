@@ -229,6 +229,7 @@ struct ToolsViewModelTests {
         let vm = makeVM(gatewayService: gatewayService, activityLog: log)
         await vm.pingGateway()
         #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        #expect(vm.lastGatewayOutcome == .answered)
         let entry = try #require(log.entries.first)
         #expect(entry.target == "192.168.1.1")
         #expect(entry.success)
@@ -242,6 +243,8 @@ struct ToolsViewModelTests {
         let vm = makeVM(gatewayService: gatewayService, activityLog: log)
         await vm.pingGateway()
         #expect(vm.lastGatewayResult == "192.168.1.1 • timeout")
+        // Not drawn in the colour of a success.
+        #expect(vm.lastGatewayOutcome == .timedOut)
         let entry = try #require(log.entries.first)
         #expect(entry.result == "timeout")
         #expect(!entry.success)
@@ -258,7 +261,47 @@ struct ToolsViewModelTests {
         let vm = makeVM(gatewayService: gatewayService, activityLog: log)
         await vm.pingGateway()
         #expect(vm.lastGatewayResult == "Could not detect gateway")
+        #expect(vm.lastGatewayOutcome == .undetected)
         #expect(log.entries.isEmpty)
+    }
+
+    /// Two taps on Ping Gateway overlap. `firstAnswers`/`secondAnswers` say which probe gets a
+    /// reply; `secondFinishesFirst` is the order they end in. The tool shows and logs one
+    /// result, the later tap's own, never the other tap's under its name.
+    @Test(arguments: [
+        (true, false, true), (true, false, false), (false, true, true), (false, true, false)
+    ])
+    func overlappingPingGatewayTapsLogOnlyTheLaterTapsOwnResult(firstAnswers: Bool, secondAnswers: Bool, secondFinishesFirst: Bool) async throws {
+        let ping = MockPingService()
+        ping.holdsStreamOpen = true
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let gatewayService = GatewayService(
+            pingService: ping, routedGateway: { "192.168.1.1" }, subnetGuess: { nil }, addresses: { "192.168.1.20/24" }, joinClock: join
+        )
+        let log = ToolActivityLog()
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: log
+        )
+        let first = Task { await vm.pingGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        let second = Task { await vm.pingGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+
+        let reply = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 12, isTimeout: false)]
+        for call in secondFinishesFirst ? [2, 1] : [1, 2] {
+            ping.mockResults = (call == 1 ? firstAnswers : secondAnswers) ? reply : []
+            ping.finishHeldStream(call)
+            await (call == 1 ? first : second).value
+        }
+
+        #expect(log.entries.count == 1)
+        let entry = try #require(log.entries.first)
+        #expect(entry.success == secondAnswers)
+        #expect(entry.result == (secondAnswers ? "12 ms" : "timeout"))
+        #expect(vm.lastGatewayResult == "192.168.1.1 • \(secondAnswers ? "12 ms" : "timeout")")
+        #expect(vm.lastGatewayOutcome == (secondAnswers ? .answered : .timedOut))
     }
 
     @Test func pingGatewayCallsDetectGateway() async {

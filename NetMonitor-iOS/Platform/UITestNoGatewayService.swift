@@ -14,8 +14,16 @@ import NetMonitorCore
 @Observable
 final class UITestNoGatewayService: GatewayServiceProtocol {
     static var ifRequested: UITestNoGatewayService? {
-        guard UITestBootstrap.isUITesting, ProcessInfo.processInfo.environment["UITEST_NO_GATEWAY"] == "1" else { return nil }
-        return UITestNoGatewayService()
+        guard UITestBootstrap.isUITesting, let mode = ProcessInfo.processInfo.environment["UITEST_NO_GATEWAY"] else { return nil }
+        return UITestNoGatewayService(namesNoGateway: mode == "unavailable")
+    }
+
+    /// `UITEST_NO_GATEWAY=unavailable`: every detection names no gateway and has no guess, so
+    /// Home has no gateway address to show while nothing is running.
+    private let namesNoGateway: Bool
+
+    init(namesNoGateway: Bool = false) {
+        self.namesNoGateway = namesNoGateway
     }
 
     private(set) var detection: GatewayDetection?
@@ -29,6 +37,10 @@ final class UITestNoGatewayService: GatewayServiceProtocol {
 
     func detectGateway() async {
         detections += 1
+        guard !namesNoGateway else {
+            detection = .unavailable(guess: nil)
+            return
+        }
         detection = .routed(GatewayInfo(ipAddress: "192.168.1.1", latency: detections % 4 == 1 ? 2 : nil))
     }
 }

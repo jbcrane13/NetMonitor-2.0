@@ -81,8 +81,7 @@ struct DashboardView: View {
                 }
                 .task {
                     viewModel.refreshAvailableNetworks()
-                    await viewModel.refresh(forceIP: true)
-                    viewModel.startAutoRefresh()
+                    await viewModel.refreshThenStartAutoRefresh()
                     refreshHealthIfNeeded()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
@@ -290,7 +289,8 @@ struct TacticalHUDHeader: View {
                                 Image(systemName: "wifi", variableValue: wifiSignalFraction)
                                     .foregroundStyle(Theme.Colors.accent)
                                     .symbolEffect(.variableColor.reversing, isActive: viewModel.isScanning)
-                                Text(viewModel.gateway?.ipAddress ?? "Scanning…")
+                                Text(viewModel.gatewayAddressText)
+                                    .accessibilityIdentifier("dashboard_label_gatewayAddress")
                                     .font(.system(size: 18, weight: .bold, design: .monospaced))
                                     .foregroundStyle(
                                         LinearGradient(

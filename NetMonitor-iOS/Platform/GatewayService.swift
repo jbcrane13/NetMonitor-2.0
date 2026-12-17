@@ -46,13 +46,13 @@ final class GatewayService: GatewayServiceProtocol {
         pingService: any PingServiceProtocol = PingService(),
         routedGateway: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() },
         subnetGuess: @escaping @Sendable () -> String? = { NetworkUtilities.guessGatewayFromSubnet() },
-        networkIdentity: @escaping @Sendable () -> String? = { GatewayService.localAddresses() },
+        addresses: @escaping @Sendable () -> String? = { GatewayService.localAddresses() },
         joinClock: NetworkJoinClock = .shared
     ) {
         self.pingService = pingService
         self.routedGateway = routedGateway
         self.subnetGuess = subnetGuess
-        self.networkIdentity = networkIdentity
+        networkIdentity = addresses
         self.joinClock = joinClock
     }
 

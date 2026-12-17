@@ -130,6 +130,27 @@ final class DashboardViewModel {
         gatewayServiceNow.gateway
     }
 
+    /// What the gateway card shows where the address goes.
+    var gatewayAddressText: String {
+        gateway?.ipAddress ?? "Scanning…"
+    }
+
+    /// Home appeared: one refresh, then the auto-refresh loop.
+    func refreshThenStartAutoRefresh() async {
+        await refresh(forceIP: true)
+        startAutoRefresh()
+    }
+
+    /// Whether the auto-refresh loop is running, and whether time on Home is being counted as
+    /// monitoring: both only while Home is on screen.
+    var isAutoRefreshing: Bool {
+        autoRefreshTask != nil
+    }
+
+    var isCountingMonitoringTime: Bool {
+        autoRefreshStartedAt != nil
+    }
+
     /// The gateway the routing table named; nil for a guessed address, which may not be a router.
     var routedGateway: GatewayInfo? {
         gatewayServiceNow.detection?.routedGateway
