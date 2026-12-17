@@ -11,7 +11,7 @@ struct TCPProbeRefusedPortTests {
     func closedPortIsRefused() async throws {
         let port = try LoopbackSocket.closedPort()
 
-        let outcome = await TCPProbeScanPhase.probePort(
+        let outcome = await TCPProbeScanPhase.connect(
             ip: "127.0.0.1",
             port: port,
             timeout: .seconds(1),
@@ -29,7 +29,7 @@ struct TCPProbeRefusedPortTests {
         let socket = try LoopbackSocket()
         defer { socket.close() }
 
-        let outcome = await TCPProbeScanPhase.probePort(
+        let outcome = await TCPProbeScanPhase.connect(
             ip: "127.0.0.1",
             port: socket.port,
             timeout: .seconds(1),
