@@ -1,18 +1,45 @@
 import os
 
-/// The port each address last answered a TCP connect on, kept between scans (#728).
+/// What the TCP probe keeps about each listed address between scans (#728): the port it
+/// last answered a connect on, and which port to ask it on next.
 ///
-/// The TCP probe asks a listed device on one port at a time. A device that answers on one
-/// port only is found at once when that port is tried first, so the phase starts each
-/// device on the port this remembers, and gives it the time that answer took. In memory
-/// only: empty after launch. A wrong entry (the address went to another device) costs one
-/// connect a scan until another port answers or it has missed twice in a row.
+/// The probe asks a listed device on one port at a time, and a scan with many silent
+/// devices has time for one port each. So each address has its own place in the port
+/// rotation, moved on only by connects actually made to it, and a device that answered
+/// is asked on that port first, with the time that answer took.
+///
+/// In memory only: empty after launch. It is keyed by address and knows nothing of
+/// networks, so on another network with the same addresses, or after an address has gone
+/// to another device, an entry can be wrong. A wrong remembered port takes the device's
+/// first connect, with up to 1 s of timeout, and in a scan with time for one connect each
+/// that is the device's only connect. It is replaced when another port answers. It is
+/// dropped after two scans in a row in which other devices answered and this one didn't.
+/// When nothing answers at all (most likely the network is gone) it stays first for two
+/// scans, then takes turns with the rotation, so a device that moved to another port is
+/// reached within nine scans that ask it.
 final class AnsweringPortMemory: Sendable {
     struct Answer: Equatable {
         let port: UInt16
         /// How long the connect that answered took, as a hint for the next one's timeout.
         let connectMs: Double
-        fileprivate var misses = 0
+    }
+
+    /// What to ask an address on this scan.
+    struct Schedule: Equatable {
+        var answer: Answer?
+        /// Ask on the rotation's port before the remembered one this scan.
+        var rotationFirst = false
+        /// Where in the probe ports the rotation is for this address; nil if never asked.
+        var nextPort: Int?
+    }
+
+    private struct Entry {
+        var answer: Answer?
+        var nextPort: Int?
+        /// Scans in a row in which other listed devices answered and this one didn't.
+        var missesAmongAnswers = 0
+        /// Scans in a row in which no listed device answered and this one didn't.
+        var quietMisses = 0
     }
 
     /// The memory the apps' scans share.
@@ -25,27 +52,55 @@ final class AnsweringPortMemory: Sendable {
     /// One lost answer is not a reason to stop asking a device on its port first.
     static let missesBeforeForgetting = 2
 
-    private let answers = OSAllocatedUnfairLock(initialState: [String: Answer]())
+    /// A scan in which nothing answered is most likely the network gone, so the first of
+    /// these leave the remembered port first. After them every other scan asks on the
+    /// rotation's port first, so a device that moved to another port is still reached.
+    static let quietMissesBeforeRotating = 2
 
-    func answer(for ip: String) -> Answer? {
-        answers.withLock { $0[ip] }
-    }
+    private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
 
-    func remember(_ port: UInt16, connectMs: Double, for ip: String) {
-        answers.withLock { answers in
-            if answers.count >= Self.capacity, answers[ip] == nil {
-                answers.removeAll()
-            }
-            answers[ip] = Answer(port: port, connectMs: connectMs)
+    func schedule(for ip: String) -> Schedule {
+        entries.withLock { entries in
+            guard let entry = entries[ip] else { return Schedule() }
+            let quiet = entry.quietMisses
+            let rotationFirst = entry.answer != nil && quiet >= Self.quietMissesBeforeRotating && quiet.isMultiple(of: 2)
+            return Schedule(answer: entry.answer, rotationFirst: rotationFirst, nextPort: entry.nextPort)
         }
     }
 
-    /// The remembered port had its turn and didn't answer.
-    func recordMiss(for ip: String) {
-        answers.withLock { answers in
-            guard var answer = answers[ip] else { return }
-            answer.misses += 1
-            answers[ip] = answer.misses >= Self.missesBeforeForgetting ? nil : answer
+    func remember(_ port: UInt16, connectMs: Double, for ip: String) {
+        update(ip) { entry in
+            entry.answer = Answer(port: port, connectMs: connectMs)
+            entry.missesAmongAnswers = 0
+            entry.quietMisses = 0
+        }
+    }
+
+    /// The address was asked this scan and didn't answer. `nextPort` is the rotation's
+    /// next port for it, after the connects made.
+    func recordUnanswered(_ ip: String, nextPort: Int, anotherDeviceAnswered: Bool) {
+        update(ip) { entry in
+            entry.nextPort = nextPort
+            guard entry.answer != nil else { return }
+            if anotherDeviceAnswered {
+                entry.missesAmongAnswers += 1
+            } else {
+                entry.quietMisses += 1
+            }
+            if entry.missesAmongAnswers >= Self.missesBeforeForgetting {
+                entry.answer = nil
+                entry.missesAmongAnswers = 0
+                entry.quietMisses = 0
+            }
+        }
+    }
+
+    private func update(_ ip: String, _ change: @Sendable (inout Entry) -> Void) {
+        entries.withLock { entries in
+            if entries.count >= Self.capacity, entries[ip] == nil {
+                entries.removeAll()
+            }
+            change(&entries[ip, default: Entry()])
         }
     }
 }

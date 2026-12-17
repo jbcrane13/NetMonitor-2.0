@@ -381,9 +381,9 @@ extension TCPProbeDiscoveryLimitsTests {
     func slowListedDeviceOnALaterPortKeepsItsTimeout() async {
         // Three devices answer any port in 5 ms, which brings the network's timeout down to
         // 100 ms. The fourth answers only 443, in 300 ms: inside the 500 ms it started with.
-        // Four scans, so its 443 try comes first, second, third and last.
-        for _ in 0..<4 {
-            let phase = TCPProbeScanPhase(budget: Self.fixedBudget(), portRotation: nil) { ip, port, timeout, _ in
+        // Fourth in the list and never asked before, its 443 try is its third.
+        for _ in 0..<2 {
+            let phase = TCPProbeScanPhase(budget: Self.fixedBudget()) { ip, port, timeout, _ in
                 guard ip == "10.1.0.4" else {
                     try? await Task.sleep(for: .milliseconds(5))
                     return 5
@@ -419,6 +419,7 @@ extension TCPProbeDiscoveryLimitsTests {
     func laterPortOnlyDeviceIsFoundAcrossScans(slots: Int, hosts: Int, highPort: Bool) async {
         // The first listed device answers only 443 (or only the high port). Enough silent
         // devices follow that the 0.3 s window is one connect each at real 500 ms timeouts.
+        let memory = AnsweringPortMemory()
         var scansThatFoundIt = 0
         var firstPorts: Set<UInt16> = []
         for _ in 0..<4 {
@@ -427,7 +428,7 @@ extension TCPProbeDiscoveryLimitsTests {
                 maxConcurrentHosts: hosts,
                 timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
                 budget: Self.fixedBudget(slots),
-                portRotation: nil
+                answeringPorts: memory
             ) { ip, port, timeout, _ in
                 await log.record(ip, port: port)
                 if ip == "10.9.9.9", highPort ? port >= 33000 : port == 443 { return 5 }

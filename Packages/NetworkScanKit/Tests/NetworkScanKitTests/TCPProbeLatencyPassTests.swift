@@ -473,6 +473,28 @@ extension TCPProbeLatencyPassTests {
         #expect(slow?.isCached == false)
     }
 
+    @Test("with no earlier answers to raise the timeout, a listed device that takes 600 ms on every port is not found")
+    func slowListedDeviceAloneIsMissed() async {
+        // The other half of the test above: it is the three 300 ms answers that find the
+        // 600 ms device, not the 500 ms the check starts with.
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: 1, budget: Self.fixedBudget(240)) { _, _, timeout, _ in
+            guard timeout >= .milliseconds(600) else {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            return 600
+        }
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.knownDevice("10.1.0.4"), confirmsPresence: false)
+
+        await phase.execute(context: Self.context(hosts: ["10.1.0.4"]), accumulator: accumulator) { _ in }
+
+        let slow = await accumulator.snapshot().first
+        #expect(slow?.latency == nil)
+        #expect(slow?.isCached == true)
+    }
+
     @Test("with no host to probe, a listed device behind 300 that never answer is still reached, as on main")
     func listedDeviceBehindSilentOnesIsReached() async {
         // Slots as under critical thermal pressure: 15 connections, 10 hosts at a time. 300

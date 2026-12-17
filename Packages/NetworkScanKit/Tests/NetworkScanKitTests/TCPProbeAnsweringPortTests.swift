@@ -23,8 +23,7 @@ struct TCPProbeAnsweringPortTests {
                 maxConcurrentHosts: hosts,
                 timing: .init(discovery: .milliseconds(300), listedDevicePorts: .milliseconds(300)),
                 budget: Self.fixedBudget(slots),
-                answeringPorts: memory,
-                portRotation: nil
+                answeringPorts: memory
             ) { ip, port, timeout, _ in
                 if ip == "10.77.7.7", highPort ? port >= 33000 : port == 443 { return 5 }
                 try? await Task.sleep(for: timeout)
@@ -68,7 +67,7 @@ struct TCPProbeAnsweringPortTests {
         #expect(tried.first == 22)
         #expect(tried.filter { $0 == 22 }.count == 1)
         #expect(await accumulator.snapshot().first?.latency == 5)
-        #expect(memory.answer(for: "10.1.0.1")?.port == 443)
+        #expect(memory.schedule(for: "10.1.0.1").answer?.port == 443)
     }
 
     @Test("the port an unlisted host was found on is the first one it is asked on once it is listed")
@@ -82,7 +81,7 @@ struct TCPProbeAnsweringPortTests {
         }
         let first = TCPProbeScanPhase(budget: Self.fixedBudget(), answeringPorts: memory, timedConnect: connect)
         await first.execute(context: Self.context(hosts: ["10.0.0.9"]), accumulator: ScanAccumulator()) { _ in }
-        #expect(memory.answer(for: "10.0.0.9")?.port == 8080)
+        #expect(memory.schedule(for: "10.0.0.9").answer?.port == 8080)
         let connectsInFirstScan = await log.ports.count
 
         let second = TCPProbeScanPhase(budget: Self.fixedBudget(), answeringPorts: memory, timedConnect: connect)
@@ -180,24 +179,24 @@ struct TCPProbeAnsweringPortTests {
         }
         memory.remember(443, connectMs: 5, for: "one-more")
 
-        #expect(memory.answer(for: "host-0") == nil)
-        #expect(memory.answer(for: "one-more")?.port == 443)
+        #expect(memory.schedule(for: "host-0").answer == nil)
+        #expect(memory.schedule(for: "one-more").answer?.port == 443)
     }
 
-    @Test("a remembered port is dropped after two misses in a row, not after one")
+    @Test("a remembered port is dropped after two scans in a row in which other devices answered and it didn't, not after one")
     func rememberedPortIsDroppedAfterTwoMisses() {
         let memory = AnsweringPortMemory()
         memory.remember(443, connectMs: 5, for: "a")
         memory.remember(443, connectMs: 5, for: "b")
 
-        memory.recordMiss(for: "a")
+        memory.recordUnanswered("a", nextPort: 0, anotherDeviceAnswered: true)
         memory.remember(443, connectMs: 5, for: "a")
-        memory.recordMiss(for: "a")
-        memory.recordMiss(for: "b")
-        memory.recordMiss(for: "b")
+        memory.recordUnanswered("a", nextPort: 0, anotherDeviceAnswered: true)
+        memory.recordUnanswered("b", nextPort: 0, anotherDeviceAnswered: true)
+        memory.recordUnanswered("b", nextPort: 0, anotherDeviceAnswered: true)
 
-        #expect(memory.answer(for: "a")?.port == 443)
-        #expect(memory.answer(for: "b") == nil)
+        #expect(memory.schedule(for: "a").answer?.port == 443)
+        #expect(memory.schedule(for: "b").answer == nil)
     }
 
     // MARK: - Helpers
