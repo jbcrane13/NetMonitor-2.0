@@ -160,8 +160,11 @@ struct ReviewPromptHookTests {
 
     @Test func networkMapForcedScansPromptOnTheThirdScan() async {
         let harness = Harness()
+        // A scan counts once it has run to the end.
+        let discovery = MockDeviceDiscoveryService()
+        discovery.stampsCompletedScans = true
         let vm = NetworkMapViewModel(
-            deviceDiscoveryService: MockDeviceDiscoveryService(),
+            deviceDiscoveryService: discovery,
             gatewayService: MockGatewayService(),
             bonjourService: MockBonjourDiscoveryService(),
             macConnectionService: MockMacConnectionService(),

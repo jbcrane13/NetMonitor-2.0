@@ -310,10 +310,15 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
         dropIfAsked()
     }
 
-    /// A scan that is not dropped ran to the end, and is stamped as the real discovery stamps it.
+    /// Whether a scan that is not dropped stamps `lastScanDate`, as the real discovery does. Off
+    /// by default: most tests set the date themselves.
+    var stampsCompletedScans = false
+
     private func dropIfAsked() {
         guard dropsNextScan else {
-            lastScanDate = Date()
+            if stampsCompletedScans {
+                lastScanDate = Date()
+            }
             return
         }
         dropsNextScan = false
