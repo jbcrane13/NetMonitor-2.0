@@ -150,6 +150,39 @@ public protocol NetworkMonitorServiceProtocol: AnyObject, Sendable {
 }
 
 /// Protocol for device discovery (orchestrates NetworkScanKit).
+/// A scan that ran to the end and was published: its own date, token and devices, whatever scan
+/// has been published since (#718).
+public struct FinishedScan: Sendable {
+    /// The `lastScanDate` it was published under: what the saved-device updater knows it by.
+    public let date: Date
+    public let token: JoinToken?
+    public let devices: [DiscoveredDevice]
+
+    public init(date: Date, token: JoinToken?, devices: [DiscoveredDevice]) {
+        self.date = date
+        self.token = token
+        self.devices = devices
+    }
+}
+
+/// What became of one scan a caller asked for (#718).
+public enum ScanOutcome: Sendable {
+    /// It ran to the end and was published.
+    case finished(FinishedScan)
+    /// It was dropped: the network path changed while it ran (#628), or a network change ended a
+    /// manual network's scan.
+    case dropped
+    /// It was stopped, or ended by a network change.
+    case stopped
+    /// The service did not start it: another scan held the slot.
+    case notStarted
+
+    public var finished: FinishedScan? {
+        if case let .finished(scan) = self { return scan }
+        return nil
+    }
+}
+
 public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor var discoveredDevices: [DiscoveredDevice] { get }
     @MainActor var isScanning: Bool { get }
@@ -180,11 +213,29 @@ public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice]
     func scanNetwork(subnet: String?) async
     func scanNetwork(profile: NetworkProfile?) async
+    /// Scans as `scanNetwork(profile:)` does and says what became of this scan, not of whichever
+    /// scan was published last (#718).
+    @MainActor func scan(profile: NetworkProfile?) async -> ScanOutcome
     @MainActor func stopScan()
 }
 
 @MainActor
 public extension DeviceDiscoveryServiceProtocol {
+    /// For a conformer that runs one scan at a time to its end (test and UI-test doubles): read
+    /// from what the scan left.
+    func scan(profile: NetworkProfile?) async -> ScanOutcome {
+        guard !isScanning else { return .notStarted }
+        let dropped = droppedScanCount
+        let last = lastScanDate
+        await scanNetwork(profile: profile)
+        if droppedScanCount != dropped {
+            return .dropped
+        }
+        // A stopped scan stamps no date.
+        guard let date = lastScanDate, date != last, lastScanIsCurrent else { return .stopped }
+        return .finished(FinishedScan(date: date, token: completedScanToken, devices: completedScanDevices))
+    }
+
     /// For a conformer whose list only ever holds finished scans (test and UI-test doubles).
     var completedScanDevices: [DiscoveredDevice] { discoveredDevices }
     /// For a conformer without a Mac: none.

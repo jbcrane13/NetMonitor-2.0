@@ -554,3 +554,85 @@ extension DiscoveryScanReservationTests {
         #expect(service.lastScanDate == nil)
     }
 }
+
+// MARK: - What became of the scan a caller asked for (#718, review round 7)
+
+extension DiscoveryScanReservationTests {
+    private final class Asked {
+        var outcome: ScanOutcome?
+
+        var name: String {
+            switch outcome {
+            case .finished: "finished"
+            case .dropped: "dropped"
+            case .stopped: "stopped"
+            case .notStarted: "notStarted"
+            case nil: "none"
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScanEndedByANetworkChangeReturnsToItsCallerWhileItsTaskIsStuck() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .milliseconds(50))
+        let asked = Asked()
+        let stuck = Task { asked.outcome = await service.scan(profile: Self.network(1)) }
+        await waitUntil { mac.isSending }
+
+        // The network joined is scanned to the end; the old scan's command to the Mac never returns.
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        await waitUntil { scans.started == 1 }
+        await end(scans, change)
+        let published = service.lastScanDate
+        await waitUntil { asked.outcome != nil }
+        let whileStuck = asked.name
+        mac.gate.finish()
+        await stuck.value
+
+        #expect(whileStuck == "stopped", "its caller is not kept waiting for the stuck task")
+        #expect(asked.name == "stopped", "and the scan that followed is not reported as its own")
+        #expect(published != nil)
+        #expect(service.lastScanDate == published, "the stuck scan, let go at last, changes nothing")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStoppedScansCallerReturnsWhileItsTaskIsStuck() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac)
+        let asked = Asked()
+        let stuck = Task { asked.outcome = await service.scan(profile: Self.network(1)) }
+        await waitUntil { mac.isSending }
+
+        service.stopScan()
+        await waitUntil { asked.outcome != nil }
+        let whileStuck = asked.name
+        mac.gate.finish()
+        await stuck.value
+
+        #expect(whileStuck == "stopped")
+        #expect(asked.name == "stopped")
+        #expect(service.lastScanDate == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFinishedScanKeepsItsOwnDateAndDevicesAfterTheNextOne() async throws {
+        let scans = Scans()
+        scans.finds = ["10.0.1.50", "10.0.2.60"]
+        let service = try makeService(scans)
+        let first = Asked(), second = Asked(), ignored = Asked()
+        let one = Task { first.outcome = await service.scan(profile: Self.network(1)) }
+        await waitUntil { scans.gates.first?.isHolding == true }
+        ignored.outcome = await service.scan(profile: Self.network(3))
+        await end(scans, one)
+        let firstDate = service.lastScanDate
+        let two = Task { second.outcome = await service.scan(profile: Self.network(2)) }
+        await end(scans, two)
+
+        #expect(ignored.name == "notStarted", "asked for during the first")
+        #expect(first.outcome?.finished?.date == firstDate)
+        #expect(first.outcome?.finished?.devices.map(\.ipAddress) == ["10.0.1.50"])
+        #expect(second.outcome?.finished?.devices.map(\.ipAddress) == ["10.0.2.60"])
+        #expect(second.outcome?.finished?.date == service.lastScanDate)
+        #expect(firstDate != service.lastScanDate)
+    }
+}
