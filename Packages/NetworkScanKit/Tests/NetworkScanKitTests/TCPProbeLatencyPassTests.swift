@@ -341,8 +341,8 @@ struct TCPProbeLatencyPassTests {
                 listedDevicePorts: .seconds(2)
             ),
             budget: Self.fixedBudget()
-        ) { ip, port, timeout, _ in
-            guard ip.hasPrefix("10.1."), port == 80 else {
+        ) { ip, _, timeout, _ in
+            guard ip.hasPrefix("10.1.") else {
                 try? await Task.sleep(for: timeout)
                 return nil
             }

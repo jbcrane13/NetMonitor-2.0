@@ -73,7 +73,8 @@ private actor NWConnectionOperationState<Value: Sendable> {
 ///
 /// On timeout and on `.complete(_)` `cancel()` has been called on the connection before
 /// the helper returns. That starts the teardown; it does not wait for the connection to
-/// report `.cancelled`, so the socket may close a moment after the helper returns. `.completeKeepAlive(_)` skips cancellation so the caller can continue
+/// report `.cancelled`, so the socket may close a moment after the helper returns.
+/// `.completeKeepAlive(_)` skips cancellation so the caller can continue
 /// using the live connection. The caller passes a freshly-constructed `NWConnection`
 /// that has not yet been started.
 ///
@@ -84,6 +85,28 @@ private actor NWConnectionOperationState<Value: Sendable> {
 public func withNWConnection<T: Sendable>(
     _ connection: NWConnection,
     on queue: DispatchQueue = scanQueue,
+    timeout: Duration,
+    timeoutValue: T,
+    classify: @escaping @Sendable (NWConnection.State) -> NWConnectionResolution<T>?
+) async -> T {
+    await withConnectionOperation(
+        start: { handler in
+            connection.stateUpdateHandler = handler
+            connection.start(queue: queue)
+        },
+        cancel: { connection.cancel() },
+        timeout: timeout,
+        timeoutValue: timeoutValue,
+        classify: classify
+    )
+}
+
+/// The race behind ``withNWConnection(_:on:timeout:timeoutValue:classify:)``, with the
+/// connection's two actions passed in so a test can stand in for them: `start` installs the
+/// state handler and starts the connection, `cancel` cancels it.
+func withConnectionOperation<T: Sendable>(
+    start: (@escaping @Sendable (NWConnection.State) -> Void) -> Void,
+    cancel: @escaping @Sendable () -> Void,
     timeout: Duration,
     timeoutValue: T,
     classify: @escaping @Sendable (NWConnection.State) -> NWConnectionResolution<T>?
@@ -101,20 +124,20 @@ public func withNWConnection<T: Sendable>(
                         return
                     }
                     if await operationState.claim() {
-                        connection.cancel()
+                        cancel()
                         await operationState.deliver(timeoutValue)
                     }
                 }
                 await operationState.setTimeoutTask(timeoutTask)
             }
 
-            connection.stateUpdateHandler = { state in
+            start { state in
                 guard let resolution = classify(state) else { return }
                 Task {
                     switch resolution {
                     case .complete(let value):
                         guard await operationState.claim() else { return }
-                        connection.cancel()
+                        cancel()
                         await operationState.deliver(value)
                     case .completeKeepAlive(let value):
                         guard await operationState.claim() else { return }
@@ -122,11 +145,9 @@ public func withNWConnection<T: Sendable>(
                     }
                 }
             }
-
-            connection.start(queue: queue)
         }
     } onCancel: {
-        connection.cancel()
+        cancel()
         Task {
             if await operationState.claim() {
                 await operationState.deliver(timeoutValue)

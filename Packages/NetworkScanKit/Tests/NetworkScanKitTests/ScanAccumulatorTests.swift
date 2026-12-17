@@ -269,6 +269,18 @@ struct ScanAccumulatorLowerLatencyTests {
         #expect(await accumulator.snapshot().first?.latency == 5)
     }
 
+    @Test("a latency another phase supplied with the device, with no source recorded, is not lowered")
+    func leavesAnUntrackedLatencyAlone() async {
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(DiscoveredDevice(
+            ipAddress: "10.0.0.1", hostname: nil, vendor: nil, macAddress: nil, latency: 9, discoveredAt: Date(), source: .local
+        ))
+
+        await accumulator.lowerLatency(ip: "10.0.0.1", to: 5, source: .tcpHandshake)
+
+        #expect(await accumulator.snapshot().first?.latency == 9)
+    }
+
     @Test("a reading from another source, or for a device with no latency, changes nothing")
     func leavesOtherSourcesAlone() async {
         let accumulator = ScanAccumulator()

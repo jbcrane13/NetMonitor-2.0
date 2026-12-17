@@ -1,6 +1,6 @@
 import Foundation
 import Network
-import os.log
+import os
 
 private let logger = Logger(subsystem: "com.netmonitor.scankit", category: "TCPProbe")
 
@@ -430,31 +430,49 @@ extension TCPProbeScanPhase {
         let ports = Self.latencyProbePorts
         var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: ips.count * ports.count)
         var found: [AnsweredHost] = []
-        var remaining = ips
+        var remaining = Array(ips.enumerated())
+        // What each device was first asked with. Fast answers from other devices bring the
+        // network's timeout down; a slow device's later ports must not get less time than
+        // its first did.
+        var firstTimeoutMs: [String: Double] = [:]
+        // Which port each device starts on moves on by one every scan, and by one from each
+        // device to the next. See the comment on the loop.
+        let rotation = Self.scanCount.withLock { count -> Int in
+            count += 1
+            return count
+        }
 
         // One port at a time across every device, not every port on one device: a silent
         // device then costs one connect before the next device gets its first, and a
-        // refusal is an answer, so the first port finds every device that isn't dropping
-        // packets. The later ports are for the ones still silent, while time is left.
-        for port in ports {
+        // refusal is an answer, so any port finds a device that isn't dropping packets.
+        // A device that answers on one port only is found on the round that reaches that
+        // port. With too many silent devices for a second round, that is the scan on which
+        // its first port is the right one: one scan in four, not never.
+        for round in ports.indices {
             guard !remaining.isEmpty, !Task.isCancelled, ContinuousClock.now < discovery.deadline else { break }
             var answered: Set<String> = []
+            let floors = firstTimeoutMs
             // As in the probe loop: no device is started after the deadline.
-            let ipsInTime = remaining.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
-            await forEachBounded(ipsInTime, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
-                let timeoutMs = await discovery.tracker.adaptiveTimeout(base: 500)
-                return await Self.answer(
+            let devicesInTime = remaining.lazy.prefix { _ in ContinuousClock.now < discovery.deadline }
+            await forEachBounded(devicesInTime, limit: concurrencyLimit, operation: { index, ip -> (String, Double, AnsweredHost?) in
+                let adaptive = await discovery.tracker.adaptiveTimeout(base: 500)
+                let timeoutMs = max(adaptive, floors[ip] ?? 0)
+                let host = await Self.answer(
                     from: ip,
-                    port: port,
+                    port: ports[(index + rotation + round) % ports.count],
                     timeout: .milliseconds(timeoutMs),
                     discovery: discovery,
                     timedConnect: timedConnect
                 )
-            }, onResult: { host in
+                return (ip, timeoutMs, host)
+            }, onResult: { ip, timeoutMs, host in
+                if firstTimeoutMs[ip] == nil {
+                    firstTimeoutMs[ip] = timeoutMs
+                }
                 if let host {
                     found.append(host)
-                    answered.insert(host.ip)
-                    await accumulator.confirmPresence(ips: [host.ip])
+                    answered.insert(ip)
+                    await accumulator.confirmPresence(ips: [ip])
                     // Taken under load, so not the device's latency; it does show how long this
                     // network takes to answer, which sets the next device's timeout.
                     await discovery.tracker.recordRTT(host.connectMs)
@@ -463,7 +481,7 @@ extension TCPProbeScanPhase {
                     await onProgress(value)
                 }
             })
-            remaining = remaining.filter { !answered.contains($0) }
+            remaining = remaining.filter { !answered.contains($0.element) }
         }
         return found
     }
@@ -488,14 +506,16 @@ extension TCPProbeScanPhase {
         // caller's host limit still holds.
         let concurrency = min(Self.latencyPassConcurrency(deviceCount: hosts.count), maxConcurrentHosts)
         var lowest: [String: Double] = [:]
-        var remaining = hosts
 
         // Every device gets one reading before any gets a second: on a slow network the
         // extra readings of the early devices would otherwise use the time the late ones
-        // need for their first. The extra readings start only while the refinement lasts.
+        // need for their first. The extra readings start only while the refinement lasts,
+        // and go first to devices that have no reading yet: one missed connect doesn't
+        // show that a port has stopped answering.
         for round in 0..<Self.latencySampleCount {
-            guard !remaining.isEmpty, !Task.isCancelled else { break }
-            var answered: Set<String> = []
+            guard !Task.isCancelled else { break }
+            let unread = hosts.filter { lowest[$0.ip] == nil }
+            let remaining = round == 0 ? hosts : unread + hosts.filter { lowest[$0.ip] != nil }
             let hostsInTime = remaining.lazy.prefix { _ in round == 0 || ContinuousClock.now < refineUntil }
             await forEachBounded(hostsInTime, limit: concurrency, operation: { host -> (String, Double?) in
                 // The network's timeout can end up far below what this device needs: fast
@@ -511,7 +531,6 @@ extension TCPProbeScanPhase {
                 return (host.ip, reading.flatMap(\.self))
             }, onResult: { ip, reading in
                 if let reading {
-                    answered.insert(ip)
                     if let earlier = lowest[ip] {
                         if reading < earlier {
                             lowest[ip] = reading
@@ -528,14 +547,15 @@ extension TCPProbeScanPhase {
                     await onProgress(value)
                 }
             })
-            // A port that stops answering won't answer the next reading either.
-            remaining = remaining.filter { answered.contains($0.ip) }
         }
     }
 
     /// Ports to try on a known device — ordered by likelihood of being open on LAN devices.
     /// Includes a random high port because most devices will RST on a closed ephemeral port
     /// even when they silently drop packets on well-known ports.
+    /// Scans run by this process so far; sets which port each listed device is asked on first.
+    private static let scanCount = OSAllocatedUnfairLock(initialState: 0)
+
     private static let latencyProbePorts: [UInt16] = [80, 443, 22, UInt16.random(in: 33_000...44_000)]
 
     /// One connect to `port` on a listed device, on its own connection slot: the budget
