@@ -16,6 +16,20 @@ struct DiscoveryScanReservationTests {
         private var isOpen = false
         private var waiter: CheckedContinuation<Void, Never>?
         private var host: String?
+        private var found: String?
+        private var didWrite = false
+
+        /// The address of a device the held phase reports once it is let go, cancelled or not.
+        var finds: String? {
+            get { lock.withLock { found } }
+            set { lock.withLock { found = newValue } }
+        }
+
+        /// Whether the phase has reported that device.
+        var wrote: Bool {
+            get { lock.withLock { didWrite } }
+            set { lock.withLock { didWrite = newValue } }
+        }
 
         /// The first address of the scan held here, once its phase runs.
         var firstHost: String? {
@@ -61,6 +75,10 @@ struct DiscoveryScanReservationTests {
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
             await gate.hold(scanOf: context.hosts)
+            if let found = gate.finds {
+                await accumulator.upsert(DiscoveredDevice(ipAddress: found, latency: 1, discoveredAt: Date()))
+                gate.wrote = true
+            }
             await onProgress(1)
         }
     }
@@ -68,6 +86,8 @@ struct DiscoveryScanReservationTests {
     private final class Scans {
         var started = 0
         var gates: [Gate] = []
+        /// What each scan's phase finds, in the order the scans start.
+        var finds: [String] = []
     }
 
     /// A paired Mac whose first command does not return until the test lets it, whatever happens
@@ -110,6 +130,7 @@ struct DiscoveryScanReservationTests {
         return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock) { _, _ in
             scans.started += 1
             let gate = Gate()
+            gate.finds = scans.gates.count < scans.finds.count ? scans.finds[scans.gates.count] : nil
             scans.gates.append(gate)
             return ScanPipeline(steps: [ScanPipeline.Step(phases: [GatedPhase(gate: gate)], concurrent: false)])
         }
@@ -359,5 +380,51 @@ struct DiscoveryScanReservationTests {
         await end(scans, old, change)
 
         #expect(dropped == 0, "the new network's scan replaces it")
+    }
+
+    // MARK: - A stopped scan's late work
+
+    @Test(.timeLimit(.minutes(1))) func aStoppedScansLatePhaseAddsNothingToTheNextScansDevices() async throws {
+        let scans = Scans()
+        scans.finds = ["10.0.2.99", "10.0.2.50"]
+        let service = try makeService(scans)
+        let office = Self.network(2)
+        let stopped = Task { await service.scanNetwork(profile: office) }
+        await waitUntil { scans.gates.first?.isHolding == true }
+        service.stopScan()
+
+        let next = Task { await service.scanNetwork(profile: office) }
+        await waitUntil { scans.gates.count == 2 && scans.gates[1].isHolding }
+        // The stopped scan's phase only now reports what it found, into the accumulator it was given.
+        scans.gates[0].finish()
+        await waitUntil { scans.gates[0].wrote }
+        await end(scans, stopped, next)
+
+        #expect(scans.gates.count == 2 && scans.gates[0].wrote && scans.gates[1].wrote)
+        #expect(service.completedScanDevices.map(\.ipAddress) == ["10.0.2.50"], "only what the next scan itself found")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScanStoppedWhileItReadsItsDevicesPublishesNothing() async throws {
+        let scans = Scans()
+        let service = try makeService(scans)
+        let reading = Gate()
+        var reads = 0
+        service.afterDeviceSnapshot = {
+            reads += 1
+            await reading.wait()
+        }
+        let stopped = Task { await service.scanNetwork(profile: Self.network(2)) }
+        await waitUntil { scans.gates.first?.isHolding == true }
+        scans.gates[0].finish()
+        // Past its engine run: it has read its devices and is about to publish them.
+        await waitUntil { reads == 1 }
+        let progress = service.scanProgress
+        service.stopScan()
+        reading.finish()
+        await stopped.value
+
+        #expect(reads == 1)
+        #expect(service.scanProgress == progress, "a stopped scan moves the progress no further")
+        #expect(service.lastScanDate == nil)
     }
 }

@@ -84,6 +84,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Private state
 
     private let engine = ScanEngine()
+    /// For tests: runs after a scan has read its devices and before it publishes them.
+    var afterDeviceSnapshot: (@MainActor () async -> Void)?
     private let macConnectionService: (any MacConnectionServiceProtocol)?
     private let userDefaults: UserDefaults
 
@@ -179,6 +181,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         profileID: UUID? = nil
     ) async {
         let devices = await engine.accumulator.snapshot().map { Self.withProfile($0, profileID: profileID) }
+        await afterDeviceSnapshot?()
         self.discoveredDevices = devices
         self.discoveredDevicesToken = token
         if let progress {
