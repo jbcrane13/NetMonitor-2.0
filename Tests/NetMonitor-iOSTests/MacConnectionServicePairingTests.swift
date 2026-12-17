@@ -16,10 +16,18 @@ struct MacConnectionServicePairingTests {
         let store = PairedMacStore(backing: backing)
         let service = MacConnectionService(
             insightClient: CompanionInsightClient(send: { _ in false }),
+            networkProfileManager: Self.noNetworkProfiles(),
             macStore: store,
             defaults: defaults ?? Self.freshDefaults()
         )
         return (service, store)
+    }
+
+    /// No local network and no saved profile, so a paired link sends no network profile and never
+    /// reads `ProcessInfo.hostName`, which resolves PTR names for every interface address through
+    /// the system resolver.
+    private static func noNetworkProfiles() -> NetworkProfileManager {
+        NetworkProfileManager(userDefaults: freshDefaults(), activeProfilesProvider: { [] })
     }
 
     private static func freshDefaults() -> UserDefaults {
@@ -253,6 +261,7 @@ struct MacConnectionServicePairingTests {
         ))
         let service = MacConnectionService(
             insightClient: CompanionInsightClient(send: { _ in false }),
+            networkProfileManager: Self.noNetworkProfiles(),
             macStore: store,
             defaults: Self.freshDefaults(),
             helloTimeout: .milliseconds(800)
