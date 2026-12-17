@@ -58,6 +58,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private static let logger = Logger(subsystem: "com.netmonitor", category: "discovery")
     private let joinClock: NetworkJoinClock
     /// The scan's phases; tests pass a fixture (#628).
+    /// How long a scan asked for after a stop waits for the stopped scan to leave.
+    private let stoppedScanGrace: Duration
     private let pipelineFactory: @MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline
 
     // MARK: - Private scan filter / target types
@@ -83,7 +85,6 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     // MARK: - Private state
 
-    private let engine = ScanEngine()
     /// For tests: runs after a scan has read its devices and before it publishes them.
     var afterDeviceSnapshot: (@MainActor () async -> Void)?
     private let macConnectionService: (any MacConnectionServiceProtocol)?
@@ -105,9 +106,11 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         macConnectionService: (any MacConnectionServiceProtocol)? = nil,
         userDefaults: UserDefaults = .standard,
         joinClock: NetworkJoinClock = .shared,
+        stoppedScanGrace: Duration = .seconds(5),
         pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
         self.joinClock = joinClock
+        self.stoppedScanGrace = stoppedScanGrace
         self.pipelineFactory = pipelineFactory ?? { Self.makePipeline(bonjourService: $0, nameResolver: $1) }
         self.macConnectionService = macConnectionService
         self.userDefaults = userDefaults
@@ -174,7 +177,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Batched UI update helpers
 
     /// Flush accumulated devices and progress to UI.
+    /// Nothing is published once the scan was stopped or lost the slot while its devices were read.
     private func flushToMainActor(
+        _ scan: Int,
+        from engine: ScanEngine,
         token: JoinToken,
         progress: Double? = nil,
         phase: ScanDisplayPhase? = nil,
@@ -182,6 +188,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     ) async {
         let devices = await engine.accumulator.snapshot().map { Self.withProfile($0, profileID: profileID) }
         await afterDeviceSnapshot?()
+        guard !Task.isCancelled, holdsSlot(scan) else { return }
         self.discoveredDevices = devices
         self.discoveredDevicesToken = token
         if let progress {
@@ -222,7 +229,9 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         }
         let profileID = profile?.id
 
-        await engine.reset()
+        // Its own engine and accumulator: a phase of a stopped scan can still be running, and
+        // what it finds late must not reach this scan's devices.
+        let engine = ScanEngine()
         scanProgress = 0
         scanPhase = .arpScan
         discoveredDevices = staleDevices
@@ -292,16 +301,16 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             try? await Task.sleep(for: .seconds(1))
         }
         guard !Task.isCancelled else { return }
-        await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected)
-        await identifyDevices(context: context, nameResolver: nameResolver)
+        await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected, into: engine.accumulator)
+        await identifyDevices(context: context, nameResolver: nameResolver, accumulator: engine.accumulator)
         guard !Task.isCancelled, holdsSlot(scan) else { return }
-        await flushToMainActor(token: token, progress: 0.95, profileID: profileID)
+        await flushToMainActor(scan, from: engine, token: token, progress: 0.95, profileID: profileID)
 
         // Final sort and flush
         let sorted = await engine.accumulator.sortedSnapshot().map { Self.withProfile($0, profileID: profileID) }
-        // Stopped during the companion merge or identity steps: not a finished scan, and its
-        // engine may already hold a newer scan's devices (#582).
-        guard !Task.isCancelled else { return }
+        // Stopped during the companion merge or identity steps, or while its devices were read:
+        // not a finished scan (#582).
+        guard !Task.isCancelled, holdsSlot(scan) else { return }
         let result = Self.finalDevices(scanned: sorted, previous: staleDevices)
         finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile)
     }
@@ -380,10 +389,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// list, then guesses from names, asking DNS for devices whose names don't identify them.
     /// iOS runs the hostname step here instead of in the pipeline, so a guess sees the
     /// companion's makers and names, and companion-only devices get a lookup (ADR-022).
-    private func identifyDevices(context: ScanContext, nameResolver: GatewayNameResolver) async {
-        await UniFiInventoryPhase().execute(context: context, accumulator: engine.accumulator) { _ in }
+    private func identifyDevices(context: ScanContext, nameResolver: GatewayNameResolver, accumulator: ScanAccumulator) async {
+        await UniFiInventoryPhase().execute(context: context, accumulator: accumulator) { _ in }
         await HostnameIdentityPhase(lookUpName: { await nameResolver.resolve(ipAddress: $0) })
-            .execute(context: context, accumulator: engine.accumulator) { _ in }
+            .execute(context: context, accumulator: accumulator) { _ in }
     }
 
     /// The standard pipeline, fed by this scan's Bonjour browser.
@@ -405,8 +414,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         )
     }
 
-    /// Ends the running scan. `isScanning` turns false at once; the scan keeps the engine until
-    /// its task has left, and a scan asked for meanwhile waits for that (`runScan`).
+    /// Ends the running scan. `isScanning` turns false at once, and the scan publishes nothing more
+    /// (`holdsSlot`). A scan asked for meanwhile waits for its task to leave (`runScan`).
     public func stopScan() {
         isScanning = false
         scanningProfile = nil
@@ -535,7 +544,9 @@ extension DeviceDiscoveryService {
     /// The paired Mac's devices for this scan: an older Mac's list merged into the scan when fresh
     /// (`companionSightings`); an inventory Mac's answers kept apart for the reconciler, only while
     /// its inventory is live for the scanned network (#585).
-    private func mergeCompanionDevices(filter: ScanFilter, profile: NetworkProfile?, macConnected: Bool) async {
+    private func mergeCompanionDevices(
+        filter: ScanFilter, profile: NetworkProfile?, macConnected: Bool, into accumulator: ScanAccumulator
+    ) async {
         let list = macConnectionService?.lastDeviceList, receivedAt = macConnectionService?.lastDeviceListReceivedAt
         let ownLastScan = ScanHistory().lastScanTime(for: profile?.id)
         pendingMacSightings = []
@@ -555,7 +566,7 @@ extension DeviceDiscoveryService {
                 list: list, receivedAt: receivedAt, macConnected: macConnected, now: Date(), includes: { filter.contains(ipAddress: $0) },
                 profileID: profile?.id, ownLastScan: ownLastScan
             ),
-            into: engine.accumulator
+            into: accumulator
         )
     }
 
@@ -621,7 +632,7 @@ extension DeviceDiscoveryService {
 extension DeviceDiscoveryService {
     /// Takes the one scan slot, before the scan's task exists or anything is awaited: a request
     /// made while the scan is still on its way to the engine is ignored like any other made during
-    /// a scan, instead of running a second pipeline against the same engine (#718). Nil while a
+    /// a scan, instead of running a second pipeline beside it (#718). Nil while a
     /// scan holds the slot. The number names the scan, so only it gives the slot back.
     private func reserveScan() -> Int? {
         guard !isScanning else { return nil }
@@ -631,8 +642,8 @@ extension DeviceDiscoveryService {
     }
 
     /// Takes the slot and runs the scan, after a stopped scan still winding down has left: that one
-    /// is cancelled but may be in a step that takes a while to notice, and it shares the engine and
-    /// the published list.
+    /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
+    /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once.
     private func runScan(subnet: String?, profile: NetworkProfile?) async {
         guard let scan = reserveScan() else { return }
         scanningProfile = profile
@@ -661,7 +672,7 @@ extension DeviceDiscoveryService {
     }
 
     /// Called when the device has joined a different network: drops the old network's
-    /// devices from the list, lets a scan of the old network wind down (it shares `engine`),
+    /// devices from the list, lets a scan of the old network wind down,
     /// then scans the new one. The old network's devices stay in its cache for next time.
     ///
     /// Changes that arrive while one waits share its wait, and only the last network joined is

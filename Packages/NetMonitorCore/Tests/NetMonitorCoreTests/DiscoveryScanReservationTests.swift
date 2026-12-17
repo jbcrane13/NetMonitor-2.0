@@ -122,12 +122,12 @@ struct DiscoveryScanReservationTests {
         }
     }
 
-    private func makeService(_ scans: Scans, mac: SlowMac? = nil) throws -> DeviceDiscoveryService {
+    private func makeService(_ scans: Scans, mac: SlowMac? = nil, grace: Duration = .seconds(30)) throws -> DeviceDiscoveryService {
         let clock = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
         // Every network scanned here is one the phone can reach, so a scan that ends is not dropped.
         clock.networkIsCurrent = { _ in true }
         let defaults = try #require(UserDefaults(suiteName: "discovery-reservation-\(UUID().uuidString)"))
-        return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock) { _, _ in
+        return DeviceDiscoveryService(macConnectionService: mac, userDefaults: defaults, joinClock: clock, stoppedScanGrace: grace) { _, _ in
             scans.started += 1
             let gate = Gate()
             gate.finds = scans.gates.count < scans.finds.count ? scans.finds[scans.gates.count] : nil
@@ -382,6 +382,10 @@ struct DiscoveryScanReservationTests {
         #expect(dropped == 0, "the new network's scan replaces it")
     }
 
+}
+
+// An extension keeps the suite's body within the type length limit.
+extension DiscoveryScanReservationTests {
     // MARK: - A stopped scan's late work
 
     @Test(.timeLimit(.minutes(1))) func aStoppedScansLatePhaseAddsNothingToTheNextScansDevices() async throws {
@@ -402,6 +406,35 @@ struct DiscoveryScanReservationTests {
 
         #expect(scans.gates.count == 2 && scans.gates[0].wrote && scans.gates[1].wrote)
         #expect(service.completedScanDevices.map(\.ipAddress) == ["10.0.2.50"], "only what the next scan itself found")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStoppedScanThatNeverLeavesDoesNotHoldTheNextOneForever() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .milliseconds(50))
+        let stuck = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+        service.stopScan()
+
+        // The stopped scan's command to the Mac never returns.
+        let next = Task { await service.scanNetwork(profile: Self.network(2)) }
+        await waitUntil { scans.started == 1 }
+        let started = scans.started
+        let held = scans.gates.first?.firstHost
+        // A failing run ends too: without the bound, the next scan only starts once the stuck one leaves.
+        if started == 0 {
+            mac.gate.finish()
+        }
+        await end(scans, next)
+        let publishedByTheNext = service.completedScanToken
+        mac.gate.finish()
+        await stuck.value
+
+        #expect(started == 1, "the next scan starts once the wait is over")
+        #expect(held?.hasPrefix("10.0.2.") == true)
+        #expect(publishedByTheNext != nil)
+        #expect(service.completedScanToken == publishedByTheNext, "and the stuck scan, let go at last, changes nothing")
+        #expect(!service.isScanning)
     }
 
     @Test(.timeLimit(.minutes(1))) func aScanStoppedWhileItReadsItsDevicesPublishesNothing() async throws {
