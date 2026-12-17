@@ -502,6 +502,34 @@ extension DiscoveryScanReservationTests {
         #expect(dropped == [office.id])
     }
 
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeDoesNotWaitForeverForAScanThatNeverLeaves() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .milliseconds(50))
+        let stuck = Task { await service.scanNetwork(profile: Self.network(1)) }
+        await waitUntil { mac.isSending }
+
+        // The old network's scan is in a command to the Mac that never returns.
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2)) }
+        await waitUntil { scans.started == 1 }
+        let started = scans.started
+        let held = scans.gates.first?.firstHost
+        // A failing run ends too.
+        if started == 0 {
+            mac.gate.finish()
+        }
+        await end(scans, change)
+        let published = service.completedScanToken
+        mac.gate.finish()
+        await stuck.value
+
+        #expect(started == 1, "the network joined is scanned once the wait is over")
+        #expect(held?.hasPrefix("10.0.2.") == true)
+        #expect(published != nil)
+        #expect(service.completedScanToken == published, "and the stuck scan, let go at last, changes nothing")
+        #expect(!service.isScanning)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aScanStoppedWhileItReadsItsDevicesPublishesNothing() async throws {
         let scans = Scans()
         let service = try makeService(scans)

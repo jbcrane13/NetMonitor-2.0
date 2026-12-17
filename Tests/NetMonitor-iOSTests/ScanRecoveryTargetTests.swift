@@ -231,6 +231,39 @@ struct ScanRecoveryTargetTests {
         #expect(spent == 0, "and the attempt is given back")
     }
 
+    /// Refused at admission while the app is only inactive (Control Center, a system alert): no
+    /// return from the background follows, so no automatic scan stands in for it.
+    @Test(.timeLimit(.minutes(1))) func aLocalReplacementRefusedWhileInactiveIsScheduledAgainOnceActive() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(nil)
+        await replacements(1)
+        foreground.isActive = false
+        let admitted = recovery.admitReplacement(of: nil)
+
+        foreground.isActive = true
+        recovery.returnedToForeground()
+        await replacements(2)
+
+        #expect(!admitted)
+        #expect(scanned.networks == [nil, nil], "the phone's network is still owed its scan")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReturnsOwnScanStandsInForAParkedLocalReplacement() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(nil)
+        await replacements(1)
+        foreground.isActive = false
+        _ = recovery.admitReplacement(of: nil)
+
+        // Back from the background: the return's scan of the phone's network starts.
+        foreground.isActive = true
+        recovery.returnedToForeground()
+        recovery.scanSuperseded()
+        await replacements(2, within: .milliseconds(150))
+
+        #expect(scanned.networks == [nil], "one scan after the return, not two")
+    }
+
     @Test(.timeLimit(.minutes(1))) func aManualReplacementNotStartedInTheBackgroundIsOwedAgainOnTheReturn() async {
         let recovery = makeRecovery()
         let discovery = GatedDiscoveryService()
