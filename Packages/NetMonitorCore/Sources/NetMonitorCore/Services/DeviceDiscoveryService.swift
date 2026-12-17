@@ -228,11 +228,19 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         await runScan(subnet: nil, profile: profile)
     }
 
-    /// `token` is the path the scan's device observations start on (#628).
+    /// `token` is the path the scan was asked for on (#628), taken when it took the slot.
     private func performScan(_ scan: Int, token: JoinToken, subnet: String? = nil, profile: NetworkProfile? = nil) async -> ScanOutcome {
         defer { releaseScan(scan) }
         // Stopped, or ended by a network change, while it waited for a stopped scan to leave.
         guard !Task.isCancelled else { return .stopped }
+        // The phone joined another network, or the app resumed, during that wait: the addresses
+        // asked for may be another network's now, so nothing is probed. Dropped, and replaced.
+        guard joinClock.isCurrent(token) else {
+            Self.logger.notice("Scan dropped: the network path changed before it started")
+            droppedScanCount += 1
+            onScanDropped?(profile)
+            return .dropped
+        }
         return await probe(scan, token: token, subnet: subnet, profile: profile)
     }
 
@@ -665,6 +673,7 @@ extension DeviceDiscoveryService {
         scanningProfile = profile
         let leaving = scanTask.map { _ in scanTaskScan }
         let grace = stoppedScanGrace
+        let token = joinClock.token(for: profile?.id)
         unfinished.insert(scan)
         scanTaskScan = scan
         // The caller waits for the scan's outcome, not for its task: a scan that is stopped or
@@ -674,7 +683,6 @@ extension DeviceDiscoveryService {
             callers[scan] = caller
             scanTask = Task {
                 await self.wait(forScan: leaving, atMost: grace)
-                let token = self.joinClock.token(for: profile?.id)
                 let outcome = await self.performScan(scan, token: token, subnet: subnet, profile: profile)
                 self.answer(scan, outcome)
                 self.taskEnded(scan)
@@ -718,8 +726,10 @@ extension DeviceDiscoveryService {
     }
 
     /// Whether `scan` is the running scan: false once it is stopped or a later scan has the slot.
+    /// A scan whose caller has been answered (ended by a network change that still waits for its
+    /// task to leave) keeps the slot taken but may publish nothing more.
     private func holdsSlot(_ scan: Int) -> Bool {
-        isScanning && reservedScan == scan
+        isScanning && reservedScan == scan && callers[scan] != nil
     }
 
     /// Gives the slot back, unless a later scan has taken it: a stopped scan still winding down
