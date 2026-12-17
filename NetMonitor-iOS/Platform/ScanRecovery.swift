@@ -36,13 +36,8 @@ final class ScanRecovery {
     private var manualNetworks: [UUID: NetworkProfile] = [:]
     /// Networks whose replacement could not start because the app was not in the foreground.
     private var unstarted: Set<UUID?> = []
-    /// Networks whose replacement ran to the end and is not yet known to be saved, with that
-    /// scan's date: what the saved-device updater names it by.
-    private var completed: [UUID?: Date] = [:]
-    /// The date of the latest scan reconciled. Scans are reconciled oldest first, so a finished
-    /// scan no later than this has had its turn: reconciled, or passed over because the next scan
-    /// was published before the updater saw it.
-    private var lastSaved: Date?
+    /// Finished replacements not yet known to be saved, by their scan's date.
+    private var awaited = AwaitedReconciles()
 
     /// Replacements started or waiting, over every network.
     var attempts: Int {
@@ -84,14 +79,8 @@ final class ScanRecovery {
         if let manual {
             manualNetworks[manual.id] = manual
         }
-        completed.removeValue(forKey: manual?.id)
-        // Not active (in the background, or behind Control Center or a system alert): the network
-        // is still owed its scan, and no attempt is spent until the app is active again.
-        guard isActive() else {
-            unstarted.insert(manual?.id)
-            return
-        }
-        schedule(manual?.id)
+        awaited.forget(manual?.id)
+        owe(manual?.id)
     }
 
     /// Whether a replacement of `profile`'s network, whose turn has come, may start now: only in
@@ -113,13 +102,15 @@ final class ScanRecovery {
 
     /// A replacement of `profile`'s network ran to the end. Its network is owed nothing more once
     /// that very scan is reconciled (`scanSaved`, by its date): a scan that found no devices names
-    /// no network when it is saved. One dropped before it is saved stays counted (`scanDropped`).
+    /// no network when it is saved. One dropped before it is saved stays counted (`scanDropped`),
+    /// and so does one a later scan was reconciled without: it never will be, so its network is
+    /// owed again.
     func replacementCompleted(of profile: NetworkProfile?, scan: FinishedScan) {
         let network = Self.key(profile)
-        if let lastSaved, scan.date <= lastSaved {
-            discharge(network)
-        } else {
-            completed[network] = scan.date
+        switch awaited.finished(network, at: scan.date) {
+        case .reconciled: discharge(network)
+        case .awaited: break
+        case .passedOver: owe(network)
         }
     }
 
@@ -141,35 +132,43 @@ final class ScanRecovery {
         discharge(nil)
     }
 
-    /// The scan published at `date` was reconciled, with rows for `networks`: the replacements of
-    /// those networks are no longer owed, nor is one whose own scan this was, or whose own scan
-    /// is older (it was passed over, and will not be reconciled). The phone's network is among them
-    /// when its ID is (`phonesNetwork`). An earlier scan's reconcile ends no finished replacement.
+    /// The scan published at `date` was reconciled, with rows for `networks`. No longer owed: the
+    /// replacement whose own scan this was, and those of `networks` (the phone's network when its
+    /// ID is among them, `phonesNetwork`) unless one has finished and awaits a later scan's
+    /// reconcile. A finished replacement older than `date` was passed over, since scans are
+    /// reconciled oldest first: it was not saved, so its network is owed again, within its attempts.
     func scanSaved(networks: Set<UUID>, date: Date? = nil) {
+        var covered = Set(networks.map(Optional.some))
+        if let home = phonesNetwork(), networks.contains(home) {
+            covered.insert(nil)
+        }
         if let date {
-            lastSaved = max(date, lastSaved ?? date)
-            for network in completed.filter({ $0.value <= date }).keys {
-                discharge(network)
+            let settled = awaited.reconciled(at: date)
+            settled.reconciled.forEach(discharge)
+            // Rows of its network in this later scan cover it; otherwise it is owed again.
+            for network in settled.passedOver where !covered.contains(network) {
+                owe(network)
             }
         }
-        // By its rows, unless that network's replacement has finished and awaits its own
-        // reconcile: these rows are then an earlier scan's.
-        for network in networks where (owed[network] != nil || unstarted.contains(network)) && awaitsNoOtherScan(network, date) {
+        for network in covered where awaited.date(for: network) == nil {
             discharge(network)
         }
-        if let home = phonesNetwork(), networks.contains(home), awaitsNoOtherScan(nil, date) {
-            discharge(nil)
-        }
-    }
-
-    private func awaitsNoOtherScan(_ network: UUID?, _ date: Date?) -> Bool {
-        guard let awaited = completed[network] else { return true }
-        return date.map { awaited <= $0 } ?? false
     }
 
     /// The network a scan of `profile` is counted under: nil for the phone's network.
     private static func key(_ profile: NetworkProfile?) -> UUID? {
         profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0.id }
+    }
+
+    /// `network` is owed a replacement: scheduled now when the app is active. When it is not (in
+    /// the background, or behind Control Center or a system alert) the network stays owed, and no
+    /// attempt is spent until the app is active again.
+    private func owe(_ network: UUID?) {
+        guard isActive() else {
+            unstarted.insert(network)
+            return
+        }
+        schedule(network)
     }
 
     private func schedule(_ network: UUID?) {
@@ -190,7 +189,7 @@ final class ScanRecovery {
         owed[network]?.reset()
         owed[network] = nil
         unstarted.remove(network)
-        completed.removeValue(forKey: network)
+        awaited.forget(network)
         if let network {
             manualNetworks[network] = nil
         }

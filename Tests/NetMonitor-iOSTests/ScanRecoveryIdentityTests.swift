@@ -204,16 +204,47 @@ struct ScanRecoveryIdentityTests {
         #expect(recovery.attempts == 0)
     }
 
-    /// The saved-device updater takes only the last scan published when two finish before it
-    /// looks, so the earlier one is never reconciled: the later one's reconcile ends it.
-    @Test(.timeLimit(.minutes(1))) func aReplacementPassedOverByALaterScansReconcileIsNotOwedForever() async {
+    /// The office replacement finished but was never saved (published over before the updater
+    /// took it, or given up after failed saves); an unrelated scan is reconciled later. The office
+    /// network was not reconciled, so it is scanned again, within its attempts.
+    @Test(.timeLimit(.minutes(1))) func aReplacementNeverSavedIsOwedAgainWhenALaterUnrelatedScanIsSaved() async {
         let recovery = makeRecovery()
         recovery.scanDropped(Self.office)
         await replacements(1)
         recovery.replacementCompleted(of: Self.office, scan: Self.scan(10))
         recovery.scanSaved(networks: [Self.lab.id], date: Date(timeIntervalSince1970: 30))
+        await replacements(2)
+        let afterTheFirstLoss = state.scanned
+        // The second replacement is lost the same way: the attempts are spent, nothing more starts.
+        recovery.replacementCompleted(of: Self.office, scan: Self.scan(40))
+        recovery.scanSaved(networks: [], date: Date(timeIntervalSince1970: 50))
+        await replacements(3, within: .milliseconds(150))
 
+        #expect(afterTheFirstLoss == [Self.office.id, Self.office.id], "not discharged by the unrelated save")
+        #expect(state.scanned.count == ReplacementScans.maxAttempts, "and not retried without end")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReplacementNeverSavedIsCoveredByALaterSavedScanOfItsOwnNetwork() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(Self.office)
+        await replacements(1)
+        recovery.replacementCompleted(of: Self.office, scan: Self.scan(10))
+        recovery.scanSaved(networks: [Self.office.id], date: Date(timeIntervalSince1970: 30))
+        await replacements(2, within: .milliseconds(150))
+
+        #expect(state.scanned.count == 1)
         #expect(recovery.attempts == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReplacementReportedAfterALaterUnrelatedSaveIsOwedAgain() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(Self.office)
+        await replacements(1)
+        recovery.scanSaved(networks: [Self.lab.id], date: Date(timeIntervalSince1970: 30))
+        recovery.replacementCompleted(of: Self.office, scan: Self.scan(10))
+        await replacements(2)
+
+        #expect(state.scanned == [Self.office.id, Self.office.id])
     }
 
     @Test(.timeLimit(.minutes(1))) func aReconcileThatArrivesBeforeTheReplacementReportsStillEndsIt() async {

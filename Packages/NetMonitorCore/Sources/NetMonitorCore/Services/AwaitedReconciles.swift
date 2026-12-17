@@ -26,23 +26,49 @@ public struct AwaitedReconciles: Sendable {
     /// How many reconciled dates are remembered, for a scan reconciled before its caller reports it.
     public static let datesKept = 8
 
+    private var awaited: [UUID?: Date] = [:]
+    /// The dates of the last scans reconciled, oldest first.
+    private var reconciledDates: [Date] = []
+    private var latest: Date?
+
     public init() {}
 
     /// The date of the finished scan `network` awaits the reconcile of.
     public func date(for network: UUID?) -> Date? {
-        nil
+        awaited[network]
     }
 
     /// A replacement of `network` ran to the end as the scan published at `date`.
     public mutating func finished(_ network: UUID?, at date: Date) -> Standing {
-        .awaited
+        awaited[network] = nil
+        if reconciledDates.contains(date) {
+            return .reconciled
+        }
+        if let latest, date < latest {
+            return .passedOver
+        }
+        awaited[network] = date
+        return .awaited
     }
 
     /// The scan published at `date` was reconciled.
     public mutating func reconciled(at date: Date) -> Settled {
-        Settled()
+        reconciledDates = Array((reconciledDates + [date]).suffix(Self.datesKept))
+        latest = max(date, latest ?? date)
+        var settled = Settled()
+        for (network, finished) in awaited where finished <= date {
+            if finished == date {
+                settled.reconciled.insert(network)
+            } else {
+                settled.passedOver.insert(network)
+            }
+            awaited[network] = nil
+        }
+        return settled
     }
 
     /// `network` awaits nothing: its finished scan was dropped, or it is owed nothing more.
-    public mutating func forget(_ network: UUID?) {}
+    public mutating func forget(_ network: UUID?) {
+        awaited[network] = nil
+    }
 }
