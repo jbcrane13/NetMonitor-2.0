@@ -643,17 +643,40 @@ extension DeviceDiscoveryService {
 
     /// Takes the slot and runs the scan, after a stopped scan still winding down has left: that one
     /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
-    /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once.
+    /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once; it
+    /// ends after `stoppedScanGrace` whatever the stopped scan does.
     private func runScan(subnet: String?, profile: NetworkProfile?) async {
         guard let scan = reserveScan() else { return }
         scanningProfile = profile
         let leaving = scanTask
+        let grace = stoppedScanGrace
         let task = Task {
-            await leaving?.value
+            await Self.wait(for: leaving, atMost: grace)
             await self.performScan(scan, subnet: subnet, profile: profile)
         }
         scanTask = task
         await task.value
+    }
+
+    /// Returns once `task` has ended or `limit` has passed, whichever is first: a stopped scan held
+    /// in a step with no timeout of its own (a command to the Mac) must not keep the next scan, and
+    /// the scan button, waiting forever. The stopped scan publishes nothing either way.
+    private static func wait(for task: Task<Void, Never>?, atMost limit: Duration) async {
+        guard let task else { return }
+        let (ended, signal) = AsyncStream<Void>.makeStream()
+        let leaving = Task {
+            await task.value
+            signal.yield()
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            signal.yield()
+        }
+        for await _ in ended {
+            break
+        }
+        leaving.cancel()
+        timer.cancel()
     }
 
     /// Whether `scan` is the running scan: false once it is stopped or a later scan has the slot.
