@@ -24,6 +24,11 @@ struct DiscoveryRefreshNetworkTests {
         var value = 0
     }
 
+    @MainActor
+    private final class Outcomes {
+        var values: [Bool] = []
+    }
+
     /// The quiet period before a replacement: over when the test says so.
     private final class Quiet: @unchecked Sendable {
         private let lock = NSLock()
@@ -45,6 +50,18 @@ struct DiscoveryRefreshNetworkTests {
     }
 
     /// Ends every scan (and quiet period) until `requests` have returned, so a failing run ends too.
+    /// Starts `work` and returns once it has run to its first wait: the test and the work share
+    /// the main actor, so the test goes on only when the work has suspended.
+    private func waiting(_ work: @escaping @MainActor () async -> Void) async -> Task<Void, Never> {
+        let started = Count()
+        let task = Task {
+            started.value += 1
+            await work()
+        }
+        await waitUntil { started.value == 1 }
+        return task
+    }
+
     private func end(_ requests: [Task<Void, Never>], _ quiet: Quiet? = nil) async {
         let opener = Task {
             while !Task.isCancelled {
@@ -199,10 +216,8 @@ struct DiscoveryRefreshNetworkTests {
     private func returnWhileAMapEntryWaits(_ refresh: DiscoveryRefresh) async -> [Task<Void, Never>] {
         let manual = Task { _ = await refresh.scan(Self.branch) }
         await waitUntil { discovery.isScanning }
-        let entry = Task { await refresh.request(.mapEntry) }
-        try? await Task.sleep(for: .milliseconds(30))
-        let returned = Task { await refresh.request(.foregroundReturn) }
-        try? await Task.sleep(for: .milliseconds(30))
+        let entry = await waiting { await refresh.request(.mapEntry) }
+        let returned = await waiting { await refresh.request(.foregroundReturn) }
         discovery.endScan(dropped: true)
         await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
         return [manual, entry, returned]
@@ -222,8 +237,7 @@ struct DiscoveryRefreshNetworkTests {
     @Test(.timeLimit(.minutes(1))) func aSecondReturnDuringThatScanStillGetsOneMore() async {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
         var requests = await returnWhileAMapEntryWaits(refresh)
-        requests.append(Task { await refresh.request(.foregroundReturn) })
-        try? await Task.sleep(for: .milliseconds(30))
+        await requests.append(waiting { await refresh.request(.foregroundReturn) })
         discovery.endScan(dropped: true)
         await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
         discovery.endScan()
@@ -280,6 +294,48 @@ struct DiscoveryRefreshNetworkTests {
         #expect(returnedInTime == 1, "a cancelled Map entry does not wait out the launch scan")
         #expect(stillScanning, "which goes on")
         #expect(discovery.scans.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCancelledMapEntryThatStartedTheScanReturnsWithoutEndingIt() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let returned = Count()
+        // As the Map's `.task` does: no scan has completed, so this entry starts one.
+        let entry = Task {
+            await refresh.request(.mapEntry)
+            returned.value += 1
+        }
+        await waitUntil { discovery.isScanning }
+
+        entry.cancel()
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(500))
+        let returnedInTime = returned.value
+        let stillScanning = discovery.isScanning
+        // Another Map entry shares the scan the cancelled one started.
+        let other = await waiting { await refresh.request(.mapEntry) }
+        await end([entry, other])
+
+        #expect(returnedInTime == 1, "the cancelled Map entry does not wait out its scan")
+        #expect(stillScanning, "which goes on")
+        #expect(discovery.scans.count == 1)
+        #expect(discovery.lastScanDate != nil, "and runs to the end")
+    }
+
+    // MARK: - What a replacement reports
+
+    @Test(.timeLimit(.minutes(1))) func aReplacementReportsWhetherItsNetworkWasScannedToTheEnd() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let outcomes = Outcomes()
+        let completed = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch)) }
+        discovery.endScan()
+        await completed.value
+        let dropped = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch)) }
+        discovery.endScan(dropped: true)
+        await dropped.value
+        let refused = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: nil, admit: { false })) }
+        await refused.value
+
+        #expect(outcomes.values == [true, false, false])
+        #expect(discovery.scans.map { $0?.id } == [Self.branch.id, Self.branch.id], "one not admitted starts no scan")
     }
 
     // MARK: - What a scan asked for reports

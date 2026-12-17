@@ -437,6 +437,71 @@ extension DiscoveryScanReservationTests {
         #expect(!service.isScanning)
     }
 
+    /// A stopped scan stuck in its command to the Mac, and the scan of `network` that started
+    /// once the wait for it was over, held at its gate. Nil when that scan did not start.
+    private func stuckScanAndItsSuccessor(
+        _ scans: Scans, _ mac: SlowMac, on service: DeviceDiscoveryService, network: NetworkProfile
+    ) async -> (stuck: Task<Void, Never>, next: Task<Void, Never>)? {
+        let stuck = Task { await service.scanNetwork(subnet: "192.0.2") }
+        await waitUntil { mac.isSending }
+        service.stopScan()
+        let next = Task { await service.scanNetwork(profile: network) }
+        await waitUntil { scans.gates.first?.isHolding == true }
+        guard scans.gates.first?.isHolding == true else {
+            mac.gate.finish()
+            await end(scans, stuck, next)
+            return nil
+        }
+        return (stuck, next)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStuckStoppedScanLetGoDuringTheNextScanLeavesItRunning() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .milliseconds(50))
+        var dropped: [UUID?] = []
+        service.onScanDropped = { dropped.append($0?.id) }
+        let office = Self.network(2)
+        let running = try #require(await stuckScanAndItsSuccessor(scans, mac, on: service, network: office))
+        let progress = service.scanProgress, phase = service.scanPhase, listed = service.discoveredDevices.map(\.ipAddress)
+
+        // The stuck scan's command returns while the next scan is in its phase.
+        mac.gate.finish()
+        await running.stuck.value
+        let stillScanning = service.isScanning
+        let unchanged = service.scanProgress == progress && service.scanPhase == phase && service.discoveredDevices.map(\.ipAddress) == listed
+        let droppedCount = service.droppedScanCount
+        scans.finds = []
+        await end(scans, running.next)
+
+        #expect(stillScanning, "the next scan keeps the slot")
+        #expect(unchanged, "and its progress, phase and list")
+        #expect(droppedCount == 0)
+        #expect(dropped.isEmpty)
+        #expect(scans.started == 1, "the stuck scan started no pipeline of its own")
+        #expect(service.completedScanToken?.networkID == office.id, "and the next scan publishes")
+        #expect(service.lastScanDate != nil)
+        #expect(!service.isScanning)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeAfterAStuckStoppedScanLeftStillNamesTheRunningScan() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .milliseconds(50))
+        var dropped: [UUID?] = []
+        service.onScanDropped = { dropped.append($0?.id) }
+        let office = Self.network(2, manual: true)
+        let running = try #require(await stuckScanAndItsSuccessor(scans, mac, on: service, network: office))
+        mac.gate.finish()
+        await running.stuck.value
+
+        // The slot still names the manual network's scan: a network change counts it as dropped.
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(3)) }
+        await end(scans, running.next, change)
+
+        #expect(dropped == [office.id])
+    }
+
     @Test(.timeLimit(.minutes(1))) func aScanStoppedWhileItReadsItsDevicesPublishesNothing() async throws {
         let scans = Scans()
         let service = try makeService(scans)

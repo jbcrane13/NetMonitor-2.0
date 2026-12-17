@@ -113,14 +113,16 @@ final class DiscoveryRefresh {
     ///
     /// `admit` is asked right before the scan starts, with no suspension between: the app may have
     /// left the foreground while the replacement waited, and then no scan starts.
-    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async {
+    @discardableResult
+    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async -> Bool {
         let last = discovery.lastScanDate
         await turn()
         if discovery.lastScanDate != last, lastScanCovers(manual) {
-            return
+            return false
         }
-        guard admit() else { return }
+        guard admit() else { return false }
         await discovery.scanNetwork(profile: manual ?? network())
+        return false
     }
 
     /// Whether the last scan that ran to the end, still current, was of `manual`, or with nil of

@@ -59,7 +59,7 @@ struct ScheduledScanViewModelTests {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
         let viewModel = ScheduledScanViewModel(
             scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
-            latestScan: { nil }, scan: { _ = await refresh.scan($0) }
+            latestScan: { nil }, scan: { await refresh.scan($0) }
         )
         let launch = Task { await refresh.request(.launch) }
         await waitUntil { discovery.isScanning }
@@ -67,7 +67,8 @@ struct ScheduledScanViewModelTests {
         discovery.clock = { first }
 
         let asked = Task { await viewModel.runScanNow() }
-        try? await Task.sleep(for: .milliseconds(30))
+        // Set before it waits its turn, with no suspension between.
+        await waitUntil { viewModel.isScanning }
         discovery.endScan()
         await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
         discovery.clock = { second }
@@ -83,6 +84,29 @@ struct ScheduledScanViewModelTests {
 
         #expect(discovery.scans.count == 2, "its own scan, once the launch scan has ended")
         #expect(viewModel.lastDiff?.scannedAt == second, "and its own scan is the one it shows")
+    }
+
+    /// #718: its own scan dropped, it does not show the launch scan before it as its result.
+    @Test(.timeLimit(.minutes(1))) func runScanNowWhoseOwnScanIsDroppedShowsNoScanOfItsOwn() async {
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let viewModel = ScheduledScanViewModel(
+            scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
+            latestScan: { nil }, scan: { await refresh.scan($0) }
+        )
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let asked = Task { await viewModel.runScanNow() }
+        await waitUntil { viewModel.isScanning }
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        discovery.endScan(dropped: true)
+        await launch.value
+        await asked.value
+
+        #expect(discovery.scans.count == 2)
+        #expect(discovery.lastScanDate != nil, "the launch scan ran to the end")
+        #expect(viewModel.lastDiff == nil, "which is not the scan asked for here")
     }
 
     @Test func toggleEnabledFlipsState() {

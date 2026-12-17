@@ -56,9 +56,16 @@ struct ScanRecoveryTargetTests {
         var isActive = true
     }
 
+    @MainActor
+    private final class Count {
+        var value = 0
+    }
+
     private let quiet = Quiet()
     private let scanned = Scanned()
     private let foreground = Foreground()
+    /// Replacements that have run to their wait for a turn (`queued`).
+    private let waitingATurn = Count()
 
     private func makeRecovery() -> ScanRecovery {
         let recovery = ScanRecovery(
@@ -129,14 +136,60 @@ struct ScanRecoveryTargetTests {
         #expect(scanned.networks == [Self.office.id])
     }
 
+    // MARK: - A replacement that finds nothing
+
+    @Test(.timeLimit(.minutes(1))) func aReplacementThatFindsNoDevicesStillEndsWhatItsNetworkIsOwed() async {
+        let recovery = makeRecovery()
+        // More rounds than `ReplacementScans.maxAttempts`: each replacement runs to the end and its
+        // empty scan is reconciled, which names no network.
+        for round in 1...3 {
+            recovery.scanDropped(Self.office)
+            await replacements(round)
+            recovery.replacementCompleted(of: Self.office)
+            recovery.scanSaved(networks: [])
+        }
+
+        #expect(scanned.networks == [Self.office.id, Self.office.id, Self.office.id])
+        #expect(recovery.attempts == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReplacementRetractedBeforeItIsSavedStaysCounted() async {
+        let recovery = makeRecovery()
+        // Each replacement runs to the end and is then dropped before its rows are saved.
+        for round in 1...3 {
+            recovery.scanDropped(Self.office)
+            await replacements(round, within: .milliseconds(150))
+            recovery.replacementCompleted(of: Self.office)
+        }
+        recovery.scanSaved(networks: [])
+
+        #expect(scanned.networks.count == ReplacementScans.maxAttempts, "no more than that until one is saved")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anEmptySavedScanEndsNoReplacementStillWaiting() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(nil)
+        recovery.scanDropped(Self.office)
+        recovery.scanSaved(networks: [])
+        await replacements(2)
+
+        #expect(Set(scanned.networks) == [nil, Self.office.id])
+    }
+
     // MARK: - A turn that comes in the background
 
     private func queued(_ recovery: ScanRecovery, _ discovery: GatedDiscoveryService) {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
-        recovery.rescan = { [scanned] profile in
-            // Recorded when the quiet period is over and the replacement starts waiting its turn.
+        recovery.rescan = { [scanned, waitingATurn] profile in
             scanned.networks.append(profile?.id)
-            Task { await refresh.replaceDroppedScan(of: profile, admit: { recovery.admitReplacement(of: profile) }) }
+            Task {
+                // The test shares the main actor: it sees the count only once this task has
+                // suspended, in its wait for a turn or in its scan.
+                waitingATurn.value += 1
+                if await refresh.replaceDroppedScan(of: profile, admit: { recovery.admitReplacement(of: profile) }) {
+                    recovery.replacementCompleted(of: profile)
+                }
+            }
         }
     }
 
@@ -163,8 +216,8 @@ struct ScanRecoveryTargetTests {
         recovery.scanDropped(nil)
         // The replacement is waiting its turn behind the other scan when the app is put away.
         await replacements(1)
-        try? await Task.sleep(for: .milliseconds(30))
-        let waitingItsTurn = scanned.networks.count
+        await waitUntil { waitingATurn.value == 1 }
+        let waitingItsTurn = waitingATurn.value
         foreground.isActive = false
         discovery.endScan()
         await other.value
@@ -186,16 +239,17 @@ struct ScanRecoveryTargetTests {
         await waitUntil { discovery.isScanning }
         recovery.scanDropped(Self.lab)
         await replacements(1)
-        try? await Task.sleep(for: .milliseconds(30))
+        await waitUntil { waitingATurn.value == 1 }
         foreground.isActive = false
         discovery.endScan()
         await other.value
         await waitUntil({ discovery.scans.count == 2 || recovery.attempts == 0 }, timeout: .milliseconds(500))
         let startedInTheBackground = discovery.scans.count
 
-        // Back in the foreground: the return's own scan of the phone's network starts.
+        // Back in the foreground, with no automatic scan (another scan of the phone's network
+        // was running, or automatic scans are off).
         foreground.isActive = true
-        recovery.scanSuperseded()
+        recovery.returnedToForeground()
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
         while discovery.scans.count < 2, ContinuousClock.now < deadline {
             quiet.end()

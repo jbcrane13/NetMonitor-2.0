@@ -93,6 +93,12 @@ final class ScanRecovery {
         return true
     }
 
+    /// A replacement of `profile`'s network ran to the end.
+    func replacementCompleted(of profile: NetworkProfile?) {}
+
+    /// The app is back in the foreground.
+    func returnedToForeground() {}
+
     /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for
     /// that network's replacement. A manual network's replacement goes on waiting, and one that
     /// could not start in the background is scheduled again.
