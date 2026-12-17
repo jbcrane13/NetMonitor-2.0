@@ -74,10 +74,10 @@ final class ScheduledScanViewModel {
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
     private let discovery: any DeviceDiscoveryServiceProtocol
-    /// Runs a scan asked for here and says whether it ran to the end. The app passes
-    /// `DiscoveryRefresh.scan(_:)`, which waits for a running scan to end: the service would
-    /// ignore the request during one (#718). Without one (tests) the service is asked directly.
-    private let scan: @MainActor (NetworkProfile?) async -> Bool
+    /// Runs a scan asked for here and returns it when it ran to the end. The app passes
+    /// `DiscoveryRefresh`'s, which waits for a running scan to end: the service would ignore the
+    /// request during one (#718). Without one (tests) the service is asked directly.
+    private let scan: @MainActor (NetworkProfile?) async -> FinishedScan?
     private let dispatcher: any DeviceEventDispatcherProtocol
     private var subscription: UUID?
 
@@ -89,14 +89,11 @@ final class ScheduledScanViewModel {
         currentNetwork: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         dispatcher: any DeviceEventDispatcherProtocol,
         latestScan: (@MainActor () -> Date?)? = nil,
-        scan: (@MainActor (NetworkProfile?) async -> Bool)? = nil
+        scan: (@MainActor (NetworkProfile?) async -> FinishedScan?)? = nil
     ) {
         self.scheduler = scheduler
         self.discovery = discovery
-        self.scan = scan ?? {
-            await discovery.scanNetwork(profile: $0)
-            return true
-        }
+        self.scan = scan ?? { await discovery.scan(profile: $0).finished }
         self.currentNetwork = currentNetwork
         self.dispatcher = dispatcher
 
@@ -132,11 +129,11 @@ final class ScheduledScanViewModel {
         defer { isScanning = false }
 
         // The current network, so the devices are saved and listed under its ID (#582).
-        let completed = await scan(currentNetwork())
+        let finished = await scan(currentNetwork())
         // The scan's diff arrives when its reconcile applies it, before or after this; a scan
         // with no device events delivers nothing, so until then it shows as no changes. A scan
-        // that was dropped or stopped shows nothing: the last scan date is another scan's (#718).
-        if completed, let scanDate = discovery.lastScanDate, lastDiff?.scannedAt != scanDate {
+        // that was dropped or stopped shows nothing, and the date shown is this scan's own (#718).
+        if let scanDate = finished?.date, lastDiff?.scannedAt != scanDate {
             lastDiff = ScanDiff(newDevices: [], removedDevices: [], changedDevices: [], scannedAt: scanDate)
         }
 

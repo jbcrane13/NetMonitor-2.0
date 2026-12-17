@@ -320,18 +320,93 @@ struct DiscoveryRefreshNetworkTests {
         #expect(discovery.lastScanDate != nil, "and runs to the end")
     }
 
+    // MARK: - The phone moves while a scan of its network waits a turn (review round 7)
+
+    private static func local(_ third: UInt32) -> NetworkProfile {
+        let base: UInt32 = 0xC0A8_0000 | (third << 8)
+        return NetworkProfile(
+            id: UUID(), interfaceName: "en0", ipAddress: "192.168.\(third).7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: base, broadcastAddress: base | 0xFF, interfaceAddress: base | 0x07, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi, name: "Wi-Fi \(third)", gatewayIP: "192.168.\(third).1", subnet: "192.168.\(third).0/24",
+            isLocal: true, discoveryMethod: .auto
+        )
+    }
+
+    @MainActor
+    private final class Phone {
+        var network: NetworkProfile?
+    }
+
+    @MainActor
+    private final class Result {
+        var scanned: Scanned?
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScanOfThePhonesNetworkAskedForBeforeItMovedScansTheNetworkJoined() async {
+        let before = Self.local(1), joined = Self.local(2)
+        let phone = Phone()
+        phone.network = before
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network })
+        let running = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        // Run Scan Now, or the Map's button on the phone's network: the profile is read before the wait.
+        let result = Result()
+        let asked = await waiting { result.scanned = await refresh.scanned(before) }
+
+        phone.network = joined
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([running, asked])
+
+        #expect(scanned == [Self.branch.id, joined.id], "the old network's addresses are not probed on the new one")
+        #expect(result.scanned?.network?.id == joined.id, "and the caller is told which network was scanned")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aManualNetworkAskedForBeforeThePhoneMovedIsStillTheOneScanned() async {
+        let before = Self.local(1), joined = Self.local(2)
+        let phone = Phone()
+        phone.network = before
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network })
+        let running = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let result = Result()
+        let asked = await waiting { result.scanned = await refresh.scanned(Self.branch) }
+
+        phone.network = joined
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([running, asked])
+
+        #expect(scanned == [before.id, Self.branch.id], "a network someone picked is never swapped for the phone's")
+        #expect(result.scanned?.network?.id == Self.branch.id)
+    }
+
+    @Test func aNetworkChangeScanStandsInForThePhonesNetworksReplacement() async {
+        let superseded = Count()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, willScan: { superseded.value += 1 }, rescan: { _ in })
+        refresh.allowsAutomaticScan = { _ in true }
+
+        await refresh.networkChanged(to: Self.local(2))
+
+        #expect(superseded.value == 1, "as before any automatic scan of the phone's network")
+    }
+
     // MARK: - What a replacement reports
 
     @Test(.timeLimit(.minutes(1))) func aReplacementReportsWhetherItsNetworkWasScannedToTheEnd() async {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
         let outcomes = Outcomes()
-        let completed = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch)) }
+        let completed = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch) != nil) }
         discovery.endScan()
         await completed.value
-        let dropped = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch)) }
+        let dropped = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch) != nil) }
         discovery.endScan(dropped: true)
         await dropped.value
-        let refused = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: nil, admit: { false })) }
+        let refused = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: nil, admit: { false }) != nil) }
         await refused.value
 
         #expect(outcomes.values == [true, false, false])

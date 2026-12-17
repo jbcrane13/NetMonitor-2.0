@@ -15,11 +15,11 @@ struct ScanNetworkIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
         // The current network, so the devices are saved and listed under its ID (#582).
         let (service, network) = await MainActor.run { (DeviceDiscoveryService.shared, CurrentNetwork.detected()) }
-        // Dropped because the network path changed while it ran (#628), or not started because
-        // another scan was running (#718): the list showing is not this scan's.
-        let outcome = await service.requestedScan(profile: network)
-        let count = outcome != .completed ? 0 : await MainActor.run {
-            Self.deviceCount(service.discoveredDevices, grouped: AppModelStore.sharedContainer().map(Self.groupedRows) ?? [])
+        // This scan's own outcome and devices (#718): not the list showing, which is another scan's
+        // when this one was dropped (#628), stopped, or not started because one was running.
+        let outcome = await service.scan(profile: network)
+        let count = await MainActor.run {
+            outcome.finished.map { Self.deviceCount($0.devices, grouped: AppModelStore.sharedContainer().map(Self.groupedRows) ?? []) } ?? 0
         }
         return .result(value: count, dialog: IntentDialog(stringLiteral: Self.message(count: count, outcome: outcome)))
     }
@@ -32,12 +32,14 @@ struct ScanNetworkIntent: AppIntent {
         return count == 1 ? "Found 1 device on your network." : "Found \(count) devices on your network."
     }
 
-    /// What the intent says for a requested scan's outcome.
-    static func message(count: Int, outcome: RequestedScan) -> String {
-        if outcome == .notStarted {
-            return "A scan is already running. Try again when it finishes."
+    /// What the intent says for its scan's outcome.
+    static func message(count: Int, outcome: ScanOutcome) -> String {
+        switch outcome {
+        case .finished: message(count: count, dropped: false)
+        case .dropped: message(count: count, dropped: true)
+        case .stopped: "The scan was stopped before it finished. Try again."
+        case .notStarted: "A scan is already running. Try again when it finishes."
         }
-        return message(count: count, dropped: outcome == .dropped)
     }
 
     /// The devices a scan found, a saved device answering on several interfaces once (#594).

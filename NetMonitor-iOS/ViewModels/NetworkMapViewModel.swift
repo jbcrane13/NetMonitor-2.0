@@ -186,8 +186,9 @@ final class NetworkMapViewModel {
 
         // A scan dropped because its token went stale leaves no trace (#628), nor does one that
         // was stopped, nor a request cancelled while it waited for its turn.
-        guard await discoveryRefresh.scan(profile) else { return }
-        updateScanMetadata(for: profile)
+        guard let scanned = await discoveryRefresh.scanned(profile) else { return }
+        // The network that was scanned: the phone may have moved while this waited its turn.
+        updateScanMetadata(for: scanned.network)
         reviewPrompt?.recordScanCompleted()
     }
 

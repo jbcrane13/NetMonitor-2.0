@@ -1,6 +1,13 @@
 import Foundation
 import NetMonitorCore
 
+/// A scan asked for through `DiscoveryRefresh` that ran to the end.
+struct Scanned {
+    /// The network it scanned.
+    let network: NetworkProfile?
+    let finished: FinishedScan
+}
+
 /// When the iPhone refreshes device discovery by itself (#718): at a cold launch and on every return
 /// from the background whatever the last scan's age, and on entering the Map when no scan has
 /// completed or the last one is at least five minutes old. The scan is of the network the phone is
@@ -96,14 +103,17 @@ final class DiscoveryRefresh {
     ///   does not count against it (#628).
     @discardableResult
     func scan(_ profile: NetworkProfile?) async -> Bool {
+        await scanned(profile) != nil
+    }
+
+    /// As `scan(_:)`, with the scan itself and the network it scanned: what the caller records is
+    /// this scan's, whatever was published since.
+    func scanned(_ profile: NetworkProfile?) async -> Scanned? {
         await turn()
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled else { return nil }
         // No suspension since the check, so the service takes this scan.
-        let dropped = discovery.droppedScanCount
-        let last = discovery.lastScanDate
-        await discovery.scanNetwork(profile: profile)
-        // A stopped scan stamps no date.
-        return discovery.lastScanDate != last && discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
+        let outcome = await discovery.scan(profile: profile)
+        return outcome.finished.map { Scanned(network: profile, finished: $0) }
     }
 
     /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil
@@ -112,20 +122,18 @@ final class DiscoveryRefresh {
     /// replacement for it.
     ///
     /// `admit` is asked right before the scan starts, with no suspension between: the app may have
-    /// left the foreground while the replacement waited, and then no scan starts. True when a scan
-    /// of that network ran to the end, this one or one it waited behind.
+    /// left the foreground while the replacement waited, and then no scan starts. Returns the scan
+    /// of that network that ran to the end: this one, or one it waited behind.
     @discardableResult
-    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async -> Bool {
+    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async -> FinishedScan? {
         let last = discovery.lastScanDate
         await turn()
-        if discovery.lastScanDate != last, lastScanCovers(manual) {
-            return true
+        if let date = discovery.lastScanDate, date != last, lastScanCovers(manual) {
+            // The scan it waited behind: the last one published, so these are that scan's.
+            return FinishedScan(date: date, token: discovery.completedScanToken, devices: discovery.completedScanDevices)
         }
-        guard admit() else { return false }
-        let before = discovery.lastScanDate
-        let dropped = discovery.droppedScanCount
-        await discovery.scanNetwork(profile: manual ?? network())
-        return discovery.lastScanDate != before && discovery.droppedScanCount == dropped && discovery.lastScanIsCurrent
+        guard admit() else { return nil }
+        return await discovery.scan(profile: manual ?? network()).finished
     }
 
     /// Whether the last scan that ran to the end, still current, was of `manual`, or with nil of

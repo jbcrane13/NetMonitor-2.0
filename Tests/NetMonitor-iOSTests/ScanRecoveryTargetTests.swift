@@ -145,8 +145,9 @@ struct ScanRecoveryTargetTests {
         for round in 1...3 {
             recovery.scanDropped(Self.office)
             await replacements(round)
-            recovery.replacementCompleted(of: Self.office)
-            recovery.scanSaved(networks: [])
+            let date = Date(timeIntervalSince1970: Double(round))
+            recovery.replacementCompleted(of: Self.office, scan: FinishedScan(date: date, token: nil, devices: []))
+            recovery.scanSaved(networks: [], date: date)
         }
 
         #expect(scanned.networks == [Self.office.id, Self.office.id, Self.office.id])
@@ -159,9 +160,11 @@ struct ScanRecoveryTargetTests {
         for round in 1...3 {
             recovery.scanDropped(Self.office)
             await replacements(round, within: .milliseconds(150))
-            recovery.replacementCompleted(of: Self.office)
+            let date = Date(timeIntervalSince1970: Double(round))
+            recovery.replacementCompleted(of: Self.office, scan: FinishedScan(date: date, token: nil, devices: []))
         }
-        recovery.scanSaved(networks: [])
+        // An unrelated scan is reconciled; none of the retracted replacements was.
+        recovery.scanSaved(networks: [], date: Date(timeIntervalSince1970: 99))
 
         #expect(scanned.networks.count == ReplacementScans.maxAttempts, "no more than that until one is saved")
     }
@@ -186,8 +189,8 @@ struct ScanRecoveryTargetTests {
                 // The test shares the main actor: it sees the count only once this task has
                 // suspended, in its wait for a turn or in its scan.
                 waitingATurn.value += 1
-                if await refresh.replaceDroppedScan(of: profile, admit: { recovery.admitReplacement(of: profile) }) {
-                    recovery.replacementCompleted(of: profile)
+                if let scan = await refresh.replaceDroppedScan(of: profile, admit: { recovery.admitReplacement(of: profile) }) {
+                    recovery.replacementCompleted(of: profile, scan: scan)
                 }
             }
         }

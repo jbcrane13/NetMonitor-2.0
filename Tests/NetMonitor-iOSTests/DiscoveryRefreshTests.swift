@@ -48,33 +48,40 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 
     func scanNetwork(subnet: String?) async {
-        await scan(nil)
+        _ = await scan(profile: nil)
     }
 
     func scanNetwork(profile: NetworkProfile?) async {
-        await scan(profile)
+        _ = await scan(profile: profile)
     }
 
-    private func scan(_ profile: NetworkProfile?) async {
-        guard !isScanning else { return }
+    /// What became of this scan, as the real discovery says it: its own date and devices.
+    func scan(profile: NetworkProfile?) async -> ScanOutcome {
+        guard !isScanning else { return .notStarted }
         scanning = true
         scans.append(profile)
         let end = await withCheckedContinuation { gate = $0 }
+        defer { scanning = false }
         switch end {
         case .completed:
-            lastScanDate = clock()
-            completedScanToken = JoinToken(generation: 0, networkID: profile?.id)
-            if let profile, let found = results[profile.id] {
+            let date = clock()
+            lastScanDate = date
+            let token = JoinToken(generation: 0, networkID: profile?.id)
+            completedScanToken = token
+            let found = profile.flatMap { results[$0.id] }
+            if let profile, let found {
                 discoveredDevices = found
                 cache[profile.id] = found
             }
+            guard lastScanIsCurrent else { return .stopped }
+            return .finished(FinishedScan(date: date, token: token, devices: found ?? []))
         case .dropped:
             droppedScanCount += 1
             onDropped?(profile)
+            return .dropped
         case .stopped:
-            break
+            return .stopped
         }
-        scanning = false
     }
 
     /// Ends the running scan: it ran to the end, or was dropped as one whose path changed (#628).

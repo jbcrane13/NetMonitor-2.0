@@ -313,6 +313,20 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
     /// Whether a scan that is not dropped stamps `lastScanDate`, as the real discovery does. Off
     /// by default: most tests set the date themselves.
     var stampsCompletedScans = false
+    /// Whether a scan that is not dropped counts as run to the end, published under the
+    /// `lastScanDate` the test set.
+    var completesScans = false
+
+    /// What became of this scan: finished only when a test says scans finish.
+    func scan(profile: NetMonitorCore.NetworkProfile?) async -> ScanOutcome {
+        let dropped = droppedScanCount
+        await scanNetwork(profile: profile)
+        if droppedScanCount != dropped {
+            return .dropped
+        }
+        guard stampsCompletedScans || completesScans, let date = lastScanDate, lastScanIsCurrent else { return .stopped }
+        return .finished(FinishedScan(date: date, token: completedScanToken, devices: completedScanDevices))
+    }
 
     private func dropIfAsked() {
         guard dropsNextScan else {

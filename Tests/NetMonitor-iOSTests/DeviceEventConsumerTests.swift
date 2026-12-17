@@ -457,6 +457,7 @@ final class ScheduledScanDiffTests {
         let scanDate = start.addingTimeInterval(600)
         discovery.discoveredDevices = [device("192.168.1.1", "router"), device("192.168.1.57", "pixel-8")]
         discovery.lastScanDate = scanDate
+        discovery.completesScans = true
         await viewModel.runScanNow()
         #expect(viewModel.lastDiff?.scannedAt == scanDate)
         #expect(viewModel.lastDiff?.hasChanges == false, "not reconciled yet: no changes shown")
@@ -502,6 +503,7 @@ final class ScheduledScanDiffTests {
             [device("192.168.1.1", "router"), device("192.168.1.57", "pixel-8")], networkProfileID: home, scanDate: scanDate, now: scanDate
         )
         discovery.lastScanDate = scanDate
+        discovery.completesScans = true
         await viewModel.runScanNow()
         #expect(viewModel.lastDiff?.newDevices.map(\.displayName) == ["pixel-8"])
         #expect(viewModel.scanHistory.count == 1)

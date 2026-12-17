@@ -11,7 +11,7 @@ struct ScheduledScanSettingsView: View {
             scheduler: env.scanScheduler,
             discovery: env.deviceDiscovery,
             dispatcher: DeviceEventDispatcher.shared,
-            scan: { await env.discoveryRefresh.scan($0) }
+            scan: { await env.discoveryRefresh.scanned($0)?.finished }
         ))
     }
 

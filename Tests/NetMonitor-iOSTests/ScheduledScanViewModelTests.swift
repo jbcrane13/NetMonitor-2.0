@@ -59,7 +59,7 @@ struct ScheduledScanViewModelTests {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
         let viewModel = ScheduledScanViewModel(
             scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
-            latestScan: { nil }, scan: { await refresh.scan($0) }
+            latestScan: { nil }, scan: { await refresh.scanned($0)?.finished }
         )
         let launch = Task { await refresh.request(.launch) }
         await waitUntil { discovery.isScanning }
@@ -92,7 +92,7 @@ struct ScheduledScanViewModelTests {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
         let viewModel = ScheduledScanViewModel(
             scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
-            latestScan: { nil }, scan: { await refresh.scan($0) }
+            latestScan: { nil }, scan: { await refresh.scanned($0)?.finished }
         )
         // What the screen shows before: the stored history can hold an earlier scan.
         let shownBefore = viewModel.lastDiff?.scannedAt

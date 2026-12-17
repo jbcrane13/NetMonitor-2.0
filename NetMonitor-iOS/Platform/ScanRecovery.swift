@@ -99,7 +99,7 @@ final class ScanRecovery {
     /// A replacement of `profile`'s network ran to the end. Its network is owed nothing more once
     /// a scan is next reconciled: a scan that found no devices names no network when it is saved.
     /// One dropped before it is saved stays counted (`scanDropped`).
-    func replacementCompleted(of profile: NetworkProfile?) {
+    func replacementCompleted(of profile: NetworkProfile?, scan: FinishedScan) {
         completed.insert(Self.key(profile))
     }
 
@@ -123,7 +123,7 @@ final class ScanRecovery {
 
     /// A scan's rows were reconciled, for `networks`: the replacements of those networks are no
     /// longer owed. The phone's network is among them when its ID is (`phonesNetwork`).
-    func scanSaved(networks: Set<UUID>) {
+    func scanSaved(networks: Set<UUID>, date: Date? = nil) {
         for network in completed {
             discharge(network)
         }
