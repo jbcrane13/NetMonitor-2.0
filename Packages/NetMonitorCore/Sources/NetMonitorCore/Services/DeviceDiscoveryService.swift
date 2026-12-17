@@ -93,6 +93,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private var scanTask: Task<Void, Never>?
     /// The latest scan to take the scan slot (`reserveScan`).
     private var reservedScan = 0
+    /// Who waits to hear what became of each scan, by reservation (`answer`).
+    private var callers: [Int: CheckedContinuation<ScanOutcome, Never>] = [:]
     /// How many times the phone has joined another network (`rescanAfterNetworkChange`).
     private var networkChanges = 0
     /// The network of the scan holding the slot, until it ends or is stopped.
@@ -202,17 +204,24 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     // MARK: - Public API
 
     public func scanNetwork(subnet: String? = nil) async {
-        await runScan(subnet: subnet, profile: nil)
+        _ = await runScan(subnet: subnet, profile: nil)
     }
 
     public func scanNetwork(profile: NetworkProfile?) async {
+        _ = await runScan(subnet: nil, profile: profile)
+    }
+
+    /// Scans `profile`'s network and returns what became of this scan. It returns as soon as that
+    /// is known: when the scan ends, or when it is stopped or a network change takes its slot,
+    /// which may be before its task has left (#718).
+    public func scan(profile: NetworkProfile?) async -> ScanOutcome {
         await runScan(subnet: nil, profile: profile)
     }
 
-    private func performScan(_ scan: Int, subnet: String? = nil, profile: NetworkProfile? = nil) async {
+    private func performScan(_ scan: Int, subnet: String? = nil, profile: NetworkProfile? = nil) async -> ScanOutcome {
         defer { releaseScan(scan) }
         // Stopped, or ended by a network change, while it waited for a stopped scan to leave.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return .stopped }
         // The path the scan's device observations start on (#628).
         let token = joinClock.token(for: profile?.id)
         let scanTarget: ScanTarget
@@ -243,7 +252,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         if macConnected {
             await macConnectionService?.send(command: CommandPayload(action: .scanDevices))
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return .stopped }
 
         // Start Bonjour discovery early — runs during ARP + TCP phases
         let bonjourService = BonjourDiscoveryService()
@@ -286,7 +295,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             }
         }
 
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return .stopped }
 
         // Phase: Mac companion merge
         scanPhase = .companion
@@ -298,19 +307,19 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             await macConnectionService?.send(command: CommandPayload(action: .refreshDevices))
             try? await Task.sleep(for: .seconds(1))
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return .stopped }
         await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected, into: engine.accumulator)
         await identifyDevices(context: context, nameResolver: nameResolver, accumulator: engine.accumulator)
-        guard !Task.isCancelled, holdsSlot(scan) else { return }
+        guard !Task.isCancelled, holdsSlot(scan) else { return .stopped }
         await flushToMainActor(scan, from: engine, token: token, progress: 0.95, profileID: profileID)
 
         // Final sort and flush
         let sorted = await engine.accumulator.sortedSnapshot().map { Self.withProfile($0, profileID: profileID) }
         // Stopped during the companion merge or identity steps, or while its devices were read:
         // not a finished scan (#582).
-        guard !Task.isCancelled, holdsSlot(scan) else { return }
+        guard !Task.isCancelled, holdsSlot(scan) else { return .stopped }
         let result = Self.finalDevices(scanned: sorted, previous: staleDevices)
-        finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile)
+        return finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile)
     }
 
     /// Publishes a finished scan, unless a path update or resume happened since it started (#628):
@@ -319,16 +328,18 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// publish run in one main-actor block.
     private func finishScan(
         _ result: [DiscoveredDevice], restoring previous: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?
-    ) {
+    ) -> ScanOutcome {
         guard joinClock.isCurrent(token) else {
             Self.logger.notice("Scan dropped: the network path changed while it ran")
             discoveredDevices = previous
             discoveredDevicesToken = cachedTokensByKey[cacheKey] ?? .unverified
             droppedScanCount += 1
             onScanDropped?(profile)
-            return
+            return .dropped
         }
         publishCompletedScan(result, cacheKey: cacheKey, token: token, profile: profile)
+        // Read in the same main-actor turn as the publish: this scan's own.
+        return .finished(FinishedScan(date: lastScanDate ?? Date(), token: token, devices: completedScanDevices))
     }
 
     /// Whether the last completed scan's token is still current (#628): a caller stamps "last
@@ -415,6 +426,9 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// Ends the running scan. `isScanning` turns false at once, and the scan publishes nothing more
     /// (`holdsSlot`). A scan asked for meanwhile waits for its task to leave (`runScan`).
     public func stopScan() {
+        if isScanning {
+            answer(reservedScan, .stopped)
+        }
         isScanning = false
         scanningProfile = nil
         scanTask?.cancel()
@@ -643,17 +657,28 @@ extension DeviceDiscoveryService {
     /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
     /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once; it
     /// ends after `stoppedScanGrace` whatever the stopped scan does.
-    private func runScan(subnet: String?, profile: NetworkProfile?) async {
-        guard let scan = reserveScan() else { return }
+    private func runScan(subnet: String?, profile: NetworkProfile?) async -> ScanOutcome {
+        guard let scan = reserveScan() else { return .notStarted }
         scanningProfile = profile
         let leaving = scanTask
         let grace = stoppedScanGrace
-        let task = Task {
-            await Self.wait(for: leaving, atMost: grace)
-            await self.performScan(scan, subnet: subnet, profile: profile)
+        // The caller waits for the scan's outcome, not for its task: a scan that is stopped or
+        // ended by a network change answers at once, even when its task is held in a step that
+        // doesn't notice the cancel.
+        return await withCheckedContinuation { caller in
+            callers[scan] = caller
+            scanTask = Task {
+                await Self.wait(for: leaving, atMost: grace)
+                let outcome = await self.performScan(scan, subnet: subnet, profile: profile)
+                self.answer(scan, outcome)
+            }
         }
-        scanTask = task
-        await task.value
+    }
+
+    /// Tells the caller of `scan` what became of it, once: by the scan itself when it ends, or
+    /// earlier by whoever takes the slot from it. A later answer for the same scan does nothing.
+    private func answer(_ scan: Int, _ outcome: ScanOutcome) {
+        callers.removeValue(forKey: scan)?.resume(returning: outcome)
     }
 
     /// Returns once `task` has ended or `limit` has passed, whichever is first: a stopped scan held
@@ -709,7 +734,10 @@ extension DeviceDiscoveryService {
                 scanningProfile = nil
                 droppedScanCount += 1
                 onScanDropped?(interrupted)
+                answer(reservedScan, .dropped)
             }
+            // Its caller hears now, whatever its task does.
+            answer(reservedScan, .stopped)
             running.cancel()
             await Self.wait(for: running, atMost: stoppedScanGrace)
             guard change == networkChanges else { return }
