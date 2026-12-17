@@ -158,6 +158,35 @@ struct ScanRecoveryIdentityTests {
         #expect(state.scanned.count == 1, "nothing is owed, so nothing more is scanned")
     }
 
+    /// Active all along: the refresh scanned the phone's network while the replacement waited its
+    /// turn, so the replacement starts no scan of its own.
+    @Test(.timeLimit(.minutes(1))) func aReplacementNoLongerOwedIsRefusedWhileActiveToo() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(nil)
+        await replacements(1)
+        recovery.scanSuperseded()
+
+        #expect(!recovery.admitReplacement(of: nil))
+    }
+
+    /// The office network's debt was ended by a saved scan while its replacement waited; then the
+    /// network came to be owed again. The waiting replacement belongs to the ended debt.
+    @Test(.timeLimit(.minutes(1))) func aReplacementOfAnEndedDebtIsRefusedThoughItsNetworkIsOwedAgain() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(Self.office)
+        await replacements(1)
+        recovery.scanSaved(networks: [Self.office.id], date: Date(timeIntervalSince1970: 5))
+        recovery.scanDropped(Self.office)
+        let admittedForTheEndedDebt = recovery.admitReplacement(of: Self.office)
+        // The new debt's own replacement comes once the path is quiet.
+        await replacements(2)
+        let admittedForTheNewDebt = recovery.admitReplacement(of: Self.office)
+
+        #expect(!admittedForTheEndedDebt)
+        #expect(admittedForTheNewDebt)
+        #expect(state.scanned == [Self.office.id, Self.office.id])
+    }
+
     @Test(.timeLimit(.minutes(1))) func anEarlierScansRowsDoNotEndAReplacementAwaitingItsOwnReconcile() async {
         let recovery = makeRecovery()
         recovery.scanDropped(Self.office)

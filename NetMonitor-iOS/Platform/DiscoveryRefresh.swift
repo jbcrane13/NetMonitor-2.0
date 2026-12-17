@@ -123,12 +123,18 @@ final class DiscoveryRefresh {
     /// The network to scan for a request that waited its turn. A manual network someone picked is
     /// scanned as asked. The phone's network is detected again now: the phone may have moved while
     /// the request waited, and the profile read before the wait would send the old network's
-    /// addresses onto the new one. When nothing is detected the profile asked for is kept.
+    /// addresses onto the new one. When none is detected (the network joined is not saved yet) the
+    /// scan is of whatever subnet the phone is on, never of the profile read before the wait.
     private func admitted(_ profile: NetworkProfile?) -> NetworkProfile? {
         if let profile, !(profile.isLocal && profile.discoveryMethod == .auto) {
             return profile
         }
-        return network() ?? profile
+        return network()
+    }
+
+    /// Whether `scan` still stands (`scanIsCurrent`): ask right before recording anything of it.
+    func isCurrent(_ scan: FinishedScan) -> Bool {
+        discovery.scanIsCurrent(scan)
     }
 
     /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil

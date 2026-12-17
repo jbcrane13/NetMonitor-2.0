@@ -151,7 +151,9 @@ struct NetmonitorApp: App {
         let refresh = environment.discoveryRefresh
         ScanRecovery.shared.rescan = { profile in
             Task {
-                if let scan = await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }) {
+                // One retracted since it finished is reported by the drop it raises, not as completed.
+                if let scan = await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }),
+                   refresh.isCurrent(scan) {
                     ScanRecovery.shared.replacementCompleted(of: profile, scan: scan)
                 }
             }

@@ -668,6 +668,10 @@ extension DeviceDiscoveryService {
     /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
     /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once; it
     /// ends after `stoppedScanGrace` whatever the stopped scan does.
+    public func scanIsCurrent(_ scan: FinishedScan) -> Bool {
+        joinClock.isCurrent(scan.token)
+    }
+
     private func runScan(subnet: String?, profile: NetworkProfile?) async -> ScanOutcome {
         guard let scan = reserveScan() else { return .notStarted }
         scanningProfile = profile

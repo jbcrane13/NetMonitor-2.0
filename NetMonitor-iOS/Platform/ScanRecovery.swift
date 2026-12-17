@@ -34,6 +34,8 @@ final class ScanRecovery {
     private var owed: [UUID?: ReplacementScans] = [:]
     /// The manual networks owed a replacement.
     private var manualNetworks: [UUID: NetworkProfile] = [:]
+    /// The chain each replacement now waiting its turn was started for (`schedule`).
+    private var dispatched: [UUID?: ReplacementScans] = [:]
     /// Networks whose replacement could not start because the app was not in the foreground.
     private var unstarted: Set<UUID?> = []
     /// Finished replacements not yet known to be saved, by their scan's date.
@@ -83,17 +85,19 @@ final class ScanRecovery {
         owe(manual?.id)
     }
 
-    /// Whether a replacement of `profile`'s network, whose turn has come, may start now: only in
-    /// the foreground. One that may not gives its attempt back and stays owed.
+    /// Whether a replacement of `profile`'s network, whose turn has come, may start now: only
+    /// while the debt it was started for is still owed, and only in the foreground. One refused for
+    /// not being in the foreground gives its attempt back and stays owed.
     func admitReplacement(of profile: NetworkProfile?) -> Bool {
         let network = Self.key(profile)
+        // Only for the debt it was started for: one discharged while the replacement waited its
+        // turn (saved, or stood in for by the refresh) starts no scan and is not brought back,
+        // even when the network has come to be owed again since.
+        guard let replacements = owed[network], dispatched[network] === replacements else { return false }
+        dispatched[network] = nil
         guard isActive() else {
-            // Parked only while still owed: one discharged while the replacement waited its turn
-            // (saved, or stood in for by the refresh) is not brought back.
-            if let replacements = owed[network] {
-                replacements.returnAttempt()
-                unstarted.insert(network)
-            }
+            replacements.returnAttempt()
+            unstarted.insert(network)
             return false
         }
         startingReplacement = true
@@ -180,6 +184,7 @@ final class ScanRecovery {
                 unstarted.insert(network)
                 return false
             }
+            dispatched[network] = owed[network]
             rescan(network.flatMap { self.manualNetworks[$0] })
             return true
         }
@@ -189,6 +194,7 @@ final class ScanRecovery {
         owed[network]?.reset()
         owed[network] = nil
         unstarted.remove(network)
+        dispatched[network] = nil
         awaited.forget(network)
         if let network {
             manualNetworks[network] = nil

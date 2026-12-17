@@ -216,6 +216,10 @@ public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     /// Scans as `scanNetwork(profile:)` does and says what became of this scan, not of whichever
     /// scan was published last (#718).
     @MainActor func scan(profile: NetworkProfile?) async -> ScanOutcome
+    /// Whether `scan` still stands: no path update, resume or join since it started (#628). A
+    /// caller checks it in the same main-actor block as each thing it records of the scan, since
+    /// a finished scan can be retracted before its caller goes on.
+    @MainActor func scanIsCurrent(_ scan: FinishedScan) -> Bool
     @MainActor func stopScan()
 }
 
@@ -235,6 +239,9 @@ public extension DeviceDiscoveryServiceProtocol {
         guard let date = lastScanDate, date != last, lastScanIsCurrent else { return .stopped }
         return .finished(FinishedScan(date: date, token: completedScanToken, devices: completedScanDevices))
     }
+
+    /// For a conformer whose scans are never invalidated (test and UI-test doubles).
+    func scanIsCurrent(_ scan: FinishedScan) -> Bool { true }
 
     /// For a conformer whose list only ever holds finished scans (test and UI-test doubles).
     var completedScanDevices: [DiscoveredDevice] { discoveredDevices }

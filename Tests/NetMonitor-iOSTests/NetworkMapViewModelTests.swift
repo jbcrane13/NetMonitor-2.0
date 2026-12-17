@@ -408,6 +408,37 @@ struct NetworkMapViewModelTests {
 // MARK: - A picked network during another scan (#718)
 
 extension NetworkMapViewModelTests {
+    /// The scan finished, then a join retracted it before the Map went on (#628): no scan
+    /// metadata is recorded for it.
+    @Test(.timeLimit(.minutes(1))) func aScanRetractedSinceItFinishedLeavesNoScanMetadata() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        defaults.set(branch.id.uuidString, forKey: AppSettings.Keys.selectedNetworkProfileID)
+        let discovery = GatedDiscoveryService()
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: { nil })
+        )
+        let tapped = Task { await vm.refresh() }
+        await waitUntil { discovery.isScanning }
+        discovery.scansAreStale = true
+        discovery.endScan()
+        await tapped.value
+
+        #expect(discovery.scans.map { $0?.id } == [branch.id])
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned == nil)
+    }
+
     @Test func theScanButtonDuringAScanDoesNotQueueAnother() async {
         let defaults = makeUserDefaults()
         let discovery = GatedDiscoveryService()

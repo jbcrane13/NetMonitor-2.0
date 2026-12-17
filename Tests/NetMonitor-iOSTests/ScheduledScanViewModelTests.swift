@@ -52,6 +52,25 @@ struct ScheduledScanViewModelTests {
         #expect(mockDiscovery.scanCallCount == 1)
     }
 
+    /// A scan that finished and was retracted before Run Scan Now went on (a join, #628) is not
+    /// shown as a scan with no changes.
+    @Test(.timeLimit(.minutes(1))) func runScanNowWhoseScanWasRetractedSinceShowsNoScan() async {
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let viewModel = ScheduledScanViewModel(
+            scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
+            latestScan: { nil }, scan: { await refresh.scanned($0)?.finished }
+        )
+        let before = viewModel.lastDiff?.scannedAt
+        let asked = Task { await viewModel.runScanNow() }
+        await waitUntil { discovery.isScanning }
+        discovery.scansAreStale = true
+        discovery.endScan()
+        await asked.value
+
+        #expect(viewModel.lastDiff?.scannedAt == before)
+    }
+
     /// #718: asked for during the launch scan, the scan runs after it instead of being ignored,
     /// and its own completion is the one shown.
     @Test(.timeLimit(.minutes(1))) func runScanNowDuringTheLaunchScanRunsItsOwnScanAfterIt() async {

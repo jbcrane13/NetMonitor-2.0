@@ -29,6 +29,13 @@ final class GatedDiscoveryService: DeviceDiscoveryServiceProtocol {
     var scanPhase: ScanDisplayPhase = .idle
     var lastScanDate: Date?
     var lastScanIsCurrent = true
+    /// Set to have every finished scan read as retracted since (`scanIsCurrent`).
+    var scansAreStale = false
+
+    func scanIsCurrent(_ scan: FinishedScan) -> Bool {
+        !scansAreStale
+    }
+
     private(set) var droppedScanCount = 0
     /// The network of every scan that started, in order.
     private(set) var scans: [NetworkProfile?] = []

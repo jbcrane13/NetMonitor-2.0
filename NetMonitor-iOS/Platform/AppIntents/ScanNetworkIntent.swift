@@ -17,9 +17,13 @@ struct ScanNetworkIntent: AppIntent {
         let (service, network) = await MainActor.run { (DeviceDiscoveryService.shared, CurrentNetwork.detected()) }
         // This scan's own outcome and devices (#718): not the list showing, which is another scan's
         // when this one was dropped (#628), stopped, or not started because one was running.
-        let outcome = await service.scan(profile: network)
-        let count = await MainActor.run {
-            outcome.finished.map { Self.deviceCount($0.devices, grouped: AppModelStore.sharedContainer().map(Self.groupedRows) ?? []) } ?? 0
+        let finished = await service.scan(profile: network)
+        // Counted only while the scan still stands, checked in the block that reads it: one
+        // retracted since it finished is reported as dropped.
+        let (count, outcome) = await MainActor.run { () -> (Int, ScanOutcome) in
+            guard let scan = finished.finished else { return (0, finished) }
+            guard service.scanIsCurrent(scan) else { return (0, .dropped) }
+            return (Self.deviceCount(scan.devices, grouped: AppModelStore.sharedContainer().map(Self.groupedRows) ?? []), finished)
         }
         return .result(value: count, dialog: IntentDialog(stringLiteral: Self.message(count: count, outcome: outcome)))
     }

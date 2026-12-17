@@ -133,8 +133,9 @@ final class ScheduledScanViewModel {
         // The scan's diff arrives when its reconcile applies it, before or after this; a scan
         // with no device events delivers nothing, so until then it shows as no changes. A scan
         // that was dropped or stopped shows nothing, and the date shown is this scan's own (#718).
-        if let scanDate = finished?.date, lastDiff?.scannedAt != scanDate {
-            lastDiff = ScanDiff(newDevices: [], removedDevices: [], changedDevices: [], scannedAt: scanDate)
+        // Not one retracted since it finished (#628): it left no trace to show.
+        if let finished, discovery.scanIsCurrent(finished), lastDiff?.scannedAt != finished.date {
+            lastDiff = ScanDiff(newDevices: [], removedDevices: [], changedDevices: [], scannedAt: finished.date)
         }
 
         if isEnabled {

@@ -432,3 +432,28 @@ struct DiscoveryRefreshNetworkTests {
         #expect(outcome.value == -1)
     }
 }
+
+// MARK: - The phone moves to a network not saved yet (review round 8)
+
+extension DiscoveryRefreshNetworkTests {
+    /// The network joined is not saved yet, so none is detected: the profile read before the wait
+    /// is still not scanned.
+    @Test(.timeLimit(.minutes(1))) func aScanOfThePhonesNetworkAskedForBeforeItMovedToAnUnsavedNetworkScansNoOldAddresses() async {
+        let before = Self.local(1)
+        let phone = Phone()
+        phone.network = before
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network })
+        let running = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        let result = Result()
+        let asked = await waiting { result.scanned = await refresh.scanned(before) }
+
+        phone.network = nil
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([running, asked])
+
+        #expect(scanned == [Self.branch.id, nil], "whatever subnet the phone is on, not the network it left")
+    }
+}
