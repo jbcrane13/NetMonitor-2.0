@@ -110,7 +110,7 @@ final class DiscoveryRefresh {
     /// the network the phone is on. Either waits its turn behind a running scan, which may be of
     /// another network. A scan of the phone's network that ran to the end meanwhile is the
     /// replacement for it.
-    func replaceDroppedScan(of manual: NetworkProfile?) async {
+    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async {
         if let manual {
             await scan(manual)
             return

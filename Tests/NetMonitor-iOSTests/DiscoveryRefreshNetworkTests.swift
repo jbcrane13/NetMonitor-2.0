@@ -192,6 +192,48 @@ struct DiscoveryRefreshNetworkTests {
         #expect(scanned == [Self.branch.id, nil, Self.branch.id])
     }
 
+    // MARK: - A return while a request waits behind another scan
+
+    /// A Map entry waits behind a manual network's scan; the app returns from the background, which
+    /// drops that scan. Returns once the scan of the phone's network that follows has started.
+    private func returnWhileAMapEntryWaits(_ refresh: DiscoveryRefresh) async -> [Task<Void, Never>] {
+        let manual = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        let entry = Task { await refresh.request(.mapEntry) }
+        try? await Task.sleep(for: .milliseconds(30))
+        let returned = Task { await refresh.request(.foregroundReturn) }
+        try? await Task.sleep(for: .milliseconds(30))
+        discovery.endScan(dropped: true)
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        return [manual, entry, returned]
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReturnWhileAMapEntryWaitsBehindAManualScanGetsOneScan() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let requests = await returnWhileAMapEntryWaits(refresh)
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(150))
+        let scanned = discovery.scans.map { $0?.id }
+        await end(requests)
+
+        #expect(scanned == [Self.branch.id, nil], "the scan that started after the return covers it")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSecondReturnDuringThatScanStillGetsOneMore() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        var requests = await returnWhileAMapEntryWaits(refresh)
+        requests.append(Task { await refresh.request(.foregroundReturn) })
+        try? await Task.sleep(for: .milliseconds(30))
+        discovery.endScan(dropped: true)
+        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 4 }, timeout: .milliseconds(150))
+        let scanned = discovery.scans.map { $0?.id }
+        await end(requests)
+
+        #expect(scanned == [Self.branch.id, nil, nil])
+    }
+
     // MARK: - Cancelled behind the automatic scans
 
     @Test(.timeLimit(.minutes(1))) func aScanRequestCancelledBehindTheLaunchScanReturnsWithoutEndingIt() async {
@@ -215,6 +257,29 @@ struct DiscoveryRefreshNetworkTests {
         #expect(stillScanning, "which goes on")
         #expect(discovery.scans.count == 1, "and the cancelled request starts no scan")
         #expect(discovery.lastScanDate != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aMapEntryCancelledBehindTheLaunchScanReturnsWithoutEndingIt() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let returned = Count()
+        // As the Map's `.task` does; the view goes away while the launch scan runs.
+        let entry = Task {
+            await refresh.request(.mapEntry)
+            returned.value += 1
+        }
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(50))
+
+        entry.cancel()
+        await waitUntil({ returned.value == 1 }, timeout: .milliseconds(500))
+        let returnedInTime = returned.value
+        let stillScanning = discovery.isScanning
+        await end([launch, entry])
+
+        #expect(returnedInTime == 1, "a cancelled Map entry does not wait out the launch scan")
+        #expect(stillScanning, "which goes on")
+        #expect(discovery.scans.count == 1)
     }
 
     // MARK: - What a scan asked for reports

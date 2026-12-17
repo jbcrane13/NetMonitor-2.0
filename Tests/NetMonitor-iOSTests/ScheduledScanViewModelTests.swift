@@ -52,6 +52,39 @@ struct ScheduledScanViewModelTests {
         #expect(mockDiscovery.scanCallCount == 1)
     }
 
+    /// #718: asked for during the launch scan, the scan runs after it instead of being ignored,
+    /// and its own completion is the one shown.
+    @Test(.timeLimit(.minutes(1))) func runScanNowDuringTheLaunchScanRunsItsOwnScanAfterIt() async {
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let viewModel = ScheduledScanViewModel(
+            scheduler: MockScanSchedulerService(), discovery: discovery, currentNetwork: { nil }, dispatcher: DeviceEventDispatcher(),
+            latestScan: { nil }, scan: { _ = await refresh.scan($0) }
+        )
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let first = Date(timeIntervalSince1970: 1000), second = Date(timeIntervalSince1970: 2000)
+        discovery.clock = { first }
+
+        let asked = Task { await viewModel.runScanNow() }
+        try? await Task.sleep(for: .milliseconds(30))
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 2 }, timeout: .milliseconds(500))
+        discovery.clock = { second }
+        let opener = Task {
+            while !Task.isCancelled {
+                discovery.endScan()
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        await launch.value
+        await asked.value
+        opener.cancel()
+
+        #expect(discovery.scans.count == 2, "its own scan, once the launch scan has ended")
+        #expect(viewModel.lastDiff?.scannedAt == second, "and its own scan is the one it shows")
+    }
+
     @Test func toggleEnabledFlipsState() {
         let vm = makeVM()
         let initial = vm.isEnabled

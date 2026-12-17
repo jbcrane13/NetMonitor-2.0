@@ -84,7 +84,8 @@ final class ScheduledScanViewModel {
         discovery: any DeviceDiscoveryServiceProtocol = DeviceDiscoveryService.shared,
         currentNetwork: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         dispatcher: any DeviceEventDispatcherProtocol,
-        latestScan: (@MainActor () -> Date?)? = nil
+        latestScan: (@MainActor () -> Date?)? = nil,
+        scan: (@MainActor (NetworkProfile?) async -> Void)? = nil
     ) {
         self.scheduler = scheduler
         self.discovery = discovery

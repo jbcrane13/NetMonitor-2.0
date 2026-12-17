@@ -34,6 +34,11 @@ struct ScanNetworkIntent: AppIntent {
         return count == 1 ? "Found 1 device on your network." : "Found \(count) devices on your network."
     }
 
+    /// What the intent says for a requested scan's outcome.
+    static func message(count: Int, outcome: RequestedScan) -> String {
+        message(count: count, dropped: outcome == .dropped)
+    }
+
     /// The devices a scan found, a saved device answering on several interfaces once (#594).
     static func deviceCount(_ scan: [DiscoveredDevice], grouped: [LocalDevice]) -> Int {
         ScanDeviceGroups.onePerDevice(scan, grouped: grouped).count

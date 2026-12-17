@@ -25,6 +25,14 @@ final class ScanRecovery {
     /// network does not stand in for it.
     private var waitingManual: NetworkProfile?
 
+    /// The ID of the network the phone is on, to tell its saved scans from a manual network's.
+    var phonesNetwork: @MainActor () -> UUID? = { nil }
+
+    /// Whether a replacement whose turn has come may start now.
+    func admitReplacement(of profile: NetworkProfile?) -> Bool {
+        true
+    }
+
     var attempts: Int {
         replacements.attempts
     }
