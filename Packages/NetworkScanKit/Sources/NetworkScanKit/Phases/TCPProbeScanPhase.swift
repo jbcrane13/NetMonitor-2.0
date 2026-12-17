@@ -148,7 +148,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             answered = await probeUnknownHosts(
                 hostsToProbe,
                 knownCount: knownIPs.count,
-                discovery: Discovery(deadline: discoveryEnd, budget: budget, tracker: tracker, requiredInterfaceType: interface),
+                discovery: Discovery(
+                    deadline: discoveryEnd, budget: budget, tracker: tracker,
+                    requiredInterfaceType: interface, network: context.networkID
+                ),
                 accumulator: accumulator,
                 onProgress: onProgress
             )
@@ -168,7 +171,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             let deadline = max(discoveryEnd, probingEnded + timing.listedDevicePorts)
             answered += await findAnsweringPorts(
                 ips: listed,
-                discovery: Discovery(deadline: deadline, budget: budget, tracker: tracker, requiredInterfaceType: interface),
+                discovery: Discovery(
+                    deadline: deadline, budget: budget, tracker: tracker,
+                    requiredInterfaceType: interface, network: context.networkID
+                ),
                 accumulator: accumulator,
                 onProgress: onProgress
             )
@@ -238,6 +244,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let budget: ConnectionBudget
         let tracker: RTTTracker
         let requiredInterfaceType: NWInterface.InterfaceType?
+        /// The network being scanned, if the caller said; scopes the remembered ports.
+        let network: String?
     }
 
     private func probeUnknownHosts(
@@ -265,7 +273,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
             if let host {
                 found.append(host)
-                answeringPorts.remember(host.port, connectMs: host.connectMs, for: host.ip)
+                answeringPorts.remember(host.port, connectMs: host.connectMs, for: host.ip, network: discovery.network)
                 // No latency yet: the handshake that found the host was timed under load (#728).
                 await accumulator.upsert(DiscoveredDevice(
                     ipAddress: host.ip,
@@ -444,7 +452,7 @@ extension TCPProbeScanPhase {
         // Connects actually made to each device, which is what moves its rotation on.
         var connectsMade: [String: Int] = [:]
         let plans = ips.enumerated().map { index, ip in
-            ListedDevicePlan(ip: ip, listIndex: index, schedule: answeringPorts.schedule(for: ip))
+            answeringPorts.plan(for: ip, network: discovery.network, listIndex: index, probePorts: Self.latencyProbePorts)
         }
         var remaining = plans
         var progress = StepProgress(Self.probingShare...Self.discoveryShare, total: plans.reduce(0) { $0 + $1.ports.count })
@@ -466,10 +474,13 @@ extension TCPProbeScanPhase {
                 let adaptive = await discovery.tracker.adaptiveTimeout(base: 500)
                 let timeoutMs = max(adaptive, floors[plan.ip] ?? 0)
                 let port = plan.ports[round]
+                // The remembered port gets the time its last answer showed it needs: fast
+                // answers from other devices bring the network's timeout down.
+                let knownMs = plan.known.map { min(Self.latencyTimeoutCeiling, $0.connectMs * Self.latencyTimeoutHeadroom) } ?? 0
                 let answer = await Self.answer(
                     from: plan.ip,
                     port: port,
-                    timeout: .milliseconds(port == plan.knownPort ? max(timeoutMs, plan.knownMs) : timeoutMs),
+                    timeout: .milliseconds(port == plan.known?.port ? max(timeoutMs, knownMs) : timeoutMs),
                     discovery: discovery,
                     timedConnect: timedConnect
                 )
@@ -484,7 +495,7 @@ extension TCPProbeScanPhase {
                 if let host = answer.host {
                     found.append(host)
                     answered.insert(ip)
-                    answeringPorts.remember(host.port, connectMs: host.connectMs, for: ip)
+                    answeringPorts.remember(host.port, connectMs: host.connectMs, for: ip, network: discovery.network)
                     await accumulator.confirmPresence(ips: [ip])
                     // Taken under load, so not the device's latency; it does show how long this
                     // network takes to answer, which sets the next device's timeout.
@@ -498,8 +509,7 @@ extension TCPProbeScanPhase {
         // A cancelled scan's connects were cut short; they say nothing about the devices.
         guard !Task.isCancelled else { return found }
         for plan in plans where !answered.contains(plan.ip) {
-            guard let made = connectsMade[plan.ip], made > 0 else { continue }
-            answeringPorts.recordUnanswered(plan.ip, nextPort: plan.nextPort(afterConnects: made), anotherDeviceAnswered: !answered.isEmpty)
+            answeringPorts.recordUnanswered(plan, connectsMade: connectsMade[plan.ip] ?? 0)
         }
         return found
     }
@@ -575,43 +585,6 @@ extension TCPProbeScanPhase {
     /// Includes a random high port because most devices will RST on a closed ephemeral port
     /// even when they silently drop packets on well-known ports.
     private static let latencyProbePorts: [UInt16] = [80, 443, 22, UInt16.random(in: 33_000...44_000)]
-
-    /// One listed device's ports for this scan, in the order to ask them.
-    private struct ListedDevicePlan: Sendable {
-        let ip: String
-        let ports: [UInt16]
-        /// The port the device last answered on, if it is remembered.
-        let knownPort: UInt16?
-        /// The least time to give `knownPort`: fast answers from other devices bring the
-        /// network's timeout down, and a device that took 300 ms last scan needs more.
-        let knownMs: Double
-        /// `ports` without `knownPort`: the rotation, from this device's place in it.
-        private let rotation: [UInt16]
-
-        init(ip: String, listIndex: Int, schedule: AnsweringPortMemory.Schedule) {
-            let probePorts = TCPProbeScanPhase.latencyProbePorts
-            // A device never asked before starts by its place in the list, so one scan's
-            // first tries are spread over the ports. After that the place is its own.
-            let start = schedule.nextPort ?? listIndex
-            let known = schedule.answer
-            self.ip = ip
-            knownPort = known?.port
-            knownMs = known.map { min(TCPProbeScanPhase.latencyTimeoutCeiling, $0.connectMs * TCPProbeScanPhase.latencyTimeoutHeadroom) } ?? 0
-            rotation = probePorts.indices.map { probePorts[(start + $0) % probePorts.count] }.filter { $0 != known?.port }
-            if let known {
-                ports = schedule.rotationFirst ? [rotation[0], known.port] + rotation.dropFirst() : [known.port] + rotation
-            } else {
-                ports = rotation
-            }
-        }
-
-        /// Where the rotation is after the first `made` of `ports` got a connect.
-        func nextPort(afterConnects made: Int) -> Int {
-            let rotationTried = ports.prefix(made).filter { $0 != knownPort }.count
-            let next = rotation[rotationTried % rotation.count]
-            return TCPProbeScanPhase.latencyProbePorts.firstIndex(of: next) ?? 0
-        }
-    }
 
     /// The result of asking a listed device on one port.
     private struct ListedAnswer: Sendable {

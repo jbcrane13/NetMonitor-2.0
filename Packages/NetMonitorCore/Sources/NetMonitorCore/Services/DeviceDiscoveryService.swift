@@ -251,7 +251,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             hosts: scanTarget.hosts,
             subnetFilter: { filter.contains(ipAddress: $0) },
             localIP: NetworkUtilities.detectLocalIPAddress(interface: interfaceName),
-            requiredInterfaceType: .wifi
+            requiredInterfaceType: .wifi,
+            networkID: profile?.id.uuidString
         )
 
         // Names through the gateway's DNS too: a VPN's DNS (Tailscale) knows no LAN names.

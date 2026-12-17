@@ -17,15 +17,22 @@ public struct ScanContext: Sendable {
     /// where discovery must not be limited to Wi-Fi.
     public let requiredInterfaceType: NWInterface.InterfaceType?
 
+    /// Which network this scan is of, if the caller knows: any value that is the same for
+    /// every scan of one network and differs between networks. Phases that keep state
+    /// between scans keep it per network; `nil` shares one set of state across networks.
+    public let networkID: String?
+
     public init(
         hosts: [String],
         subnetFilter: @escaping @Sendable (String) -> Bool,
         localIP: String?,
-        requiredInterfaceType: NWInterface.InterfaceType? = nil
+        requiredInterfaceType: NWInterface.InterfaceType? = nil,
+        networkID: String? = nil
     ) {
         self.hosts = hosts
         self.subnetFilter = subnetFilter
         self.localIP = localIP
         self.requiredInterfaceType = requiredInterfaceType
+        self.networkID = networkID
     }
 }

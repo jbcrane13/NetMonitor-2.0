@@ -695,7 +695,8 @@ final class DeviceDiscoveryCoordinator {
                 hosts: hosts,
                 subnetFilter: { profile.network.contains(ipAddress: $0) },
                 localIP: localIP,
-                requiredInterfaceType: nil
+                requiredInterfaceType: nil,
+                networkID: profile.id.uuidString
             )
         }
 
