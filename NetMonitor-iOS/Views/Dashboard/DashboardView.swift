@@ -71,6 +71,10 @@ struct DashboardView: View {
                 }
                 .task {
                     viewModel.refreshAvailableNetworks()
+                    // App-hosted unit tests mount this view in the host app; they test the view
+                    // model with their own services, so the host must not go to the network
+                    // (public IP, anchor and health pings). Mirrors the macOS host's XCTest guard.
+                    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
                     await viewModel.refresh(forceIP: true)
                     viewModel.startAutoRefresh()
                     refreshHealthIfNeeded()
