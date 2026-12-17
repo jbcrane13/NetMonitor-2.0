@@ -170,7 +170,7 @@ struct HTTPMonitorServiceResponseCodeTests {
 
 struct HTTPMonitorServiceErrorHandlingTests {
 
-    @Test("check returns unreachable with error for non-existent domain")
+    @Test("check returns unreachable with error for non-existent domain", .liveNetwork)
     func nonExistentDomainReturnsUnreachable() async throws {
         let service = HTTPMonitorService()
         let request = TargetCheckRequest(

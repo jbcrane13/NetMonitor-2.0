@@ -227,6 +227,9 @@ struct MonitoringSessionExtendedTests {
 
     // MARK: startMonitoring with enabled target
 
+    // These start real monitoring of 192.168.1.1 / 8.8.8.8, so they use the stub services: the
+    // default ICMP/HTTP/TCP services would send real probes if a check ran before the stop.
+
     @Test func startMonitoringWithEnabledTargetBecomesMonitoring() async throws {
         let (container, context) = try makeInMemoryStore()
         _ = container
@@ -236,7 +239,7 @@ struct MonitoringSessionExtendedTests {
         ))
         try context.save()
 
-        let session = MonitoringSession(modelContext: context)
+        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 10.0))
         let before = Date()
         session.startMonitoring()
 
@@ -258,7 +261,7 @@ struct MonitoringSessionExtendedTests {
             targetProtocol: .icmp, isEnabled: true
         ))
         try context.save()
-        let session = MonitoringSession(modelContext: context)
+        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 10.0))
         var stops = 0
         session.onMonitoringStopped = { stops += 1 }
 
@@ -279,7 +282,7 @@ struct MonitoringSessionExtendedTests {
         ))
         try context.save()
 
-        let session = MonitoringSession(modelContext: context)
+        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 10.0))
         session.startMonitoring()
         let startTimeAfterFirst = session.startTime
         session.startMonitoring()
@@ -299,7 +302,7 @@ struct MonitoringSessionExtendedTests {
         ))
         try context.save()
 
-        let session = MonitoringSession(modelContext: context)
+        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 10.0))
         session.startMonitoring()
         #expect(session.isMonitoring == true)
         await session.stopMonitoringAndWait()
@@ -315,7 +318,7 @@ struct MonitoringSessionExtendedTests {
         ))
         try context.save()
 
-        let session = MonitoringSession(modelContext: context)
+        let session = makeSession(context: context, stub: SuccessMonitorService(latency: 10.0))
         session.startMonitoring()
         let capturedStart = session.startTime
         await session.stopMonitoringAndWait()

@@ -314,8 +314,10 @@ struct ConnectivityCardViewModelExtendedTests {
     // Verifies that a successful load after a prior failed load clears loadError.
     // Approach: use two separate vm instances — one that fails, one that succeeds —
     // to keep the test focused without needing a mutable stub.
-    // Live only: load() starts ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings 8.8.8.8, 1.1.1.1, 52.94.236.248 and 17.253.144.10.
+    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
+    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
+    // still alive, so the loop gets to run; tests that return right after one load() free the
+    // view model first and the loop exits without pinging.
     @Test(.liveProvider) func loadErrorClearedOnSuccessAfterPriorError() async {
         // First, confirm a failing load populates loadError.
         let failingVM = ConnectivityCardViewModel(service: FailingISPService())
@@ -385,8 +387,10 @@ struct ConnectivityCardViewModelExtendedTests {
     }
 
     // Multiple sequential load() calls must not leave any property in an invalid state.
-    // Live only: load() starts ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings 8.8.8.8, 1.1.1.1, 52.94.236.248 and 17.253.144.10.
+    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
+    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
+    // still alive, so the loop gets to run; tests that return right after one load() free the
+    // view model first and the loop exits without pinging.
     @Test(.liveProvider) func multipleLoadsDoNotCorruptState() async {
         let vm = ConnectivityCardViewModel(service: SucceedingISPService())
         await vm.load()
@@ -397,8 +401,10 @@ struct ConnectivityCardViewModelExtendedTests {
 
     // Verifies that anchorLatencies is populated after a full load() completes.
     // pingAllAnchors() runs in a background Task, so we poll briefly for results.
-    // Live only: load() starts ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings 8.8.8.8, 1.1.1.1, 52.94.236.248 and 17.253.144.10.
+    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
+    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
+    // still alive, so the loop gets to run; tests that return right after one load() free the
+    // view model first and the loop exits without pinging.
     @Test(.liveProvider) func anchorLatenciesPopulatedAfterLoad() async {
         let vm = ConnectivityCardViewModel(service: SucceedingISPService())
         await vm.load()

@@ -59,6 +59,11 @@ struct SpeedTestEdgeCaseContractTests {
             throw URLError(.timedOut)
         }
         let service = SpeedTestService(session: session)
+        // If stopTest() ever runs before startTest() has registered its run, there is nothing to
+        // cancel and the run goes on to download and upload, which build their own sessions (not
+        // the injected one). Point those at loopback, with short phases, so they never reach Cloudflare.
+        service.selectedServer = .offlineLoopback
+        service.duration = 0.1
 
         // Start and immediately stop to only exercise the latency phase
         let testTask = Task<Void, Never> {
@@ -70,6 +75,8 @@ struct SpeedTestEdgeCaseContractTests {
 
         // After stopTest, latency should be 0 (no successful probes)
         #expect(!service.latency.isNaN, "Latency must never be NaN")
+        // Let the stopped run finish here (on loopback) rather than in a later test.
+        await testTask.value
     }
 
     // MARK: - Service Initial State and Safety
@@ -92,4 +99,17 @@ struct SpeedTestEdgeCaseContractTests {
         #expect(service.phase == .idle)
         #expect(service.isRunning == false)
     }
+}
+
+private extension SpeedTestServer {
+    /// Latency, download and upload URLs on the loopback discard port: a run that gets past
+    /// `stopTest()` fails on this host instead of reaching the default Cloudflare server.
+    static let offlineLoopback = SpeedTestServer(
+        id: "test-loopback",
+        name: "Loopback (test)",
+        location: "This host",
+        downloadURL: "http://127.0.0.1:9/__down",
+        uploadURL: "http://127.0.0.1:9/__up",
+        pingURL: "http://127.0.0.1:9/"
+    )
 }
