@@ -306,9 +306,15 @@ struct DiscoveryDropTests {
         let changesPath: @Sendable () -> Bool
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+            // Maker and model are already known, so the scan's identity step asks no resolver
+            // (no PTR query, no UDP/53 to the gateway) for this device.
             await accumulator.upsert(DiscoveredDevice(
                 ipAddress: "192.0.2.20", hostname: "uitest-printer.local", vendor: "Brother", macAddress: "00:1B:A9:00:00:20",
-                latency: 4, discoveredAt: Date(), source: .local
+                latency: 4, discoveredAt: Date(), source: .local,
+                identity: DeviceIdentity(
+                    maker: IdentityValue("Brother", source: .upnp),
+                    model: IdentityValue("HL-L2350DW", source: .upnp)
+                )
             ))
             if changesPath() {
                 generation.notePathUpdate()

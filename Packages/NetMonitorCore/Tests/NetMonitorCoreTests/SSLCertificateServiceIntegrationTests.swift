@@ -10,7 +10,7 @@ import Testing
 /// integration path since the method is private.
 struct SSLCertificateServiceIntegrationTests {
 
-    // MARK: - Error tests (no network required)
+    // MARK: - Error tests (no external provider; malformedDomainThrows still asks the resolver)
 
     @Test("checkCertificate with empty domain attempts TLS to 'https://' and throws noCertificateFound")
     func emptyDomainThrows() async {
@@ -25,7 +25,7 @@ struct SSLCertificateServiceIntegrationTests {
         }
     }
 
-    @Test("checkCertificate with characters that prevent URL construction throws")
+    @Test("checkCertificate with characters that prevent URL construction throws", .liveNetwork)
     func malformedDomainThrows() async {
         let service = SSLCertificateService()
         // After sanitizing "   " → "", URL(string: "https://") succeeds but TLS will fail
@@ -68,7 +68,7 @@ struct SSLCertificateServiceIntegrationTests {
         #expect(info.domain == "apple.com")
     }
 
-    @Test("checkCertificate for unreachable host surfaces error, not silent nil", .tags(.integration))
+    @Test("checkCertificate for unreachable host surfaces error, not silent nil", .tags(.integration), .liveNetwork)
     func unreachableHostSurfacesError() async {
         let service = SSLCertificateService()
         do {

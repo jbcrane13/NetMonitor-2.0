@@ -16,7 +16,7 @@ struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - DNS Resolution Failure
 
-    @Test("Unresolvable host yields a timeout hop instead of empty stream")
+    @Test("Unresolvable host yields a timeout hop instead of empty stream", .liveNetwork)
     func unresolvableHostYieldsTimeoutHop() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "this.host.definitely.does.not.exist.invalid", maxHops: 5, timeout: 1.0)
@@ -50,7 +50,7 @@ struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - Stop/Cancellation Behavior
 
-    @Test("Stopping trace before completion sets isRunning to false")
+    @Test("Stopping trace before completion sets isRunning to false", .liveNetwork)
     func stoppingTraceSetsIsRunningFalse() async {
         let service = TracerouteService()
         // Start a trace to an unresolvable host (will finish quickly)
@@ -63,7 +63,7 @@ struct TracerouteServiceErrorSurfacingTests {
         #expect(running == false, "running should be false after trace completes")
     }
 
-    @Test("Calling stop() before trace completes does not leave service in inconsistent state")
+    @Test("Calling stop() before trace completes does not leave service in inconsistent state", .liveNetwork)
     func stopDuringTraceDoesNotLeaveInconsistentState() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "unresolvable.invalid.host.test", maxHops: 3, timeout: 0.5)
@@ -80,7 +80,7 @@ struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - Max Hops Boundary
 
-    @Test("maxHops of 1 with unresolvable host still yields a hop")
+    @Test("maxHops of 1 with unresolvable host still yields a hop", .liveNetwork)
     func maxHopsOneWithBadHostStillYieldsHop() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "nonexistent.invalid", maxHops: 1, timeout: 0.5)

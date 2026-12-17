@@ -138,9 +138,32 @@ struct SSDPScanPhaseTests {
 
     // MARK: - Execute with subnet filter
 
+    // These run the phase through its discover/fetch seam, so the default test run sends no
+    // M-SEARCH multicast and fetches no LOCATION URL (a LAN responder could advertise any host).
+    // SSDPSocketSearchTests cover the search's socket handling offline (fake SocketOps); the real
+    // multicast search runs in ScanPipelineRealIntegrationTests.
+
+    /// One SSDP responder on a private address, with its LOCATION.
+    private static let lanReplies = ["192.168.1.20": ["http://192.168.1.20:49152/description.xml"]]
+
+    /// A phase that "discovers" `replies` and records description fetches without fetching.
+    private static func offlinePhase(
+        replies: [String: [String]],
+        fetches: MockSSDPDescriptionFetcher
+    ) -> SSDPScanPhase {
+        SSDPScanPhase(
+            discover: { _ in replies },
+            fetchDescription: { url, _ in
+                await fetches.record(url)
+                return nil
+            }
+        )
+    }
+
     @Test("execute with reject-all subnet filter completes without crash")
     func executeWithSubnetFilterCompletes() async {
-        let phase = SSDPScanPhase()
+        let fetches = MockSSDPDescriptionFetcher()
+        let phase = Self.offlinePhase(replies: Self.lanReplies, fetches: fetches)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -154,8 +177,9 @@ struct SSDPScanPhaseTests {
             await collector.append(p)
         }
 
-        // No devices should be added when filter rejects all
+        // No devices should be added when filter rejects all, and nothing is fetched
         #expect(await accumulator.isEmpty)
+        #expect(await fetches.urls.isEmpty)
 
         // Progress must start at 0 and end at 1
         let values = await collector.values
@@ -165,7 +189,8 @@ struct SSDPScanPhaseTests {
 
     @Test("execute with accept-all subnet filter completes without crash")
     func executeWithAcceptAllSubnetFilterCompletes() async {
-        let phase = SSDPScanPhase()
+        let fetches = MockSSDPDescriptionFetcher()
+        let phase = Self.offlinePhase(replies: Self.lanReplies, fetches: fetches)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -182,11 +207,13 @@ struct SSDPScanPhaseTests {
         let values = await collector.values
         #expect(values.first == 0.0)
         #expect(values.last == 1.0)
+        #expect(await fetches.urls == [URL(string: "http://192.168.1.20:49152/description.xml")])
     }
 
     @Test("execute reports at least 3 progress values")
     func executeReportsMultipleProgressValues() async {
-        let phase = SSDPScanPhase()
+        let fetches = MockSSDPDescriptionFetcher()
+        let phase = Self.offlinePhase(replies: [:], fetches: fetches)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -207,7 +234,7 @@ struct SSDPScanPhaseTests {
 
     @Test("devices from SSDP have source .ssdp when accepted by filter")
     func devicesFromSSDPHaveCorrectSource() async {
-        let phase = SSDPScanPhase()
+        let phase = Self.offlinePhase(replies: Self.lanReplies, fetches: MockSSDPDescriptionFetcher())
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -218,8 +245,8 @@ struct SSDPScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
-        // If any devices are found, they should have source .ssdp
         let devices = await accumulator.snapshot()
+        #expect(devices.map(\.ipAddress) == ["192.168.1.20"])
         for device in devices {
             #expect(device.source == .ssdp)
         }
@@ -227,7 +254,7 @@ struct SSDPScanPhaseTests {
 
     @Test("devices from SSDP have nil hostname and nil macAddress")
     func devicesFromSSDPHaveNilOptionalFields() async {
-        let phase = SSDPScanPhase()
+        let phase = Self.offlinePhase(replies: Self.lanReplies, fetches: MockSSDPDescriptionFetcher())
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -239,6 +266,7 @@ struct SSDPScanPhaseTests {
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
         let devices = await accumulator.snapshot()
+        #expect(devices.count == 1)
         for device in devices {
             #expect(device.hostname == nil)
             #expect(device.macAddress == nil)
@@ -306,4 +334,9 @@ private actor SSDPProgressCollector {
     private var _values: [Double] = []
     func append(_ v: Double) { _values.append(v) }
     var values: [Double] { _values }
+}
+
+private actor MockSSDPDescriptionFetcher {
+    private(set) var urls: [URL] = []
+    func record(_ url: URL) { urls.append(url) }
 }

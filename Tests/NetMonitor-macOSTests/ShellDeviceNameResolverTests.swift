@@ -11,7 +11,7 @@ struct ShellDeviceNameResolverTests {
     // so we test the public API with real system commands where safe, and document
     // integration gaps for network-dependent resolution.
 
-    @Test("resolveName returns nil for RFC 5737 documentation IP (no PTR record)")
+    @Test("resolveName returns nil for RFC 5737 documentation IP (no PTR record)", .liveNetwork)
     func resolveNameReturnsNilForDocumentationIP() async {
         let resolver = ShellDeviceNameResolver()
         // 192.0.2.1 is TEST-NET-1 (RFC 5737) — no real PTR record exists
@@ -22,21 +22,21 @@ struct ShellDeviceNameResolverTests {
         _ = name // no crash or hang is the success condition
     }
 
-    @Test("resolveName returns nil for empty string input")
+    @Test("resolveName returns nil for empty string input", .liveNetwork)
     func resolveNameReturnsNilForEmptyInput() async {
         let resolver = ShellDeviceNameResolver()
         let name = await resolver.resolveName(for: "")
         #expect(name == nil, "Empty IP should resolve to nil")
     }
 
-    @Test("resolveName returns nil for non-IP garbage input")
+    @Test("resolveName returns nil for non-IP garbage input", .liveNetwork)
     func resolveNameReturnsNilForGarbageInput() async {
         let resolver = ShellDeviceNameResolver()
         let name = await resolver.resolveName(for: "not-an-ip-address")
         #expect(name == nil, "Non-IP input should resolve to nil")
     }
 
-    @Test("resolveName resolves localhost (127.0.0.1) to a name")
+    @Test("resolveName resolves localhost (127.0.0.1) to a name", .liveNetwork)
     func resolveNameResolvesLocalhost() async {
         let resolver = ShellDeviceNameResolver()
         let name = await resolver.resolveName(for: "127.0.0.1")
@@ -48,7 +48,7 @@ struct ShellDeviceNameResolverTests {
         // nil is also acceptable if DNS is not configured for loopback
     }
 
-    @Test("resolveName does not return the IP itself as hostname")
+    @Test("resolveName does not return the IP itself as hostname", .liveNetwork)
     func resolveNameDoesNotReturnIPAsHostname() async {
         let resolver = ShellDeviceNameResolver()
         // Use an IP that definitely won't resolve to itself
@@ -59,7 +59,7 @@ struct ShellDeviceNameResolverTests {
         }
     }
 
-    @Test("resolveName completes within reasonable time for unreachable IP")
+    @Test("resolveName completes within reasonable time for unreachable IP", .liveNetwork)
     func resolveNameCompletesWithinReasonableTime() async {
         let resolver = ShellDeviceNameResolver()
         let start = Date()
