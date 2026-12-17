@@ -16,12 +16,16 @@ final class GatewayService: GatewayServiceProtocol {
         let join: JoinToken
         /// The phone's addresses and the routed gateway when it started (`network(addresses:routedGateway:)`);
         /// nil when either could not be read.
-        let network: String?
+        /// What could be read of the network when the detection started.
+        let network: NetworkEvidence
         let request: Int
     }
 
     private var finished: Finished?
     private var history: [Double] = []
+    /// Where and under which join the history was measured, kept apart from the last result.
+    private var historyEvidence = NetworkEvidence.unreadable
+    private var historyJoin: JoinToken?
     private var requestsStarted = 0
     private var requestsRunning = 0
     private let joinClock: NetworkJoinClock
@@ -45,17 +49,9 @@ final class GatewayService: GatewayServiceProtocol {
         NetworkUtilities.detectLocalIPv4Network().map { "\($0.interfaceAddress)/\($0.netmask)" }
     }
 
-    /// What the app can read of which network the phone is on: its addresses and the gateway
-    /// the routing table names. nil when either cannot be read, and then nothing proves a
-    /// network is the same one. Two networks alike in all three still read the same.
-    nonisolated static func network(addresses: String?, routedGateway: String?) -> String? {
-        guard let addresses, let routedGateway else { return nil }
-        return "\(addresses) via \(routedGateway)"
-    }
-
-    /// `network(addresses:routedGateway:)` as the system reads now.
-    nonisolated static func networkNow() -> String? {
-        network(addresses: localAddresses(), routedGateway: NetworkUtilities.detectRoutedGateway())
+    /// What the system reads now of which network the phone is on.
+    nonisolated static func evidenceNow() -> NetworkEvidence {
+        NetworkEvidence(addresses: localAddresses(), routedGateway: NetworkUtilities.detectRoutedGateway())
     }
 
     init(
@@ -83,40 +79,46 @@ final class GatewayService: GatewayServiceProtocol {
 
     /// The routed gateway's recent latencies on this network (newest first, max 60), for the
     /// dashboard's jitter and stability chart. A guessed host's replies are not among them.
+    /// The history has its own record of where it was measured: a later look that could read
+    /// nothing must not carry it onto another network.
     var latencyHistory: [Double] {
-        current == nil ? [] : history
+        guard current != nil, continues(from: historyEvidence, under: historyJoin, to: evidenceNow(), under: joinClock.token(for: nil)) else {
+            return []
+        }
+        return history
     }
 
-    /// The stored result while it is this network's, checked afresh on every read (#722):
-    /// - when the phone's addresses and the routed gateway can be read, both now and when the
-    ///   detection started, they decide: the same, it stands; different, it ends, whatever
-    ///   the join clock says (a join can be reported before the interface and route settle);
-    /// - when either cannot be read, only the join vouches for it: it stands under the join
-    ///   it was measured under (unreadable is not proof of a move) and not after another
-    ///   (nor proof of none; every resume counts as a join).
+    /// The stored result while it is this network's, checked afresh on every read (#722).
+    /// What can be read of the network, now and when the detection started, is compared part
+    /// by part (`NetworkEvidence`):
+    /// - a part that differs ends the result, whatever the join clock says (a join can be
+    ///   reported before the interface and route settle);
+    /// - every part readable and equal, it stands, also after a join (a resume on the same
+    ///   network);
+    /// - otherwise nothing is proved, and only the join vouches: it stands under the join it
+    ///   was measured under and not after another (every resume counts as a join).
     /// Once it ends it is gone, whatever the network reads later.
     private var current: Finished? {
         guard let finished, !hasLeftItsNetwork else { return nil }
-        let stands = switch reading(of: finished.network) {
-        case .same: true
-        case .different: false
-        case .unknown: finished.join == joinClock.token(for: nil)
-        }
-        guard stands else {
+        guard continues(from: finished.network, under: finished.join, to: evidenceNow(), under: joinClock.token(for: nil)) else {
             hasLeftItsNetwork = true
             return nil
         }
         return finished
     }
 
-    private enum NetworkReading {
-        case same, different, unknown
+    private func evidenceNow() -> NetworkEvidence {
+        NetworkEvidence(addresses: addresses(), routedGateway: routedGateway())
     }
 
-    /// How the network reads now against `network`, as read earlier.
-    private func reading(of network: String?) -> NetworkReading {
-        guard let network, let now = Self.network(addresses: addresses(), routedGateway: routedGateway()) else { return .unknown }
-        return network == now ? .same : .different
+    /// Whether something measured on `evidence` under `join` is still about the network that
+    /// reads as `later` under `laterJoin`.
+    private func continues(from evidence: NetworkEvidence, under join: JoinToken?, to later: NetworkEvidence, under laterJoin: JoinToken) -> Bool {
+        switch evidence.compared(to: later) {
+        case .same: true
+        case .different: false
+        case .unknown: join == laterJoin
+        }
     }
 
     var gateway: GatewayInfo? {
@@ -136,7 +138,7 @@ final class GatewayService: GatewayServiceProtocol {
         let request = requestsStarted
         let join = joinClock.token(for: nil)
         let routed = routedGateway()
-        let network = Self.network(addresses: addresses(), routedGateway: routed)
+        let network = NetworkEvidence(addresses: addresses(), routedGateway: routed)
         guard let address = routed ?? subnetGuess() else {
             lastError = "Could not detect gateway"
             record(Finished(detection: .unavailable(guess: nil), join: join, network: network, request: request))
@@ -152,7 +154,7 @@ final class GatewayService: GatewayServiceProtocol {
         // of it, even if it reads the same now (A, then B, then A again). Only the join count
         // says so. And under one join, a network that reads differently from when the probe
         // started is another network. Either way this call established nothing.
-        guard join == joinClock.token(for: nil), reading(of: network) != .different else { return nil }
+        guard join == joinClock.token(for: nil), network.compared(to: evidenceNow()) != .different else { return nil }
 
         let measured = GatewayInfo(ipAddress: address, macAddress: nil, vendor: nil, latency: latency)
         let detection: GatewayDetection = routed == nil ? .unavailable(guess: measured) : .routed(measured)
@@ -166,9 +168,14 @@ final class GatewayService: GatewayServiceProtocol {
         if let finished, finished.request > result.request {
             return
         }
-        if current == nil {
+        // The history goes on only where the last result still stands and the history's own
+        // network is this result's: an unreadable look in between proves nothing about it.
+        if current == nil || !continues(from: historyEvidence, under: historyJoin, to: result.network, under: result.join) {
             history = []
+            historyEvidence = .unreadable
         }
+        historyEvidence = result.network.filled(from: historyEvidence)
+        historyJoin = result.join
         if let latency = result.detection.routedGateway?.latency {
             history = Array(([latency] + history).prefix(Self.maxHistory))
         }

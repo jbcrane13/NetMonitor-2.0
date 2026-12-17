@@ -12,7 +12,7 @@ struct BackgroundTaskEnvironment {
     var widgetDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
     var joinClock: NetworkJoinClock = .shared
     /// What the app can read of which network the phone is on.
-    var networkIdentity: @Sendable () -> String? = { GatewayService.networkNow() }
+    var networkIdentity: @Sendable () -> NetworkEvidence = { GatewayService.evidenceNow() }
     /// nil runs the checks against the app's saved targets.
     var checkMonitoringTargets: (@MainActor () async -> Void)?
     /// nil measures and saves a health sample.
@@ -51,9 +51,9 @@ struct WidgetRun {
     /// Taken before the run measures anything. A run writes only under this same join: after
     /// any join the phone may have been on another network for part of the run.
     let join: JoinToken
-    /// Which network the run started on, nil when it could not be read. It says whether what
-    /// the widget already holds is this network's.
-    let network: String?
+    /// What could be read of the network the run started on. It says whether what the widget
+    /// already holds is this network's.
+    let network: NetworkEvidence
     let expiry = BackgroundTaskExpiry()
 }
 
@@ -66,34 +66,31 @@ extension BackgroundTaskService {
     }
 
     /// Writes what `run` found to the widget's defaults and returns the routed gateway it
-    /// saved. The widget shows one network (#722):
+    /// saved. The widget shows one network (#722); what can be read of the network is
+    /// compared part by part (`NetworkEvidence`):
     /// - a run writes nothing once its task has expired, after any join since it started, or
-    ///   when the network reads differently now from when it started;
+    ///   when any part of the network reads differently now from when it started;
     /// - of two runs, the one that started later holds the newer measurement, and an older one
     ///   never writes over it. An overtaken sync may still add the public IP it fetched, but
-    ///   only to a snapshot published under its own join on a network that reads as its own;
-    /// - a run with no public IP of its own keeps the saved one only if the saved values are
-    ///   this network's: it reads the same, or it cannot be read now and could not be then and
-    ///   they were saved under this join. Otherwise it removes it.
+    ///   only under its own join and with proof: every part of its network readable and equal
+    ///   to the saved snapshot's;
+    /// - a run with no public IP of its own keeps the saved one on proof of the same network,
+    ///   or, under the join the snapshot was saved under, while no readable part differs.
+    ///   Otherwise it removes it.
     func publishWidgetSnapshot(
         of run: WidgetRun, in environment: BackgroundTaskEnvironment, publicIP: String? = nil
     ) -> (published: Bool, router: GatewayInfo?) {
-        func readDifferently(_ one: String?, _ other: String?) -> Bool {
-            guard let one, let other else { return false }
-            return one != other
-        }
-        guard environment.joinClock.isCurrent(run.join), !readDifferently(run.network, environment.networkIdentity()) else {
+        guard environment.joinClock.isCurrent(run.join), run.network.compared(to: environment.networkIdentity()) != .different else {
             return (false, nil)
         }
         let defaults = environment.widgetDefaults
-        let saved = defaults.string(forKey: AppSettings.Keys.widgetNetwork)
+        let savedNetwork = NetworkEvidence(saved: defaults.string(forKey: AppSettings.Keys.widgetNetwork))
+        let continuity = run.network.compared(to: savedNetwork)
+        let savedUnderThisJoin = lastWidgetPublishJoin == run.join
         let isNewest = run.number > lastWidgetRunPublished
-        // Under one join the join vouches where the network cannot be read at all; a network
-        // read on one side only proves nothing.
-        let savedUnderThisJoin = lastWidgetPublishJoin == run.join && run.network == saved
-        let addsPublicIP = publicIP != nil && run.number > lastPublicIPRunPublished && savedUnderThisJoin
+        let addsPublicIP = publicIP != nil && run.number > lastPublicIPRunPublished && savedUnderThisJoin && continuity == .same
         guard isNewest || addsPublicIP else { return (false, nil) }
-        let savedIsThisNetworks = savedUnderThisJoin || (run.network != nil && run.network == saved)
+        let savedIsThisNetworks = continuity == .same || (savedUnderThisJoin && continuity == .unknown)
         // A guessed host may not be the router: its latency is not the widget's gateway latency.
         let router = environment.gatewayService.detection?.routedGateway
         let published = run.expiry.unlessExpired {
@@ -105,7 +102,7 @@ extension BackgroundTaskService {
                 defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
                 // No routed gateway, or one that did not answer, removes the last value.
                 defaults.set(router?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
-                defaults.set(run.network, forKey: AppSettings.Keys.widgetNetwork)
+                defaults.set(run.network.saved, forKey: AppSettings.Keys.widgetNetwork)
                 if publicIP == nil, !savedIsThisNetworks {
                     defaults.removeObject(forKey: AppSettings.Keys.widgetPublicIP)
                 }

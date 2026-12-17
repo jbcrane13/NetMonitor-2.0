@@ -232,4 +232,79 @@ struct GatewayNetworkIdentityTests {
         await map.startScan()
         #expect(ping.pingCallCount == 2)
     }
+
+    // MARK: - Only part of the network can be read (reviews, round 9)
+
+    /// The phone's addresses cannot be read (a wired adapter, say), but the routing table can.
+    /// Under one join, a gateway that changed is still another network.
+    @Test func aResultEndsWhenOnlyTheGatewayCanBeReadAndItChanges() async {
+        addresses.value = nil
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+        #expect(svc.gateway != nil)
+
+        route.value = "192.168.1.254"
+        #expect(svc.gateway == nil)
+        #expect(svc.latencyHistory.isEmpty)
+    }
+
+    /// The same for a probe that is out when the gateway changes: this call established
+    /// nothing, and nothing is stored.
+    @Test func aProbeIsDroppedWhenOnlyTheGatewayCanBeReadAndItChangesBeforeItEnds() async {
+        addresses.value = nil
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
+        let probe = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+
+        route.value = "192.168.1.254"
+        ping.finishHeldStreams()
+        #expect(await probe.value == nil)
+        #expect(svc.gateway == nil)
+    }
+
+    /// And with only the addresses readable: addresses that changed are another network.
+    @Test func aResultEndsWhenOnlyTheAddressesCanBeReadAndTheyChange() async {
+        let svc = service(answeringPing(), routed: nil, guess: router)
+        await svc.detectGateway()
+        #expect(svc.gateway != nil)
+
+        addresses.value = "10.0.0.20/24"
+        #expect(svc.gateway == nil)
+    }
+
+    /// The router answers on A. A look then reads nothing at all, and the next, under the
+    /// same join, reads B. B's history starts with B's own reply: the unreadable look in
+    /// between proved nothing about where the history was measured.
+    @Test func historyDoesNotCrossAnUnreadableLookOntoAnotherNetwork() async {
+        let ping = answeringPing()
+        let svc = service(ping, routed: router)
+        await svc.detectGateway()
+        #expect(svc.latencyHistory == [10])
+
+        addresses.value = nil
+        route.value = nil
+        #expect(await svc.detectGateway() == .unavailable(guess: nil))
+
+        addresses.value = "10.0.0.20/24"
+        route.value = "10.0.0.1"
+        ping.mockResults = [PingResult(sequence: 1, host: "10.0.0.1", ttl: 64, time: 7, isTimeout: false)]
+        await svc.detectGateway()
+        #expect(svc.latencyHistory == [7])
+    }
+
+    /// With the last look unreadable, the history is still not given out on what reads as
+    /// another network.
+    @Test func historyIsNotGivenOutOnWhatReadsAsAnotherNetworkAfterAnUnreadableLook() async {
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+        addresses.value = nil
+        route.value = nil
+        await svc.detectGateway()
+
+        addresses.value = "10.0.0.20/24"
+        route.value = "10.0.0.1"
+        #expect(svc.latencyHistory.isEmpty)
+    }
 }

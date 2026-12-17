@@ -87,9 +87,17 @@ struct BackgroundTaskWidgetGatewayTests {
     ) -> BackgroundTaskEnvironment {
         BackgroundTaskEnvironment(
             gatewayService: gateway, publicIPService: publicIP, widgetDefaults: defaults,
-            joinClock: join, networkIdentity: { [addresses] in addresses.value },
+            joinClock: join, networkIdentity: { [addresses] in Self.evidence(addresses.value) },
             checkMonitoringTargets: {}, recordHealthSample: { _ in }, reloadWidgets: { [reloads] in reloads.times += 1 }
         )
+    }
+
+    /// A test names a network by its addresses alone ("192.168.1.20/24", behind this suite's
+    /// router), or in the stored form "addresses via gateway" with either part left empty for
+    /// one that cannot be read. nil: nothing can be read.
+    nonisolated private static func evidence(_ text: String?) -> NetworkEvidence {
+        guard let text else { return .unreadable }
+        return text.contains(" via ") ? NetworkEvidence(saved: text) : NetworkEvidence(addresses: text, routedGateway: "192.168.1.1")
     }
 
     private func run(_ handler: Handler, _ task: FakeTask = FakeTask(), defaults: UserDefaults) async {
@@ -513,5 +521,74 @@ extension BackgroundTaskWidgetGatewayTests {
         await run(handler, defaults: defaults)
         #expect(defaults.string(forKey: latencyKey) == "12 ms")
         #expect(reloads.times == 0)
+    }
+
+    // MARK: - Only part of the network can be read (reviews, round 9)
+
+    /// A sync on A is held in its fetch and overtaken by a refresh. `before` and `after` are
+    /// what can be read of the network when each starts, under one join.
+    private func overtakenSync(before: String?, after: String?, defaults: UserDefaults) async {
+        let service = makeService(defaults: defaults)
+        addresses.value = before
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let sync = Task { await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
+        await waitUntil { publicIP.fetchCallCount == 1 }
+        #expect(publicIP.fetchCallCount == 1)
+
+        addresses.value = after
+        let later = MockGatewayService()
+        later.gateway = GatewayInfo(ipAddress: "192.168.1.254", latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: later, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+
+        release.finish()
+        await sync.value
+    }
+
+    /// The addresses cannot be read either time, but the gateways can and differ: A's public
+    /// IP must not be added beside B's latency.
+    @Test func anOvertakenSyncDoesNotAddItsPublicIPWhenOnlyTheGatewaysCanBeReadAndDiffer() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        await overtakenSync(before: " via 192.168.1.1", after: " via 192.168.1.254", defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
+    /// Without proof of the same network an overtaken sync adds nothing, even when no part
+    /// that can be read differs: unreadable is not the same.
+    @Test(arguments: [nil, " via 192.168.1.1", "192.168.1.20/24 via "])
+    func anOvertakenSyncAddsNoPublicIPWithoutProofOfTheSameNetwork(network: String?) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        await overtakenSync(before: network, after: network, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
+    /// A refresh with no public IP of its own, under the join the snapshot was saved under:
+    /// it keeps the saved one while no readable part differs, and removes it when one does.
+    @Test(arguments: [
+        (nil, nil, true), (" via 192.168.1.1", " via 192.168.1.1", true), (" via 192.168.1.1", " via 192.168.1.254", false),
+        ("192.168.1.20/24 via ", "10.0.0.20/24 via ", false)
+    ] as [(String?, String?, Bool)])
+    func aRefreshUnderTheSameJoinKeepsThePublicIPOnlyWhileNothingReadableDiffers(saved: String?, later: String?, keeps: Bool) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        addresses.value = saved
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+        #expect(defaults.string(forKey: publicIPKey) == "203.0.113.9")
+
+        addresses.value = later
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == (keeps ? "203.0.113.9" : nil))
     }
 }

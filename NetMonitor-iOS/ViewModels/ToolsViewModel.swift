@@ -164,6 +164,10 @@ final class ToolsViewModel {
     func pingGateway() async {
         gatewayPings += 1
         let ping = gatewayPings
+        // The line shows this tap's result or nothing: an earlier tap's result comes down now,
+        // since its own timer no longer will.
+        lastGatewayResult = nil
+        lastGatewayOutcome = nil
         let found = await gatewayService.detectGateway()
         // Taps can overlap: only the latest reports, and only what its own detection found.
         guard ping == gatewayPings else { return }

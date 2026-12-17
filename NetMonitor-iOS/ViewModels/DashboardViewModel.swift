@@ -68,6 +68,8 @@ final class DashboardViewModel {
     let publicIPService: any PublicIPServiceProtocol
     let deviceDiscoveryService: any DeviceDiscoveryServiceProtocol
     let macConnectionService: any MacConnectionServiceProtocol
+    /// What can be read now of which network the phone is on (#722).
+    private let networkEvidence: @Sendable () -> NetworkEvidence
 
     init(
         networkMonitor: any NetworkMonitorServiceProtocol = NetworkMonitorService.shared,
@@ -83,8 +85,10 @@ final class DashboardViewModel {
         reviewPrompt: ReviewPromptPolicy? = nil,
         deviceSummaries: SavedDeviceSummaryModel = .shared,
         joinClock: NetworkJoinClock = .shared,
+        networkEvidence: @escaping @Sendable () -> NetworkEvidence = { GatewayService.evidenceNow() },
         now: @escaping @MainActor () -> Date = Date.init
     ) {
+        self.networkEvidence = networkEvidence
         self.networkMonitor = networkMonitor
         self.wifiService = wifiService
         self.gatewayService = gatewayService
@@ -500,6 +504,8 @@ extension DashboardViewModel {
         let found: Bool?
         /// Taken before the detection started: any join since makes the result another network's.
         let join: JoinToken
+        /// What could be read of the network then: a part that reads differently now does too.
+        let evidence: NetworkEvidence
         let isConnected: Bool
         let connectionType: ConnectionType
     }
@@ -515,7 +521,8 @@ extension DashboardViewModel {
     /// The last result, while the phone is still on the network and path it was made on.
     private var currentGatewayResult: GatewayResult? {
         guard let result = gatewayResult, joinClock.isCurrent(result.join),
-              result.isConnected == isConnected, result.connectionType == connectionType
+              result.isConnected == isConnected, result.connectionType == connectionType,
+              result.evidence.compared(to: networkEvidence()) != .different
         else {
             return nil
         }
@@ -525,6 +532,7 @@ extension DashboardViewModel {
     private struct AnsweringGateway {
         let ip: String
         let join: JoinToken
+        let evidence: NetworkEvidence
         let isConnected: Bool
         let connectionType: ConnectionType
     }
@@ -535,29 +543,34 @@ extension DashboardViewModel {
     /// either way, and leaves an earlier answer on this network and path standing. A detection
     /// the phone changed network or path during describes neither and is dropped: the path
     /// monitor's first report is not a join, so the path is compared too.
-    private func recordGatewayResult(startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType)) {
-        guard joinClock.isCurrent(join), path == (isConnected, connectionType) else {
+    private func recordGatewayResult(
+        startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType), evidence: NetworkEvidence
+    ) {
+        guard joinClock.isCurrent(join), path == (isConnected, connectionType), evidence.compared(to: networkEvidence()) != .different else {
             gatewayResult = nil
             answeringGateway = nil
             gatewayNeedsAnotherLook = true
             return
         }
         gatewayNeedsAnotherLook = false
-        // An answer under another join or on another path is not this network's history.
+        // An answer under another join, on another path, or where any part of the network read
+        // differently is not this network's history: the same router address on another
+        // network has not answered here.
         if let answered = answeringGateway,
-           answered.join != join || (answered.isConnected, answered.connectionType) != path {
+           answered.join != join || (answered.isConnected, answered.connectionType) != path
+           || answered.evidence.compared(to: evidence) == .different {
             answeringGateway = nil
         }
         var found: Bool?
         if let router = gatewayService.detection?.routedGateway {
             if router.latency != nil {
                 answeringGateway = AnsweringGateway(
-                    ip: router.ipAddress, join: join, isConnected: path.isConnected, connectionType: path.connectionType
+                    ip: router.ipAddress, join: join, evidence: evidence, isConnected: path.isConnected, connectionType: path.connectionType
                 )
             }
             found = router.latency != nil || router.ipAddress != answeringGateway?.ip
         }
-        gatewayResult = GatewayResult(found: found, join: join, isConnected: isConnected, connectionType: connectionType)
+        gatewayResult = GatewayResult(found: found, join: join, evidence: evidence, isConnected: isConnected, connectionType: connectionType)
     }
 
     private func readAutoRefreshSetting() {
@@ -729,12 +742,16 @@ extension DashboardViewModel {
         let held = gatewayService.detection != nil
         if held != gatewayHeld {
             if gatewayHeld {
+                // The service let its result go: what Home made of it goes too.
+                gatewayResult = nil
+                answeringGateway = nil
                 gatewayNeedsAnotherLook = true
             }
             gatewayHeld = held
         }
         if gatewayResult != nil, currentGatewayResult == nil {
             gatewayResult = nil
+            answeringGateway = nil
             gatewayNeedsAnotherLook = true
         }
     }
@@ -751,6 +768,7 @@ extension DashboardViewModel {
     private func lookForGateway() async -> GatewayLook {
         let join = joinClock.token(for: nil)
         let path = (isConnected: isConnected, connectionType: connectionType)
+        let evidence = networkEvidence()
         let found = await gatewayService.detectGateway()
         if Task.isCancelled {
             // A probe cut short says nothing about the router, so what was known stands and
@@ -763,7 +781,7 @@ extension DashboardViewModel {
             gatewayNeedsAnotherLook = true
             return .dropped
         }
-        recordGatewayResult(startedUnder: join, on: path)
+        recordGatewayResult(startedUnder: join, on: path, evidence: evidence)
         return .finished
     }
 }

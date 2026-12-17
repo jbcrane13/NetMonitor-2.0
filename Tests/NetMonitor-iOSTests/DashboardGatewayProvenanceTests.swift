@@ -36,7 +36,8 @@ struct DashboardGatewayProvenanceTests {
             pingService: anchorPing,
             activityLog: ToolActivityLog(),
             userDefaults: defaults,
-            joinClock: join
+            joinClock: join,
+            networkEvidence: { [addresses, route] in NetworkEvidence(addresses: addresses.value, routedGateway: route.value) }
         )
     }
 
@@ -410,6 +411,61 @@ struct DashboardGatewayProvenanceTests {
         await vm.autoRefreshTick()
         #expect(gateway.detectCallCount == 2)
         await expectNoFurtherLook(vm)
+    }
+
+}
+
+extension DashboardGatewayProvenanceTests {
+    // MARK: - Home's own records belong to the network they were made on (reviews, round 9)
+
+    /// In Manual nothing looks again by itself. A NO GATEWAY made on one network must not go
+    /// on showing once any part of the network reads differently, join or no join.
+    @Test func inManualNoGatewayDoesNotOutliveTheNetworkItWasMadeOn() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 2)
+        await vm.refresh()
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == .noGateway)
+
+        addresses.value = "10.0.0.20/24"
+        #expect(vm.monitoringBadge == .manual)
+        await vm.autoRefreshTick()
+        #expect(vm.monitoringBadge == .manual)
+        #expect(gateway.detectCallCount == 2)
+    }
+
+    /// Another network whose router has the same address: under the same join, with only the
+    /// phone's own addresses reading differently. Its router has not answered here, so its
+    /// silence is not NO GATEWAY. `interval` 0 is Manual.
+    @Test(arguments: [0, 60])
+    func aRouterAddressReusedOnAnotherNetworkHasNotAnsweredThere(interval: Int) async {
+        defaults.set(interval, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM()
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: 2)
+        await vm.refresh()
+
+        addresses.value = "10.0.0.20/24"
+        gateway.gateway = GatewayInfo(ipAddress: routerAddress, latency: nil)
+        await vm.refresh()
+        #expect(vm.monitoringBadge == (interval == 0 ? .manual : .live))
+    }
+
+    /// The same when the service lets its result go and the tick sees it: the earlier answer
+    /// goes with it.
+    @Test func anAnswerDoesNotOutliveAResultTheServiceLetGo() async {
+        defaults.set(60, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+        await vm.autoRefreshTick()
+
+        addresses.value = "10.0.0.20/24"
+        ping.mockResults = []
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+        #expect(vm.monitoringBadge == .live)
     }
 
     /// The router answers; one read of the routing table then names no gateway; the next names

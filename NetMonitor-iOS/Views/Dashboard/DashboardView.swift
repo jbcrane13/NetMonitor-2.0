@@ -89,7 +89,10 @@ struct DashboardView: View {
                     viewModel.refreshAvailableNetworks()
                 }
                 .onChange(of: viewModel.isRefreshing) { _, isRefreshing in
-                    if !isRefreshing {
+                    // Only while Home is on screen (its loop is running): a refresh that ends
+                    // after Home has gone starts nothing. The launch refresh, which ends
+                    // before the loop starts, is followed up by the task above.
+                    if !isRefreshing, viewModel.isAutoRefreshing {
                         refreshHealthIfNeeded()
                     }
                 }

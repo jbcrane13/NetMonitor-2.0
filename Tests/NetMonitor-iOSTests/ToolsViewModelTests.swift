@@ -304,6 +304,9 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayOutcome == (secondAnswers ? .answered : .timedOut))
     }
 
+}
+
+extension ToolsViewModelTests {
     /// A tap whose probe is dropped (the phone joined a network while it was out) has measured
     /// nothing. The earlier tap's result, still held by the service, is not this tap's: the
     /// tool shows and logs nothing for it.
@@ -358,6 +361,52 @@ struct ToolsViewModelTests {
         #expect(log.entries.isEmpty)
         #expect(vm.lastGatewayResult == nil)
         #expect(vm.lastGatewayOutcome == nil)
+    }
+
+    /// A second tap whose probe is slow: the first tap's result comes down when the second
+    /// starts, and the first tap's timer, which no longer clears anything, leaves the line
+    /// empty until the second tap has a result of its own.
+    @Test func aSlowSecondTapDoesNotLeaveTheFirstTapsResultUp() async throws {
+        let ping = MockPingService()
+        ping.mockResults = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 12, isTimeout: false)]
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let gatewayService = GatewayService(
+            pingService: ping, routedGateway: { "192.168.1.1" }, subnetGuess: { nil }, addresses: { "192.168.1.20/24" }, joinClock: join
+        )
+        // Each tap's result has its own lifetime; only the first tap's ends in this test.
+        let (lifetime, endLifetime) = AsyncStream<Void>.makeStream()
+        let (secondLifetime, _) = AsyncStream<Void>.makeStream()
+        let lifetimesStarted = Shifting(0)
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: ToolActivityLog(),
+            gatewayResultLifetime: { [lifetimesStarted] in
+                let mine = lifetimesStarted.value
+                lifetimesStarted.value = mine + 1
+                for await _ in mine == 0 ? lifetime : secondLifetime {}
+            }
+        )
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        let firstTimer = try #require(vm.gatewayResultClearing)
+        await waitUntil { lifetimesStarted.value == 1 }
+
+        ping.holdsStreamOpen = true
+        let second = Task { await vm.pingGateway() }
+        #expect(await received(2, from: ping.probeStarts.stream))
+        #expect(vm.lastGatewayResult == nil)
+        #expect(vm.lastGatewayOutcome == nil)
+
+        endLifetime.finish()
+        await firstTimer.value
+        #expect(vm.lastGatewayResult == nil)
+
+        ping.mockResults = []
+        ping.finishHeldStreams()
+        await second.value
+        #expect(vm.lastGatewayResult == "192.168.1.1 • timeout")
+        #expect(vm.lastGatewayOutcome == .timedOut)
     }
 
     /// The result line comes down after a while. An earlier tap's timer must not take down a

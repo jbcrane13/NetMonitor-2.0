@@ -51,7 +51,7 @@ To add a new model version, create `SchemaV2` conforming to `VersionedSchema` an
 | Monitoring | `autoRefreshInterval`, `backgroundRefreshEnabled`, `selectedNetworkProfileID` | `UserDefaults.standard` |
 | Notifications | `targetDownAlertEnabled`, `highLatencyAlertEnabled`, `highLatencyThreshold`, `newDeviceAlertEnabled` | `UserDefaults.standard` |
 | Appearance | `selectedTheme`, `selectedAccentColor` | `UserDefaults.standard` |
-| Widget | `widgetIsConnected`, `widgetConnectionType`, `widgetSSID`, `widgetPublicIP`, `widgetGatewayLatency`, `widgetNetwork` (the network the saved gateway latency and public IP were measured on, #722), `widgetDeviceCount`, `widgetDownloadSpeed`, `widgetUploadSpeed` | App Group suite (`group.com.blakemiller.netmonitor`) |
+| Widget | `widgetIsConnected`, `widgetConnectionType`, `widgetSSID`, `widgetPublicIP`, `widgetGatewayLatency`, `widgetNetwork` (what could be read of the network the saved gateway latency and public IP were measured on, as "addresses via gateway" with an unreadable part left empty, #722), `widgetDeviceCount`, `widgetDownloadSpeed`, `widgetUploadSpeed` | App Group suite (`group.com.blakemiller.netmonitor`) |
 
 ### Typed Accessors
 
