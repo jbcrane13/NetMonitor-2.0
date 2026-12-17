@@ -57,9 +57,9 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private var completedScanProfile: NetworkProfile?
     private static let logger = Logger(subsystem: "com.netmonitor", category: "discovery")
     private let joinClock: NetworkJoinClock
-    /// The scan's phases; tests pass a fixture (#628).
     /// How long a scan asked for after a stop waits for the stopped scan to leave.
     private let stoppedScanGrace: Duration
+    /// The scan's phases; tests pass a fixture (#628).
     private let pipelineFactory: @MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline
 
     // MARK: - Private scan filter / target types
@@ -91,6 +91,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private let userDefaults: UserDefaults
 
     private var scanTask: Task<Void, Never>?
+    /// The reservation `scanTask` runs.
+    private var scanTaskScan = 0
+    /// Scans whose task has not ended yet: the running one, and any stopped one still winding down.
+    private var unfinished: Set<Int> = []
+    /// Who waits for a scan's task to end (`wait(forScan:atMost:)`), by reservation.
+    private var leaveWaiters: [Int: [UUID: AsyncStream<Void>.Continuation]] = [:]
     /// The latest scan to take the scan slot (`reserveScan`).
     private var reservedScan = 0
     /// Who waits to hear what became of each scan, by reservation (`answer`).
@@ -660,17 +666,20 @@ extension DeviceDiscoveryService {
     private func runScan(subnet: String?, profile: NetworkProfile?) async -> ScanOutcome {
         guard let scan = reserveScan() else { return .notStarted }
         scanningProfile = profile
-        let leaving = scanTask
+        let leaving = scanTask.map { _ in scanTaskScan }
         let grace = stoppedScanGrace
+        unfinished.insert(scan)
+        scanTaskScan = scan
         // The caller waits for the scan's outcome, not for its task: a scan that is stopped or
         // ended by a network change answers at once, even when its task is held in a step that
         // doesn't notice the cancel.
         return await withCheckedContinuation { caller in
             callers[scan] = caller
             scanTask = Task {
-                await Self.wait(for: leaving, atMost: grace)
+                await self.wait(forScan: leaving, atMost: grace)
                 let outcome = await self.performScan(scan, subnet: subnet, profile: profile)
                 self.answer(scan, outcome)
+                self.taskEnded(scan)
             }
         }
     }
@@ -681,16 +690,15 @@ extension DeviceDiscoveryService {
         callers.removeValue(forKey: scan)?.resume(returning: outcome)
     }
 
-    /// Returns once `task` has ended or `limit` has passed, whichever is first: a stopped scan held
-    /// in a step with no timeout of its own (a command to the Mac) must not keep the next scan, and
-    /// the scan button, waiting forever. The stopped scan publishes nothing either way.
-    private static func wait(for task: Task<Void, Never>?, atMost limit: Duration) async {
-        guard let task else { return }
+    /// Returns once the task of `scan` has ended or `limit` has passed, whichever is first: a
+    /// stopped scan held in a step with no timeout of its own (a command to the Mac) must not keep
+    /// the next scan, and the scan button, waiting forever. The stopped scan publishes nothing
+    /// either way. Nothing is left waiting on the stuck task afterwards.
+    private func wait(forScan scan: Int?, atMost limit: Duration) async {
+        guard let scan, unfinished.contains(scan) else { return }
         let (ended, signal) = AsyncStream<Void>.makeStream()
-        let leaving = Task {
-            await task.value
-            signal.yield()
-        }
+        let waiter = UUID()
+        leaveWaiters[scan, default: [:]][waiter] = signal
         let timer = Task {
             try? await Task.sleep(for: limit)
             signal.yield()
@@ -698,8 +706,17 @@ extension DeviceDiscoveryService {
         for await _ in ended {
             break
         }
-        leaving.cancel()
         timer.cancel()
+        leaveWaiters[scan]?[waiter] = nil
+        if leaveWaiters[scan]?.isEmpty == true {
+            leaveWaiters[scan] = nil
+        }
+    }
+
+    /// The task of `scan` has ended: whoever waited for it to leave goes on.
+    private func taskEnded(_ scan: Int) {
+        unfinished.remove(scan)
+        leaveWaiters.removeValue(forKey: scan)?.values.forEach { $0.yield() }
     }
 
     /// Whether `scan` is the running scan: false once it is stopped or a later scan has the slot.
@@ -739,7 +756,7 @@ extension DeviceDiscoveryService {
             // Its caller hears now, whatever its task does.
             answer(reservedScan, .stopped)
             running.cancel()
-            await Self.wait(for: running, atMost: stoppedScanGrace)
+            await wait(forScan: scanTaskScan, atMost: stoppedScanGrace)
             guard change == networkChanges else { return }
             // Still there after the wait: held in a step with no timeout of its own (a command to
             // the Mac). It is let go of; cancelled and without the slot, it publishes nothing.

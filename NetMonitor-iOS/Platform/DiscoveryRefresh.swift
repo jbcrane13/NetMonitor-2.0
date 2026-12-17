@@ -90,6 +90,9 @@ final class DiscoveryRefresh {
     /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet.
     func networkChanged(to profile: NetworkProfile?) async {
         guard allowsAutomaticScan(.networkChange) else { return }
+        // As before any automatic scan of the phone's network: it stands in for that network's
+        // replacement scan.
+        willScan()
         await rescan(profile)
     }
 
@@ -112,8 +115,20 @@ final class DiscoveryRefresh {
         await turn()
         guard !Task.isCancelled else { return nil }
         // No suspension since the check, so the service takes this scan.
-        let outcome = await discovery.scan(profile: profile)
-        return outcome.finished.map { Scanned(network: profile, finished: $0) }
+        let target = admitted(profile)
+        let outcome = await discovery.scan(profile: target)
+        return outcome.finished.map { Scanned(network: target, finished: $0) }
+    }
+
+    /// The network to scan for a request that waited its turn. A manual network someone picked is
+    /// scanned as asked. The phone's network is detected again now: the phone may have moved while
+    /// the request waited, and the profile read before the wait would send the old network's
+    /// addresses onto the new one. When nothing is detected the profile asked for is kept.
+    private func admitted(_ profile: NetworkProfile?) -> NetworkProfile? {
+        if let profile, !(profile.isLocal && profile.discoveryMethod == .auto) {
+            return profile
+        }
+        return network() ?? profile
     }
 
     /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil

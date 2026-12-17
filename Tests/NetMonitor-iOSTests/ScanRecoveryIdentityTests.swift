@@ -141,6 +141,37 @@ struct ScanRecoveryIdentityTests {
         #expect(state.scanned == [Self.office.id], "one scan of the phone's network, the return's; the manual one is still replaced")
     }
 
+    @Test(.timeLimit(.minutes(1))) func aReplacementNoLongerOwedIsNotBroughtBackByARefusal() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(nil)
+        await replacements(1)
+        // While that replacement waits its turn, the refresh scans the phone's network instead.
+        recovery.scanSuperseded()
+        state.isActive = false
+        let admitted = recovery.admitReplacement(of: nil)
+
+        state.isActive = true
+        recovery.returnedToForeground()
+        await replacements(2, within: .milliseconds(150))
+
+        #expect(!admitted)
+        #expect(state.scanned.count == 1, "nothing is owed, so nothing more is scanned")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anEarlierScansRowsDoNotEndAReplacementAwaitingItsOwnReconcile() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(Self.office)
+        await replacements(1)
+        recovery.replacementCompleted(of: Self.office, scan: Self.scan(20))
+        // An earlier scan of the same network, with rows, is reconciled before the replacement.
+        recovery.scanSaved(networks: [Self.office.id], date: Date(timeIntervalSince1970: 5))
+        let afterTheEarlierSave = recovery.attempts
+        recovery.scanSaved(networks: [Self.office.id], date: Date(timeIntervalSince1970: 20))
+
+        #expect(afterTheEarlierSave == 1)
+        #expect(recovery.attempts == 0)
+    }
+
     // MARK: - Discharged by its own scan's reconcile only
 
     @Test(.timeLimit(.minutes(1))) func anotherScansReconcileDoesNotEndAReplacementNotYetSaved() async {

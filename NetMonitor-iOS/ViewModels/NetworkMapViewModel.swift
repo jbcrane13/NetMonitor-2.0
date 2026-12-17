@@ -188,7 +188,7 @@ final class NetworkMapViewModel {
         // was stopped, nor a request cancelled while it waited for its turn.
         guard let scanned = await discoveryRefresh.scanned(profile) else { return }
         // The network that was scanned: the phone may have moved while this waited its turn.
-        updateScanMetadata(for: scanned.network)
+        updateScanMetadata(for: scanned.network, devices: scanned.finished.devices)
         reviewPrompt?.recordScanCompleted()
     }
 
@@ -318,10 +318,10 @@ final class NetworkMapViewModel {
         return devices.filter { $0.networkProfileID == activeProfileID }
     }
 
-    private func updateScanMetadata(for profile: NetworkProfile?) {
+    private func updateScanMetadata(for profile: NetworkProfile?, devices: [DiscoveredDevice]) {
         guard let profile else { return }
-        // The devices the scan of `profile` left, whatever network is picked or being scanned by now.
-        let scoped = deviceDiscoveryService.cachedDevices(for: profile).filter { $0.networkProfileID == profile.id }
+        // The devices that scan found, whatever has been scanned or picked since.
+        let scoped = devices.filter { $0.networkProfileID == nil || $0.networkProfileID == profile.id }
         networkProfileManager.updateProfileScanInfo(
             id: profile.id,
             lastScanned: Date(),

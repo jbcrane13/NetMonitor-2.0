@@ -9,9 +9,9 @@ import UIKit
 /// Each network is owed its own replacement: the phone's network, and each manual network by ID.
 /// One coalesced replacement per network once the path is quiet, in the foreground only, at most
 /// `ReplacementScans.maxAttempts` per network until a scan of that network is reconciled
-/// (`scanSaved(networks:)`) or, for the phone's network, the automatic refresh scans it
-/// (`scanSuperseded()`). A replacement the app couldn't start (it left the foreground) isn't spent,
-/// and a manual network's is scheduled again on the return.
+/// (`scanSaved(networks:date:)`: the replacement's own scan, or rows of that network) or, for the
+/// phone's network, the automatic refresh scans it (`scanSuperseded()`). A scan dropped, or a
+/// replacement due, while the app is not active spends no attempt and is scheduled once it is.
 @MainActor
 final class ScanRecovery {
     static let shared = ScanRecovery(
@@ -36,8 +36,12 @@ final class ScanRecovery {
     private var manualNetworks: [UUID: NetworkProfile] = [:]
     /// Networks whose replacement could not start because the app was not in the foreground.
     private var unstarted: Set<UUID?> = []
-    /// Networks whose replacement ran to the end and is not yet known to be saved.
-    private var completed: Set<UUID?> = []
+    /// Networks whose replacement ran to the end and is not yet known to be saved, with that
+    /// scan's date: what the saved-device updater names it by.
+    private var completed: [UUID?: Date] = [:]
+    /// The dates of the last scans reconciled, for one reconciled before its caller reported it.
+    private var savedDates: [Date] = []
+    private static let savedDatesKept = 8
 
     /// Replacements started or waiting, over every network.
     var attempts: Int {
@@ -70,16 +74,22 @@ final class ScanRecovery {
         return startingReplacement
     }
 
-    /// A scan of `profile` (nil: a subnet scan) was dropped: schedule its network's replacement
-    /// while the app is in the foreground. A manual network is scanned again; the local network is
-    /// detected again.
+    /// A scan of `profile` (nil: a subnet scan) was dropped: schedule its network's replacement,
+    /// now when the app is active, otherwise once it is (`returnedToForeground()`). A manual
+    /// network is scanned again; the local network is detected again.
     func scanDropped(_ profile: NetworkProfile?) {
-        guard isActive(), rescan != nil else { return }
+        guard rescan != nil else { return }
         let manual = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
         if let manual {
             manualNetworks[manual.id] = manual
         }
-        completed.remove(manual?.id)
+        completed.removeValue(forKey: manual?.id)
+        // Not active (in the background, or behind Control Center or a system alert): the network
+        // is still owed its scan, and no attempt is spent until the app is active again.
+        guard isActive() else {
+            unstarted.insert(manual?.id)
+            return
+        }
         schedule(manual?.id)
     }
 
@@ -88,8 +98,12 @@ final class ScanRecovery {
     func admitReplacement(of profile: NetworkProfile?) -> Bool {
         let network = Self.key(profile)
         guard isActive() else {
-            owed[network]?.returnAttempt()
-            unstarted.insert(network)
+            // Parked only while still owed: one discharged while the replacement waited its turn
+            // (saved, or stood in for by the refresh) is not brought back.
+            if let replacements = owed[network] {
+                replacements.returnAttempt()
+                unstarted.insert(network)
+            }
             return false
         }
         startingReplacement = true
@@ -97,10 +111,15 @@ final class ScanRecovery {
     }
 
     /// A replacement of `profile`'s network ran to the end. Its network is owed nothing more once
-    /// a scan is next reconciled: a scan that found no devices names no network when it is saved.
-    /// One dropped before it is saved stays counted (`scanDropped`).
+    /// that very scan is reconciled (`scanSaved`, by its date): a scan that found no devices names
+    /// no network when it is saved. One dropped before it is saved stays counted (`scanDropped`).
     func replacementCompleted(of profile: NetworkProfile?, scan: FinishedScan) {
-        completed.insert(Self.key(profile))
+        let network = Self.key(profile)
+        if savedDates.contains(scan.date) {
+            discharge(network)
+        } else {
+            completed[network] = scan.date
+        }
     }
 
     /// The app is active again: a replacement that could not start while it was not is scheduled
@@ -121,18 +140,28 @@ final class ScanRecovery {
         discharge(nil)
     }
 
-    /// A scan's rows were reconciled, for `networks`: the replacements of those networks are no
-    /// longer owed. The phone's network is among them when its ID is (`phonesNetwork`).
+    /// The scan published at `date` was reconciled, with rows for `networks`: the replacements of
+    /// those networks are no longer owed, nor is the one whose own scan this was. The phone's
+    /// network is among them when its ID is (`phonesNetwork`). Another scan's reconcile ends nothing.
     func scanSaved(networks: Set<UUID>, date: Date? = nil) {
-        for network in completed {
+        if let date {
+            savedDates = Array((savedDates + [date]).suffix(Self.savedDatesKept))
+            for network in completed.filter({ $0.value == date }).keys {
+                discharge(network)
+            }
+        }
+        // By its rows, unless that network's replacement has finished and awaits its own
+        // reconcile: these rows are then an earlier scan's.
+        for network in networks where (owed[network] != nil || unstarted.contains(network)) && awaitsNoOtherScan(network, date) {
             discharge(network)
         }
-        for network in networks where owed[network] != nil || unstarted.contains(network) {
-            discharge(network)
-        }
-        if let home = phonesNetwork(), networks.contains(home) {
+        if let home = phonesNetwork(), networks.contains(home), awaitsNoOtherScan(nil, date) {
             discharge(nil)
         }
+    }
+
+    private func awaitsNoOtherScan(_ network: UUID?, _ date: Date?) -> Bool {
+        completed[network] == nil || completed[network] == date
     }
 
     /// The network a scan of `profile` is counted under: nil for the phone's network.
@@ -158,7 +187,7 @@ final class ScanRecovery {
         owed[network]?.reset()
         owed[network] = nil
         unstarted.remove(network)
-        completed.remove(network)
+        completed.removeValue(forKey: network)
         if let network {
             manualNetworks[network] = nil
         }
