@@ -141,7 +141,7 @@ struct CheckHostTracerouteTests {
     }
 
     /// Traces `host` and returns its hops and the requests made of check-host.net.
-    private static func trace(
+    static func trace(
         _ host: String, probe: @escaping TracerouteService.Probe, evidence: LinkEvidence, maxHops: Int = 3,
         remote: String = oneHop, tcpProbe: TracerouteService.TCPProbe? = nil
     ) async -> (hops: [TracerouteHop], requests: [String]) {
@@ -165,7 +165,7 @@ struct CheckHostTracerouteTests {
     }
 
     /// One unanswered hop: no route is claimed.
-    private static func expectNoRoute(_ trace: (hops: [TracerouteHop], requests: [String])) {
+    static func expectNoRoute(_ trace: (hops: [TracerouteHop], requests: [String])) {
         #expect(trace.hops.map(\.hopNumber) == [1])
         #expect(trace.hops.first?.isTimeout == true)
         #expect(trace.hops.first?.ipAddress == nil)
@@ -217,9 +217,9 @@ struct CheckHostTracerouteTests {
 
     // MARK: - The selected route must agree with the link (#747 round 3)
 
-    private static let noSocket: TracerouteService.Probe = { _, _, _ in nil }
+    static let noSocket: TracerouteService.Probe = { _, _, _ in nil }
     /// With no ICMP socket, on a device that ignores `IP_TTL` on TCP too: reached at any TTL.
-    private static let tcpReached: TracerouteService.TCPProbe = { _, _ in .connected(3) }
+    static let tcpReached: TracerouteService.TCPProbe = { _, _ in .connected(3) }
 
     /// A VPN's host route sends 192.168.1.40 into the tunnel although Wi-Fi's /24 covers it:
     /// the kernel sends from the tunnel's address, so the Wi-Fi subnet proves nothing.

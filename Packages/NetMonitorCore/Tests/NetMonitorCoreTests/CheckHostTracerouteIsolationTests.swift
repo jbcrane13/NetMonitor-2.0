@@ -96,14 +96,27 @@ extension CheckHostTracerouteTests {
         #expect(stub.polls == 1)
     }
 
-    /// Node identity is kept where the service supplies it; without it, any key is a node.
-    @Test("an accepted request that names no node still reads its result")
-    func submitWithoutNodesReadsAnyNode() async {
-        let stub = StubCheckHost(submitBody: #"{"ok":1,"request_id":"probe726"}"#) { poll in poll < 2 ? Self.pending : Self.oneHop }
+    /// A real submit names the node it gave the trace to (#726). Without that, nothing
+    /// tells a node's answer from `{"error":null}`, so the request is not waited for.
+    @Test("an accepted request that names no node is not waited for", arguments: [
+        #"{"ok":1,"request_id":"probe726"}"#, #"{"ok":1,"request_id":"probe726","nodes":{}}"#, #"{"ok":1,"request_id":"probe726","nodes":null}"#
+    ])
+    func submitWithoutNodesIsNoRoute(submit: String) async {
+        let stub = StubCheckHost(submitBody: submit) { poll in poll < 2 ? #"{"error":null}"# : Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 5, pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(stub.polls == 0)
+    }
+
+    /// The pending-then-ready sequence of a submit that does name its node.
+    @Test("a request that names its node is waited for until that node answers")
+    func namedNodeIsWaitedFor() async {
+        let stub = StubCheckHost { poll in poll < 3 ? Self.pending : Self.oneHop }
         let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 5, pollSpacing: .milliseconds(1))
 
         #expect(await checkHost.hops(to: "8.8.4.9") { true }?.map(\.ipAddress) == ["8.8.4.1"])
-        #expect(stub.polls == 2)
+        #expect(stub.polls == 3)
     }
 
     // MARK: Each trace is its own (#751)

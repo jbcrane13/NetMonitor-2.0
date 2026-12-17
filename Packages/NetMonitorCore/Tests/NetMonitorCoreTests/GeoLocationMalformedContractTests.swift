@@ -26,7 +26,7 @@ struct GeoLocationMalformedContractTests {
             )!
             return (response, Data(json.utf8))
         }
-        return GeoLocationService(session: session, mayBeLocal: { _ in false })
+        return GeoLocationService(session: session, networks: { NetworkFixtures.home })
     }
 
     // MARK: - 5a.1: Valid complete response

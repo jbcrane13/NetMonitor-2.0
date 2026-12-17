@@ -311,8 +311,14 @@ public enum NetworkUtilities {
         blocks.compactMap { block in ipv6Bytes(block.0).map { ($0, block.1) } }
     }
 
-    /// IPv6 space that holds global unicast addresses: 2000::/3, and the well-known NAT64 prefix.
-    private static let globalIPv6 = ipv6Blocks([("2000::", 3), ("64:ff9b::", 96)])
+    /// The IPv4 address inside an address of the well-known NAT64 prefix, 64:ff9b::/96.
+    static func nat64IPv4(_ bytes: [UInt8]) -> UInt32? {
+        guard isAddress(bytes, inPrefix: [0, 0x64, 0xFF, 0x9B] + [UInt8](repeating: 0, count: 12), length: 96) else { return nil }
+        return bytes[12...].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+    }
+
+    /// IPv6 space that holds global unicast addresses: 2000::/3.
+    private static let globalIPv6 = ipv6Blocks([("2000::", 3)])
     /// Blocks inside it that the registry marks not globally reachable, or gives no answer
     /// for (Teredo inside 2001::/23, and 6to4, which can carry a private IPv4 address).
     private static let nonGlobalIPv6 = ipv6Blocks([("2001::", 23), ("2001:db8::", 32), ("2002::", 16), ("3fff::", 20)])
@@ -334,6 +340,11 @@ public enum NetworkUtilities {
         }
         guard !address.contains("%") else { return address.contains(":") ? false : nil }
         guard let bytes = ipv6Bytes(address) else { return nil }
+        // The well-known NAT64 prefix stands for an IPv4 address, and is global only when
+        // that address is (RFC 6052 §3.1).
+        if let embedded = nat64IPv4(bytes) {
+            return isGlobalIPv4(embedded)
+        }
         func isIn(_ blocks: [(prefix: [UInt8], length: Int)]) -> Bool {
             blocks.contains { isAddress(bytes, inPrefix: $0.prefix, length: $0.length) }
         }
@@ -381,42 +392,6 @@ extension NetworkUtilities {
         var isPointToPoint = false
     }
 
-    /// One IPv6 network of an interface that is up.
-    struct IPv6Network: Sendable, Equatable {
-        var address: [UInt8]
-        var prefixLength: Int
-        /// The far end of a point-to-point link.
-        var peer: [UInt8]?
-    }
-
-    /// The networks this device is on. An address inside one of them names something local
-    /// whatever range it is numbered from, so it is nobody else's business.
-    struct LocalNetworks: Sendable {
-        var ipv4: [InterfaceAddress]
-        var ipv6: [IPv6Network] = []
-
-        /// Whether `target` is in one of the IPv4 networks, or is the far end of a link.
-        func holds(_ target: UInt32) -> Bool {
-            ipv4.contains { target == $0.peer || isAddress(target, inNetwork: $0.address, netmask: $0.netmask) }
-        }
-
-        /// Whether `address` may be on one of this device's networks. True as well when no
-        /// network can be listed, or the text isn't an address: unknown is not "elsewhere".
-        func mayHold(_ address: String) -> Bool {
-            guard !(ipv4.isEmpty && ipv6.isEmpty) else { return true }
-            if let target = ipv4ToUInt32(address) {
-                return holds(target)
-            }
-            guard let bytes = ipv6Bytes(String(address.prefix { $0 != "%" })) else { return true }
-            return ipv6.contains { $0.peer == bytes || isAddress(bytes, inPrefix: $0.address, length: $0.prefixLength) }
-        }
-
-        /// The networks of every interface that is up, bar loopback.
-        static func current() -> LocalNetworks {
-            currentNetworks()
-        }
-    }
-
     /// An IPv4 route that goes through a gateway.
     struct GatewayRoute: Sendable, Equatable {
         var destination: UInt32
@@ -455,6 +430,9 @@ extension NetworkUtilities {
         var source: UInt32?
         /// The routes that go through a gateway; nil when the routing table couldn't be read.
         var gatewayRoutes: [GatewayRoute]?
+        /// An interface's network couldn't be read, so `interfaces` doesn't show what is
+        /// outside them: nothing is proven on-link, and nothing is elsewhere.
+        var isInventoryIncomplete = false
 
         func isOnLink(_ ipv4: String) -> Bool {
             standing(of: ipv4) == .onLink
@@ -466,11 +444,11 @@ extension NetworkUtilities {
             if isAddress(target, inNetwork: 0x7F00_0000, netmask: 0xFF00_0000) || isProvenOnLink(target) {
                 return .onLink
             }
-            return interfaces.isEmpty || LocalNetworks(ipv4: interfaces).holds(target) ? .possiblyLocal : .elsewhere
+            return interfaces.isEmpty || isInventoryIncomplete || LocalNetworks(ipv4: interfaces).holds(target) ? .possiblyLocal : .elsewhere
         }
 
         private func isProvenOnLink(_ target: UInt32) -> Bool {
-            guard let source, let gatewayRoutes, !gatewayRoutes.isEmpty else { return false }
+            guard !isInventoryIncomplete, let source, let gatewayRoutes, !gatewayRoutes.isEmpty else { return false }
             let sending = interfaces.filter { $0.address == source }
             guard let interface = sending.first, sending.count == 1 else { return false }
             let linkMask: UInt32
@@ -489,8 +467,11 @@ extension NetworkUtilities {
 
         /// The standing this device can show now for `ipv4`.
         static func standing(of ipv4: String) -> LinkStanding {
-            LinkEvidence(interfaces: currentInterfaces(), source: selectedSource(for: ipv4), gatewayRoutes: NetworkUtilities.gatewayRoutes())
-                .standing(of: ipv4)
+            let networks = LocalNetworks.current()
+            return LinkEvidence(
+                interfaces: networks.ipv4, source: selectedSource(for: ipv4), gatewayRoutes: NetworkUtilities.gatewayRoutes(),
+                isInventoryIncomplete: networks.isIPv4Incomplete
+            ).standing(of: ipv4)
         }
     }
 
@@ -516,52 +497,6 @@ extension NetworkUtilities {
         }
         guard connected == 0, named == 0, local.sin_addr.s_addr != 0 else { return nil }
         return UInt32(bigEndian: local.sin_addr.s_addr)
-    }
-
-    /// Every IPv4 address of every interface that is up, bar loopback.
-    static func currentInterfaces() -> [InterfaceAddress] {
-        currentNetworks().ipv4
-    }
-
-    private static func currentNetworks() -> LocalNetworks {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return LocalNetworks(ipv4: []) }
-        defer { freeifaddrs(ifaddr) }
-
-        func ipv4(_ address: UnsafeMutablePointer<sockaddr>?) -> UInt32? {
-            address.map { UInt32(bigEndian: UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr) }
-        }
-        func ipv6(_ address: UnsafeMutablePointer<sockaddr>?) -> [UInt8]? {
-            address.map { pointer in
-                var value = UnsafeRawPointer(pointer).assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_addr
-                return withUnsafeBytes(of: &value) { Array($0) }
-            }
-        }
-
-        var networks = LocalNetworks(ipv4: [])
-        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            let interface = pointer.pointee
-            let flags = Int32(interface.ifa_flags)
-            guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0 else { continue }
-            let isPointToPoint = flags & IFF_POINTOPOINT != 0
-            switch Int32(interface.ifa_addr?.pointee.sa_family ?? 0) {
-            case AF_INET:
-                guard let address = ipv4(interface.ifa_addr), let netmask = ipv4(interface.ifa_netmask) else { continue }
-                networks.ipv4.append(InterfaceAddress(
-                    address: address, netmask: netmask, peer: isPointToPoint ? ipv4(interface.ifa_dstaddr) : nil, isPointToPoint: isPointToPoint
-                ))
-            case AF_INET6:
-                guard let address = ipv6(interface.ifa_addr), let netmask = ipv6(interface.ifa_netmask) else { continue }
-                // A netmask is ones then zeros; a gap only makes the network look wider.
-                let prefixLength = netmask.prefix { $0 == 0xFF }.count * 8 + (netmask.first { $0 != 0xFF }?.leadingZeroBitCount ?? 0)
-                networks.ipv6.append(IPv6Network(
-                    address: address, prefixLength: prefixLength, peer: isPointToPoint ? ipv6(interface.ifa_dstaddr) : nil
-                ))
-            default:
-                continue
-            }
-        }
-        return networks
     }
 
     // MARK: - Gateway routes
@@ -657,6 +592,11 @@ extension NetworkUtilities {
             guard position + padded <= addresses.endIndex else { return nil }
             let socketAddress = addresses[position ..< position + length]
             guard field.allows(socketAddress) else { return nil }
+            // A netmask is cut short after its last set byte, so nothing set may follow it
+            // in its padding: a length that hides a set byte would make the route look wider.
+            if field == .netmask, !addresses[(position + length) ..< (position + padded)].allSatisfy({ $0 == 0 }) {
+                return nil
+            }
             position += padded
             return socketAddress
         }

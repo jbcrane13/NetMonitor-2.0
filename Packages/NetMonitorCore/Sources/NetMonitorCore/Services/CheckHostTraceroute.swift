@@ -54,13 +54,14 @@ struct CheckHostTraceroute: Sendable {
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
               !requestId.isEmpty,
+              // The nodes that were given the trace: only their answer is a result. A real
+              // submit names its node (#726); one that names none is not waited for, since
+              // nothing would tell a node's answer from any other key.
+              let nodes = (submitJSON["nodes"] as? [String: Any]).map({ Set($0.keys) }),
+              !nodes.isEmpty,
               let pollURL = URL(string: "https://check-host.net/check-result/\(requestId)") else {
             return nil
         }
-        // The nodes that were given the trace: only their answer is a result. When the
-        // service names none, any key is read as a node, as before.
-        let named = Set((submitJSON["nodes"] as? [String: Any] ?? [:]).keys)
-        let nodes = named.isEmpty ? nil : named
         var pollRequest = URLRequest(url: pollURL)
         pollRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         pollRequest.timeoutInterval = 15

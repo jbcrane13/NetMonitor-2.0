@@ -39,7 +39,7 @@ struct GeoLocationPrivacyTests {
             let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
             return (response ?? HTTPURLResponse(), Data(body.utf8))
         }
-        return (GeoLocationService(session: session, mayBeLocal: networks.mayHold), { urls.withLock { $0 } })
+        return (GeoLocationService(session: session, networks: { networks }), { urls.withLock { $0 } })
     }
 
     @Test("an address that isn't on the public internet is not sent to the provider", arguments: [
@@ -48,6 +48,7 @@ struct GeoLocationPrivacyTests {
         "198.18.0.1", "198.51.100.7", "203.0.113.9", "224.0.0.251", "240.0.0.1", "255.255.255.255",
         "::1", "::", "fe80::1", "fe80::1%en0", "fd12:3456:789a::1", "ff02::fb", "2001:db8::1",
         "2001::1", "2001:2::1", "2001:10::1", "2002:c0a8:101::1", "3fff::1", "5f00::1", "100::1", "64:ff9b:1::1",
+        "64:ff9b::c0a8:101", "64:ff9b::a00:1", "64:ff9b::6440:1", "64:ff9b::7f00:1",
         "::ffff:192.168.1.1", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "2606:4700:4700::1111%en0",
         " 192.168.1.1 ", "localhost", "printer.local", "router"
     ])
@@ -63,7 +64,7 @@ struct GeoLocationPrivacyTests {
     @Test("a public address is still looked up", arguments: [
         "8.8.8.8", "1.1.1.1", "172.15.0.1", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.167.1.1", "169.253.1.1", "223.255.255.1",
         "192.0.0.9", "192.0.0.10", "192.88.99.1", "192.31.196.1", "192.175.48.1",
-        "2606:4700:4700::1111", "64:ff9b::808:808", "2001:1::1", "2001:3::1", "2001:4:112::1", "2001:20::1", "2001:30::1", "2620:4f:8000::1"
+        "2606:4700:4700::1111", "64:ff9b::808:808", "64:ff9b::c000:9", "2001:1::1", "2001:3::1", "2001:4:112::1", "2001:20::1", "2001:30::1", "2620:4f:8000::1"
     ])
     func publicAddressIsLookedUp(address: String) async throws {
         let (service, requests) = Self.service()
@@ -123,7 +124,7 @@ struct GeoLocationPrivacyTests {
             let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
             return (response ?? HTTPURLResponse(), Data(body.utf8))
         }
-        let service = GeoLocationService(session: session, mayBeLocal: { _ in local.withLock { $0 } })
+        let service = GeoLocationService(session: session, networks: { local.withLock { $0 } ? Self.publicLAN : Self.home })
         _ = try await service.lookup(ip: "8.8.4.9")
 
         local.withLock { $0 = true }
@@ -134,13 +135,136 @@ struct GeoLocationPrivacyTests {
         #expect(requests.withLock { $0 } == 1)
     }
 
+    // MARK: - Round 7: networks as the system lists them, and networks that change
+
+    /// The networks are built from interface records with real netmask bytes, as the
+    /// production reader builds them: a /64 neighbour is local wherever it sits in the /64.
+    @Test("a neighbour on this device's /64, read from its netmask, is not sent to the provider", arguments: [
+        "2606:4700:10::9", "2606:4700:10:0:ffff::1", "2606:4700:10:0:8000::1", "2606:4700:10:0:1::1"
+    ])
+    func neighbourOnADecodedNetworkIsNotSent(address: String) async {
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, NetworkFixtures.wifi6]))
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: address)
+        }
+        #expect(requests().isEmpty)
+    }
+
+    @Test("an address outside that /64 is still looked up", arguments: ["2606:4700:10:1::1", "2606:4700:4700::1111", "8.8.8.8"])
+    func remoteOfADecodedNetworkIsLookedUp(address: String) async throws {
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, NetworkFixtures.wifi6]))
+
+        _ = try await service.lookup(ip: address)
+
+        #expect(requests().count == 1)
+    }
+
+    /// One interface read in full, one whose network the system didn't give: the list
+    /// doesn't show that anything of that family is outside this device's networks.
+    @Test("with an interface whose network can't be read, nothing of its family is sent", arguments: [
+        ("8.8.4.1", false), ("8.8.4.9", false), ("8.8.8.8", false), ("64:ff9b::808:808", false),
+        ("2606:4700:20::9", true), ("2606:4700:4700::1111", true)
+    ])
+    func incompleteListSendsNothing(address: String, isIPv6Unread: Bool) async {
+        let unread = isIPv6Unread ? NetworkFixtures.gappedMask6 : NetworkFixtures.unreadTunnel
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, NetworkFixtures.wifi6, unread]))
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: address)
+        }
+        #expect(requests().isEmpty)
+    }
+
+    @Test("the family that was read in full is still looked up")
+    func completeFamilyIsStillLookedUp() async throws {
+        let (service, requests) = Self.service(on: Networks(records: [NetworkFixtures.wifi, NetworkFixtures.wifi6, NetworkFixtures.unreadTunnel]))
+
+        _ = try await service.lookup(ip: "2606:4700:4700::1111")
+
+        #expect(requests().count == 1)
+    }
+
+    /// A trace starts on a LAN numbered from public space; the device then moves to another
+    /// network before a hop's place is asked for. The hop was local, and stays unasked.
+    @Test("a hop that was local when the service was made is not sent after the network changes", arguments: [
+        "8.8.4.9", "9.9.9.9", "2606:4700:10::9"
+    ])
+    func hopOfAnEarlierNetworkIsNotSent(address: String) async throws {
+        let hasMoved = Mutex(false)
+        let urls = Mutex<[String]>([])
+        let session = MockURLProtocol.makeSession { request in
+            urls.withLock { $0.append(request.url?.absoluteString ?? "") }
+            let body = #"{"status":"success","country":"Testland","countryCode":"TL","region":"T","city":"Test","lat":1,"lon":2}"#
+            let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
+            return (response ?? HTTPURLResponse(), Data(body.utf8))
+        }
+        let service = GeoLocationService(session: session, networks: { hasMoved.withLock { $0 } ? Self.home : Self.publicLAN })
+
+        hasMoved.withLock { $0 = true }
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: address)
+        }
+        #expect(urls.withLock { $0 }.isEmpty)
+        // What was never local is looked up from the new network.
+        _ = try await service.lookup(ip: "8.8.8.8")
+        #expect(urls.withLock { $0 }.count == 1)
+    }
+
+    /// The service is made on private Wi-Fi, as the apps make it when the screen opens. The
+    /// device joins a public-numbered LAN, where a hop is asked about, and leaves again.
+    @Test("a network first seen at a lookup is remembered after the device leaves it")
+    func networkSeenAtALookupIsRemembered() async throws {
+        let isOnPublicLAN = Mutex(false)
+        let urls = Mutex<[String]>([])
+        let session = MockURLProtocol.makeSession { request in
+            urls.withLock { $0.append(request.url?.absoluteString ?? "") }
+            let body = #"{"status":"success","country":"Testland","countryCode":"TL","region":"T","city":"Test","lat":1,"lon":2}"#
+            let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
+            return (response ?? HTTPURLResponse(), Data(body.utf8))
+        }
+        let service = GeoLocationService(session: session, networks: { isOnPublicLAN.withLock { $0 } ? Self.publicLAN : Self.home })
+        isOnPublicLAN.withLock { $0 = true }
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.4.1")
+        }
+
+        isOnPublicLAN.withLock { $0 = false }
+
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.4.9")
+        }
+        #expect(urls.withLock { $0 }.isEmpty)
+    }
+
+    /// A moment with no network listed doesn't switch lookups off for good.
+    @Test("a reading with no network listed stops lookups only while it lasts")
+    func unknownReadingDoesNotStick() async throws {
+        let isOnline = Mutex(false)
+        let session = MockURLProtocol.makeSession { request in
+            let body = #"{"status":"success","country":"Testland","countryCode":"TL","region":"T","city":"Test","lat":1,"lon":2}"#
+            let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: 200, httpVersion: nil, headerFields: nil)
+            return (response ?? HTTPURLResponse(), Data(body.utf8))
+        }
+        let service = GeoLocationService(session: session, networks: { isOnline.withLock { $0 } ? Self.home : Networks(ipv4: []) })
+        await #expect(throws: GeoLocationError.self) {
+            _ = try await service.lookup(ip: "8.8.8.8")
+        }
+
+        isOnline.withLock { $0 = true }
+
+        #expect(try await service.lookup(ip: "8.8.8.8").country == "Testland")
+    }
+
     /// This host's own networks, read for real: its addresses are local, a far one is not.
     @Test("this device's own addresses may be local; a distant one is not")
     func currentNetworksHoldThisDevice() {
         let networks = Networks.current()
 
         #expect(networks.ipv4.allSatisfy { networks.mayHold(NetworkUtilities.uint32ToIPv4($0.address)) })
-        if !networks.ipv4.isEmpty {
+        // Only a list that was read in full shows that an address is outside it.
+        if !networks.ipv4.isEmpty, !networks.isIPv4Incomplete {
             #expect(!networks.mayHold("192.0.2.1"))
         }
     }

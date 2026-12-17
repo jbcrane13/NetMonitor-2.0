@@ -40,6 +40,15 @@ enum LinkFixtures {
         return message
     }
 
+    /// A gateway route for 192.168.1.128/25 whose netmask claims 7 of its 8 bytes: both
+    /// lengths pad to 8, so the message still adds up, and read loosely the last byte (128)
+    /// is taken for padding and the route becomes 192.168.1.0/24.
+    static var hiddenNetmaskByteMessage: [UInt8] {
+        var message = routeMessage(flags: up | gateway, destination: "192.168.1.128", netmask: [8, 0, 0, 0, 255, 255, 255, 128])
+        message[NetworkUtilities.routeMessageHeaderSize + 32] = 7
+        return message
+    }
+
     static func address(_ ipv4: String) -> UInt32 {
         NetworkUtilities.ipv4ToUInt32(ipv4) ?? 0
     }
@@ -139,7 +148,8 @@ struct LinkEvidenceTests {
     @Test("a dump with one unreadable gateway entry among good ones can't be read", arguments: [
         "no netmask", "netmask runs past the message", "netmask longer than an address", "netmask with a gap", "destination cut short",
         "gateway cut short", "gateway of an unknown family", "netmask of four bytes",
-        "link-layer gateway cut to 8 bytes", "link-layer gateway cut to 12 bytes", "bytes left over"
+        "link-layer gateway cut to 8 bytes", "link-layer gateway cut to 12 bytes", "bytes left over",
+        "netmask length that hides a set byte"
     ])
     func gatewayRoutesOfAPartlyBadDump(fault: String) {
         var bad: [UInt8]
@@ -159,6 +169,8 @@ struct LinkEvidenceTests {
             bad = LinkFixtures.shortenedGatewayMessage
             bad[NetworkUtilities.routeMessageHeaderSize + 16] = fault.hasSuffix("8 bytes") ? 8 : 12
             bad[NetworkUtilities.routeMessageHeaderSize + 17] = UInt8(AF_LINK)
+        case "netmask length that hides a set byte":
+            bad = LinkFixtures.hiddenNetmaskByteMessage
         case "bytes left over":
             bad = Self.route("10.20.0.0", netmask: [7, 0, 0, 0, 255, 255, 255]) + [0, 0, 0, 0]
             withUnsafeBytes(of: UInt16(bad.count)) { bad.replaceSubrange(0 ..< 2, with: $0) }
@@ -270,7 +282,7 @@ struct LinkEvidenceTests {
         let source = try #require(NetworkUtilities.selectedSource(for: "192.0.2.1"))
 
         #expect(routes.contains { $0.netmask == 0 })
-        #expect(NetworkUtilities.currentInterfaces().contains { $0.address == source })
+        #expect(NetworkUtilities.LocalNetworks.current().ipv4.contains { $0.address == source })
         #expect(LinkEvidence.standing(of: "192.0.2.1") != .onLink)
         // This host's own router is on its link.
         if let router = NetworkUtilities.detectRoutedGateway() {

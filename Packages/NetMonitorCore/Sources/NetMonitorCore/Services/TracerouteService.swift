@@ -129,6 +129,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // Resolve hostname to IP
         let resolvedIP = resolve(host)
         guard let targetIP = resolvedIP else {
+            guard isActive else { return }
             continuation.yield(TracerouteHop(
                 hopNumber: 1,
                 ipAddress: nil,
@@ -155,10 +156,15 @@ public actor TracerouteService: TracerouteServiceProtocol {
         if send == nil, let socket = try? ICMPSocket() {
             send = { targetIP, ttl, timeout in await socket.sendProbe(to: targetIP, ttl: ttl, timeout: timeout) }
         }
+        // What this device knows of the target is read before anything is sent and again
+        // after each wait, because the network can change under a trace. The target is one
+        // hop only if every reading says on-link, and is named to a remote node only if
+        // every reading, up to the request, says elsewhere.
+        let standingAtStart = linkStanding(targetIP)
         let peekResponse = await send?(targetIP, 1, 1.5)
         // Stopped during the peek: nothing it found is shown, and nothing is asked of a remote node.
         guard isActive else { return }
-        let standing = linkStanding(targetIP)
+        var standing = Self.agreed(standingAtStart, linkStanding(targetIP))
         let onLink = standing == .onLink
 
         // The target answered a TTL-1 probe with nothing to show it is on this device's
@@ -191,6 +197,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // A remote node is asked only about a target that is on none of this device's
         // networks. One that is on-link, or that may be local though nothing proves it one
         // hop away, is traced from here whatever its address range (#726).
+        standing = Self.agreed(standing, linkStanding(targetIP))
         if remoteNodeCanReachTarget, standing == .elsewhere {
             // The node is given the address that passed those checks, never the name that
             // was typed: a name can be private, and can mean another address out there.
@@ -207,9 +214,16 @@ public actor TracerouteService: TracerouteServiceProtocol {
             targetIP: targetIP,
             maxHops: maxHops,
             timeout: timeout,
-            onLink: onLink,
+            // The latest agreed standing, not the one from before the remote request.
+            onLink: standing == .onLink,
             continuation: continuation
         )
+    }
+
+    /// What two readings of a target's standing show together: what both say, or else no
+    /// more than that it may be local.
+    private static func agreed(_ earlier: NetworkUtilities.LinkStanding, _ later: NetworkUtilities.LinkStanding) -> NetworkUtilities.LinkStanding {
+        earlier == later ? earlier : .possiblyLocal
     }
 
     private struct TraceRequest {
@@ -254,6 +268,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // Send multiple probes per hop
             for _ in 0..<probesPerHop {
                 guard isActive, let response = await send(targetIP, Int32(ttl), timeout) else { break }
+                // Stopped while the probe was out: its answer is not shown.
+                guard isActive else { return true }
 
                 switch response.kind {
                 case .echoReply where ttl == 1 && !onLink:
@@ -286,12 +302,15 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 guard !destinationReached else { break }
             }
 
+            guard isActive else { return true }
             let allTimeout = probeTimes.isEmpty
 
             // Reverse DNS lookup for the hop IP (non-blocking, best-effort)
             var hostname: String?
             if let ip = hopIP {
                 hostname = await nameOf(ip)
+                // Stopped during the lookup: the hop is not shown.
+                guard isActive else { return true }
                 // Don't set hostname if it matches the original host (redundant)
                 if hostname == host {
                     hostname = nil
@@ -374,6 +393,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
                     break
                 }
             }
+
+            // Stopped while the probes were out: what they found is not shown.
+            guard isActive else { break }
 
             // Reached at TTL 1 without being on this device's link: the probe wasn't held to
             // one hop, or the target is one hop through a tunnel. A TCP probe can't tell

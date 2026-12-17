@@ -180,7 +180,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data(json.utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 let location = try await service.lookup(ip: "8.8.8.8")
 
                 #expect(location.ip == "8.8.8.8")
@@ -208,7 +208,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data(json.utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 _ = try await service.lookup(ip: "8.8.8.8")
                 _ = try await service.lookup(ip: "8.8.8.8")
 
@@ -227,7 +227,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data(json.utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 do {
                     _ = try await service.lookup(ip: "9.9.8.1")
                     Issue.record("Expected GeoLocationError.lookupFailed to be thrown")
@@ -251,7 +251,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data("{\"status\":\"fail\",\"message\":\"rate limited\"}".utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 do {
                     _ = try await service.lookup(ip: "1.2.3.4")
                     Issue.record("Expected GeoLocationError.httpError to be thrown")
@@ -273,7 +273,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data("{}".utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 do {
                     _ = try await service.lookup(ip: "1.2.3.4")
                     Issue.record("Expected error to be thrown for HTTP 500")
@@ -290,7 +290,7 @@ extension GlobalMockURLProtocolSuites {
                     throw URLError(.notConnectedToInternet)
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 do {
                     _ = try await service.lookup(ip: "8.8.8.8")
                     Issue.record("Expected URLError to be thrown")
@@ -310,7 +310,7 @@ extension GlobalMockURLProtocolSuites {
                     return (response, Data("not valid json".utf8))
                 }
 
-                let service = GeoLocationService(session: session, mayBeLocal: { _ in false })
+                let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
                 do {
                     _ = try await service.lookup(ip: "8.8.8.8")
                     Issue.record("Expected an error to be thrown for malformed JSON")

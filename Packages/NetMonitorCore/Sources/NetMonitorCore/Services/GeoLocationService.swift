@@ -9,17 +9,37 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     private var cache: [String: GeoLocation] = [:]
     private let baseURL = "http://ip-api.com/json"
     private let session: URLSession
-    private let mayBeLocal: @Sendable (String) -> Bool
+    private let networks: @Sendable () -> NetworkUtilities.LocalNetworks
+    /// Every set of networks this device has been on since the service was made. A trace
+    /// can outlast the network it started on, and a hop that was local then is still
+    /// nobody else's business after the device has moved.
+    private var networksSeen: [NetworkUtilities.LocalNetworks]
 
     public init(session: URLSession = .shared) {
-        self.session = session
-        mayBeLocal = { NetworkUtilities.LocalNetworks.current().mayHold($0) }
+        self.init(session: session, networks: NetworkUtilities.LocalNetworks.current)
     }
 
-    /// Test seam: replaces the check of whether an address may be on one of this device's networks.
-    init(session: URLSession, mayBeLocal: @escaping @Sendable (String) -> Bool) {
+    /// Test seam: replaces the reading of this device's networks.
+    init(session: URLSession, networks: @escaping @Sendable () -> NetworkUtilities.LocalNetworks) {
         self.session = session
-        self.mayBeLocal = mayBeLocal
+        self.networks = networks
+        networksSeen = [networks()]
+    }
+
+    /// Whether `address` may be on a network this device is on now or has been on since the
+    /// service was made.
+    private func mayBeLocal(_ address: String) -> Bool {
+        let current = networks()
+        if !networksSeen.contains(current) {
+            networksSeen.append(current)
+        }
+        // An earlier reading that listed nothing, or not everything, said so of that moment only.
+        return current.mayHold(address) || networksSeen.contains { earlier in
+            var known = earlier
+            known.isIPv4Incomplete = false
+            known.isIPv6Incomplete = false
+            return !(known.ipv4.isEmpty && known.ipv6.isEmpty) && known.mayHold(address)
+        }
     }
 
     public func lookup(ip: String) async throws -> GeoLocation {
