@@ -150,7 +150,11 @@ struct NetmonitorApp: App {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         let refresh = environment.discoveryRefresh
         ScanRecovery.shared.rescan = { profile in
-            Task { await refresh.replaceDroppedScan(of: profile) }
+            Task { await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }) }
+        }
+        // The UI-test devices carry the UI-test network's ID.
+        ScanRecovery.shared.phonesNetwork = {
+            UITestFakeDeviceFeed.isEnabled ? UITestBootstrap.networkProfileID : CurrentNetwork.detected()?.id
         }
         DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
     }

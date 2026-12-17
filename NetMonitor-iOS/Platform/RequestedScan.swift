@@ -14,8 +14,16 @@ enum RequestedScan: Equatable {
 extension DeviceDiscoveryServiceProtocol {
     /// Asks for a scan of `profile` and says what became of it.
     func requestedScan(profile: NetworkProfile?) async -> RequestedScan {
+        // The service ignores a scan asked for during one; nothing is awaited between this check
+        // and the request.
+        guard !isScanning else { return .notStarted }
         let dropped = droppedScanCount
+        let last = lastScanDate
         await scanNetwork(profile: profile)
-        return droppedScanCount == dropped ? .completed : .dropped
+        if droppedScanCount != dropped {
+            return .dropped
+        }
+        // A stopped scan stamps no date.
+        return lastScanDate != last ? .completed : .notStarted
     }
 }

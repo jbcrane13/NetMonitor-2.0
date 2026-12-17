@@ -2,11 +2,16 @@ import NetMonitorCore
 import UIKit
 
 /// The replacement for a scan dropped because its token went stale (#628), raised by both drop
-/// points: `DeviceDiscoveryService` (a finished scan, or a published one retracted before it was
-/// saved) and the UI-test discovery's path-change seam. One coalesced replacement once the path is
-/// quiet, in the foreground only, at most `ReplacementScans.maxAttempts` per chain; an attempt the
-/// app couldn't start (it left the foreground) isn't spent. A chain starts again only after rows are
-/// reconciled (`scanSaved()`).
+/// points: `DeviceDiscoveryService` (a finished scan, a published one retracted before it was
+/// saved, or a manual network's scan ended by a network change) and the UI-test discovery's
+/// path-change seam.
+///
+/// Each network is owed its own replacement: the phone's network, and each manual network by ID.
+/// One coalesced replacement per network once the path is quiet, in the foreground only, at most
+/// `ReplacementScans.maxAttempts` per network until a scan of that network is reconciled
+/// (`scanSaved(networks:)`) or, for the phone's network, the automatic refresh scans it
+/// (`scanSuperseded()`). A replacement the app couldn't start (it left the foreground) isn't spent,
+/// and a manual network's is scheduled again on the return.
 @MainActor
 final class ScanRecovery {
     static let shared = ScanRecovery(
@@ -14,34 +19,35 @@ final class ScanRecovery {
         isActive: { UIApplication.shared.applicationState == .active }
     )
 
-    private let replacements: ReplacementScans
+    private let generation: JoinGeneration
+    private let quietSleep: @Sendable (Duration) async -> Void
     private let isActive: @MainActor () -> Bool
     /// Scans a network: the manual network a dropped scan scanned, or, with nil, the network the
-    /// phone is on now. Set by the app at launch.
+    /// phone is on now. Set by the app at launch; it asks `admitReplacement(of:)` right before the
+    /// scan starts.
     var rescan: (@MainActor (NetworkProfile?) -> Void)?
-    /// Set while a replacement is being started, for the UI-test discovery's path-change seam.
-    private var startingReplacement = false
-    /// The manual network whose replacement is waiting out the quiet period. A scan of another
-    /// network does not stand in for it.
-    private var waitingManual: NetworkProfile?
-
     /// The ID of the network the phone is on, to tell its saved scans from a manual network's.
     var phonesNetwork: @MainActor () -> UUID? = { nil }
+    /// Set while a replacement is being started, for the UI-test discovery's path-change seam.
+    private var startingReplacement = false
+    /// The replacements owed, by network: nil is the phone's network, an ID a manual network.
+    private var owed: [UUID?: ReplacementScans] = [:]
+    /// The manual networks owed a replacement.
+    private var manualNetworks: [UUID: NetworkProfile] = [:]
+    /// Networks whose replacement could not start because the app was not in the foreground.
+    private var unstarted: Set<UUID?> = []
 
-    /// Whether a replacement whose turn has come may start now.
-    func admitReplacement(of profile: NetworkProfile?) -> Bool {
-        true
-    }
-
+    /// Replacements started or waiting, over every network.
     var attempts: Int {
-        replacements.attempts
+        owed.values.reduce(0) { $0 + $1.attempts }
     }
 
     init(
         generation: JoinGeneration, quietSleep: @escaping @Sendable (Duration) async -> Void,
         isActive: @escaping @MainActor () -> Bool
     ) {
-        replacements = ReplacementScans(generation: generation, sleep: quietSleep)
+        self.generation = generation
+        self.quietSleep = quietSleep
         self.isActive = isActive
     }
 
@@ -62,46 +68,74 @@ final class ScanRecovery {
         return startingReplacement
     }
 
-    /// A scan of `profile` (nil: a subnet scan) was dropped: schedule its replacement while the app
-    /// is in the foreground. A manual network is scanned again; the local network is detected again.
+    /// A scan of `profile` (nil: a subnet scan) was dropped: schedule its network's replacement
+    /// while the app is in the foreground. A manual network is scanned again; the local network is
+    /// detected again.
     func scanDropped(_ profile: NetworkProfile?) {
         guard isActive(), rescan != nil else { return }
-        let target = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
-        let before = replacements.attempts
+        let manual = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
+        if let manual {
+            manualNetworks[manual.id] = manual
+        }
+        schedule(manual?.id)
+    }
+
+    /// Whether a replacement of `profile`'s network, whose turn has come, may start now: only in
+    /// the foreground. One that may not gives its attempt back and stays owed.
+    func admitReplacement(of profile: NetworkProfile?) -> Bool {
+        let network = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0.id }
+        guard isActive() else {
+            owed[network]?.returnAttempt()
+            unstarted.insert(network)
+            return false
+        }
+        startingReplacement = true
+        return true
+    }
+
+    /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for
+    /// that network's replacement. A manual network's replacement goes on waiting, and one that
+    /// could not start in the background is scheduled again.
+    func scanSuperseded() {
+        discharge(nil)
+        let returning = unstarted
+        unstarted = []
+        for network in returning where network != nil && isActive() {
+            schedule(network)
+        }
+    }
+
+    /// A scan's rows were reconciled, for `networks`: the replacements of those networks are no
+    /// longer owed. The phone's network is among them when its ID is (`phonesNetwork`).
+    func scanSaved(networks: Set<UUID>) {
+        for network in networks where owed[network] != nil || unstarted.contains(network) {
+            discharge(network)
+        }
+        if let home = phonesNetwork(), networks.contains(home) {
+            discharge(nil)
+        }
+    }
+
+    private func schedule(_ network: UUID?) {
+        let replacements = owed[network] ?? ReplacementScans(generation: generation, sleep: quietSleep)
+        owed[network] = replacements
         replacements.scanDropped { [weak self] in
             guard let self else { return false }
-            waitingManual = nil
-            guard isActive(), let rescan else { return false }
-            startingReplacement = true
-            rescan(target)
+            guard isActive(), let rescan else {
+                unstarted.insert(network)
+                return false
+            }
+            rescan(network.flatMap { self.manualNetworks[$0] })
             return true
         }
-        // Only the drop that scheduled the replacement names its network: one already waiting
-        // covers this drop with its own.
-        if replacements.attempts > before {
-            waitingManual = target
-        }
     }
 
-    /// The automatic refresh is starting a scan of the phone's network (#718): it stands in for a
-    /// replacement still waiting, and starts a new chain. A manual network's replacement goes on
-    /// waiting: that scan is not of it.
-    func scanSuperseded() {
-        newChain(covering: [])
-    }
-
-    /// A scan's rows were reconciled, for `networks`: a new chain. A manual network's replacement
-    /// still waiting stays unless the scan was of that network.
-    func scanSaved(networks: Set<UUID>) {
-        newChain(covering: networks)
-    }
-
-    private func newChain(covering networks: Set<UUID>) {
-        let owed = waitingManual.flatMap { networks.contains($0.id) ? nil : $0 }
-        replacements.reset()
-        waitingManual = nil
-        if let owed {
-            scanDropped(owed)
+    private func discharge(_ network: UUID?) {
+        owed[network]?.reset()
+        owed[network] = nil
+        unstarted.remove(network)
+        if let network {
+            manualNetworks[network] = nil
         }
     }
 }

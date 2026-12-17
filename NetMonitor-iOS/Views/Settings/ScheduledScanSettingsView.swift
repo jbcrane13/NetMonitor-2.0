@@ -10,7 +10,8 @@ struct ScheduledScanSettingsView: View {
         _viewModel = State(initialValue: ScheduledScanViewModel(
             scheduler: env.scanScheduler,
             discovery: env.deviceDiscovery,
-            dispatcher: DeviceEventDispatcher.shared
+            dispatcher: DeviceEventDispatcher.shared,
+            scan: { _ = await env.discoveryRefresh.scan($0) }
         ))
     }
 

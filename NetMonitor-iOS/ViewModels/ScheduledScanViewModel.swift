@@ -74,6 +74,9 @@ final class ScheduledScanViewModel {
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
     private let discovery: any DeviceDiscoveryServiceProtocol
+    /// Runs a scan asked for here. The app passes `DiscoveryRefresh.scan(_:)`, which waits for a
+    /// running scan to end: the service would ignore the request during one (#718).
+    private let scan: @MainActor (NetworkProfile?) async -> Void
     private let dispatcher: any DeviceEventDispatcherProtocol
     private var subscription: UUID?
 
@@ -89,6 +92,7 @@ final class ScheduledScanViewModel {
     ) {
         self.scheduler = scheduler
         self.discovery = discovery
+        self.scan = scan ?? { await discovery.scanNetwork(profile: $0) }
         self.currentNetwork = currentNetwork
         self.dispatcher = dispatcher
 
@@ -124,7 +128,7 @@ final class ScheduledScanViewModel {
         defer { isScanning = false }
 
         // The current network, so the devices are saved and listed under its ID (#582).
-        await discovery.scanNetwork(profile: currentNetwork())
+        await scan(currentNetwork())
         // The scan's diff arrives when its reconcile applies it, before or after this; a scan
         // with no device events delivers nothing, so until then it shows as no changes.
         if let scanDate = discovery.lastScanDate, lastDiff?.scannedAt != scanDate {

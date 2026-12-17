@@ -68,16 +68,16 @@ final class DiscoveryRefresh {
     /// Refreshes discovery if `trigger` calls for it; returns once the scans it needed have ended.
     func request(_ trigger: Trigger) async {
         guard trigger == .mapEntry || allowsAutomaticScan(trigger), needsScan(trigger) else { return }
-        if let worker {
+        if worker != nil {
             if trigger == .foregroundReturn {
                 scansAgain = true
             }
-            await worker.value
-            return
+        } else {
+            worker = Task { await run() }
         }
-        let task = Task { await run() }
-        worker = task
-        await task.value
+        // Not the worker's value: a caller whose task is cancelled (the Map's `.task`, when the
+        // view goes away) returns at once, and the scans go on for the others.
+        await workerEnd()
     }
 
     /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet.
@@ -110,17 +110,24 @@ final class DiscoveryRefresh {
     /// the network the phone is on. Either waits its turn behind a running scan, which may be of
     /// another network. A scan of the phone's network that ran to the end meanwhile is the
     /// replacement for it.
+    ///
+    /// `admit` is asked right before the scan starts, with no suspension between: the app may have
+    /// left the foreground while the replacement waited, and then no scan starts.
     func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async {
-        if let manual {
-            await scan(manual)
-            return
-        }
         let last = discovery.lastScanDate
         await turn()
-        if discovery.lastScanDate != last, lastScanIsOfThePhonesNetwork {
+        if discovery.lastScanDate != last, lastScanCovers(manual) {
             return
         }
-        await discovery.scanNetwork(profile: network())
+        guard admit() else { return }
+        await discovery.scanNetwork(profile: manual ?? network())
+    }
+
+    /// Whether the last scan that ran to the end, still current, was of `manual`, or with nil of
+    /// the phone's network.
+    private func lastScanCovers(_ manual: NetworkProfile?) -> Bool {
+        guard let manual else { return lastScanIsOfThePhonesNetwork }
+        return discovery.lastScanIsCurrent && discovery.completedScanToken?.networkID == manual.id
     }
 
     /// Whether the last scan that ran to the end was of the network the phone is on and is still
@@ -133,17 +140,24 @@ final class DiscoveryRefresh {
     }
 
     /// Returns once no scan runs and none is owed to an earlier request, or at once when the
-    /// waiting task is cancelled. The worker is not awaited by its value: that would hold a
-    /// cancelled request until every scan of the worker's has ended.
+    /// waiting task is cancelled.
     private func turn() async {
         while !Task.isCancelled, worker != nil || discovery.isScanning {
             if worker != nil {
-                let waiter = ObservationChangeWaiter()
-                await waiter.wait { workerEnded.append($0) }
+                await workerEnd()
             } else {
                 await scanEnd()
             }
         }
+    }
+
+    /// Returns once the worker has ended, or at once when the waiting task is cancelled. The worker
+    /// is not awaited by its value: that would hold a cancelled caller until every scan of the
+    /// worker's has ended.
+    private func workerEnd() async {
+        guard worker != nil else { return }
+        let waiter = ObservationChangeWaiter()
+        await waiter.wait { workerEnded.append($0) }
     }
 
     private func needsScan(_ trigger: Trigger) -> Bool {
@@ -170,6 +184,9 @@ final class DiscoveryRefresh {
                     continue
                 }
             }
+            // A return that arrived while this waited is covered by the scan starting now; one
+            // that arrives during it still gets one more.
+            scansAgain = false
             willScan()
             await discovery.scanNetwork(profile: network())
         } while scansAgain
