@@ -186,7 +186,8 @@ struct WHOISServiceContractTests {
 }
 
 /// Integration tests — require real network access to a WHOIS server.
-/// Tagged .integration so they can be excluded in offline CI environments.
+/// Runs only with `NETMONITOR_LIVE_TESTS=1` (`.liveProvider`).
+@Suite(.liveProvider)
 struct WHOISServiceIntegrationTests {
 
     @Test("Real WHOIS lookup for google.com returns non-empty response", .tags(.integration))

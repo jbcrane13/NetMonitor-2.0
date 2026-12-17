@@ -23,7 +23,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// When a test is cancelled (CancellationError), the service must NOT set
         /// errorMessage — cancellation is a user-initiated action, not a failure.
-        @Test("CancellationError does NOT set errorMessage")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("CancellationError does NOT set errorMessage", .liveProvider)
         func cancellationErrorDoesNotSetErrorMessage() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -61,7 +63,9 @@ extension GlobalMockURLProtocolSuites {
         /// injected session propagating through a code path), errorMessage must be set.
         /// The download/upload phases use ephemeral sessions that cannot be mocked,
         /// so errors from those phases may surface as URLError or CancellationError.
-        @Test("Non-cancellation error DOES set errorMessage")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Non-cancellation error DOES set errorMessage", .liveProvider)
         func nonCancellationErrorSetsErrorMessage() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -91,7 +95,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// After a failed run and stopTest(), the service should accept a new
         /// startTest() call without issues — reset() clears stale state.
-        @Test("Service can be reused after error")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Service can be reused after error", .liveProvider)
         func serviceCanBeReusedAfterError() async throws {
             // First run: make the mock throw so latency is 0
             let errorSession = MockURLProtocol.makeSession { _ in
@@ -149,7 +155,9 @@ extension GlobalMockURLProtocolSuites {
         /// (isRunning, phase). Property values from the last run (latency,
         /// downloadSpeed, etc.) are retained until reset() is called at the
         /// start of the next startTest() invocation.
-        @Test("stopTest resets operational state; reset() clears measured values on next run")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("stopTest resets operational state; reset() clears measured values on next run", .liveProvider)
         func stopTestResetsState() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -202,7 +210,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// Rapidly alternating between stopTest() and startTest() must not crash
         /// or leave the service in an inconsistent state.
-        @Test("Rapid stopTest/startTest cycle doesn't crash")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Rapid stopTest/startTest cycle doesn't crash", .liveProvider)
         func rapidStopStartCycleDoesntCrash() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -253,7 +263,9 @@ extension GlobalMockURLProtocolSuites {
         /// When the latency phase succeeds but the download phase fails (e.g.
         /// ephemeral sessions can't connect), the measured latency should still
         /// be available — later-phase failures must not corrupt earlier results.
-        @Test("Error in download phase doesn't corrupt latency result")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Error in download phase doesn't corrupt latency result", .liveProvider)
         func downloadErrorDoesntCorruptLatencyResult() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -289,7 +301,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// reset() (called at the start of each startTest()) must clear errorMessage
         /// from a previous run so that stale errors don't persist.
-        @Test("reset() clears errorMessage from previous run")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("reset() clears errorMessage from previous run", .liveProvider)
         func resetClearsErrorMessageFromPreviousRun() async throws {
             // First run: make the injected session throw to produce an error scenario
             let errorSession = MockURLProtocol.makeSession { _ in
