@@ -304,6 +304,38 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayOutcome == (secondAnswers ? .answered : .timedOut))
     }
 
+    /// A tap whose probe is dropped (the phone joined a network while it was out) has measured
+    /// nothing. The earlier tap's result, still held by the service, is not this tap's: the
+    /// tool shows and logs nothing for it.
+    @Test func aPingGatewayWhoseProbeIsDroppedReportsNothingOfItsOwn() async {
+        let ping = MockPingService()
+        ping.mockResults = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 12, isTimeout: false)]
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let gatewayService = GatewayService(
+            pingService: ping, routedGateway: { "192.168.1.1" }, subnetGuess: { nil }, addresses: { "192.168.1.20/24" }, joinClock: join
+        )
+        let log = ToolActivityLog()
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: log
+        )
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        #expect(log.entries.count == 1)
+
+        ping.holdsStreamOpen = true
+        let second = Task { await vm.pingGateway() }
+        #expect(await received(2, from: ping.probeStarts.stream))
+        join.noteResume()
+        ping.mockResults = []
+        ping.finishHeldStreams()
+        await second.value
+        #expect(log.entries.count == 1)
+        #expect(vm.lastGatewayResult == nil)
+        #expect(vm.lastGatewayOutcome == nil)
+    }
+
     @Test func pingGatewayCallsDetectGateway() async {
         let gatewayService = MockGatewayService()
         let vm = makeVM(gatewayService: gatewayService)

@@ -9,8 +9,18 @@ struct ToolsView: View {
         self.env = env
         _viewModel = State(initialValue: ToolsViewModel(
             deviceDiscoveryService: env.deviceDiscovery,
+            gatewayService: Self.makeGatewayService(),
             reviewPrompt: RateAppService.reviewPrompt
         ))
+    }
+
+    private static func makeGatewayService() -> any GatewayServiceProtocol {
+        #if DEBUG
+        if let fake = UITestNoGatewayService.ifRequested {
+            return fake
+        }
+        #endif
+        return GatewayService()
     }
 
     var body: some View {

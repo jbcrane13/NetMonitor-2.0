@@ -14,6 +14,9 @@ struct DashboardGatewayProvenanceTests {
     /// The network joins the app has seen; a test's `noteResume()` is a move to another network.
     private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
     private let routerAddress = "192.168.1.1"
+    private let publicIP = MockPublicIPService()
+    /// The ping service the dashboard measures its internet anchors with.
+    private let anchorPing = MockPingService()
 
     init() throws {
         let suiteName = "DashboardGatewayProvenanceTests.\(UUID().uuidString)"
@@ -26,11 +29,11 @@ struct DashboardGatewayProvenanceTests {
             networkMonitor: monitor,
             wifiService: MockWiFiInfoService(),
             gatewayService: gatewayService ?? gateway,
-            publicIPService: MockPublicIPService(),
+            publicIPService: publicIP,
             deviceDiscoveryService: MockDeviceDiscoveryService(),
             macConnectionService: MockMacConnectionService(),
             networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
-            pingService: MockPingService(),
+            pingService: anchorPing,
             activityLog: ToolActivityLog(),
             userDefaults: defaults,
             joinClock: join
@@ -114,6 +117,44 @@ struct DashboardGatewayProvenanceTests {
         #expect(vm.gatewayAddressText == "Pull to refresh")
     }
 
+    // MARK: - With Auto-Refresh on, a look that came to nothing is followed by another (round 8)
+
+    /// The network comes to read differently under the same join and the service lets the
+    /// result go. With Auto-Refresh on, the next pass looks again at once.
+    @Test func inAutoAResultThatEndsUnderTheSameJoinIsFollowedByAnotherLook() async {
+        defaults.set(60, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 1)
+
+        route.value = "192.168.1.254"
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+        #expect(vm.gateway?.ipAddress == "192.168.1.254")
+    }
+
+    /// A probe the service dropped, because the network read differently before it ended,
+    /// leaves a look owed: the next pass makes it.
+    @Test func inAutoADroppedProbeIsFollowedByAnotherLook() async {
+        defaults.set(60, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        let refresh = Task { await vm.refresh() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        route.value = "192.168.1.254"
+        ping.finishHeldStreams()
+        await refresh.value
+        #expect(vm.gateway == nil)
+
+        ping.holdsStreamOpen = false
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 2)
+        #expect(vm.gateway?.ipAddress == "192.168.1.254")
+    }
+
     // MARK: - Leaving Home during the launch refresh (adversarial review, round 7)
 
     /// Home disappears while its first refresh is still probing: the view stops the loop and
@@ -130,14 +171,20 @@ struct DashboardGatewayProvenanceTests {
         vm.stopAutoRefresh()
         appear.cancel()
         ping.finishHeldStreams()
-        await appear.value
+        // The view starts its health refresh only when told Home is still on screen.
+        #expect(await appear.value == false)
         #expect(!vm.isAutoRefreshing)
         #expect(!vm.isCountingMonitoringTime)
         #expect(ping.pingCallCount == 1)
+        // Nor does the rest of the refresh go on behind the user's back.
+        #expect(publicIP.fetchCallCount == 0)
+        await Task.yield()
+        #expect(anchorPing.pingCallCount == 0)
 
         // Back on Home: the loop and the clock start as usual.
         ping.holdsStreamOpen = false
-        await vm.refreshThenStartAutoRefresh()
+        #expect(await vm.refreshThenStartAutoRefresh())
+        #expect(publicIP.fetchCallCount == 1)
         #expect(vm.isAutoRefreshing)
         #expect(vm.isCountingMonitoringTime)
         vm.stopAutoRefresh()
@@ -191,6 +238,29 @@ struct DashboardGatewayProvenanceTests {
         await vm.autoRefreshTick()
         #expect(readAgain.value)
         #expect(vm.gatewayLatency == nil)
+    }
+
+    /// The join arrives before the interface has its new address, and no further join follows.
+    /// The tick still notices that the service no longer gives out the gateway, so Home reads
+    /// it again instead of drawing the last network's values on.
+    @Test func homeReadsTheGatewayAgainWhenTheInterfaceUpdatesAfterTheJoin() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let vm = makeVM(gatewayService: gatewayService(answeringPing(), routed: routerAddress))
+        await vm.refresh()
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(vm.gatewayLatency == 10)
+
+        let readAgain = Shifting(false)
+        withObservationTracking {
+            _ = (vm.gateway, vm.gatewayLatency, vm.routerReachable, vm.latencyHistory, vm.gatewayAddressText)
+        } onChange: {
+            readAgain.value = true
+        }
+        addresses.value = "10.0.0.20/24"
+        await vm.autoRefreshTick()
+        #expect(readAgain.value)
+        #expect(vm.gatewayAddressText == "Pull to refresh")
     }
 
     /// Coming back to the foreground on the same network moves the join clock too. In Manual

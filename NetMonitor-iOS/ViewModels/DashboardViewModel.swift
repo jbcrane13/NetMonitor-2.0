@@ -715,10 +715,12 @@ extension DashboardViewModel {
 
     /// Home appeared: one refresh, then the auto-refresh loop. If Home went away during the
     /// refresh (the view's task is cancelled and `stopAutoRefresh()` has run), nothing starts.
-    func refreshThenStartAutoRefresh() async {
+    @discardableResult
+    func refreshThenStartAutoRefresh() async -> Bool {
         await refresh(forceIP: true)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return true }
         startAutoRefresh()
+        return true
     }
 
     /// Whether the auto-refresh loop is running, and whether time on Home is being counted as

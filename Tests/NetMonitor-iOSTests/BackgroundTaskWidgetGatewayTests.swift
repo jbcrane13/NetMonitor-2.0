@@ -440,4 +440,75 @@ struct BackgroundTaskWidgetGatewayTests {
         #expect(defaults.string(forKey: latencyKey) == "7 ms")
         #expect(defaults.string(forKey: publicIPKey) == nil)
     }
+
+    // MARK: - The network reads differently under one join (reviews, round 8)
+
+    /// A join is reported before the route settles. A refresh under it keeps A's public IP
+    /// while the network still reads as A. Once it reads as B, under the same join, the next
+    /// refresh must not keep A's public IP beside B's latency.
+    @Test func aRefreshDoesNotKeepThePublicIPOnceTheNetworkReadsDifferentlyUnderTheSameJoin() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+
+        join.noteResume()
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: publicIPKey) == "203.0.113.9")
+
+        addresses.value = "192.168.1.20/24 via 192.168.1.254"
+        let networkB = MockGatewayService()
+        networkB.gateway = GatewayInfo(ipAddress: "192.168.1.254", latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: networkB, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
+    /// A sync is held in its fetch on A; the network comes to read as B under the same join
+    /// and a refresh saves B's latency. The overtaken sync must not add A's public IP to it.
+    @Test func anOvertakenSyncDoesNotAddItsPublicIPOnceTheNetworkReadsDifferentlyUnderTheSameJoin() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let sync = Task { await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
+        await waitUntil { publicIP.fetchCallCount == 1 }
+        #expect(publicIP.fetchCallCount == 1)
+
+        addresses.value = "192.168.1.20/24 via 192.168.1.254"
+        let networkB = MockGatewayService()
+        networkB.gateway = GatewayInfo(ipAddress: "192.168.1.254", latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: networkB, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+
+        release.finish()
+        await sync.value
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
+    /// A run that started on what read as A and ends on what reads as B, under one join,
+    /// writes nothing.
+    @Test(arguments: Handler.allCases)
+    func aTaskDuringWhichTheNetworkComesToReadDifferentlyWritesNothing(_ handler: Handler) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        addresses.value = "192.168.1.20/24 via 192.168.1.1"
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        let settle: @MainActor () async -> Void = { [addresses] in addresses.value = "192.168.1.20/24 via 192.168.1.254" }
+        switch handler {
+        case .refresh: gateway.onDetect = settle
+        case .sync: publicIP.onFetch = settle
+        }
+        await run(handler, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "12 ms")
+        #expect(reloads.times == 0)
+    }
 }

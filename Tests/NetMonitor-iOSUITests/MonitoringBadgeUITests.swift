@@ -145,3 +145,47 @@ final class ManualIdleGatewayCardUITests: IOSUITestCase {
         captureScreenshot(named: "GatewayCard_Manual_Idle_AccessibilityL")
     }
 }
+
+/// Tools › Ping Gateway (#722): an answer, a timeout and "could not detect" each say what
+/// happened. `UITEST_NO_GATEWAY=1` gives a router that answers the first ping and is silent
+/// for the next three.
+@MainActor
+final class PingGatewayResultUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_NO_GATEWAY": "1"]
+    }
+
+    func testPingGatewayShowsAnAnswerThenATimeout() {
+        app.tabBars.buttons["Tools"].tap()
+        let pingGateway = app.byID("quickAction_ping_gateway")
+        XCTAssertTrue(pingGateway.waitForExistence(timeout: 8), "Tools should offer Ping Gateway")
+        pingGateway.tap()
+        let answer = app.staticTexts["192.168.1.1 • 2 ms"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5), "A router that answers should show its latency")
+        captureScreenshot(named: "PingGateway_Answer")
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 10), "The result line clears after a few seconds")
+
+        pingGateway.tap()
+        XCTAssertTrue(app.staticTexts["192.168.1.1 • timeout"].waitForExistence(timeout: 5), "A router that does not answer should say timeout")
+        XCTAssertFalse(app.staticTexts["192.168.1.1 • Connected"].exists, "A timeout is not Connected")
+        captureScreenshot(named: "PingGateway_Timeout")
+    }
+}
+
+/// The same with a lookup that names no gateway (`UITEST_NO_GATEWAY=unavailable`).
+@MainActor
+final class PingGatewayUndetectedUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_NO_GATEWAY": "unavailable"]
+    }
+
+    func testPingGatewaySaysItCouldNotDetectAGateway() {
+        app.tabBars.buttons["Tools"].tap()
+        let pingGateway = app.byID("quickAction_ping_gateway")
+        XCTAssertTrue(pingGateway.waitForExistence(timeout: 8), "Tools should offer Ping Gateway")
+        pingGateway.tap()
+        XCTAssertTrue(app.staticTexts["Could not detect gateway"].waitForExistence(timeout: 5), "With no gateway named the tool should say so")
+        XCTAssertFalse(app.staticTexts["No gateway found"].exists)
+        captureScreenshot(named: "PingGateway_Undetected")
+    }
+}

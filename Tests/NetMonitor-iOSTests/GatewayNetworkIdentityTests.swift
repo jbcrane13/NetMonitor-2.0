@@ -190,4 +190,75 @@ struct GatewayNetworkIdentityTests {
         #expect(ping.pingCallCount == 2)
         #expect(map.gateway?.ipAddress == "192.168.1.254")
     }
+
+    // MARK: - The network reads differently under one join (reviews, round 8)
+
+    /// A join can be reported before the interface and the route settle. A detection made
+    /// after it, on what still reads as the old network, is not the new network's: once the
+    /// network reads differently, with no further join, the result ends.
+    @Test func aResultEndsWhenTheNetworkReadsDifferentlyUnderTheSameJoin() async {
+        let svc = service(answeringPing(), routed: router)
+        join.noteResume()
+        await svc.detectGateway()
+        #expect(svc.gateway != nil)
+
+        route.value = "192.168.1.254"
+        #expect(svc.gateway == nil)
+        #expect(svc.detection == nil)
+        #expect(svc.latencyHistory.isEmpty)
+
+        // And it does not come back when the old route reads again.
+        route.value = router
+        #expect(svc.gateway == nil)
+    }
+
+    /// The same while a probe is out: it started on what read as one network and ends on what
+    /// reads as another, under one join. It is dropped, and later reads give nothing.
+    @Test func aProbeIsDroppedWhenTheNetworkReadsDifferentlyBeforeItEnds() async {
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
+        join.noteResume()
+        let probe = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+
+        addresses.value = "10.0.0.20/24"
+        ping.finishHeldStreams()
+        await probe.value
+        #expect(svc.gateway == nil)
+        #expect(svc.latencyHistory.isEmpty)
+        #expect(svc.gateway == nil)
+    }
+
+    /// Under one join, a network that cannot be read for a moment is not proof of a move:
+    /// the result stands, and still stands when it can be read again.
+    @Test func anUnreadableNetworkUnderTheSameJoinIsNotProofOfAMove() async {
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+
+        route.value = nil
+        #expect(svc.gateway != nil)
+        addresses.value = nil
+        #expect(svc.gateway != nil)
+        route.value = router
+        addresses.value = "192.168.1.20/24"
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 10.0))
+    }
+
+    /// Back on the Map after the network settled behind another router under the same join.
+    @Test func theMapLooksAgainWhenTheNetworkSettlesUnderTheSameJoin() async throws {
+        let suiteName = "GatewayNetworkIdentityTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let ping = answeringPing()
+        let map = makeMap(ping, defaults: defaults)
+        join.noteResume()
+        await map.startScan()
+        #expect(ping.pingCallCount == 1)
+
+        route.value = "192.168.1.254"
+        #expect(map.gateway == nil)
+        await map.startScan()
+        #expect(ping.pingCallCount == 2)
+    }
 }
