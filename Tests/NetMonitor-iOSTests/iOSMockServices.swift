@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import os
 import NetMonitorCore
 import NetworkScanKit
 
@@ -18,6 +19,41 @@ func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(
     }
 }
 
+/// A value a test changes under a `@Sendable` closure the code under test holds.
+final class Shifting<Value: Sendable>: Sendable {
+    private let box: OSAllocatedUnfairLock<Value>
+
+    init(_ value: Value) {
+        box = OSAllocatedUnfairLock(initialState: value)
+    }
+
+    var value: Value {
+        get { box.withLock { $0 } }
+        set { box.withLock { $0 = newValue } }
+    }
+}
+
+/// Waits for `count` signals; false if they have not all arrived within the timeout.
+func received(_ count: Int, from signals: AsyncStream<Void>, timeout: Duration = .seconds(2)) async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+            var seen = 0
+            for await _ in signals {
+                seen += 1
+                if seen == count { return true }
+            }
+            return false
+        }
+        group.addTask {
+            try? await Task.sleep(for: timeout)
+            return false
+        }
+        let first = await group.next() ?? false
+        group.cancelAll()
+        return first
+    }
+}
+
 // MARK: - Mock Ping Service
 
 final class MockPingService: PingServiceProtocol, @unchecked Sendable {
@@ -25,10 +61,36 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     var mockStatistics: PingStatistics?
     var pingCallCount = 0
     var stopCallCount = 0
+    /// The stream yields nothing and stays open, as a probe still waiting for its reply does.
+    var holdsStreamOpen = false
+    /// One signal as each probe starts, for a test that must wait for one from another task.
+    let probeStarts = AsyncStream<Void>.makeStream()
+    /// The held probes, by the number of the `ping` call that started each (1 is the first).
+    private let held = OSAllocatedUnfairLock(initialState: [Int: AsyncStream<PingResult>.Continuation]())
+
+    /// Lets every held probe answer with `mockResults` and end.
+    func finishHeldStreams() {
+        held.withLock { $0.keys.sorted() }.forEach(finishHeldStream)
+    }
+
+    /// Lets the held probe that the `call`th `ping` started answer with `mockResults` and end.
+    func finishHeldStream(_ call: Int) {
+        guard let probe = held.withLock({ $0.removeValue(forKey: call) }) else { return }
+        mockResults.forEach { probe.yield($0) }
+        probe.finish()
+    }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         pingCallCount += 1
+        let call = pingCallCount
         let results = mockResults
+        if holdsStreamOpen {
+            // Held before the start is signalled, so a test that waits for the start can end it.
+            let stream = AsyncStream<PingResult> { probe in held.withLock { $0[call] = probe } }
+            probeStarts.continuation.yield()
+            return stream
+        }
+        probeStarts.continuation.yield()
         return AsyncStream { continuation in
             for result in results { continuation.yield(result) }
             continuation.finish()
@@ -245,11 +307,25 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
 @MainActor
 final class MockGatewayService: GatewayServiceProtocol {
     var gateway: GatewayInfo? = nil
+    /// The address in `gateway` is only a guess: the routing table named no gateway.
+    var isGuess = false
+    /// nil until a detection has run, as the real service. Then a `gateway` counts as the
+    /// routed one unless `isGuess`; none is an unavailable lookup.
+    var detection: GatewayDetection? {
+        guard detectCallCount > 0 else { return nil }
+        return isGuess ? .unavailable(guess: gateway) : gateway.map { .routed($0) } ?? .unavailable(guess: nil)
+    }
+
     var isLoading: Bool = false
     var latencyHistory: [Double] = []
     var detectCallCount = 0
+    /// Runs while a detection is under way, before it returns.
+    var onDetect: (@MainActor () async -> Void)?
 
-    func detectGateway() async { detectCallCount += 1 }
+    func detectGateway() async {
+        detectCallCount += 1
+        await onDetect?()
+    }
 }
 
 // MARK: - Mock Public IP Service
@@ -259,8 +335,13 @@ final class MockPublicIPService: PublicIPServiceProtocol {
     var ispInfo: ISPInfo? = nil
     var isLoading: Bool = false
     var fetchCallCount = 0
+    /// Awaited inside each fetch: a test holds a refresh open with it.
+    var onFetch: (@MainActor () async -> Void)?
 
-    func fetchPublicIP(forceRefresh: Bool) async { fetchCallCount += 1 }
+    func fetchPublicIP(forceRefresh: Bool) async {
+        fetchCallCount += 1
+        await onFetch?()
+    }
 }
 
 // MARK: - Mock Device Discovery Service

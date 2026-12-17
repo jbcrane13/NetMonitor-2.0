@@ -6,6 +6,9 @@ private let kRTF_UP: Int32      = 0x1
 private let kRTF_GATEWAY: Int32 = 0x2
 private let kRTA_DST: Int32     = 0x1
 private let kRTA_GATEWAY: Int32 = 0x2
+private let kRTA_NETMASK: Int32 = 0x4
+private let kRTF_HOST: Int32    = 0x4
+private let kRTF_IFSCOPE: Int32 = 0x1000000
 
 private struct RouteMetrics {
     var rmx_locks: UInt32
@@ -185,10 +188,12 @@ public enum NetworkUtilities {
     /// Detects the default gateway IP by reading the BSD routing table via sysctl.
     /// Falls back to a subnet heuristic if the routing table query fails.
     public static func detectDefaultGateway(interface: String = "en0") -> String? {
-        if let gw = detectDefaultGatewayViaSysctl() {
-            return gw
-        }
-        // Fallback: derive from subnet (works for most /24 home networks)
+        detectRoutedGateway() ?? guessGatewayFromSubnet(interface: interface)
+    }
+
+    /// The subnet's first host, which is the router on most home networks. A guess: it reads no
+    /// routing table and proves nothing about a gateway.
+    public static func guessGatewayFromSubnet(interface: String = "en0") -> String? {
         if let network = detectLocalIPv4Network(interface: interface),
            network.broadcastAddress > network.networkAddress {
             return uint32ToIPv4(network.networkAddress &+ 1)
@@ -197,78 +202,83 @@ public enum NetworkUtilities {
         return "\(subnet).1"
     }
 
-    /// The IPv4 default gateway from the routing table only; nil when the lookup fails, never a
-    /// guess from the subnet. For checks that must fail closed (#585: is the Mac on this network).
+    /// The IPv4 default gateway from the routing table only; nil when the lookup fails or the
+    /// table names none it can be sure of, never a guess from the subnet. For checks that must
+    /// fail closed (#585: is the Mac on this network). nil is not evidence that there is no
+    /// default route: a system may show a sandboxed app only part of the table.
     public static func detectRoutedGateway() -> String? {
-        detectDefaultGatewayViaSysctl()
+        routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]).flatMap(routedGateway(inGatewayRoutes:))
     }
 
-    /// Reads the BSD routing table via sysctl and returns the IPv4 default gateway.
-    private static func detectDefaultGatewayViaSysctl() -> String? {
-        var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
+    /// Reads routing-table messages via sysctl; nil when the call fails, empty when it returns none.
+    static func routingTable(_ query: [Int32]) -> [UInt8]? {
+        var mib = query
         var bufLen = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &bufLen, nil, 0) == 0, bufLen > 0 else {
-            return nil
-        }
+        guard sysctl(&mib, UInt32(mib.count), nil, &bufLen, nil, 0) == 0 else { return nil }
+        guard bufLen > 0 else { return [] }
         var buf = [UInt8](repeating: 0, count: bufLen)
         guard sysctl(&mib, UInt32(mib.count), &buf, &bufLen, nil, 0) == 0 else { return nil }
+        return Array(buf.prefix(bufLen))
+    }
 
+    /// The gateway of the one IPv4 default route these messages name: destination 0.0.0.0 with
+    /// an all-zero netmask, not a host route, not scoped to one interface. nil when there is
+    /// none, when two disagree, or when any message does not add up.
+    static func routedGateway(inGatewayRoutes buf: [UInt8]) -> String? {
         let hdrSize = MemoryLayout<RouteMsgHdr>.size
+        var gateways: Set<String> = []
         var offset = 0
 
-        while offset + hdrSize <= bufLen {
-            guard let msgLen = buf.withUnsafeBufferPointer({ ptr -> Int? in
-                guard let baseAddress = ptr.baseAddress else { return nil }
-                return Int(UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self).rtm_msglen)
-            }) else {
-                return nil
-            }
-            guard msgLen > hdrSize, offset + msgLen <= bufLen else { break }
-            defer { offset += msgLen }
+        while offset < buf.count {
+            guard offset + hdrSize <= buf.count else { return nil }
+            let hdr = buf.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: RouteMsgHdr.self) }
+            let msgLen = Int(hdr.rtm_msglen)
+            guard msgLen > hdrSize, offset + msgLen <= buf.count else { return nil }
+            let addresses = buf[(offset + hdrSize)..<(offset + msgLen)]
+            offset += msgLen
 
-            let result: String? = buf.withUnsafeBufferPointer { ptr in
-                guard let baseAddress = ptr.baseAddress else { return nil }
-                return defaultGateway(fromRouteMessage: UnsafeRawPointer(baseAddress + offset), messageLength: msgLen, headerSize: hdrSize)
-            }
-            if let ip = result {
-                return ip
+            switch defaultRoute(flags: hdr.rtm_flags, present: hdr.rtm_addrs, addresses: addresses) {
+            case .notDefault: continue
+            case .untrusted: return nil
+            case let .gateway(address): gateways.insert(address)
             }
         }
-        return nil
+        return gateways.count == 1 ? gateways.first : nil
     }
 
-    private static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int) -> String? {
-        let hdr = base.load(as: RouteMsgHdr.self)
-
-        guard hdr.rtm_flags & kRTF_UP != 0,
-              hdr.rtm_flags & kRTF_GATEWAY != 0,
-              hdr.rtm_addrs & kRTA_DST != 0,
-              hdr.rtm_addrs & kRTA_GATEWAY != 0 else { return nil }
-
-        var saOff = headerSize
-        guard saOff + MemoryLayout<sockaddr_in>.size <= messageLength else { return nil }
-        let dst = (base + saOff).load(as: sockaddr_in.self)
-        guard dst.sin_family == sa_family_t(AF_INET), dst.sin_addr.s_addr == 0 else { return nil }
-
-        let dstLen = max(Int(dst.sin_len), MemoryLayout<sockaddr_in>.size)
-        saOff += (dstLen + 3) & ~3
-
-        guard saOff + MemoryLayout<sockaddr_in>.size <= messageLength else { return nil }
-        let gateway = (base + saOff).load(as: sockaddr_in.self)
-        guard gateway.sin_family == sa_family_t(AF_INET) else { return nil }
-
-        return ipv4String(from: gateway.sin_addr)
+    private enum RouteReading {
+        case notDefault
+        /// It looks like a default route and something about it cannot be read.
+        case untrusted
+        case gateway(String)
     }
 
-    private static func ipv4String(from address: in_addr) -> String? {
-        var addr = address
-        var str = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        guard inet_ntop(AF_INET, &addr, &str, socklen_t(INET_ADDRSTRLEN)) != nil else {
-            return nil
+    /// Reads one message's addresses: destination, gateway, then netmask, each as long as its
+    /// own first byte says (rounded up to four bytes; a zero length takes four).
+    private static func defaultRoute(flags: Int32, present: Int32, addresses: ArraySlice<UInt8>) -> RouteReading {
+        guard flags & kRTF_UP != 0, flags & kRTF_GATEWAY != 0,
+              present & kRTA_DST != 0, present & kRTA_GATEWAY != 0 else { return .notDefault }
+
+        var rest = addresses
+        func next() -> ArraySlice<UInt8>? {
+            guard let length = rest.first.map(Int.init) else { return nil }
+            let padded = length == 0 ? 4 : (length + 3) & ~3
+            guard padded <= rest.count else { return nil }
+            defer { rest = rest.dropFirst(padded) }
+            return rest.prefix(length)
         }
-        let bytes = str.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
-        guard let ip = String(bytes: bytes, encoding: .utf8) else { return nil }
-        return ip.isEmpty || ip == "0.0.0.0" ? nil : ip
+        func ipv4(_ address: ArraySlice<UInt8>) -> [UInt8]? {
+            guard address.count >= 8, address[address.startIndex + 1] == UInt8(AF_INET) else { return nil }
+            return Array(address.dropFirst(4).prefix(4))
+        }
+
+        guard let destination = next() else { return .untrusted }
+        guard ipv4(destination) == [0, 0, 0, 0], flags & kRTF_HOST == 0, flags & kRTF_IFSCOPE == 0 else { return .notDefault }
+        // Without its netmask, 0.0.0.0/0 cannot be told from a narrower route such as 0.0.0.0/1.
+        guard let gateway = next(), present & kRTA_NETMASK != 0, let netmask = next() else { return .untrusted }
+        guard netmask.dropFirst(4).allSatisfy({ $0 == 0 }) else { return .notDefault }
+        guard let octets = ipv4(gateway), octets != [0, 0, 0, 0] else { return .untrusted }
+        return .gateway(octets.map(String.init).joined(separator: "."))
     }
 
     // MARK: - Helpers

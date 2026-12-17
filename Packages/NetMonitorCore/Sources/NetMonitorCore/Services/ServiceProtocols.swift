@@ -201,7 +201,10 @@ public extension DeviceDiscoveryServiceProtocol {
 
 /// Protocol for default gateway detection.
 public protocol GatewayServiceProtocol: AnyObject, Sendable {
+    /// The routed gateway, or a guessed address. Use `detection` to tell which.
     @MainActor var gateway: GatewayInfo? { get }
+    /// What the last finished detection established; nil until one finishes.
+    @MainActor var detection: GatewayDetection? { get }
     @MainActor var isLoading: Bool { get }
     /// Rolling history of recent gateway latency measurements (newest first).
     /// Conformers may return an empty array if no history is tracked.

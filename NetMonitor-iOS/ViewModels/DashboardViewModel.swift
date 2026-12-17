@@ -17,9 +17,23 @@ final class DashboardViewModel {
     /// The saved devices each reconciled scan found, counted as devices (#594).
     private let deviceSummaries: SavedDeviceSummaryModel
     private var autoRefreshStartedAt: Date?
+    @ObservationIgnored private var secondsSinceRefresh = 0
+    /// A join dropped the gateway result, so the loop should look again without waiting.
+    @ObservationIgnored private var gatewayNeedsAnotherLook = false
+    private let joinClock: NetworkJoinClock
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
     private var lastLoggedWiFiSSID: String?
+    /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
+    private(set) var autoRefreshSetting = 0
+    /// Whether the last finished refresh found a gateway, and the network it ran on; nil until
+    /// one finishes (#722).
+    private var gatewayResult: GatewayResult?
+    /// The join clock as the last tick saw it (see `gatewayServiceNow`).
+    private var joinSeen: JoinToken?
+    /// The last gateway that answered on this network and path, so one that stops answering is
+    /// told from one that never does.
+    private var answeringGateway: AnsweringGateway?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -65,6 +79,7 @@ final class DashboardViewModel {
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil,
         deviceSummaries: SavedDeviceSummaryModel = .shared,
+        joinClock: NetworkJoinClock = .shared,
         now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.networkMonitor = networkMonitor
@@ -79,8 +94,10 @@ final class DashboardViewModel {
         self.userDefaults = userDefaults
         self.reviewPrompt = reviewPrompt
         self.deviceSummaries = deviceSummaries
+        self.joinClock = joinClock
         self.now = now
         self.sessionStartTime = Date()
+        readAutoRefreshSetting()
 
         refreshAvailableNetworks()
         restoreSelectedNetwork(
@@ -108,8 +125,22 @@ final class DashboardViewModel {
         wifiService.currentWiFi
     }
 
+    /// The routed gateway, or a guessed address: for showing an address.
     var gateway: GatewayInfo? {
-        gatewayService.gateway
+        gatewayServiceNow.gateway
+    }
+
+    /// The gateway the routing table named; nil for a guessed address, which may not be a router.
+    var routedGateway: GatewayInfo? {
+        gatewayServiceNow.detection?.routedGateway
+    }
+
+    /// The gateway service, for what Home shows of it. The service gives out a result only on
+    /// the network it was measured on, by a join clock that is not observed: reading the last
+    /// join the tick saw makes Home read the service again after each join (#722).
+    private var gatewayServiceNow: any GatewayServiceProtocol {
+        _ = joinSeen
+        return gatewayService
     }
 
     /// SF Symbol name for the current connection type (used by iPad sidebar)
@@ -130,12 +161,17 @@ final class DashboardViewModel {
 
     /// Gateway latency in milliseconds (nil if not available)
     var gatewayLatency: Double? {
-        gateway?.latency
+        routedGateway?.latency
+    }
+
+    /// Whether the router answered, for the Health Checks' Router row; nil when no router is known.
+    var routerReachable: Bool? {
+        routedGateway.map { $0.latency != nil }
     }
 
     /// Rolling latency history from GatewayService (for jitter visualization).
     var latencyHistory: [Double] {
-        gatewayService.latencyHistory
+        gatewayServiceNow.latencyHistory
     }
 
     /// Real-time anchor latencies (measured on refresh).
@@ -204,6 +240,8 @@ final class DashboardViewModel {
     }
 
     func refresh(forceIP: Bool = false) async {
+        // Settings may have changed the interval while the dashboard was covered.
+        readAutoRefreshSetting()
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -229,10 +267,19 @@ final class DashboardViewModel {
             )
         }
 
+        let join = joinClock.token(for: nil)
+        let path = (isConnected: isConnected, connectionType: connectionType)
         await gatewayService.detectGateway()
+        if Task.isCancelled {
+            // Leaving Home cuts the probe short: it says nothing about the router, so what was
+            // known stands and the look is still owed.
+            gatewayNeedsAnotherLook = true
+        } else {
+            recordGatewayResult(startedUnder: join, on: path)
+        }
 
         // Log gateway check — only on significant change
-        if let gw = gatewayService.gateway {
+        if let gw = routedGateway {
             let shouldLog: Bool
             if let latency = gw.latency, let last = lastLoggedGatewayLatency {
                 // Log if latency changed by >30% or crossed a threshold
@@ -434,6 +481,110 @@ final class DashboardViewModel {
 
 // An extension in this file keeps the class body within the type length limit.
 extension DashboardViewModel {
+    // MARK: - Home badge (#722)
+
+    /// What the Home badge says the app is doing.
+    var monitoringBadge: MonitoringBadgeState {
+        .resolve(
+            isConnected: isConnected,
+            connectionType: connectionType,
+            isScanning: isScanning,
+            autoRefreshInterval: autoRefreshSetting,
+            gatewayFound: lastRefreshFoundGateway
+        )
+    }
+
+    /// What a refresh learned about the gateway, with the network it was measured on.
+    private struct GatewayResult {
+        /// false when a routed gateway that answered on this network and path did not answer
+        /// this time. nil when the routing table named no gateway: the look claims nothing,
+        /// but still belongs to the network it was made on.
+        let found: Bool?
+        /// Taken before the detection started: any join since makes the result another network's.
+        let join: JoinToken
+        let isConnected: Bool
+        let connectionType: ConnectionType
+    }
+
+    /// Whether the last finished refresh found the gateway answering (see `GatewayResult.found`);
+    /// nil until one finishes, and once the phone is no longer on the network it ran on. The
+    /// join says so for a move between two networks of one type; the path says so at once,
+    /// since the view observes it.
+    private var lastRefreshFoundGateway: Bool? {
+        currentGatewayResult?.found
+    }
+
+    /// The last result, while the phone is still on the network and path it was made on.
+    private var currentGatewayResult: GatewayResult? {
+        guard let result = gatewayResult, joinClock.isCurrent(result.join),
+              result.isConnected == isConnected, result.connectionType == connectionType
+        else {
+            return nil
+        }
+        return result
+    }
+
+    private struct AnsweringGateway {
+        let ip: String
+        let join: JoinToken
+        let isConnected: Bool
+        let connectionType: ConnectionType
+    }
+
+    /// A routed gateway's address is still known when the router is down: so one that answered
+    /// before on this network and path and did not this time counts as not found. One that has
+    /// never answered may only ignore pings. A look that named no routed gateway says nothing
+    /// either way, and leaves an earlier answer on this network and path standing. A detection
+    /// the phone changed network or path during describes neither and is dropped: the path
+    /// monitor's first report is not a join, so the path is compared too.
+    private func recordGatewayResult(startedUnder join: JoinToken, on path: (isConnected: Bool, connectionType: ConnectionType)) {
+        guard joinClock.isCurrent(join), path == (isConnected, connectionType) else {
+            gatewayResult = nil
+            answeringGateway = nil
+            gatewayNeedsAnotherLook = true
+            return
+        }
+        gatewayNeedsAnotherLook = false
+        // An answer under another join or on another path is not this network's history.
+        if let answered = answeringGateway,
+           answered.join != join || (answered.isConnected, answered.connectionType) != path {
+            answeringGateway = nil
+        }
+        var found: Bool?
+        if let router = gatewayService.detection?.routedGateway {
+            if router.latency != nil {
+                answeringGateway = AnsweringGateway(
+                    ip: router.ipAddress, join: join, isConnected: path.isConnected, connectionType: path.connectionType
+                )
+            }
+            found = router.latency != nil || router.ipAddress != answeringGateway?.ip
+        }
+        gatewayResult = GatewayResult(found: found, join: join, isConnected: isConnected, connectionType: connectionType)
+    }
+
+    /// The join clock is not observed, so the loop drops another network's result within a few
+    /// seconds and the badge redraws; with automatic refresh on, it then looks again. So too for
+    /// a result from another path: the launch refresh can finish before the path monitor's first
+    /// report, which is not a join.
+    private func dropGatewayResultFromAnotherNetwork() {
+        let join = joinClock.token(for: nil)
+        if joinSeen != join {
+            joinSeen = join
+        }
+        if gatewayResult != nil, currentGatewayResult == nil {
+            gatewayResult = nil
+            gatewayNeedsAnotherLook = true
+        }
+    }
+
+    private func readAutoRefreshSetting() {
+        let interval = autoRefreshInterval
+        // Assigned only on a change: the loop calls this every few seconds.
+        if autoRefreshSetting != interval {
+            autoRefreshSetting = interval
+        }
+    }
+
     // MARK: - Auto-Refresh
 
     /// How often the loop re-reads the auto-refresh setting, so a switch to or from
@@ -447,24 +598,33 @@ extension DashboardViewModel {
     func startAutoRefresh() {
         stopAutoRefresh()
         syncMonitoringClock()
+        secondsSinceRefresh = 0
         autoRefreshTask = Task {
-            var secondsSinceRefresh = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.settingsCheckInterval))
                 guard !Task.isCancelled else { break }
-                syncMonitoringClock()
-                let interval = autoRefreshInterval
-                // Manual mode: keep checking in case the user changes the setting.
-                guard interval > 0 else {
-                    secondsSinceRefresh = 0
-                    continue
-                }
-                secondsSinceRefresh += Self.settingsCheckInterval
-                guard secondsSinceRefresh >= interval else { continue }
-                secondsSinceRefresh = 0
-                await refresh()
+                await autoRefreshTick()
             }
         }
+    }
+
+    /// One pass of the auto-refresh loop, every few seconds: refreshes once the interval is up, or
+    /// at once when a network join dropped the last gateway result.
+    func autoRefreshTick() async {
+        syncMonitoringClock()
+        let interval = autoRefreshInterval
+        // Manual mode: keep checking in case the user changes the setting.
+        guard interval > 0 else {
+            secondsSinceRefresh = 0
+            return
+        }
+        secondsSinceRefresh += Self.settingsCheckInterval
+        guard gatewayNeedsAnotherLook || secondsSinceRefresh >= interval else { return }
+        // A refresh already running would turn this one away: keep what is owed for the next pass.
+        guard !isRefreshing else { return }
+        gatewayNeedsAnotherLook = false
+        secondsSinceRefresh = 0
+        await refresh()
     }
 
     func stopAutoRefresh() {
@@ -476,6 +636,8 @@ extension DashboardViewModel {
     /// Time on the dashboard counts as monitoring for the review prompt (#337) only while
     /// automatic refresh is on: starts the clock when it is, and credits and stops it in Manual.
     func syncMonitoringClock() {
+        readAutoRefreshSetting()
+        dropGatewayResultFromAnotherNetwork()
         if autoRefreshInterval > 0 {
             if autoRefreshStartedAt == nil {
                 autoRefreshStartedAt = now()
@@ -538,5 +700,34 @@ extension DashboardViewModel {
             gatewayReachable: scoped.contains(where: { $0.ipAddress == profile.gatewayIP })
         )
         refreshAvailableNetworks()
+    }
+}
+
+// MARK: - Home on screen (#722)
+
+extension DashboardViewModel {
+    /// What the gateway card shows where the address goes. "Scanning…" is for a refresh that
+    /// is running; with none, and no gateway to show, the card says how to look. In Manual
+    /// nothing looks by itself.
+    var gatewayAddressText: String {
+        gateway?.ipAddress ?? (isRefreshing ? "Scanning…" : "Pull to refresh")
+    }
+
+    /// Home appeared: one refresh, then the auto-refresh loop. If Home went away during the
+    /// refresh (the view's task is cancelled and `stopAutoRefresh()` has run), nothing starts.
+    func refreshThenStartAutoRefresh() async {
+        await refresh(forceIP: true)
+        guard !Task.isCancelled else { return }
+        startAutoRefresh()
+    }
+
+    /// Whether the auto-refresh loop is running, and whether time on Home is being counted as
+    /// monitoring: both only while Home is on screen.
+    var isAutoRefreshing: Bool {
+        autoRefreshTask != nil
+    }
+
+    var isCountingMonitoringTime: Bool {
+        autoRefreshStartedAt != nil
     }
 }

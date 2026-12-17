@@ -13,7 +13,8 @@ struct ToolsViewModelTests {
         dnsLookupService: MockDNSLookupService = MockDNSLookupService(),
         wakeOnLANService: MockWakeOnLANService = MockWakeOnLANService(),
         deviceDiscovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService(),
-        gatewayService: MockGatewayService = MockGatewayService()
+        gatewayService: MockGatewayService = MockGatewayService(),
+        activityLog: ToolActivityLog = .shared
     ) -> ToolsViewModel {
         ToolsViewModel(
             pingService: pingService,
@@ -21,7 +22,8 @@ struct ToolsViewModelTests {
             dnsLookupService: dnsLookupService,
             wakeOnLANService: wakeOnLANService,
             deviceDiscoveryService: deviceDiscovery,
-            gatewayService: gatewayService
+            gatewayService: gatewayService,
+            activityLog: activityLog
         )
     }
 
@@ -210,12 +212,96 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayResult?.contains("192.168.1.1") == true)
     }
 
-    @Test func pingGatewaySetsNoGatewayMessageWhenNoneFound() async {
+    /// The routing table named no gateway and there is no address to guess from. The app
+    /// could not detect one, which is not the same as there being none (#722).
+    @Test func pingGatewaySaysItCouldNotDetectAGatewayWhenTheLookupIsUnavailable() async {
         let gatewayService = MockGatewayService()
         gatewayService.gateway = nil
         let vm = makeVM(gatewayService: gatewayService)
         await vm.pingGateway()
-        #expect(vm.lastGatewayResult == "No gateway found")
+        #expect(vm.lastGatewayResult == "Could not detect gateway")
+    }
+
+    @Test func pingGatewayRecordsARouterThatAnsweredAsASuccess() async throws {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 12)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        #expect(vm.lastGatewayOutcome == .answered)
+        let entry = try #require(log.entries.first)
+        #expect(entry.target == "192.168.1.1")
+        #expect(entry.success)
+    }
+
+    /// A router that did not answer was not reached: not "Connected", not a success.
+    @Test func pingGatewayRecordsARouterThatDidNotAnswerAsATimeout() async throws {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: nil)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • timeout")
+        // Not drawn in the colour of a success.
+        #expect(vm.lastGatewayOutcome == .timedOut)
+        let entry = try #require(log.entries.first)
+        #expect(entry.result == "timeout")
+        #expect(!entry.success)
+    }
+
+    /// The subnet's first host is only a guess at the router. Whether it answers or not, the
+    /// tool has not pinged a gateway and does not record one.
+    @Test(arguments: [12.0, nil])
+    func pingGatewayDoesNotPresentAGuessedHostAsTheGateway(latency: Double?) async {
+        let gatewayService = MockGatewayService()
+        gatewayService.isGuess = true
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: latency)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "Could not detect gateway")
+        #expect(vm.lastGatewayOutcome == .undetected)
+        #expect(log.entries.isEmpty)
+    }
+
+    /// Two taps on Ping Gateway overlap. `firstAnswers`/`secondAnswers` say which probe gets a
+    /// reply; `secondFinishesFirst` is the order they end in. The tool shows and logs one
+    /// result, the later tap's own, never the other tap's under its name.
+    @Test(arguments: [
+        (true, false, true), (true, false, false), (false, true, true), (false, true, false)
+    ])
+    func overlappingPingGatewayTapsLogOnlyTheLaterTapsOwnResult(firstAnswers: Bool, secondAnswers: Bool, secondFinishesFirst: Bool) async throws {
+        let ping = MockPingService()
+        ping.holdsStreamOpen = true
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let gatewayService = GatewayService(
+            pingService: ping, routedGateway: { "192.168.1.1" }, subnetGuess: { nil }, addresses: { "192.168.1.20/24" }, joinClock: join
+        )
+        let log = ToolActivityLog()
+        let vm = ToolsViewModel(
+            pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
+            wakeOnLANService: MockWakeOnLANService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
+            gatewayService: gatewayService, activityLog: log
+        )
+        let first = Task { await vm.pingGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        let second = Task { await vm.pingGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+
+        let reply = [PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 12, isTimeout: false)]
+        for call in secondFinishesFirst ? [2, 1] : [1, 2] {
+            ping.mockResults = (call == 1 ? firstAnswers : secondAnswers) ? reply : []
+            ping.finishHeldStream(call)
+            await (call == 1 ? first : second).value
+        }
+
+        #expect(log.entries.count == 1)
+        let entry = try #require(log.entries.first)
+        #expect(entry.success == secondAnswers)
+        #expect(entry.result == (secondAnswers ? "12 ms" : "timeout"))
+        #expect(vm.lastGatewayResult == "192.168.1.1 • \(secondAnswers ? "12 ms" : "timeout")")
+        #expect(vm.lastGatewayOutcome == (secondAnswers ? .answered : .timedOut))
     }
 
     @Test func pingGatewayCallsDetectGateway() async {

@@ -129,6 +129,24 @@ public enum SignalQuality: String, Sendable {
 
 // MARK: - GatewayInfo
 
+/// What a finished gateway detection established (#722).
+public enum GatewayDetection: Sendable, Equatable {
+    /// The routing table names this gateway. Its latency is nil when it did not answer.
+    case routed(GatewayInfo)
+    /// The routing table named no gateway the app can be sure of: nothing is known either way,
+    /// and this is not evidence that there is no gateway. `guess` is the subnet's first host
+    /// when the phone has an IPv4 address; it may not be a router, whether or not it answered.
+    case unavailable(guess: GatewayInfo?)
+
+    /// The gateway the routing table named; nil for a guess.
+    public var routedGateway: GatewayInfo? {
+        if case let .routed(gateway) = self {
+            return gateway
+        }
+        return nil
+    }
+}
+
 public struct GatewayInfo: Sendable, Equatable {
     public let ipAddress: String
     public let macAddress: String?

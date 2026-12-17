@@ -20,12 +20,22 @@ struct DashboardView: View {
         _viewModel = State(initialValue: DashboardViewModel(
             networkMonitor: env.networkMonitor,
             wifiService: env.wifiInfo,
+            gatewayService: Self.makeGatewayService(),
             publicIPService: env.publicIP,
             deviceDiscoveryService: env.deviceDiscovery,
             macConnectionService: env.macConnection,
             reviewPrompt: RateAppService.reviewPrompt
         ))
         _healthViewModel = State(initialValue: NetworkHealthScoreViewModel(currentNetworkProfileID: env.connectedNetworkProfileID))
+    }
+
+    private static func makeGatewayService() -> any GatewayServiceProtocol {
+        #if DEBUG
+        if let fake = UITestNoGatewayService.ifRequested {
+            return fake
+        }
+        #endif
+        return GatewayService()
     }
 
     var body: some View {
@@ -71,8 +81,7 @@ struct DashboardView: View {
                 }
                 .task {
                     viewModel.refreshAvailableNetworks()
-                    await viewModel.refresh(forceIP: true)
-                    viewModel.startAutoRefresh()
+                    await viewModel.refreshThenStartAutoRefresh()
                     refreshHealthIfNeeded()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
@@ -113,7 +122,7 @@ struct DashboardView: View {
         }
         lastHealthRefresh = now
         healthViewModel.refresh(localInputs: HealthCheckInputs(
-            gatewayReachable: viewModel.gateway.map { $0.latency != nil },
+            gatewayReachable: viewModel.routerReachable,
             wifiRSSI: viewModel.currentWiFi?.signalDBm,
             deviceCount: viewModel.deviceCount,
             linkSpeedMbps: viewModel.currentWiFi?.linkSpeed
@@ -202,15 +211,31 @@ struct DashboardView: View {
 
 // MARK: - HUD & Header
 
+/// The Home badge (#722): a dot and one word for what the app is doing.
 struct ConnectionStatusHeader: View {
     let viewModel: DashboardViewModel
 
     var body: some View {
+        let badge = viewModel.monitoringBadge
         HStack(spacing: 6) {
-            StatusDot(status: viewModel.isConnected ? .online : .offline, size: 8, animated: viewModel.isConnected)
-            Text(viewModel.isConnected ? "MONITORING" : "OFFLINE")
+            // Keyed by the state: `StatusDot` starts its pulse only when it appears.
+            StatusDot(status: badge.status, size: 8, animated: badge.isPulsing)
+                .id(badge)
+            Text(badge.word)
                 .font(.system(.caption2, design: .monospaced, weight: .bold))
                 .foregroundStyle(Theme.Colors.textSecondary)
+                .lineLimit(1)
+        }
+        // The word is never cut short: it takes the width it needs, and its size stops growing
+        // where the longest word still fits beside the title. Past that the large content viewer
+        // (touch and hold) shows it, as for the bar's own items.
+        .fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(badge.word)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityShowsLargeContentViewer {
+            Text(badge.word)
         }
         .accessibilityIdentifier("dashboard_label_connectionStatus")
     }
@@ -264,7 +289,7 @@ struct TacticalHUDHeader: View {
                                 Image(systemName: "wifi", variableValue: wifiSignalFraction)
                                     .foregroundStyle(Theme.Colors.accent)
                                     .symbolEffect(.variableColor.reversing, isActive: viewModel.isScanning)
-                                Text(viewModel.gateway?.ipAddress ?? "Scanning…")
+                                Text(viewModel.gatewayAddressText)
                                     .font(.system(size: 18, weight: .bold, design: .monospaced))
                                     .foregroundStyle(
                                         LinearGradient(
@@ -308,12 +333,12 @@ struct TacticalHUDHeader: View {
                                             endPoint: .bottom
                                         )
                                     )
-                                if let latency = viewModel.gateway?.latency {
+                                if let latency = viewModel.gatewayLatency {
                                     Text("\(latency, specifier: "%.0f") ms")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                                         .foregroundStyle(Theme.Colors.textSecondary)
                                 }
-                            } else if let latency = viewModel.gateway?.latency {
+                            } else if let latency = viewModel.gatewayLatency {
                                 // No WiFi info — show latency as hero
                                 Text("\(latency, specifier: "%.0f") ms")
                                     .font(.system(size: 24, weight: .semibold, design: .rounded))
@@ -463,7 +488,7 @@ struct RefinedNetworkHealthCard: View {
         }
         var parts: [String] = []
         parts.append("\(viewModel.deviceCount) devices")
-        if let latency = viewModel.gateway?.latency {
+        if let latency = viewModel.gatewayLatency {
             parts.append("Gateway \(Int(latency))ms")
         }
         if let signal = viewModel.currentWiFi?.signalStrength {
