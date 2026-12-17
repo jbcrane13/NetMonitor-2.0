@@ -191,7 +191,7 @@ struct QuickActionsSection: View {
                     if let result = viewModel.lastGatewayResult {
                         Text(result)
                             .font(.caption2)
-                            .foregroundStyle(Theme.Colors.success)
+                            .foregroundStyle(viewModel.lastGatewayOutcome?.color ?? Theme.Colors.textSecondary)
                             .padding(.top, 4)
                             .transition(.opacity)
                     }
@@ -625,4 +625,15 @@ struct ActivityRow: View {
     let env = AppEnvironment.live()
     ToolsView(env: env)
         .environment(env)
+}
+
+private extension GatewayPingOutcome {
+    /// Green only for an answer: a timeout is a failure, and "could not detect" is not a success.
+    var color: Color {
+        switch self {
+        case .answered: Theme.Colors.success
+        case .timedOut: Theme.Colors.error
+        case .undetected: Theme.Colors.warning
+        }
+    }
 }

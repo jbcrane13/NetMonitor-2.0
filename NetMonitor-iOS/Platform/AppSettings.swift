@@ -53,6 +53,8 @@ enum AppSettings {
         static let widgetConnectionType  = "widget_connectionType"
         static let widgetSSID            = "widget_ssid"
         static let widgetPublicIP        = "widget_publicIP"
+        /// Which network the widget's saved values were measured on (`GatewayService.network`).
+        static let widgetNetwork         = "widget_network"
         static let widgetGatewayLatency  = "widget_gatewayLatency"
         static let widgetDeviceCount     = "widget_deviceCount"
         static let widgetDownloadSpeed   = "widget_downloadSpeed"

@@ -13,6 +13,7 @@ final class ToolsViewModel {
     private(set) var lastGatewayResult: String?
     /// What the last Ping Gateway found, for the colour of its result line.
     private(set) var lastGatewayOutcome: GatewayPingOutcome?
+    private var gatewayPings = 0
 
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
@@ -156,13 +157,19 @@ final class ToolsViewModel {
     }
 
     func pingGateway() async {
+        gatewayPings += 1
+        let ping = gatewayPings
         await gatewayService.detectGateway()
+        // Taps can overlap, and the service holds one result: the later tap's. An earlier tap
+        // has nothing of its own left to report.
+        guard ping == gatewayPings else { return }
 
         // Only the gateway the routing table names is reported: a guessed host may not be the
         // router. One that did not answer was not reached (#722).
         if let gateway = gatewayService.detection?.routedGateway {
             let result = gateway.latencyText ?? "timeout"
             lastGatewayResult = "\(gateway.ipAddress) • \(result)"
+            lastGatewayOutcome = gateway.latency == nil ? .timedOut : .answered
 
             addActivity(
                 tool: "Ping",
@@ -178,6 +185,7 @@ final class ToolsViewModel {
             }
         } else {
             lastGatewayResult = "Could not detect gateway"
+            lastGatewayOutcome = .undetected
 
             // Clear result after 5 seconds
             Task {

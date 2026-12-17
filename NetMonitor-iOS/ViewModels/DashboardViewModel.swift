@@ -130,27 +130,6 @@ final class DashboardViewModel {
         gatewayServiceNow.gateway
     }
 
-    /// What the gateway card shows where the address goes.
-    var gatewayAddressText: String {
-        gateway?.ipAddress ?? "Scanning…"
-    }
-
-    /// Home appeared: one refresh, then the auto-refresh loop.
-    func refreshThenStartAutoRefresh() async {
-        await refresh(forceIP: true)
-        startAutoRefresh()
-    }
-
-    /// Whether the auto-refresh loop is running, and whether time on Home is being counted as
-    /// monitoring: both only while Home is on screen.
-    var isAutoRefreshing: Bool {
-        autoRefreshTask != nil
-    }
-
-    var isCountingMonitoringTime: Bool {
-        autoRefreshStartedAt != nil
-    }
-
     /// The gateway the routing table named; nil for a guessed address, which may not be a router.
     var routedGateway: GatewayInfo? {
         gatewayServiceNow.detection?.routedGateway
@@ -721,5 +700,34 @@ extension DashboardViewModel {
             gatewayReachable: scoped.contains(where: { $0.ipAddress == profile.gatewayIP })
         )
         refreshAvailableNetworks()
+    }
+}
+
+// MARK: - Home on screen (#722)
+
+extension DashboardViewModel {
+    /// What the gateway card shows where the address goes. "Scanning…" is for a refresh that
+    /// is running; with none, and no gateway to show, the card says how to look. In Manual
+    /// nothing looks by itself.
+    var gatewayAddressText: String {
+        gateway?.ipAddress ?? (isRefreshing ? "Scanning…" : "Pull to refresh")
+    }
+
+    /// Home appeared: one refresh, then the auto-refresh loop. If Home went away during the
+    /// refresh (the view's task is cancelled and `stopAutoRefresh()` has run), nothing starts.
+    func refreshThenStartAutoRefresh() async {
+        await refresh(forceIP: true)
+        guard !Task.isCancelled else { return }
+        startAutoRefresh()
+    }
+
+    /// Whether the auto-refresh loop is running, and whether time on Home is being counted as
+    /// monitoring: both only while Home is on screen.
+    var isAutoRefreshing: Bool {
+        autoRefreshTask != nil
+    }
+
+    var isCountingMonitoringTime: Bool {
+        autoRefreshStartedAt != nil
     }
 }

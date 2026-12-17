@@ -185,6 +185,7 @@ final class BackgroundTaskService {
     var widgetRunsStarted = 0
     var lastWidgetRunPublished = 0
     var lastPublicIPRunPublished = 0
+    var lastWidgetPublishJoin: JoinToken?
 
     func handleRefreshTask(_ task: some BackgroundTaskHandle, in environment: BackgroundTaskEnvironment = BackgroundTaskEnvironment()) async {
         let gatewayService = environment.gatewayService

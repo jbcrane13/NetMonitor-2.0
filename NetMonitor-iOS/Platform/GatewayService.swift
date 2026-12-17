@@ -12,9 +12,11 @@ final class GatewayService: GatewayServiceProtocol {
     /// made it. Map, Tools and the dashboard each show what their own service holds (#722).
     private struct Finished {
         let detection: GatewayDetection
+        /// The join it was measured under, start to finish.
         let join: JoinToken
-        /// nil when they could not be read, as off Wi-Fi.
-        let addresses: String?
+        /// The phone's addresses and the routed gateway when it started (`network(addresses:routedGateway:)`);
+        /// nil when either could not be read.
+        let network: String?
         let request: Int
     }
 
@@ -23,8 +25,9 @@ final class GatewayService: GatewayServiceProtocol {
     private var requestsStarted = 0
     private var requestsRunning = 0
     private let joinClock: NetworkJoinClock
-    /// The phone's addresses as read once for a join, so reading a result does not reread them.
-    @ObservationIgnored private var addressesRead: (join: JoinToken, addresses: String?)?
+    /// Set once the stored result has been read on what is not provably its network: it does
+    /// not come back, whatever the network reads later.
+    @ObservationIgnored private var hasLeftItsNetwork = false
 
     private let pingService: any PingServiceProtocol
     /// The default gateway the routing table names, read once for each detection; nil when it
@@ -32,14 +35,27 @@ final class GatewayService: GatewayServiceProtocol {
     private let routedGateway: @Sendable () -> String?
     /// The subnet's first host, used only when the table named no gateway.
     private let subnetGuess: @Sendable () -> String?
-    /// What the app can read of which network the phone is on.
-    private let networkIdentity: @Sendable () -> String?
+    /// The phone's own addresses, nil when they cannot be read.
+    private let addresses: @Sendable () -> String?
     private static let maxHistory = 60
 
-    /// The phone's IPv4 address and subnet on Wi-Fi, as text: what the app can read of which
-    /// network it is on. Two networks with the same addressing read the same.
+    /// The phone's IPv4 address and subnet on Wi-Fi (`en0`), as text; nil off Wi-Fi, which
+    /// includes an iPad on a wired adapter.
     nonisolated static func localAddresses() -> String? {
         NetworkUtilities.detectLocalIPv4Network().map { "\($0.interfaceAddress)/\($0.netmask)" }
+    }
+
+    /// What the app can read of which network the phone is on: its addresses and the gateway
+    /// the routing table names. nil when either cannot be read, and then nothing proves a
+    /// network is the same one. Two networks alike in all three still read the same.
+    nonisolated static func network(addresses: String?, routedGateway: String?) -> String? {
+        guard let addresses, let routedGateway else { return nil }
+        return "\(addresses) via \(routedGateway)"
+    }
+
+    /// `network(addresses:routedGateway:)` as the system reads now.
+    nonisolated static func networkNow() -> String? {
+        network(addresses: localAddresses(), routedGateway: NetworkUtilities.detectRoutedGateway())
     }
 
     init(
@@ -52,7 +68,7 @@ final class GatewayService: GatewayServiceProtocol {
         self.pingService = pingService
         self.routedGateway = routedGateway
         self.subnetGuess = subnetGuess
-        networkIdentity = addresses
+        self.addresses = addresses
         self.joinClock = joinClock
     }
 
@@ -71,34 +87,23 @@ final class GatewayService: GatewayServiceProtocol {
         current == nil ? [] : history
     }
 
-    /// The stored result while it is this network's: made under the current join, or, since
-    /// the join clock also moves on a resume and on a path update that changes nothing, with
-    /// the phone's addresses as they are now. Checked whenever it is read, so no consumer
-    /// takes another network's gateway for this one's, and none loses it on a resume.
+    /// The stored result while it is provably this network's. Under the join it was measured
+    /// under, it is. After a join (which is also every resume, and a path update that changes
+    /// nothing) it stands only if the phone's addresses and the routed gateway are both
+    /// readable and read as they did when it started. That is read afresh each time: a join
+    /// can arrive before the interface has its new address. Once it fails, the result is gone.
     private var current: Finished? {
         guard let finished else { return nil }
-        return isThisNetwork(join: finished.join, addresses: finished.addresses) ? finished : nil
-    }
-
-    /// Whether something measured under `join`, with the phone's addresses as given, was
-    /// measured on the network the phone is on now. Addresses that could not be read say
-    /// nothing: after a join they do not make it the same network.
-    private func isThisNetwork(join: JoinToken, addresses: String?) -> Bool {
-        let now = joinClock.token(for: nil)
-        if join == now {
-            return true
+        if finished.join == joinClock.token(for: nil) {
+            return finished
         }
-        guard let addresses else { return false }
-        return addresses == self.addresses(under: now)
-    }
-
-    private func addresses(under join: JoinToken) -> String? {
-        if let addressesRead, addressesRead.join == join {
-            return addressesRead.addresses
+        guard !hasLeftItsNetwork, let network = finished.network,
+              network == Self.network(addresses: addresses(), routedGateway: routedGateway())
+        else {
+            hasLeftItsNetwork = true
+            return nil
         }
-        let addresses = networkIdentity()
-        addressesRead = (join, addresses)
-        return addresses
+        return finished
     }
 
     var gateway: GatewayInfo? {
@@ -116,12 +121,11 @@ final class GatewayService: GatewayServiceProtocol {
         requestsStarted += 1
         let request = requestsStarted
         let join = joinClock.token(for: nil)
-        let addresses = addresses(under: join)
-
         let routed = routedGateway()
+        let network = Self.network(addresses: addresses(), routedGateway: routed)
         guard let address = routed ?? subnetGuess() else {
             lastError = "Could not detect gateway"
-            record(Finished(detection: .unavailable(guess: nil), join: join, addresses: addresses, request: request))
+            record(Finished(detection: .unavailable(guess: nil), join: join, network: network, request: request))
             return
         }
 
@@ -130,12 +134,14 @@ final class GatewayService: GatewayServiceProtocol {
         // A probe cut short has measured nothing. Nothing is cleared here: what is stored is
         // given out only while it is this network's.
         guard !Task.isCancelled else { return }
-        // The phone changed network meanwhile: this is the old network's measurement.
-        guard isThisNetwork(join: join, addresses: addresses) else { return }
+        // A join while the probe was out: the phone may have been on another network for part
+        // of it, even if it reads the same now (A, then B, then A again). Only the join count
+        // says so, and the result is stored under the one join it was checked against.
+        guard join == joinClock.token(for: nil) else { return }
 
         let measured = GatewayInfo(ipAddress: address, macAddress: nil, vendor: nil, latency: latency)
         let detection: GatewayDetection = routed == nil ? .unavailable(guess: measured) : .routed(measured)
-        record(Finished(detection: detection, join: joinClock.token(for: nil), addresses: addresses, request: request))
+        record(Finished(detection: detection, join: join, network: network, request: request))
     }
 
     /// Stores a finished detection unless one that started later already has: of two that
@@ -151,6 +157,7 @@ final class GatewayService: GatewayServiceProtocol {
             history = Array(([latency] + history).prefix(Self.maxHistory))
         }
         finished = result
+        hasLeftItsNetwork = false
     }
 
     /// Measure gateway latency via ICMP ping (3 probes, best of 3).
