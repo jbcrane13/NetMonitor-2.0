@@ -569,6 +569,16 @@ extension BackgroundTaskWidgetGatewayTests {
         #expect(defaults.string(forKey: publicIPKey) == nil)
     }
 
+    /// Mixed: everything readable when the sync started, only the gateway (unchanged) when the
+    /// refresh overtook it. Nothing readable differs, and nothing proves the same network.
+    @Test func anOvertakenSyncAddsNoPublicIPWhenTheAddressesStopBeingReadable() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        await overtakenSync(before: "192.168.1.20/24 via 192.168.1.1", after: " via 192.168.1.1", defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == nil)
+    }
+
     /// A refresh with no public IP of its own, under the join the snapshot was saved under:
     /// it keeps the saved one while no readable part differs, and removes it when one does.
     @Test(arguments: [

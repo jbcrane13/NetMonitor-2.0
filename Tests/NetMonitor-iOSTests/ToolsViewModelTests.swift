@@ -375,7 +375,8 @@ extension ToolsViewModelTests {
         )
         // Each tap's result has its own lifetime; only the first tap's ends in this test.
         let (lifetime, endLifetime) = AsyncStream<Void>.makeStream()
-        let (secondLifetime, _) = AsyncStream<Void>.makeStream()
+        let (secondLifetime, endSecondLifetime) = AsyncStream<Void>.makeStream()
+        defer { endSecondLifetime.finish() }
         let lifetimesStarted = Shifting(0)
         let vm = ToolsViewModel(
             pingService: MockPingService(), portScannerService: MockPortScannerService(), dnsLookupService: MockDNSLookupService(),
