@@ -13,7 +13,19 @@ struct GatewayServiceTests {
     /// A real GatewayService over a mock ping. `routed` is what the routing table names;
     /// `guess` is the subnet's first host, nil when the phone has no IPv4 address.
     private func service(_ ping: MockPingService = MockPingService(), routed: String?, guess: String? = nil) -> GatewayService {
-        GatewayService(pingService: ping, routedGateway: { routed }, subnetGuess: { guess }, joinClock: join)
+        GatewayService(
+            pingService: ping, routedGateway: { routed }, subnetGuess: { guess },
+            networkIdentity: { [addresses] in addresses.value }, joinClock: join
+        )
+    }
+
+    /// The phone's addresses, which are all the service can read of which network it is on.
+    private let addresses = Shifting("192.168.1.20/24")
+
+    /// A join on which the phone's addresses change too.
+    private func moveToAnotherNetwork() {
+        addresses.value = "10.0.0.20/24"
+        join.noteResume()
     }
 
     func makeService(pingResults: [PingResult] = []) -> GatewayService {
@@ -150,16 +162,53 @@ struct GatewayServiceTests {
         #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 10.0))
     }
 
-    // MARK: - A detection cut short on another network (two-axis review, round 5)
+    // MARK: - A result belongs to the network it was measured on (reviews, rounds 5 and 6)
+
+    /// Map, Tools and the dashboard each show what their own service holds. After a move to
+    /// another network that is the old network's router and its latencies.
+    @Test func aGatewayFoundOnAnotherNetworkIsNotThisNetworks() async {
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+        #expect(svc.gateway != nil)
+
+        moveToAnotherNetwork()
+        #expect(svc.gateway == nil)
+        #expect(svc.detection == nil)
+        #expect(svc.latencyHistory.isEmpty)
+    }
+
+    /// The join clock also moves when the app comes back to the foreground, and on a path
+    /// update that changes nothing. With the phone's addresses unchanged, the gateway stands.
+    @Test func aResumeOnTheSameNetworkKeepsTheGateway() async {
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+
+        join.noteResume()
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 10.0))
+        #expect(svc.latencyHistory == [10.0])
+
+        // And the next detection adds to the same history.
+        await svc.detectGateway()
+        #expect(svc.latencyHistory == [10.0, 10.0])
+    }
+
+    /// The first detection on another network starts its own history.
+    @Test func anotherNetworkStartsItsOwnLatencyHistory() async {
+        let svc = service(answeringPing(), routed: router)
+        await svc.detectGateway()
+        moveToAnotherNetwork()
+        await svc.detectGateway()
+        #expect(svc.latencyHistory == [10.0])
+    }
 
     /// The phone moves, and the detection on the new network is cut short: the old network's
     /// gateway is not left standing as if it were this one's.
-    @Test func aDetectionInterruptedAfterAJoinLeavesNoGateway() async {
+    @Test func aDetectionInterruptedOnAnotherNetworkLeavesNoGateway() async {
         let ping = answeringPing()
         let svc = service(ping, routed: router)
         await svc.detectGateway()
 
-        join.noteResume()
+        moveToAnotherNetwork()
         ping.holdsStreamOpen = true
         let probe = Task { await svc.detectGateway() }
         #expect(await received(2, from: ping.probeStarts.stream))
@@ -168,25 +217,113 @@ struct GatewayServiceTests {
         #expect(svc.gateway == nil)
     }
 
-    /// The phone moves while the gateway is being measured: the answer is the old network's,
-    /// and so is the one held from before.
-    @Test func aDetectionThatSpansAJoinIsDropped() async {
+    /// The phone moves while the gateway is being measured: the answer is the old network's.
+    @Test func aDetectionThatSpansAMoveIsDropped() async {
         let ping = answeringPing()
-        let svc = service(ping, routed: router)
-        await svc.detectGateway()
-
         ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
         let probe = Task { await svc.detectGateway() }
-        #expect(await received(2, from: ping.probeStarts.stream))
-        join.noteResume()
+        #expect(await received(1, from: ping.probeStarts.stream))
+        moveToAnotherNetwork()
         ping.finishHeldStreams()
         await probe.value
         #expect(svc.gateway == nil)
+        #expect(svc.latencyHistory.isEmpty)
     }
 
-    /// The Map shows what its own service holds. A rescan on a new network that is cut short,
-    /// as when the user leaves the Map, must not leave the old network's gateway on it.
-    @Test func aMapRescanCutShortAfterAJoinShowsNoGateway() async throws {
+    /// A path update that changes nothing, during a detection, costs nothing: the measurement
+    /// was made on this network.
+    @Test func aDetectionThatSpansAResumeOnTheSameNetworkIsKept() async {
+        let ping = answeringPing()
+        ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
+        let probe = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        join.noteResume()
+        ping.finishHeldStreams()
+        await probe.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 10.0))
+    }
+
+    // MARK: - Detections that overlap (Codex review, round 6)
+
+    private func reply(_ time: Double) -> [PingResult] {
+        [PingResult(sequence: 1, host: router, ttl: 64, time: time, isTimeout: false)]
+    }
+
+    /// Two detections under way: one started on the old network, one on the new.
+    private func overlappingDetections() async -> (svc: GatewayService, ping: MockPingService, old: Task<Void, Never>, new: Task<Void, Never>) {
+        let ping = MockPingService()
+        ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
+        let old = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        moveToAnotherNetwork()
+        let new = Task { await svc.detectGateway() }
+        #expect(await received(1, from: ping.probeStarts.stream))
+        return (svc, ping, old, new)
+    }
+
+    /// The new network's probe finishes first; the old network's slower one must not erase it.
+    @Test func anOlderProbeThatFinishesLastDoesNotEraseTheNewerResult() async {
+        let (svc, ping, old, new) = await overlappingDetections()
+        ping.mockResults = reply(7)
+        ping.finishHeldStream(2)
+        await new.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 7))
+        #expect(svc.isLoading)
+
+        ping.mockResults = reply(99)
+        ping.finishHeldStream(1)
+        await old.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 7))
+        #expect(svc.latencyHistory == [7])
+        #expect(!svc.isLoading)
+    }
+
+    /// The old network's probe finishes first: it records nothing, and the service is still
+    /// loading until the new network's probe is done.
+    @Test func anOlderProbeThatFinishesFirstRecordsNothing() async {
+        let (svc, ping, old, new) = await overlappingDetections()
+        ping.mockResults = reply(99)
+        ping.finishHeldStream(1)
+        await old.value
+        #expect(svc.gateway == nil)
+        #expect(svc.isLoading)
+
+        ping.mockResults = reply(7)
+        ping.finishHeldStream(2)
+        await new.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 7))
+        #expect(svc.latencyHistory == [7])
+        #expect(!svc.isLoading)
+    }
+
+    /// On one network, the detection that started later is the newer measurement, whichever
+    /// finishes last.
+    @Test func onOneNetworkTheLaterDetectionWins() async {
+        let ping = MockPingService()
+        ping.holdsStreamOpen = true
+        let svc = service(ping, routed: router)
+        let first = Task { await svc.detectGateway() }
+        let second = Task { await svc.detectGateway() }
+        #expect(await received(2, from: ping.probeStarts.stream))
+
+        ping.mockResults = reply(7)
+        ping.finishHeldStream(2)
+        await second.value
+        ping.mockResults = reply(99)
+        ping.finishHeldStream(1)
+        await first.value
+        #expect(svc.gateway == GatewayInfo(ipAddress: router, latency: 7))
+        #expect(svc.latencyHistory == [7])
+    }
+
+    // MARK: - The Map
+
+    /// The Map looks for the gateway only when it has none, so it must not take the last
+    /// network's for this one's: coming back to the Map on another network looks again.
+    @Test func theMapLooksAgainOnAnotherNetwork() async throws {
         let suiteName = "GatewayServiceTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -202,13 +339,17 @@ struct GatewayServiceTests {
         )
         await map.startScan()
         #expect(map.gateway?.ipAddress == router)
+        #expect(ping.pingCallCount == 1)
 
+        // Back on the Map after the app was in the background on the same network: no new look.
         join.noteResume()
-        ping.holdsStreamOpen = true
-        let rescan = Task { await map.startScan(forceRefresh: true) }
-        #expect(await received(2, from: ping.probeStarts.stream))
-        rescan.cancel()
-        await rescan.value
+        await map.startScan()
+        #expect(ping.pingCallCount == 1)
+
+        moveToAnotherNetwork()
         #expect(map.gateway == nil)
+        await map.startScan()
+        #expect(ping.pingCallCount == 2)
+        #expect(map.gateway?.ipAddress == router)
     }
 }

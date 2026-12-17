@@ -9,6 +9,7 @@ struct BackgroundTaskEnvironment {
     var gatewayService: any GatewayServiceProtocol = GatewayService()
     var publicIPService: any PublicIPServiceProtocol = PublicIPService()
     var widgetDefaults = UserDefaults(suiteName: AppSettings.appGroupSuiteName) ?? .standard
+    var joinClock: NetworkJoinClock = .shared
     /// nil runs the checks against the app's saved targets.
     var checkMonitoringTargets: (@MainActor () async -> Void)?
     /// nil measures and saves a health sample.

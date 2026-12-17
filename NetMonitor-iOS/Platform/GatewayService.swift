@@ -27,10 +27,17 @@ final class GatewayService: GatewayServiceProtocol {
     private let subnetGuess: @Sendable () -> String?
     private static let maxHistory = 60
 
+    /// The phone's IPv4 address and subnet on Wi-Fi, as text: what the app can read of which
+    /// network it is on. Two networks with the same addressing read the same.
+    nonisolated static func localAddresses() -> String {
+        NetworkUtilities.detectLocalIPv4Network().map { "\($0.interfaceAddress)/\($0.netmask)" } ?? "none"
+    }
+
     init(
         pingService: any PingServiceProtocol = PingService(),
         routedGateway: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() },
         subnetGuess: @escaping @Sendable () -> String? = { NetworkUtilities.guessGatewayFromSubnet() },
+        networkIdentity: @escaping @Sendable () -> String = { GatewayService.localAddresses() },
         joinClock: NetworkJoinClock = .shared
     ) {
         self.pingService = pingService

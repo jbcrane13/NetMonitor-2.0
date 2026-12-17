@@ -382,8 +382,8 @@ struct IPv4NetworkExtendedTests {
     private static let up: Int32 = RTF_UP | RTF_GATEWAY | RTF_STATIC
     private static let scoped: Int32 = 0x1000000
 
-    private static func address(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8, family: UInt8 = UInt8(AF_INET)) -> [UInt8] {
-        [16, family, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0]
+    private static func address(_ first: UInt8, _ second: UInt8, _ third: UInt8, _ fourth: UInt8, family: UInt8 = UInt8(AF_INET)) -> [UInt8] {
+        [16, family, 0, 0, first, second, third, fourth, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 
     /// One routing message. `netmask` is the mask's sockaddr as the system writes it; nil leaves
@@ -474,12 +474,16 @@ struct IPv4NetworkExtendedTests {
         #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Self.route(netmask: [200, 0, 0, 0])) == nil)
     }
 
-    /// This machine's own table through the same parser. The test host is on a routed network.
-    @Test("This machine's routing table names its gateway")
-    func thisMachinesRoutingTable() throws {
-        let routes = try #require(NetworkUtilities.routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY]))
-        let gateway = try #require(NetworkUtilities.routedGateway(inGatewayRoutes: routes))
-        #expect(NetworkUtilities.ipv4ToUInt32(gateway) != nil)
-        #expect(NetworkUtilities.detectRoutedGateway() == gateway)
+    /// This machine's own table, read once, through the same parser. The host may be offline,
+    /// IPv6-only, behind a VPN or unable to read the table: naming no gateway is a valid
+    /// answer. What it names must be an IPv4 address, and the same bytes cut short name none.
+    @Test("This machine's routing table names an IPv4 gateway or none")
+    func thisMachinesRoutingTable() {
+        guard let routes = NetworkUtilities.routingTable([CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY]),
+              !routes.isEmpty else { return }
+        if let gateway = NetworkUtilities.routedGateway(inGatewayRoutes: routes) {
+            #expect(NetworkUtilities.ipv4ToUInt32(gateway) != nil)
+        }
+        #expect(NetworkUtilities.routedGateway(inGatewayRoutes: Array(routes.dropLast())) == nil)
     }
 }

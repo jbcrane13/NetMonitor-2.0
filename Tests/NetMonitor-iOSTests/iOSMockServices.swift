@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import os
 import NetMonitorCore
 import NetworkScanKit
 
@@ -15,6 +16,20 @@ func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(
     while !condition() {
         guard ContinuousClock.now < deadline else { return }
         try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+/// A value a test changes under a `@Sendable` closure the code under test holds.
+final class Shifting<Value: Sendable>: Sendable {
+    private let box: OSAllocatedUnfairLock<Value>
+
+    init(_ value: Value) {
+        box = OSAllocatedUnfairLock(initialState: value)
+    }
+
+    var value: Value {
+        get { box.withLock { $0 } }
+        set { box.withLock { $0 = newValue } }
     }
 }
 
@@ -50,15 +65,19 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     var holdsStreamOpen = false
     /// One signal as each probe starts, for a test that must wait for one from another task.
     let probeStarts = AsyncStream<Void>.makeStream()
-    private var held: [AsyncStream<PingResult>.Continuation] = []
+    /// The held probes, by the number of the `ping` call that started each (1 is the first).
+    private var held: [Int: AsyncStream<PingResult>.Continuation] = [:]
 
     /// Lets every held probe answer with `mockResults` and end.
     func finishHeldStreams() {
-        for probe in held {
-            mockResults.forEach { probe.yield($0) }
-            probe.finish()
-        }
-        held = []
+        held.keys.sorted().forEach(finishHeldStream)
+    }
+
+    /// Lets the held probe that the `call`th `ping` started answer with `mockResults` and end.
+    func finishHeldStream(_ call: Int) {
+        guard let probe = held.removeValue(forKey: call) else { return }
+        mockResults.forEach { probe.yield($0) }
+        probe.finish()
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
@@ -66,7 +85,8 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
         probeStarts.continuation.yield()
         let results = mockResults
         if holdsStreamOpen {
-            return AsyncStream { held.append($0) }
+            let call = pingCallCount
+            return AsyncStream { held[call] = $0 }
         }
         return AsyncStream { continuation in
             for result in results { continuation.yield(result) }
@@ -286,9 +306,11 @@ final class MockGatewayService: GatewayServiceProtocol {
     var gateway: GatewayInfo? = nil
     /// The address in `gateway` is only a guess: the routing table named no gateway.
     var isGuess = false
-    /// A `gateway` counts as the routed one unless `isGuess`; none is an unavailable lookup.
+    /// nil until a detection has run, as the real service. Then a `gateway` counts as the
+    /// routed one unless `isGuess`; none is an unavailable lookup.
     var detection: GatewayDetection? {
-        isGuess ? .unavailable(guess: gateway) : gateway.map { .routed($0) } ?? .unavailable(guess: nil)
+        guard detectCallCount > 0 else { return nil }
+        return isGuess ? .unavailable(guess: gateway) : gateway.map { .routed($0) } ?? .unavailable(guess: nil)
     }
 
     var isLoading: Bool = false

@@ -13,7 +13,8 @@ struct ToolsViewModelTests {
         dnsLookupService: MockDNSLookupService = MockDNSLookupService(),
         wakeOnLANService: MockWakeOnLANService = MockWakeOnLANService(),
         deviceDiscovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService(),
-        gatewayService: MockGatewayService = MockGatewayService()
+        gatewayService: MockGatewayService = MockGatewayService(),
+        activityLog: ToolActivityLog = .shared
     ) -> ToolsViewModel {
         ToolsViewModel(
             pingService: pingService,
@@ -21,7 +22,8 @@ struct ToolsViewModelTests {
             dnsLookupService: dnsLookupService,
             wakeOnLANService: wakeOnLANService,
             deviceDiscoveryService: deviceDiscovery,
-            gatewayService: gatewayService
+            gatewayService: gatewayService,
+            activityLog: activityLog
         )
     }
 
@@ -210,12 +212,53 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayResult?.contains("192.168.1.1") == true)
     }
 
-    @Test func pingGatewaySetsNoGatewayMessageWhenNoneFound() async {
+    /// The routing table named no gateway and there is no address to guess from. The app
+    /// could not detect one, which is not the same as there being none (#722).
+    @Test func pingGatewaySaysItCouldNotDetectAGatewayWhenTheLookupIsUnavailable() async {
         let gatewayService = MockGatewayService()
         gatewayService.gateway = nil
         let vm = makeVM(gatewayService: gatewayService)
         await vm.pingGateway()
-        #expect(vm.lastGatewayResult == "No gateway found")
+        #expect(vm.lastGatewayResult == "Could not detect gateway")
+    }
+
+    @Test func pingGatewayRecordsARouterThatAnsweredAsASuccess() async throws {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: 12)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • 12 ms")
+        let entry = try #require(log.entries.first)
+        #expect(entry.target == "192.168.1.1")
+        #expect(entry.success)
+    }
+
+    /// A router that did not answer was not reached: not "Connected", not a success.
+    @Test func pingGatewayRecordsARouterThatDidNotAnswerAsATimeout() async throws {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: nil)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "192.168.1.1 • timeout")
+        let entry = try #require(log.entries.first)
+        #expect(entry.result == "timeout")
+        #expect(!entry.success)
+    }
+
+    /// The subnet's first host is only a guess at the router. Whether it answers or not, the
+    /// tool has not pinged a gateway and does not record one.
+    @Test(arguments: [12.0, nil])
+    func pingGatewayDoesNotPresentAGuessedHostAsTheGateway(latency: Double?) async {
+        let gatewayService = MockGatewayService()
+        gatewayService.isGuess = true
+        gatewayService.gateway = GatewayInfo(ipAddress: "192.168.1.1", latency: latency)
+        let log = ToolActivityLog()
+        let vm = makeVM(gatewayService: gatewayService, activityLog: log)
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == "Could not detect gateway")
+        #expect(log.entries.isEmpty)
     }
 
     @Test func pingGatewayCallsDetectGateway() async {

@@ -53,7 +53,52 @@ struct DashboardGatewayProvenanceTests {
     /// The real gateway service over a mock ping. `routed` is what the routing table names;
     /// `guess` is the subnet's first host, nil when the phone has no IPv4 address.
     private func gatewayService(_ ping: MockPingService, routed: String?, guess: String? = "192.168.1.1") -> GatewayService {
-        GatewayService(pingService: ping, routedGateway: { routed }, subnetGuess: { guess }, joinClock: join)
+        GatewayService(
+            pingService: ping, routedGateway: { routed }, subnetGuess: { guess },
+            networkIdentity: { [addresses] in addresses.value }, joinClock: join
+        )
+    }
+
+    /// The phone's addresses, which are all the service can read of which network it is on.
+    private let addresses = Shifting("192.168.1.20/24")
+
+    // MARK: - Measurements belong to the network they were made on (reviews, round 6)
+
+    /// In Manual nothing looks again after a move, so the last network's router, latency,
+    /// reachability and chart must not stay on Home as this network's.
+    @Test func inManualAnotherNetworkDoesNotShowTheLastNetworksMeasurements() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+        #expect(vm.gatewayLatency == 10)
+        #expect(vm.routerReachable == true)
+        #expect(vm.latencyHistory == [10])
+
+        addresses.value = "10.0.0.20/24"
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 1)
+        #expect(vm.gateway == nil)
+        #expect(vm.gatewayLatency == nil)
+        #expect(vm.routerReachable == nil)
+        #expect(vm.latencyHistory.isEmpty)
+    }
+
+    /// Coming back to the foreground on the same network moves the join clock too. In Manual
+    /// nothing looks again, and what was measured on this network stays.
+    @Test func inManualAResumeOnTheSameNetworkKeepsTheMeasurements() async {
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        let ping = answeringPing()
+        let vm = makeVM(gatewayService: gatewayService(ping, routed: routerAddress))
+        await vm.refresh()
+
+        join.noteResume()
+        await vm.autoRefreshTick()
+        #expect(ping.pingCallCount == 1)
+        #expect(vm.gatewayLatency == 10)
+        #expect(vm.routerReachable == true)
+        #expect(vm.latencyHistory == [10])
     }
 
     /// Leaving Home cancels the refresh under way. Its ping stream ends without a reply, which

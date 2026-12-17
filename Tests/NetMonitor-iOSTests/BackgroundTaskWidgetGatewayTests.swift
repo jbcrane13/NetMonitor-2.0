@@ -62,18 +62,33 @@ struct BackgroundTaskWidgetGatewayTests {
         return defaults
     }
 
-    private func run(_ handler: Handler, _ task: FakeTask = FakeTask(), defaults: UserDefaults) async {
+    /// The network joins the tasks have seen; `noteResume()` is a move to another network.
+    private let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+
+    private func makeService(defaults: UserDefaults) -> BackgroundTaskService {
         // Never registered, so nothing reaches BGTaskScheduler (#309). "Scanning" keeps the
         // on-device model out of the alert text.
-        let service = BackgroundTaskService(
+        BackgroundTaskService(
             registerTask: { _, _, _ in false }, submitTask: { _ in }, cancelTask: { _ in },
             notifications: NotificationService(poster: poster, defaults: defaults),
             isScanning: { true }, flushEvents: {}
         )
-        let environment = BackgroundTaskEnvironment(
-            gatewayService: gateway, publicIPService: publicIP, widgetDefaults: defaults,
+    }
+
+    private func environment(
+        gateway: MockGatewayService, publicIP: MockPublicIPService, defaults: UserDefaults
+    ) -> BackgroundTaskEnvironment {
+        BackgroundTaskEnvironment(
+            gatewayService: gateway, publicIPService: publicIP, widgetDefaults: defaults, joinClock: join,
             checkMonitoringTargets: {}, recordHealthSample: { _ in }, reloadWidgets: { [reloads] in reloads.times += 1 }
         )
+    }
+
+    private func run(_ handler: Handler, _ task: FakeTask = FakeTask(), defaults: UserDefaults) async {
+        await run(handler, task, on: makeService(defaults: defaults), in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults))
+    }
+
+    private func run(_ handler: Handler, _ task: FakeTask, on service: BackgroundTaskService, in environment: BackgroundTaskEnvironment) async {
         switch handler {
         case .refresh: await service.handleRefreshTask(task, in: environment)
         case .sync: await service.handleSyncTask(task, in: environment)
@@ -191,5 +206,106 @@ struct BackgroundTaskWidgetGatewayTests {
         #expect(defaults.object(forKey: AppSettings.Keys.widgetIsConnected) as? Bool == false)
         #expect(reloads.times == 0)
         #expect(task.results == [false])
+    }
+
+    /// iOS expires the task as the awaited step is about to return, after the app has written
+    /// newer widget data. The handler's continuation is the next thing to run: nothing that
+    /// records the expiry later can get in first. It must write nothing all the same.
+    @Test(arguments: Handler.allCases)
+    func aTaskExpiredAsItsAwaitedStepReturnsWritesNothing(_ handler: Handler) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        publicIP.ispInfo = ISPInfo(publicIP: "203.0.113.9")
+        let task = FakeTask()
+        let lastStep: @MainActor () async -> Void = { [latencyKey, publicIPKey] in
+            defaults.set("7 ms", forKey: latencyKey)
+            defaults.set("198.51.100.7", forKey: publicIPKey)
+            defaults.set(false, forKey: AppSettings.Keys.widgetIsConnected)
+            task.expire()
+        }
+        switch handler {
+        case .refresh: gateway.onDetect = lastStep
+        case .sync: publicIP.onFetch = lastStep
+        }
+
+        await run(handler, task, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(defaults.string(forKey: publicIPKey) == "198.51.100.7")
+        #expect(defaults.object(forKey: AppSettings.Keys.widgetIsConnected) as? Bool == false)
+        #expect(reloads.times == 0)
+        #expect(poster.requests.isEmpty)
+        #expect(task.results == [false])
+    }
+
+    // MARK: - An older run does not write over a newer one (reviews, round 6)
+
+    /// The sync task measures network A and waits for the public IP. The phone joins network
+    /// B and a refresh task saves B's latency. When the fetch returns, the sync task must not
+    /// put A's answers over B's, nor clear them.
+    @Test func aSyncThatOutlivesItsNetworkDoesNotWriteOverANewerRefresh() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let syncTask = FakeTask()
+        let sync = Task { await run(.sync, syncTask, on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
+        await waitUntil { publicIP.fetchCallCount == 1 }
+        #expect(publicIP.fetchCallCount == 1)
+
+        join.noteResume()
+        let networkB = MockGatewayService()
+        networkB.gateway = GatewayInfo(ipAddress: "10.0.0.1", latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: networkB, publicIP: MockPublicIPService(), defaults: defaults))
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(reloads.times == 1)
+
+        release.finish()
+        await sync.value
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+        #expect(reloads.times == 1)
+        #expect(syncTask.results == [true])
+    }
+
+    /// The same on one network: the refresh that started later holds the newer measurement.
+    @Test func anOlderSyncDoesNotWriteOverANewerRefreshOnTheSameNetwork() async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = makeService(defaults: defaults)
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        let (held, release) = AsyncStream<Void>.makeStream()
+        publicIP.onFetch = { for await _ in held {} }
+        let sync = Task { await run(.sync, FakeTask(), on: service, in: environment(gateway: gateway, publicIP: publicIP, defaults: defaults)) }
+        await waitUntil { publicIP.fetchCallCount == 1 }
+        #expect(publicIP.fetchCallCount == 1)
+
+        let later = MockGatewayService()
+        later.gateway = GatewayInfo(ipAddress: router, latency: 7)
+        await run(.refresh, FakeTask(), on: service, in: environment(gateway: later, publicIP: MockPublicIPService(), defaults: defaults))
+
+        release.finish()
+        await sync.value
+        #expect(defaults.string(forKey: latencyKey) == "7 ms")
+    }
+
+    /// The phone changes network while the task waits, and nothing newer is written: what the
+    /// task measured is the old network's, so it leaves the widget as it found it.
+    @Test(arguments: Handler.allCases)
+    func aTaskThatOutlivesItsNetworkWritesNothing(_ handler: Handler) async throws {
+        let defaults = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        gateway.gateway = GatewayInfo(ipAddress: router, latency: 34)
+        let move: @MainActor () async -> Void = { [join] in join.noteResume() }
+        switch handler {
+        case .refresh: gateway.onDetect = move
+        case .sync: publicIP.onFetch = move
+        }
+        let task = FakeTask()
+        await run(handler, task, defaults: defaults)
+        #expect(defaults.string(forKey: latencyKey) == "12 ms")
+        #expect(poster.requests.isEmpty)
+        #expect(task.results == [true])
     }
 }
