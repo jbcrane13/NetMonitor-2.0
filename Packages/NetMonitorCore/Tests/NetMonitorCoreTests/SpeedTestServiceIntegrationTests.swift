@@ -3,7 +3,8 @@ import Testing
 @testable import NetMonitorCore
 
 /// Integration tests for SpeedTestService.
-/// These run real speed tests against Cloudflare — tag .integration for offline CI filtering.
+/// These run real speed tests against Cloudflare, so the suite only runs with
+/// `NETMONITOR_LIVE_TESTS=1` (`.liveProvider`).
 ///
 /// SILENT FAILURE NOTE: measureLatency() swallows individual iteration errors with
 /// `catch { continue }`. If all 3 latency probes fail, it returns 0.0 (not an error).
@@ -11,6 +12,7 @@ import Testing
 /// is unreachable. The download/upload phases will also return 0 in that scenario.
 /// Fix path: change measureLatency to throw when all iterations fail.
 @MainActor
+@Suite(.liveProvider)
 struct SpeedTestServiceIntegrationTests {
 
     @Test("Real speed test produces non-zero download and upload speeds",

@@ -113,7 +113,9 @@ struct SpeedTestLatencyErrorTests {
 
     // MARK: - Cancellation during latency phase
 
-    @Test("Task cancellation during latency: service ends in idle state")
+    // Live only: the stubbed session covers latency, but download/upload use
+    // SpeedTestService-owned sessions that reach speed.cloudflare.com.
+    @Test("Task cancellation during latency: service ends in idle state", .liveProvider)
     func taskCancellationDuringLatencyEndsInIdle() {
         let service = makeFailingService()
         let testTask = Task<Void, Never> {
@@ -128,7 +130,9 @@ struct SpeedTestLatencyErrorTests {
 
     // MARK: - Partial failure (1 of 3 probes fails)
 
-    @Test("Partial probe failure: service still returns a latency result")
+    // Live only: the stubbed session covers latency, but download/upload use
+    // SpeedTestService-owned sessions that reach speed.cloudflare.com.
+    @Test("Partial probe failure: service still returns a latency result", .liveProvider)
     func partialProbeFailureStillReturnsResult() async {
         var callCount = 0
         let session = MockURLProtocol.makeSession { request in

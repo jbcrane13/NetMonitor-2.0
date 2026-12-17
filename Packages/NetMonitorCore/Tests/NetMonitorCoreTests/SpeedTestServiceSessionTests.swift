@@ -38,7 +38,9 @@ extension GlobalMockURLProtocolSuites {
 
         // MARK: - Latency measurement with injected session
 
-        @Test("Injected session returning valid response measures latency")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Injected session returning valid response measures latency", .liveProvider)
         func injectedSessionMeasuresLatency() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -73,7 +75,9 @@ extension GlobalMockURLProtocolSuites {
 
         // MARK: - Error surfacing
 
-        @Test("Network failure in latency phase sets latency to 0, not a crash")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Network failure in latency phase sets latency to 0, not a crash", .liveProvider)
         func networkFailureInLatencyPhaseHandled() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -97,7 +101,9 @@ extension GlobalMockURLProtocolSuites {
                     "Latency should be 0 when all measurement requests fail, not a crash or negative value")
         }
 
-        @Test("Timeout in latency phase results in 0 latency, not hanging")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Timeout in latency phase results in 0 latency, not hanging", .liveProvider)
         func timeoutInLatencyPhaseHandled() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -117,7 +123,9 @@ extension GlobalMockURLProtocolSuites {
             #expect(service.latency == 0, "Latency should be 0 on timeout, not hang or crash")
         }
 
-        @Test("errorMessage is set when startTest throws non-cancellation error")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("errorMessage is set when startTest throws non-cancellation error", .liveProvider)
         func errorMessageSetOnNonCancellationError() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -142,7 +150,9 @@ extension GlobalMockURLProtocolSuites {
 
         // MARK: - stopTest state consistency
 
-        @Test("stopTest during running test leaves service in consistent state")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("stopTest during running test leaves service in consistent state", .liveProvider)
         func stopTestDuringRunLeavesConsistentState() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -211,7 +221,9 @@ extension GlobalMockURLProtocolSuites {
         /// The `continue` on line 122 of SpeedTestService means errors are silently
         /// skipped; this test guards that the divisor is `times.count` (2), not the
         /// loop iteration count (3).
-        @Test("1 of 3 latency probes failing still produces a non-zero average latency")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("1 of 3 latency probes failing still produces a non-zero average latency", .liveProvider)
         func oneOfThreeLatencyProbesFailingProducesNonZeroLatency() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -250,7 +262,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// When the last of 3 probes fails, the average should still reflect only
         /// the first 2 successful probes.
-        @Test("Last latency probe failing still produces non-zero average latency")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Last latency probe failing still produces non-zero average latency", .liveProvider)
         func lastLatencyProbeFailingProducesNonZeroLatency() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -290,7 +304,9 @@ extension GlobalMockURLProtocolSuites {
         /// Jitter is the mean absolute deviation between consecutive RTT samples.
         /// When all 3 probes succeed, jitter must be ≥ 0 (zero is valid when all RTTs are equal,
         /// but it must never be negative or unset after successful probes).
-        @Test("Jitter is non-negative when all 3 latency probes succeed")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Jitter is non-negative when all 3 latency probes succeed", .liveProvider)
         func jitterIsNonNegativeWhenAllProbesSucceed() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -323,7 +339,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// When only 1 probe succeeds, there are no consecutive pairs, so jitter should
         /// remain 0 (the if times.count >= 2 guard in measureLatency prevents the diff loop).
-        @Test("Jitter is 0 when only 1 latency probe succeeds (no consecutive pairs)")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Jitter is 0 when only 1 latency probe succeeds (no consecutive pairs)", .liveProvider)
         func jitterIsZeroWithOnlyOneSample() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -365,7 +383,9 @@ extension GlobalMockURLProtocolSuites {
         /// reset() is called at the start of every startTest() invocation. This ensures that
         /// errorMessage from a prior failed run is cleared before the new run begins.
         /// Verifying this prevents stale error state from persisting across test restarts.
-        @Test("errorMessage is cleared at the start of a new startTest() call (reset path)")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("errorMessage is cleared at the start of a new startTest() call (reset path)", .liveProvider)
         func errorMessageClearedAtStartOfNewRun() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -415,7 +435,9 @@ extension GlobalMockURLProtocolSuites {
 
         /// Verify that the service transitions to .latency phase at the start of a test,
         /// confirming that reset() → isRunning=true → phase=.latency is the correct sequence.
-        @Test("Phase transitions to .latency at start of test (not .idle or .download)")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Phase transitions to .latency at start of test (not .idle or .download)", .liveProvider)
         func phaseTransitionsToLatencyAtStart() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -492,7 +514,9 @@ extension GlobalMockURLProtocolSuites {
         /// Latency phase must succeed when the server returns 201 (Created) instead of 200.
         /// (The latency phase doesn't filter by status code — it accepts any non-throwing
         ///  response — so this test confirms no regression was accidentally introduced there.)
-        @Test("Latency phase succeeds with HTTP 201 response")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Latency phase succeeds with HTTP 201 response", .liveProvider)
         func latencyPhaseSucceedsWith201() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -522,7 +546,9 @@ extension GlobalMockURLProtocolSuites {
         }
 
         /// Latency phase must succeed when the server returns 206 (Partial Content).
-        @Test("Latency phase succeeds with HTTP 206 response")
+        // Live only: the injected session covers the latency probes, but download/upload use
+        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
+        @Test("Latency phase succeeds with HTTP 206 response", .liveProvider)
         func latencyPhaseSucceedsWith206() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 

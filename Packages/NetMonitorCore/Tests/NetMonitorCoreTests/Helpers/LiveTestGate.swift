@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 /// Gates test suites that need a real LAN, live Bonjour peers, or other
 /// environment-dependent resources that cannot be made deterministic in place.
@@ -13,5 +14,19 @@ import Foundation
 enum LiveTestGate {
     static var isEnabled: Bool {
         ProcessInfo.processInfo.environment["NETMONITOR_LIVE_TESTS"] == "1"
+    }
+}
+
+extension Trait where Self == ConditionTrait {
+    /// Skips a test or suite that can contact an external internet provider (Cloudflare,
+    /// ip-api.com, WHOIS/RDAP servers, public TLS sites and the like) unless
+    /// `NETMONITOR_LIVE_TESTS=1` is set. `.tags(.integration)` alone does not skip anything,
+    /// so the default `swift test` run (and the CI coverage gate) must stay provider-free.
+    /// The skip reason appears in the test output, so skipped live tests are visible.
+    static var liveProvider: Self {
+        .enabled(
+            if: LiveTestGate.isEnabled,
+            "Contacts an external provider; set NETMONITOR_LIVE_TESTS=1 to run"
+        )
     }
 }

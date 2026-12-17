@@ -16,7 +16,9 @@ import Testing
 @MainActor
 struct SpeedTestServiceCancellationTests {
 
-    @Test("stopTest() during active test cancels without crash")
+    // startTest() runs after stopTest() here (the Task starts once this sync test returns),
+    // so it sends real HEAD/GET requests to speed.cloudflare.com: live only.
+    @Test("stopTest() during active test cancels without crash", .liveProvider)
     func stopTestDuringActiveTestNoCrash() {
         let service = SpeedTestService()
         // Start the test in a background task, then immediately stop
@@ -40,7 +42,8 @@ struct SpeedTestServiceCancellationTests {
         #expect(service.phase == .idle)
     }
 
-    @Test("startTest() sets isRunning = true immediately")
+    // The yield lets startTest() begin its latency phase against speed.cloudflare.com: live only.
+    @Test("startTest() sets isRunning = true immediately", .liveProvider)
     func startTestSetsIsRunningImmediately() async {
         let service = SpeedTestService()
         let started = Task {
