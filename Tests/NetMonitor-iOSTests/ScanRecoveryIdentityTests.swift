@@ -204,6 +204,18 @@ struct ScanRecoveryIdentityTests {
         #expect(recovery.attempts == 0)
     }
 
+    /// The saved-device updater takes only the last scan published when two finish before it
+    /// looks, so the earlier one is never reconciled: the later one's reconcile ends it.
+    @Test(.timeLimit(.minutes(1))) func aReplacementPassedOverByALaterScansReconcileIsNotOwedForever() async {
+        let recovery = makeRecovery()
+        recovery.scanDropped(Self.office)
+        await replacements(1)
+        recovery.replacementCompleted(of: Self.office, scan: Self.scan(10))
+        recovery.scanSaved(networks: [Self.lab.id], date: Date(timeIntervalSince1970: 30))
+
+        #expect(recovery.attempts == 0)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aReconcileThatArrivesBeforeTheReplacementReportsStillEndsIt() async {
         let recovery = makeRecovery()
         recovery.scanDropped(Self.office)

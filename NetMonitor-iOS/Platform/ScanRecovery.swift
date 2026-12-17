@@ -39,9 +39,10 @@ final class ScanRecovery {
     /// Networks whose replacement ran to the end and is not yet known to be saved, with that
     /// scan's date: what the saved-device updater names it by.
     private var completed: [UUID?: Date] = [:]
-    /// The dates of the last scans reconciled, for one reconciled before its caller reported it.
-    private var savedDates: [Date] = []
-    private static let savedDatesKept = 8
+    /// The date of the latest scan reconciled. Scans are reconciled oldest first, so a finished
+    /// scan no later than this has had its turn: reconciled, or passed over because the next scan
+    /// was published before the updater saw it.
+    private var lastSaved: Date?
 
     /// Replacements started or waiting, over every network.
     var attempts: Int {
@@ -115,7 +116,7 @@ final class ScanRecovery {
     /// no network when it is saved. One dropped before it is saved stays counted (`scanDropped`).
     func replacementCompleted(of profile: NetworkProfile?, scan: FinishedScan) {
         let network = Self.key(profile)
-        if savedDates.contains(scan.date) {
+        if let lastSaved, scan.date <= lastSaved {
             discharge(network)
         } else {
             completed[network] = scan.date
@@ -141,12 +142,13 @@ final class ScanRecovery {
     }
 
     /// The scan published at `date` was reconciled, with rows for `networks`: the replacements of
-    /// those networks are no longer owed, nor is the one whose own scan this was. The phone's
-    /// network is among them when its ID is (`phonesNetwork`). Another scan's reconcile ends nothing.
+    /// those networks are no longer owed, nor is one whose own scan this was, or whose own scan
+    /// is older (it was passed over, and will not be reconciled). The phone's network is among them
+    /// when its ID is (`phonesNetwork`). An earlier scan's reconcile ends no finished replacement.
     func scanSaved(networks: Set<UUID>, date: Date? = nil) {
         if let date {
-            savedDates = Array((savedDates + [date]).suffix(Self.savedDatesKept))
-            for network in completed.filter({ $0.value == date }).keys {
+            lastSaved = max(date, lastSaved ?? date)
+            for network in completed.filter({ $0.value <= date }).keys {
                 discharge(network)
             }
         }
@@ -161,7 +163,8 @@ final class ScanRecovery {
     }
 
     private func awaitsNoOtherScan(_ network: UUID?, _ date: Date?) -> Bool {
-        completed[network] == nil || completed[network] == date
+        guard let awaited = completed[network] else { return true }
+        return date.map { awaited <= $0 } ?? false
     }
 
     /// The network a scan of `profile` is counted under: nil for the phone's network.

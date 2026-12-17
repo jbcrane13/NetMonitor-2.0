@@ -596,6 +596,37 @@ extension DiscoveryScanReservationTests {
         #expect(service.lastScanDate == published, "the stuck scan, let go at last, changes nothing")
     }
 
+    /// The command to the Mac returns while the network change still waits for the scan to leave:
+    /// the scan was told it is over, so it must not go on to scan and publish.
+    @Test(.timeLimit(.minutes(1))) func aScanEndedByANetworkChangePublishesNothingWhenItIsLetGoDuringTheWait() async throws {
+        let scans = Scans()
+        let mac = SlowMac()
+        let service = try makeService(scans, mac: mac, grace: .seconds(20))
+        var dropped = 0
+        service.onScanDropped = { _ in dropped += 1 }
+        let asked = Asked()
+        let ended = Task { asked.outcome = await service.scan(profile: Self.network(1)) }
+        await waitUntil { mac.isSending }
+
+        let joined = Self.network(2)
+        let change = Task { await service.rescanAfterNetworkChange(profile: joined) }
+        await waitUntil { asked.outcome != nil }
+        mac.gate.finish()
+        await waitUntil { scans.gates.contains { $0.isHolding } }
+        let held = scans.gates.filter(\.isHolding).compactMap(\.firstHost)
+        let publishedBeforeTheJoinedScanEnded = service.lastScanDate
+        await end(scans, change)
+        await ended.value
+
+        #expect(asked.name == "stopped")
+        #expect(scans.started == 1, "only the network joined is scanned")
+        #expect(held.first?.hasPrefix("10.0.2.") == true)
+        #expect(publishedBeforeTheJoinedScanEnded == nil, "the ended scan published nothing")
+        #expect(dropped == 0)
+        #expect(service.droppedScanCount == 0)
+        #expect(service.completedScanToken?.networkID == joined.id)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aStoppedScansCallerReturnsWhileItsTaskIsStuck() async throws {
         let scans = Scans()
         let mac = SlowMac()
