@@ -94,6 +94,8 @@ private final class GatedGeoLocationService: GeoLocationServiceProtocol, @unchec
     /// Lookups ever started.
     var started: Int { lock.withLock { count } }
 
+    func beginTrace() async {}
+
     func lookup(ip: String) async throws -> GeoLocation {
         let id = UUID()
         let succeeds = await withTaskCancellationHandler {

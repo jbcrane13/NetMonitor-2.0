@@ -104,7 +104,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             let result1 = try await service.lookup(ip: "8.8.8.8")
             let result2 = try await service.lookup(ip: "8.8.8.8")
 
@@ -142,7 +142,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             _ = try await service.lookup(ip: "1.1.1.1")
             _ = try await service.lookup(ip: "8.8.8.8")
 
@@ -164,9 +164,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "10.0.0.1")
+                _ = try await service.lookup(ip: "9.9.9.1")
                 Issue.record("Expected GeoLocationError.httpError to be thrown")
             } catch let error as GeoLocationError {
                 if case .httpError = error {
@@ -192,9 +192,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "10.0.0.2")
+                _ = try await service.lookup(ip: "9.9.9.2")
                 Issue.record("Expected GeoLocationError.httpError")
             } catch let error as GeoLocationError {
                 if case .httpError = error {
@@ -222,9 +222,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data("{ not valid json".utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "10.0.0.3")
+                _ = try await service.lookup(ip: "9.9.9.3")
                 Issue.record("Expected a decoding error to be thrown")
             } catch {
                 // Any decoding error is acceptable
@@ -250,9 +250,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "10.0.0.4")
+                _ = try await service.lookup(ip: "9.9.9.4")
                 Issue.record("Expected error for missing status field")
             } catch {
                 #expect(true)
@@ -280,9 +280,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "192.168.1.1")
+                _ = try await service.lookup(ip: "9.9.8.1")
                 Issue.record("Expected GeoLocationError.lookupFailed")
             } catch let error as GeoLocationError {
                 if case .lookupFailed(let message) = error {
@@ -308,9 +308,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             do {
-                _ = try await service.lookup(ip: "10.0.0.5")
+                _ = try await service.lookup(ip: "9.9.9.5")
                 Issue.record("Expected GeoLocationError.httpError for 429")
             } catch let error as GeoLocationError {
                 if case .httpError = error {
@@ -351,7 +351,7 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(json.utf8))
             }
 
-            let service = GeoLocationService(session: session)
+            let service = GeoLocationService(session: session, networks: { NetworkFixtures.home })
             _ = try await service.lookup(ip: "  8.8.8.8  ")
 
             #expect(capturedURL?.contains("8.8.8.8") == true)

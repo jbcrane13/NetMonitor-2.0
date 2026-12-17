@@ -9,13 +9,63 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     private var cache: [String: GeoLocation] = [:]
     private let baseURL = "http://ip-api.com/json"
     private let session: URLSession
+    private let networks: @Sendable () -> NetworkUtilities.LocalNetworks
+    private let generation: JoinGeneration
+
+    /// What was known of this device's network when the trace whose hops are being looked
+    /// up began (or, before any trace is announced, when the service was made).
+    private struct TraceStart {
+        var networks: NetworkUtilities.LocalNetworks
+        /// The count of network changes then.
+        var generation: UInt64
+        /// The network has changed since. A hop found before the change may be local to a
+        /// network this device has left, so nothing more is asked until the next trace.
+        var hasChanged = false
+    }
+
+    private var traceStart: TraceStart
 
     public init(session: URLSession = .shared) {
+        self.init(session: session, networks: NetworkUtilities.LocalNetworks.current, generation: NetworkJoinClock.countingGeneration())
+    }
+
+    /// Test seam: replaces the reading of this device's networks and the count of its
+    /// network changes.
+    init(session: URLSession, networks: @escaping @Sendable () -> NetworkUtilities.LocalNetworks, generation: JoinGeneration = JoinGeneration()) {
         self.session = session
+        self.networks = networks
+        self.generation = generation
+        traceStart = TraceStart(networks: networks(), generation: generation.value)
+    }
+
+    public func beginTrace() {
+        traceStart = TraceStart(networks: networks(), generation: generation.value)
+    }
+
+    /// Whether `address` may be on a network this device is on, or has been on since the
+    /// trace began. A network change is known from the change counter (so going away and
+    /// coming back counts) and from the networks no longer being what they were. Once one
+    /// is seen, every address may be: the hop could have been found on the other network.
+    /// Nothing here suspends, and nothing suspends between this and the request.
+    private func mayBeLocal(_ address: String) -> Bool {
+        let current = networks()
+        if generation.value != traceStart.generation || current != traceStart.networks {
+            traceStart.hasChanged = true
+        }
+        return traceStart.hasChanged || current.mayHold(address)
     }
 
     public func lookup(ip: String) async throws -> GeoLocation {
         let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Only a global address is ever sent to the provider. A traced hop on this device's own
+        // network (the router, a LAN device, a carrier-NAT hop, loopback) has no place on a map,
+        // and its address is nobody else's business.
+        guard let isGlobal = NetworkUtilities.isGlobalAddress(cleanIP) else { throw URLError(.badURL) }
+        // A global address on one of this device's own networks (a LAN numbered from public
+        // space, a tunnel's far end) is as local as a private one. Not knowing the networks
+        // is not knowing it is remote.
+        guard isGlobal, !mayBeLocal(cleanIP) else { throw GeoLocationError.notPublic }
 
         if let cached = cache[cleanIP] {
             return cached
@@ -89,11 +139,14 @@ private struct IPAPIResponse: Decodable {
 public enum GeoLocationError: Error, LocalizedError {
     case lookupFailed(String)
     case httpError
+    /// The address isn't on the public internet, so nothing was asked.
+    case notPublic
 
     public var errorDescription: String? {
         switch self {
         case .lookupFailed(let msg): return "Geolocation lookup failed: \(msg)"
         case .httpError: return "HTTP error from geolocation service"
+        case .notPublic: return "This address isn't on the public internet, so it has no location"
         }
     }
 }

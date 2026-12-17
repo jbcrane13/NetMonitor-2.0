@@ -124,6 +124,25 @@ final class TracerouteToolUITests: IOSUITestCase {
         }
     }
 
+    /// A target on the device's own network is one hop away: the route shows that hop and
+    /// is not handed to a remote check-host.net node, whose route would be longer (#726).
+    func testTracingLoopbackShowsASingleHop() throws {
+        navigateToTracerouteTool()
+        clearAndTypeText("127.0.0.1", into: app.textFields["tracerouteTool_input_host"])
+        app.buttons["tracerouteTool_button_run"].tap()
+
+        XCTAssertTrue(app.byID("tracerouteTool_row_1").waitForExistence(timeout: 15), "The first hop should appear")
+        // The clear button appears once the trace has finished.
+        XCTAssertTrue(app.buttons["tracerouteTool_button_clear"].waitForExistence(timeout: 30), "The trace should finish")
+
+        XCTAssertTrue(
+            app.text(carrying: "tracerouteTool_row_1", matching: #"127\.0\.0\.1"#).exists,
+            "The hop should show 127.0.0.1"
+        )
+        XCTAssertFalse(app.byID("tracerouteTool_row_2").exists, "A loopback route has no second hop")
+        captureScreenshot(named: "Traceroute_LoopbackSingleHop")
+    }
+
     // MARK: - Max Hops Picker
 
     func testMaxHopsPickerExistsOnScreen() throws {

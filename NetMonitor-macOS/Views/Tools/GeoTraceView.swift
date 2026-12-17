@@ -202,6 +202,9 @@ struct GeoTraceView: View {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         tracedHost = trimmed
         traceTask = Task {
+            // The network this trace starts on is noted first, so its local hops stay
+            // unasked if the Mac moves before their places are looked up.
+            await geoService.beginTrace()
             let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
             for await hop in stream {
                 guard !Task.isCancelled else { break }

@@ -41,6 +41,8 @@ private final class MockGeoLocationServiceExtended: GeoLocationServiceProtocol, 
     var failureIPs: Set<String> = []
     var lookupCallCount = 0
 
+    func beginTrace() async {}
+
     func lookup(ip: String) async throws -> GeoLocation {
         lookupCallCount += 1
 
