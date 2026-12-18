@@ -345,7 +345,7 @@ struct CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: { target, _, _ in await held.answer(ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 4.2)) },
-            linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: Self.tcpReached
+            linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: Self.tcpReached, nameOf: { _ in nil }
         )
 
         let collected = await Self.collect(service.trace(host: address, maxHops: 2, timeout: 0.2))
@@ -370,7 +370,7 @@ struct CheckHostTracerouteTests {
         }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }
+            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
         )
 
         let collected = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2))
@@ -684,7 +684,7 @@ extension CheckHostTracerouteTests {
         let stub = StubCheckHost { poll in poll < 3 ? Self.pending : Self.oneHop }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 200, pollSpacing: .milliseconds(20)),
-            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }
+            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
         )
         let first = Task {
             for await _ in await service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2) {}
@@ -704,7 +704,7 @@ extension CheckHostTracerouteTests {
         let stub = StubCheckHost { _ in Self.pending }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 200, pollSpacing: .milliseconds(20)),
-            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }
+            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
         )
         let consumer = Task {
             for await _ in await service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2) {}

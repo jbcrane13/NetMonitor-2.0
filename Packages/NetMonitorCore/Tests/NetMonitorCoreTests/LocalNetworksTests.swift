@@ -372,6 +372,9 @@ struct LocalNetworksTests {
         #expect(!networks.isIPv6Incomplete)
         #expect(networks.ipv6.isEmpty || networks.ipv6.contains { $0.prefixLength == 64 })
         #expect(!networks.mayHold("192.0.2.1"))
+        // Loopback interfaces are read: their addresses are this device's own.
+        #expect(networks.ownIPv4.contains(0x7F00_0001))
+        #expect(networks.ownIPv6.contains([UInt8](repeating: 0, count: 15) + [1]))
         #expect(NetworkUtilities.gatewayRoutes() != nil)
     }
 }
