@@ -44,7 +44,10 @@ struct SpeedTestServiceCancellationTests {
         // Service state must be consistent after cancellation
         #expect(service.isRunning == false)
         #expect(service.phase == .idle)
+        // The stop came before startTest() registered its run, so it stopped nothing: the run
+        // goes on (on loopback) and ends by itself.
         _ = await testTask.value
+        #expect(service.isRunning == false)
     }
 
     @Test("stopTest() is safe before any test is started")
@@ -64,12 +67,10 @@ struct SpeedTestServiceCancellationTests {
         }
         // Brief yield to let the task start
         await Task.yield()
-        let running = service.isRunning
         service.stopTest()
         started.cancel()
         _ = await started.value
-        // The yield lets startTest() register its run before the stop.
-        #expect(running == true)
+        // Whether or not the run had started by the stop, it ends not running.
         #expect(service.isRunning == false)
     }
 

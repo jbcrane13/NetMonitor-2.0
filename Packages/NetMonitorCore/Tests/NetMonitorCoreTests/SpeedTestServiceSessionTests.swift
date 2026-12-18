@@ -64,7 +64,7 @@ extension GlobalMockURLProtocolSuites {
             #expect(probes.count == 3, "the three latency probes go through the injected session")
             #expect(probes.all.allSatisfy { $0.absoluteString == stub.server.pingURL })
             #expect(service.latency > 0, "Latency should be measured via injected session")
-            #expect(stub.sawTransfer, "download and upload ran against the loopback stub")
+            #expect(stub.sawDownload && stub.sawUpload, "download and upload ran against the loopback stub")
             #expect(service.phase == .complete)
         }
 
@@ -89,6 +89,7 @@ extension GlobalMockURLProtocolSuites {
             _ = try await service.startTest()
 
             #expect(probes.count == 3)
+            #expect(stub.sawDownload && stub.sawUpload, "the run went on to download and upload on loopback")
             // Latency should be 0 when all requests fail (not a crash, not a negative value)
             #expect(service.latency == 0,
                     "Latency should be 0 when all measurement requests fail, not a crash or negative value")
@@ -119,7 +120,9 @@ extension GlobalMockURLProtocolSuites {
         func errorMessageSetOnNonCancellationError() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
-            MockURLProtocol.requestHandler = { _ in
+            let probes = RequestLog()
+            MockURLProtocol.requestHandler = { request in
+                probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
 
@@ -134,6 +137,7 @@ extension GlobalMockURLProtocolSuites {
             #expect(service.errorMessage != nil,
                     "errorMessage should be set when startTest fails with a non-cancellation error")
             #expect(service.isRunning == false, "isRunning should be false after error")
+            #expect(probes.count == 3)
         }
 
         // MARK: - stopTest state consistency
@@ -161,8 +165,8 @@ extension GlobalMockURLProtocolSuites {
                 try? await service.startTest()
             }
 
-            // Give the task a moment to start
-            try await Task.sleep(for: .milliseconds(50))
+            // Let the run get under way
+            await service.waitUntilRunStarted()
 
             service.stopTest()
             testTask.cancel()
