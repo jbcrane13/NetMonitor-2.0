@@ -62,6 +62,9 @@ struct SpeedTestLatencyErrorTests {
         await testTask.value
     }
 
+    // The stop lands once the run has started, so the run settles where stopTest() leaves it.
+    // A stop in the window before the run's first step settles in .latency: a known issue,
+    // reproduced in NetMonitorCore's SpeedTestStopSettlesTests.
     @Test("Network error on all probes: isRunning becomes false after stopTest")
     func networkErrorLeavesServiceConsistent() async {
         let service = makeFailingService(error: URLError(.timedOut))
@@ -69,14 +72,19 @@ struct SpeedTestLatencyErrorTests {
         let testTask = Task<Void, Never> {
             _ = try? await service.startTest()
         }
-        await Task.yield()
+        await waitUntil { service.phase != .idle }
+        #expect(service.phase != .idle, "the run should have started")
         service.stopTest()
         testTask.cancel()
 
         #expect(service.isRunning == false)
         #expect(service.phase == .idle)
-        // Let the stopped run finish here (on loopback) rather than in a later test.
+        // Let the stopped run finish here (on loopback) rather than in a later test, then check
+        // where it settled.
         await testTask.value
+        #expect(service.isRunning == false)
+        #expect(service.phase == .idle)
+        #expect(service.errorMessage == nil, "a stop is not an error")
     }
 
     @Test("stopTest() before any probe completes: state is idle and phase is idle")
@@ -105,6 +113,7 @@ struct SpeedTestLatencyErrorTests {
         #expect(service.isRunning == false || service.isRunning == true)
         // Let the stopped run finish here (on loopback) rather than in a later test.
         await testTask.value
+        #expect(service.isRunning == false)
     }
 
     @Test("HTTP 404 on HEAD ping: service handles gracefully and sets isRunning false")
@@ -125,26 +134,29 @@ struct SpeedTestLatencyErrorTests {
 
     // MARK: - Cancellation during latency phase
 
-    // Live only: the stubbed session covers latency, but download/upload use
-    // SpeedTestService-owned sessions that reach speed.cloudflare.com.
-    @Test("Task cancellation during latency: service ends in idle state", .liveProvider)
-    func taskCancellationDuringLatencyEndsInIdle() {
+    // Cancelling the caller's task alone doesn't stop the run (startTest() awaits its own
+    // unstructured task); stopTest() does. The run is on loopback either way.
+    @Test("Task cancellation during latency: service ends in idle state")
+    func taskCancellationDuringLatencyEndsInIdle() async {
         let service = makeFailingService()
+        service.useOfflineLoopbackServer()
         let testTask = Task<Void, Never> {
             _ = try? await service.startTest()
         }
+        await waitUntil { service.phase != .idle }
         // Cancel before latency phase completes
         testTask.cancel()
         service.stopTest()
 
         #expect(service.phase == .idle)
+        await testTask.value
+        #expect(service.phase == .idle)
+        #expect(service.isRunning == false)
     }
 
     // MARK: - Partial failure (1 of 3 probes fails)
 
-    // Live only: the stubbed session covers latency, but download/upload use
-    // SpeedTestService-owned sessions that reach speed.cloudflare.com.
-    @Test("Partial probe failure: service still returns a latency result", .liveProvider)
+    @Test("Partial probe failure: service still returns a latency result")
     func partialProbeFailureStillReturnsResult() async {
         var callCount = 0
         let session = MockURLProtocol.makeSession { request in
@@ -162,6 +174,7 @@ struct SpeedTestLatencyErrorTests {
             return (response, Data())
         }
         let service = SpeedTestService(session: session)
+        service.useOfflineLoopbackServer()
 
         let testTask = Task<Void, Never> {
             _ = try? await service.startTest()
@@ -171,9 +184,21 @@ struct SpeedTestLatencyErrorTests {
         service.stopTest()
         testTask.cancel()
 
-        // latency is set by the service after measuring; may be 0 if stop fired first.
         // Key invariant: no crash and state is consistent.
         #expect(service.isRunning == false)
+        await testTask.value
+        #expect(callCount == 3, "all three probes went to the stubbed session")
+        #expect(service.latency > 0, "two successful probes give a latency")
+        #expect(service.isRunning == false)
+    }
+}
+
+/// Polls `condition` on the main actor until it holds or `timeout` passes.
+@MainActor
+private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(5))
     }
 }
 
