@@ -13,7 +13,8 @@ import Network
 final class LoopbackSpeedTestServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "LoopbackSpeedTestServer")
-    private let status: Int
+    /// The status every request gets.
+    let status: Int
     private let lock = NSLock()
     private var requestLines: [String] = [] // guarded by `lock`
 
@@ -31,7 +32,7 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             listener.stateUpdateHandler = { state in
                 switch state {
-                case .ready, .failed, .cancelled:
+                case .ready, .waiting, .failed, .cancelled:
                     if ready.fire() { continuation.resume() }
                 default:
                     break
@@ -39,7 +40,8 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
             }
             listener.start(queue: queue)
         }
-        guard listener.port != nil else {
+        // `.waiting` (can't bind yet) or a failure ends the setup too, rather than hanging the test.
+        guard case .ready = listener.state, listener.port != nil else {
             listener.cancel()
             throw URLError(.cannotConnectToHost)
         }
@@ -69,10 +71,6 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
     /// The request lines answered so far, such as `GET /__down HTTP/1.1`.
     var requests: [String] {
         lock.withLock { requestLines }
-    }
-
-    func stop() {
-        listener.cancel()
     }
 
     private func serve(_ connection: NWConnection) {
@@ -140,18 +138,34 @@ final class RequestLog: @unchecked Sendable {
 
 @MainActor
 extension SpeedTestService {
-    /// Runs every phase against `stub` with 0.1 s download and upload phases, so no request
-    /// leaves this host; the injected session still answers the latency probes.
+    /// Runs every phase against `stub`, so no request leaves this host; the injected session still
+    /// answers the latency probes. Download and upload get 0.1 s phases, or 1 s against a refusing
+    /// stub, so its refusal lands well before the download phase ends: the phase throws only for a
+    /// refusal it has counted by then.
     func useLoopback(_ stub: LoopbackSpeedTestServer) {
         selectedServer = stub.server
-        duration = 0.1
+        duration = Self.isMeasurableResponse(statusCode: stub.status) ? 0.1 : 1.0
+    }
+
+    /// Waits until a started run has left `.idle`, so a stop made after it lands in a run that is
+    /// under way rather than in `startTest()`'s set-up (see SpeedTestStopSettlesTests).
+    func waitUntilRunStarted(timeout: Duration = .seconds(5)) async {
+        let deadline = ContinuousClock.now + timeout
+        while phase == .idle, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 
 extension LoopbackSpeedTestServer {
-    /// Whether a download or upload request reached the stub.
-    var sawTransfer: Bool {
-        requests.contains { $0.hasPrefix("GET /__down") || $0.hasPrefix("POST /__up") }
+    /// Whether a download request reached the stub.
+    var sawDownload: Bool {
+        requests.contains { $0.hasPrefix("GET /__down") }
+    }
+
+    /// Whether an upload request reached the stub.
+    var sawUpload: Bool {
+        requests.contains { $0.hasPrefix("POST /__up") }
     }
 }
 

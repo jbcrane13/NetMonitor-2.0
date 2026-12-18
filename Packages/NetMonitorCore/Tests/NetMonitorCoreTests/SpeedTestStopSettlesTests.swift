@@ -39,7 +39,7 @@ struct SpeedTestStopSettlesTests {
         #expect(service.phase == .idle)
         #expect(service.latency > 0, "the latency measured before the refusal is kept")
         #expect(probes.count == 3, "all three latency probes went to the mock")
-        #expect(stub.requests.contains { $0.hasPrefix("GET /__down") }, "the download reached the loopback stub")
+        #expect(stub.sawDownload, "the download reached the loopback stub")
     }
 
     @Test("Stopping once a latency probe is in flight settles idle, before any download")
@@ -66,7 +66,7 @@ struct SpeedTestStopSettlesTests {
         #expect(service.phase == .idle)
         #expect(service.isRunning == false)
         #expect(service.errorMessage == nil, "a stop is not an error")
-        #expect(!stub.sawTransfer, "the stopped run must not go on to download or upload")
+        #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
     }
 
     /// Known issue: a stop that lands once `startTest()` has registered its run, but before the
@@ -78,10 +78,8 @@ struct SpeedTestStopSettlesTests {
     /// `startTest()` sets just before it creates the run.
     @Test("A stop queued while a run is being set up settles idle")
     func stopQueuedDuringSetUpSettlesIdle() async throws {
-        let probes = RequestLog()
         let session = MockURLProtocol.makeSession { request in
-            probes.record(request)
-            return Self.okResponse(request)
+            Self.okResponse(request)
         }
         let stub = try await LoopbackSpeedTestServer()
         let service = SpeedTestService(session: session)
@@ -97,7 +95,8 @@ struct SpeedTestStopSettlesTests {
 
         #expect(throws: CancellationError.self) { try outcome.get() }
         #expect(service.isRunning == false)
-        #expect(!stub.sawTransfer, "the stopped run must not go on to download or upload")
+        #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
+        #expect(service.phase == .idle || service.phase == .latency, "settles idle, or in the known .latency")
         withKnownIssue("A stop queued during set-up settles in .latency: startTest() sets the phase before checking cancellation") {
             #expect(service.phase == .idle)
         }

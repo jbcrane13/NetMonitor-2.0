@@ -65,7 +65,6 @@ struct DNSSDLifecycleTests {
     /// the phase and the request; it can't hold a real ref, so ref release is left to the live test.
     @Test("Cancelling a scan with an address lookup in flight ends the lookup at once")
     func cancelledScanEndsInFlightLookup() async {
-        let baseline = DNSSDRequest<[String]>.liveRefCount
         let startEntered = Flag()
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
@@ -94,7 +93,6 @@ struct DNSSDLifecycleTests {
         scan.cancel()
         await scan.value
         #expect(clock.now - cancelledAt < .seconds(2))
-        #expect(DNSSDRequest<[String]>.liveRefCount == baseline)
         #expect(await accumulator.isEmpty)
     }
 

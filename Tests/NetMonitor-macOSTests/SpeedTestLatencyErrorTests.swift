@@ -180,7 +180,7 @@ struct SpeedTestLatencyErrorTests {
             _ = try? await service.startTest()
         }
         // Wait for latency phase to finish (2 successful probes should produce a non-zero latency)
-        try? await Task.sleep(for: .milliseconds(500))
+        await waitUntil { service.latency > 0 }
         service.stopTest()
         testTask.cancel()
 

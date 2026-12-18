@@ -48,8 +48,8 @@ extension GlobalMockURLProtocolSuites {
                 _ = try? await service.startTest()
             }
 
-            // Give the task a moment to start, then cancel it
-            try await Task.sleep(for: .milliseconds(20))
+            // Let the run get under way, then cancel it
+            await service.waitUntilRunStarted()
             testTask.cancel()
             service.stopTest()
 
@@ -75,7 +75,9 @@ extension GlobalMockURLProtocolSuites {
             defer { MockURLProtocol.requestHandler = nil }
 
             // Make all requests via the injected session fail
-            MockURLProtocol.requestHandler = { _ in
+            let probes = RequestLog()
+            MockURLProtocol.requestHandler = { request in
+                probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
 
@@ -91,6 +93,7 @@ extension GlobalMockURLProtocolSuites {
             #expect(service.isRunning == false,
                     "isRunning should be false after error")
             #expect(service.phase == .idle)
+            #expect(probes.count == 3)
         }
 
         // MARK: - Service reusability after error
@@ -285,7 +288,9 @@ extension GlobalMockURLProtocolSuites {
         @Test("reset() clears errorMessage from previous run")
         func resetClearsErrorMessageFromPreviousRun() async throws {
             // Latency probes fail throughout; only the download server changes between runs.
-            let errorSession = MockURLProtocol.makeSession { _ in
+            let probes = RequestLog()
+            let errorSession = MockURLProtocol.makeSession { request in
+                probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
 
@@ -309,6 +314,7 @@ extension GlobalMockURLProtocolSuites {
             _ = try await service.startTest()
 
             // After starting a new run (which calls reset()), errorMessage must be nil
+            #expect(probes.count == 6, "both runs sent their three probes to the mock")
             #expect(service.errorMessage == nil,
                     "errorMessage must be nil after reset() at the start of a new run, got \(service.errorMessage ?? "nil")")
         }
