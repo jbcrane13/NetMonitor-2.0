@@ -58,7 +58,49 @@ struct DNSSDLifecycleTests {
 
     // MARK: - BonjourScanPhase
 
-    @Test("Cancelling a scan with an address lookup in flight releases its DNS-SD ref")
+    /// Offline equivalent of `cancelledScanReleasesLookupRef`: the phase's address lookup is a real
+    /// `DNSSDRequest` whose start call stays blocked, as it does while mDNSResponder is busy, so the
+    /// lookup is in flight without the daemon. Cancelling the scan must reach the request and end
+    /// the scan at once, not at the request's 10 s timeout. It catches a lost cancellation between
+    /// the phase and the request; it can't hold a real ref, so ref release is left to the live test.
+    @Test("Cancelling a scan with an address lookup in flight ends the lookup at once")
+    func cancelledScanEndsInFlightLookup() async {
+        let baseline = DNSSDRequest<[String]>.liveRefCount
+        let startEntered = Flag()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let phase = BonjourScanPhase(
+            serviceProvider: { [BonjourServiceInfo(name: "Ghost", type: "_http._tcp.", domain: "local.")] },
+            stopProvider: nil,
+            resolver: { _ in BonjourResolution(hostTarget: "w2-offline.local.", port: 80) },
+            addressResolver: { _ in
+                await DNSSDRequest<[String]>.run(timeout: .seconds(10), timeoutValue: []) { _, _ in
+                    startEntered.set()
+                    _ = release.wait(timeout: .now() + 15)
+                    return DNSServiceErrorType(kDNSServiceErr_Unknown)
+                }
+            },
+            deviceInfoQuery: { _ in nil }
+        )
+        let accumulator = ScanAccumulator()
+        let context = self.context
+        let scan = Task { await phase.execute(context: context, accumulator: accumulator) { _ in } }
+
+        await waitUntil(timeout: .seconds(8)) { startEntered.isSet }
+        #expect(startEntered.isSet, "the lookup should be in flight")
+
+        let clock = ContinuousClock()
+        let cancelledAt = clock.now
+        scan.cancel()
+        await scan.value
+        #expect(clock.now - cancelledAt < .seconds(2))
+        #expect(DNSSDRequest<[String]>.liveRefCount == baseline)
+        #expect(await accumulator.isEmpty)
+    }
+
+    // Live only: the lookup is a real DNS-SD query for a missing `.local.` name, so mDNSResponder
+    // sends multicast queries, and a host that denies DNS-SD fails the "in flight" check.
+    @Test("Cancelling a scan with an address lookup in flight releases its DNS-SD ref", .liveNetwork)
     func cancelledScanReleasesLookupRef() async {
         let baseline = DNSSDRequest<[String]>.liveRefCount
         let host = "w2-missing-\(UUID().uuidString.prefix(8)).local."
