@@ -16,11 +16,24 @@ import Testing
 @MainActor
 struct SpeedTestServiceCancellationTests {
 
-    // startTest() runs after stopTest() here (the Task starts once this sync test returns),
-    // so it sends real HEAD/GET requests to speed.cloudflare.com: live only.
-    @Test("stopTest() during active test cancels without crash", .liveProvider)
-    func stopTestDuringActiveTestNoCrash() {
-        let service = SpeedTestService()
+    /// A service whose latency probes go to a per-session mock and whose download and upload go
+    /// to the loopback discard port, so a run that gets going never leaves this host.
+    private func makeOfflineService() -> SpeedTestService {
+        let session = MockURLProtocol.makeSession { request in
+            // swiftlint:disable:next force_unwrapping
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        let service = SpeedTestService(session: session)
+        service.selectedServer = .offlineLoopback
+        service.duration = 0.1
+        return service
+    }
+
+    // startTest() runs after stopTest() here (the Task starts once the test suspends), so the
+    // run goes ahead; the offline service keeps it on this host, and the test awaits it.
+    @Test("stopTest() during active test cancels without crash")
+    func stopTestDuringActiveTestNoCrash() async {
+        let service = makeOfflineService()
         // Start the test in a background task, then immediately stop
         let testTask = Task {
             try? await service.startTest()
@@ -31,6 +44,7 @@ struct SpeedTestServiceCancellationTests {
         // Service state must be consistent after cancellation
         #expect(service.isRunning == false)
         #expect(service.phase == .idle)
+        _ = await testTask.value
     }
 
     @Test("stopTest() is safe before any test is started")
@@ -42,10 +56,9 @@ struct SpeedTestServiceCancellationTests {
         #expect(service.phase == .idle)
     }
 
-    // The yield lets startTest() begin its latency phase against speed.cloudflare.com: live only.
-    @Test("startTest() sets isRunning = true immediately", .liveProvider)
+    @Test("startTest() sets isRunning = true immediately")
     func startTestSetsIsRunningImmediately() async {
-        let service = SpeedTestService()
+        let service = makeOfflineService()
         let started = Task {
             try? await service.startTest()
         }
@@ -54,9 +67,10 @@ struct SpeedTestServiceCancellationTests {
         let running = service.isRunning
         service.stopTest()
         started.cancel()
-        // isRunning might be true (if task started) or false (if cancelled before start)
-        // — just verify no crash and the state is consistent
-        #expect(running == true || running == false)
+        _ = await started.value
+        // The yield lets startTest() register its run before the stop.
+        #expect(running == true)
+        #expect(service.isRunning == false)
     }
 
     @Test("errorMessage is set when startTest() throws non-cancellation error")

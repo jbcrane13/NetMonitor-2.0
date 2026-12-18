@@ -100,16 +100,3 @@ struct SpeedTestEdgeCaseContractTests {
         #expect(service.isRunning == false)
     }
 }
-
-private extension SpeedTestServer {
-    /// Latency, download and upload URLs on the loopback discard port: a run that gets past
-    /// `stopTest()` fails on this host instead of reaching the default Cloudflare server.
-    static let offlineLoopback = SpeedTestServer(
-        id: "test-loopback",
-        name: "Loopback (test)",
-        location: "This host",
-        downloadURL: "http://127.0.0.1:9/__down",
-        uploadURL: "http://127.0.0.1:9/__up",
-        pingURL: "http://127.0.0.1:9/"
-    )
-}
