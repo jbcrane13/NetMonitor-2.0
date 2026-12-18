@@ -44,10 +44,12 @@ struct SpeedTestStopSettlesTests {
 
     @Test("Stopping once a latency probe is in flight settles idle, before any download")
     func stopDuringLatencySettlesIdle() async throws {
-        let probeStarted = AsyncFlag()
+        // The first probe stays in flight until the test has stopped the run, so the stop always
+        // lands during the latency phase, however slowly the runner schedules the test.
+        let gate = ProbeGate()
+        defer { gate.open() }
         let session = MockURLProtocol.makeSession { request in
-            probeStarted.set()
-            Thread.sleep(forTimeInterval: 0.3) // keeps the run in its latency phase
+            gate.enterAndWait()
             return Self.okResponse(request)
         }
         let stub = try await LoopbackSpeedTestServer()
@@ -55,17 +57,19 @@ struct SpeedTestStopSettlesTests {
         service.useLoopback(stub)
 
         let run = Task { try await service.startTest() }
-        await probeStarted.wait(timeout: .seconds(5))
-        #expect(probeStarted.isSet, "a latency probe should be in flight")
+        await gate.waitForEntry(timeout: .seconds(5))
+        #expect(gate.hasEntered, "a latency probe should be in flight")
         #expect(service.phase == .latency)
 
         service.stopTest()
+        gate.open()
         let outcome = await run.result
 
         #expect(throws: CancellationError.self) { try outcome.get() }
         #expect(service.phase == .idle)
         #expect(service.isRunning == false)
         #expect(service.errorMessage == nil, "a stop is not an error")
+        #expect(service.latency == 0, "the stopped run must not record a latency")
         #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
     }
 
@@ -97,28 +101,52 @@ struct SpeedTestStopSettlesTests {
         #expect(service.isRunning == false)
         #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
         #expect(service.phase == .idle || service.phase == .latency, "settles idle, or in the known .latency")
-        withKnownIssue("A stop queued during set-up settles in .latency: startTest() sets the phase before checking cancellation") {
+        // Intermittent: if the run reaches its first step before the queued stop runs, the stop
+        // lands during the latency phase and the run correctly settles idle.
+        withKnownIssue(
+            "A stop queued during set-up settles in .latency: startTest() sets the phase before checking cancellation",
+            isIntermittent: true
+        ) {
             #expect(service.phase == .idle)
         }
     }
 }
 
-/// A flag a test can wait on, set from any thread.
-private final class AsyncFlag: @unchecked Sendable {
+/// Holds a mocked probe in flight until the test opens it. The probe runs on a URL-loading
+/// thread, so it blocks there, bounded by `timeout` so a failed test can't hang the runner.
+/// Once open, every later probe passes straight through.
+private final class ProbeGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var value = false
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var entered = false
+    private var isOpen = false
 
-    var isSet: Bool {
-        lock.withLock { value }
+    var hasEntered: Bool {
+        lock.withLock { entered }
     }
 
-    func set() {
-        lock.withLock { value = true }
+    func enterAndWait(timeout: TimeInterval = 10) {
+        let alreadyOpen = lock.withLock {
+            entered = true
+            return isOpen
+        }
+        guard !alreadyOpen else { return }
+        if semaphore.wait(timeout: .now() + timeout) == .success {
+            semaphore.signal() // pass the release on to any other waiting probe
+        }
     }
 
-    func wait(timeout: Duration) async {
+    func open() {
+        let wasOpen = lock.withLock {
+            defer { isOpen = true }
+            return isOpen
+        }
+        if !wasOpen { semaphore.signal() }
+    }
+
+    func waitForEntry(timeout: Duration) async {
         let deadline = ContinuousClock.now + timeout
-        while !isSet, ContinuousClock.now < deadline {
+        while !hasEntered, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
