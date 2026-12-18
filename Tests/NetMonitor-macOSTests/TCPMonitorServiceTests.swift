@@ -73,7 +73,7 @@ struct TCPMonitorServiceConnectionTests {
         #expect(result.errorMessage != nil, "Should have an error message")
     }
 
-    @Test("check returns unreachable for unresolvable hostname")
+    @Test("check returns unreachable for unresolvable hostname", .liveNetwork)
     func checkReturnsUnreachableForUnresolvableHost() async throws {
         let service = TCPMonitorService()
         let request = TargetCheckRequest(

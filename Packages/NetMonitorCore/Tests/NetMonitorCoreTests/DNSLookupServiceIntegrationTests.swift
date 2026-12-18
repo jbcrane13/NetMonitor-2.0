@@ -4,7 +4,10 @@ import Testing
 
 /// Integration tests for DNSLookupService.
 /// Exercises real getaddrinfo / DNSServiceQueryRecord — requires network access.
-/// Tagged .integration for offline CI filtering.
+/// Tagged .integration for offline CI filtering. `.liveProvider`: the apple.com queries go through
+/// the configured resolver to apple.com's name servers, so the suite is skipped unless
+/// NETMONITOR_LIVE_TESTS=1.
+@Suite(.liveProvider)
 struct DNSLookupServiceIntegrationTests {
 
     // MARK: - A record resolution

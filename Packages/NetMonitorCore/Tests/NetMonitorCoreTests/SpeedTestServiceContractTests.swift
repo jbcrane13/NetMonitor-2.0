@@ -16,9 +16,24 @@ import Testing
 @MainActor
 struct SpeedTestServiceCancellationTests {
 
+    /// A service whose latency probes go to a per-session mock and whose download and upload go
+    /// to the loopback discard port, so a run that gets going never leaves this host.
+    private func makeOfflineService() -> SpeedTestService {
+        let session = MockURLProtocol.makeSession { request in
+            // swiftlint:disable:next force_unwrapping
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        let service = SpeedTestService(session: session)
+        service.selectedServer = .offlineLoopback
+        service.duration = 0.1
+        return service
+    }
+
+    // startTest() runs after stopTest() here (the Task starts once the test suspends), so the
+    // run goes ahead; the offline service keeps it on this host, and the test awaits it.
     @Test("stopTest() during active test cancels without crash")
-    func stopTestDuringActiveTestNoCrash() {
-        let service = SpeedTestService()
+    func stopTestDuringActiveTestNoCrash() async {
+        let service = makeOfflineService()
         // Start the test in a background task, then immediately stop
         let testTask = Task {
             try? await service.startTest()
@@ -29,6 +44,10 @@ struct SpeedTestServiceCancellationTests {
         // Service state must be consistent after cancellation
         #expect(service.isRunning == false)
         #expect(service.phase == .idle)
+        // The stop came before startTest() registered its run, so it stopped nothing: the run
+        // goes on (on loopback) and ends by itself.
+        _ = await testTask.value
+        #expect(service.isRunning == false)
     }
 
     @Test("stopTest() is safe before any test is started")
@@ -42,18 +61,17 @@ struct SpeedTestServiceCancellationTests {
 
     @Test("startTest() sets isRunning = true immediately")
     func startTestSetsIsRunningImmediately() async {
-        let service = SpeedTestService()
+        let service = makeOfflineService()
         let started = Task {
             try? await service.startTest()
         }
         // Brief yield to let the task start
         await Task.yield()
-        let running = service.isRunning
         service.stopTest()
         started.cancel()
-        // isRunning might be true (if task started) or false (if cancelled before start)
-        // — just verify no crash and the state is consistent
-        #expect(running == true || running == false)
+        _ = await started.value
+        // Whether or not the run had started by the stop, it ends not running.
+        #expect(service.isRunning == false)
     }
 
     @Test("errorMessage is set when startTest() throws non-cancellation error")
