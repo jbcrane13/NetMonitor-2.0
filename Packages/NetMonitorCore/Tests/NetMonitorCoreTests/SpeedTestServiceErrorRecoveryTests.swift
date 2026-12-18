@@ -12,6 +12,9 @@ import Testing
 /// - Rapid stopTest/startTest cycling
 /// - Latency result preservation when later phases fail
 /// - errorMessage clearing across runs
+///
+/// Latency probes go through the injected (mocked) session; download and upload go to a
+/// `LoopbackSpeedTestServer`, which answers 200, or 429 where a test needs the run to fail.
 extension GlobalMockURLProtocolSuites {
     @Suite(.serialized)
     @MainActor
@@ -23,9 +26,7 @@ extension GlobalMockURLProtocolSuites {
 
         /// When a test is cancelled (CancellationError), the service must NOT set
         /// errorMessage — cancellation is a user-initiated action, not a failure.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("CancellationError does NOT set errorMessage", .liveProvider)
+        @Test("CancellationError does NOT set errorMessage")
         func cancellationErrorDoesNotSetErrorMessage() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -39,8 +40,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
+            let stub = try await LoopbackSpeedTestServer()
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.duration = 0.1
+            service.useLoopback(stub)
 
             let testTask = Task<Void, Never> {
                 _ = try? await service.startTest()
@@ -57,15 +59,18 @@ extension GlobalMockURLProtocolSuites {
                     "Phase should be .idle after cancellation, got \(service.phase)")
             #expect(service.isRunning == false,
                     "isRunning should be false after cancellation")
+
+            // The cancelled run settles without an error.
+            await testTask.value
+            #expect(service.errorMessage == nil)
+            #expect(service.phase == .idle)
+            #expect(service.isRunning == false)
         }
 
-        /// When startTest throws a non-cancellation error (e.g. URLError from the
-        /// injected session propagating through a code path), errorMessage must be set.
-        /// The download/upload phases use ephemeral sessions that cannot be mocked,
-        /// so errors from those phases may surface as URLError or CancellationError.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("Non-cancellation error DOES set errorMessage", .liveProvider)
+        /// When startTest throws a non-cancellation error, errorMessage must be set.
+        /// The loopback stub refuses every download (429), which the service reports as
+        /// `NetworkError.serverError`.
+        @Test("Non-cancellation error DOES set errorMessage")
         func nonCancellationErrorSetsErrorMessage() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -74,52 +79,27 @@ extension GlobalMockURLProtocolSuites {
                 throw URLError(.notConnectedToInternet)
             }
 
+            let stub = try await LoopbackSpeedTestServer(status: 429)
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.duration = 0.1
+            service.useLoopback(stub)
 
-            do {
+            await #expect(throws: NetworkError.self) {
                 _ = try await service.startTest()
-            } catch {
-                // If the error is a non-cancellation error, errorMessage must be set
-                if !(error is CancellationError) {
-                    #expect(service.errorMessage != nil,
-                            "Non-cancellation error should set errorMessage, got \(service.errorMessage ?? "nil")")
-                }
-                // Regardless of error type, service must be in a consistent state
-                #expect(service.isRunning == false,
-                        "isRunning should be false after error")
             }
+            #expect(service.errorMessage != nil,
+                    "Non-cancellation error should set errorMessage, got \(service.errorMessage ?? "nil")")
+            #expect(service.isRunning == false,
+                    "isRunning should be false after error")
+            #expect(service.phase == .idle)
         }
 
         // MARK: - Service reusability after error
 
         /// After a failed run and stopTest(), the service should accept a new
         /// startTest() call without issues — reset() clears stale state.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("Service can be reused after error", .liveProvider)
+        @Test("Service can be reused after error")
         func serviceCanBeReusedAfterError() async throws {
-            // First run: make the mock throw so latency is 0
-            let errorSession = MockURLProtocol.makeSession { _ in
-                throw URLError(.notConnectedToInternet)
-            }
-
-            let service = SpeedTestService(session: errorSession)
-            service.duration = 0.1
-
-            do {
-                _ = try await service.startTest()
-            } catch {
-                // Error is expected — download/upload phases use ephemeral sessions
-            }
-
-            // Clean up the failed run
-            service.stopTest()
-            #expect(service.isRunning == false, "isRunning should be false after stopTest()")
-            #expect(service.phase == .idle, "Phase should be .idle after stopTest()")
-
-            // Second run: use a working session to verify the service can be reused
-            let goodSession = MockURLProtocol.makeSession { request in
+            let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -129,23 +109,30 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
-            // Re-assign session is not possible (let), so create a new service
-            // sharing the same state expectations
-            let service2 = SpeedTestService(session: goodSession)
-            service2.duration = 0.1
+            // First run: every download is refused, so the run fails.
+            let refusing = try await LoopbackSpeedTestServer(status: 429)
+            let service = SpeedTestService(session: session)
+            service.useLoopback(refusing)
 
-            do {
-                _ = try await service2.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
+            await #expect(throws: NetworkError.self) {
+                _ = try await service.startTest()
             }
+            #expect(service.errorMessage != nil)
 
-            // The second service should have measured latency via the good session
-            #expect(service2.latency >= 0,
+            // Clean up the failed run
+            service.stopTest()
+            #expect(service.isRunning == false, "isRunning should be false after stopTest()")
+            #expect(service.phase == .idle, "Phase should be .idle after stopTest()")
+
+            // Second run on the same service, against a server that answers.
+            let answering = try await LoopbackSpeedTestServer()
+            service.useLoopback(answering)
+            let result = try await service.startTest()
+
+            #expect(service.phase == .complete)
+            #expect(result.latency > 0,
                     "Latency should be measured on reused service after error recovery")
-            #expect(service2.errorMessage == nil,
+            #expect(service.errorMessage == nil,
                     "errorMessage should be nil after successful reset and new run")
         }
 
@@ -155,9 +142,7 @@ extension GlobalMockURLProtocolSuites {
         /// (isRunning, phase). Property values from the last run (latency,
         /// downloadSpeed, etc.) are retained until reset() is called at the
         /// start of the next startTest() invocation.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("stopTest resets operational state; reset() clears measured values on next run", .liveProvider)
+        @Test("stopTest resets operational state; reset() clears measured values on next run")
         func stopTestResetsState() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -171,18 +156,14 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
+            let stub = try await LoopbackSpeedTestServer()
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.duration = 0.1
+            service.useLoopback(stub)
 
-            // Run a test that may partially succeed (latency measured, download/upload
-            // may fail due to ephemeral sessions)
-            do {
-                _ = try await service.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
-            }
+            _ = try await service.startTest()
+            #expect(service.phase == .complete)
+            let firstLatency = service.latency
+            #expect(firstLatency > 0)
 
             // Now call stopTest() and verify operational state is reset
             service.stopTest()
@@ -191,28 +172,22 @@ extension GlobalMockURLProtocolSuites {
                     "isRunning must be false after stopTest()")
             #expect(service.phase == .idle,
                     "phase must be .idle after stopTest()")
+            #expect(service.latency == firstLatency, "stopTest() keeps the measured values")
 
             // Start a new run — reset() is called internally, clearing all measured values
-            do {
-                _ = try await service.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
-            }
+            _ = try await service.startTest()
 
             // After the second run, all values should be fresh (reset was called)
             #expect(service.errorMessage == nil,
                     "errorMessage should be nil at start of new run (reset clears it)")
+            #expect(service.phase == .complete)
         }
 
         // MARK: - Rapid stopTest/startTest cycling
 
         /// Rapidly alternating between stopTest() and startTest() must not crash
         /// or leave the service in an inconsistent state.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("Rapid stopTest/startTest cycle doesn't crash", .liveProvider)
+        @Test("Rapid stopTest/startTest cycle doesn't crash")
         func rapidStopStartCycleDoesntCrash() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
@@ -226,8 +201,9 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
+            let stub = try await LoopbackSpeedTestServer()
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.duration = 0.1
+            service.useLoopback(stub)
 
             // First start
             let task1 = Task<Void, Never> {
@@ -256,21 +232,27 @@ extension GlobalMockURLProtocolSuites {
                     "phase should be .idle after rapid stop/start cycling")
             #expect(service.errorMessage == nil,
                     "errorMessage should be nil — no non-cancellation errors expected")
+
+            // Both stopped runs settle without an error.
+            await task1.value
+            await task2.value
+            #expect(service.isRunning == false)
+            #expect(service.errorMessage == nil)
         }
 
         // MARK: - Latency preservation when later phases fail
 
-        /// When the latency phase succeeds but the download phase fails (e.g.
-        /// ephemeral sessions can't connect), the measured latency should still
-        /// be available — later-phase failures must not corrupt earlier results.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("Error in download phase doesn't corrupt latency result", .liveProvider)
+        /// When the latency phase succeeds but the download phase fails (every download
+        /// request refused), the measured latency should still be available — later-phase
+        /// failures must not corrupt earlier results.
+        @Test("Error in download phase doesn't corrupt latency result")
         func downloadErrorDoesntCorruptLatencyResult() async throws {
             defer { MockURLProtocol.requestHandler = nil }
 
             // Latency phase succeeds (injected session returns 200)
+            let probes = RequestLog()
             MockURLProtocol.requestHandler = { request in
+                probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -280,80 +262,55 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data())
             }
 
+            let stub = try await LoopbackSpeedTestServer(status: 429)
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.duration = 0.1
+            service.useLoopback(stub)
 
-            do {
+            await #expect(throws: NetworkError.self) {
                 _ = try await service.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
             }
 
             // Latency was measured via the injected session — it must be preserved
-            // even if the overall test threw an error from the download/upload phase.
-            #expect(service.latency >= 0,
-                    "Latency must still be measured (>= 0) even when download phase fails, got \(service.latency)")
+            // even though the download phase failed.
+            #expect(probes.count == 3)
+            #expect(service.latency > 0,
+                    "Latency must still be measured even when download phase fails, got \(service.latency)")
+            #expect(service.downloadSpeed == 0)
         }
 
         // MARK: - errorMessage clearing across runs
 
         /// reset() (called at the start of each startTest()) must clear errorMessage
         /// from a previous run so that stale errors don't persist.
-        // Live only: the injected session covers the latency probes, but download/upload use
-        // SpeedTestService-owned ephemeral sessions that reach speed.cloudflare.com.
-        @Test("reset() clears errorMessage from previous run", .liveProvider)
+        @Test("reset() clears errorMessage from previous run")
         func resetClearsErrorMessageFromPreviousRun() async throws {
-            // First run: make the injected session throw to produce an error scenario
+            // Latency probes fail throughout; only the download server changes between runs.
             let errorSession = MockURLProtocol.makeSession { _ in
                 throw URLError(.notConnectedToInternet)
             }
 
+            // First run: every download is refused, so errorMessage is set.
+            let refusing = try await LoopbackSpeedTestServer(status: 429)
             let service = SpeedTestService(session: errorSession)
-            service.duration = 0.1
+            service.useLoopback(refusing)
 
-            do {
+            await #expect(throws: NetworkError.self) {
                 _ = try await service.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
             }
-
-            // Note: errorMessage may or may not be set depending on whether
-            // the error from startTest was a CancellationError. The important
-            // thing is that the next run clears it via reset().
+            #expect(service.errorMessage != nil)
 
             // Clean up the first run
             service.stopTest()
 
-            // Now start a new run with a working session — reset() is called
-            // at the start of startTest(), which must clear any errorMessage
-            let goodSession = MockURLProtocol.makeSession { request in
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: nil
-                )!
-                return (response, Data())
-            }
-
-            let service2 = SpeedTestService(session: goodSession)
-            service2.duration = 0.1
-
-            do {
-                _ = try await service2.startTest()
-            } catch {
-                // Expected: download/upload phases use ephemeral sessions that cannot be mocked
-                #expect(error is URLError || error is CancellationError,
-                        "Error should be network-related, got \(error)")
-            }
+            // Now start a new run on the same service — reset() is called
+            // at the start of startTest(), which must clear the errorMessage
+            let answering = try await LoopbackSpeedTestServer()
+            service.useLoopback(answering)
+            _ = try await service.startTest()
 
             // After starting a new run (which calls reset()), errorMessage must be nil
-            #expect(service2.errorMessage == nil,
-                    "errorMessage must be nil after reset() at the start of a new run, got \(service2.errorMessage ?? "nil")")
+            #expect(service.errorMessage == nil,
+                    "errorMessage must be nil after reset() at the start of a new run, got \(service.errorMessage ?? "nil")")
         }
     }
 }
