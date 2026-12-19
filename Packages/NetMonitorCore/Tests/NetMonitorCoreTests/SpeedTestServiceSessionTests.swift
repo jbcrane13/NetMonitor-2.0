@@ -55,10 +55,12 @@ extension GlobalMockURLProtocolSuites {
                 return (response, Data(count: 1000))
             }
 
-            let stub = try await LoopbackSpeedTestServer()
+            // The stub checks below need a long transfer window under load. This stub records
+            // requests without answering them, so each stream makes just one.
+            let stub = try await LoopbackSpeedTestServer(answers: false)
             defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.useLoopback(stub)
+            service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)
 
             _ = try await service.startTest()
 
@@ -82,10 +84,11 @@ extension GlobalMockURLProtocolSuites {
                 throw URLError(.notConnectedToInternet)
             }
 
-            let stub = try await LoopbackSpeedTestServer()
+            // Records without answering, as in injectedSessionMeasuresLatency.
+            let stub = try await LoopbackSpeedTestServer(answers: false)
             defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
-            service.useLoopback(stub)
+            service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)
 
             // A failed probe is skipped, not thrown: the run goes on to download and upload.
             _ = try await service.startTest()
