@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Testing
 @testable import NetMonitorCore
 
 /// A speed-test server on this host's loopback interface, for `SpeedTestService` tests.
@@ -48,6 +49,13 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
     }
 
     deinit {
+        listener.cancel()
+    }
+
+    /// Stops listening. Call it in a `defer` right after creating the stub: `useLoopback(_:)`
+    /// copies only the stub's URLs, so without a later use Swift may release the stub, and close
+    /// its listener, before the run that needs it has finished.
+    func stop() {
         listener.cancel()
     }
 
@@ -148,12 +156,23 @@ extension SpeedTestService {
     }
 
     /// Waits until a started run has left `.idle`, so a stop made after it lands in a run that is
-    /// under way rather than in `startTest()`'s set-up (see SpeedTestStopSettlesTests).
-    func waitUntilRunStarted(timeout: Duration = .seconds(5)) async {
+    /// under way rather than in `startTest()`'s set-up (see SpeedTestStopSettlesTests). If the run
+    /// hasn't started within `timeout`, records an issue at the caller, so the test fails on the
+    /// missed precondition rather than only on the assertions that depend on it.
+    @discardableResult
+    func waitUntilRunStarted(
+        timeout: Duration = .seconds(5),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while phase == .idle, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
+        guard phase != .idle else {
+            Issue.record("the run had not left .idle after \(timeout)", sourceLocation: sourceLocation)
+            return false
+        }
+        return true
     }
 }
 

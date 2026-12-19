@@ -140,7 +140,7 @@ struct SpeedTestLatencyErrorTests {
     // end in CancellationError without a latency, not finish normally. The run is on loopback
     // either way.
     @Test("Caller cancel plus stopTest() during an in-flight latency probe: the run is cancelled and ends idle")
-    func taskCancellationDuringLatencyEndsInIdle() async {
+    func cancelAndStopDuringInFlightLatencyProbeEndsIdle() async {
         let gate = ProbeGate()
         defer { gate.open() }
         let session = MockURLProtocol.makeSession { request in

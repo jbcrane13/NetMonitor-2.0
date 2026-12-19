@@ -10,7 +10,9 @@ import Testing
 @MainActor
 struct SpeedTestStopSettlesTests {
 
-    private static func okResponse(_ request: URLRequest) -> (HTTPURLResponse, Data) {
+    /// `nonisolated`, like the mock handlers below (`@Sendable`): MockURLProtocol calls them on a
+    /// URL-loading thread, not the main actor this suite runs on.
+    nonisolated private static func okResponse(_ request: URLRequest) -> (HTTPURLResponse, Data) {
         // swiftlint:disable:next force_unwrapping
         (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
     }
@@ -18,11 +20,12 @@ struct SpeedTestStopSettlesTests {
     @Test("A refused download fails the run: errorMessage set, idle, not running")
     func refusedDownloadSurfacesError() async throws {
         let probes = RequestLog()
-        let session = MockURLProtocol.makeSession { request in
+        let session = MockURLProtocol.makeSession { @Sendable request in
             probes.record(request)
             return Self.okResponse(request)
         }
         let stub = try await LoopbackSpeedTestServer(status: 429)
+        defer { stub.stop() }
         let service = SpeedTestService(session: session)
         service.useLoopback(stub)
 
@@ -48,11 +51,12 @@ struct SpeedTestStopSettlesTests {
         // lands during the latency phase, however slowly the runner schedules the test.
         let gate = ProbeGate()
         defer { gate.open() }
-        let session = MockURLProtocol.makeSession { request in
+        let session = MockURLProtocol.makeSession { @Sendable request in
             gate.enterAndWait()
             return Self.okResponse(request)
         }
         let stub = try await LoopbackSpeedTestServer()
+        defer { stub.stop() }
         let service = SpeedTestService(session: session)
         service.useLoopback(stub)
 
@@ -82,10 +86,11 @@ struct SpeedTestStopSettlesTests {
     /// `startTest()` sets just before it creates the run.
     @Test("A stop queued while a run is being set up settles idle")
     func stopQueuedDuringSetUpSettlesIdle() async throws {
-        let session = MockURLProtocol.makeSession { request in
+        let session = MockURLProtocol.makeSession { @Sendable request in
             Self.okResponse(request)
         }
         let stub = try await LoopbackSpeedTestServer()
+        defer { stub.stop() }
         let service = SpeedTestService(session: session)
         service.useLoopback(stub)
 

@@ -56,6 +56,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -82,6 +83,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -106,6 +108,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -128,6 +131,7 @@ extension GlobalMockURLProtocolSuites {
 
             // The download is refused (429) on every request, so the run throws.
             let stub = try await LoopbackSpeedTestServer(status: 429)
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -158,6 +162,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -238,6 +243,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
@@ -275,6 +281,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
@@ -307,6 +314,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -343,6 +351,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
@@ -378,6 +387,7 @@ extension GlobalMockURLProtocolSuites {
 
             // First run: the download is refused, so the run fails and errorMessage is set.
             let refusing = try await LoopbackSpeedTestServer(status: 429)
+            defer { refusing.stop() }
             let service = SpeedTestService(session: session)
             service.useLoopback(refusing)
 
@@ -393,6 +403,7 @@ extension GlobalMockURLProtocolSuites {
 
             // Second run against a server that answers: reset() clears the old error first.
             let answering = try await LoopbackSpeedTestServer()
+            defer { answering.stop() }
             service.useLoopback(answering)
             _ = try await service.startTest()
 
@@ -423,6 +434,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -499,6 +511,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 
@@ -527,6 +540,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             let stub = try await LoopbackSpeedTestServer()
+            defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub)
 

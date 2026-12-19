@@ -30,9 +30,10 @@ struct SpeedTestServiceCancellationTests {
     }
 
     // startTest() runs after stopTest() here (the Task starts once the test suspends), so the
-    // run goes ahead; the offline service keeps it on this host, and the test awaits it.
-    @Test("stopTest() during active test cancels without crash")
-    func stopTestDuringActiveTestNoCrash() async {
+    // stop lands before the run is registered and cancels nothing: the run goes ahead; the offline
+    // service keeps it on this host, and the test awaits it.
+    @Test("stopTest() before startTest() registers its run stops nothing, and the run settles not running")
+    func stopTestBeforeRunRegistersIsHarmless() async {
         let service = makeOfflineService()
         // Start the test in a background task, then immediately stop
         let testTask = Task {
@@ -65,12 +66,13 @@ struct SpeedTestServiceCancellationTests {
         let started = Task {
             try? await service.startTest()
         }
-        // Brief yield to let the task start
+        // The run's Task is queued on the main actor ahead of this test, so one yield lets
+        // startTest() run to its first suspension, which comes after it sets isRunning.
         await Task.yield()
+        #expect(service.isRunning, "startTest() sets isRunning before its first suspension")
         service.stopTest()
         started.cancel()
         _ = await started.value
-        // Whether or not the run had started by the stop, it ends not running.
         #expect(service.isRunning == false)
     }
 
