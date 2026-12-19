@@ -233,80 +233,80 @@ struct ISPCardViewModelExtendedTests {
 struct ConnectivityCardViewModelExtendedTests {
 
     @Test func ispInfoNilBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         #expect(vm.ispInfo == nil)
     }
 
     @Test func loadErrorNilBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         #expect(vm.loadError == nil)
     }
 
     // dnsServers must have a non-empty default before load() is called.
     // The ViewModel initializes it to "—" (an em-dash placeholder).
     @Test func dnsServersHasDefaultBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         #expect(!vm.dnsServers.isEmpty)
     }
 
     // anchorLatencies must be empty before any load has been attempted.
     @Test func anchorLatenciesEmptyBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         #expect(vm.anchorLatencies.isEmpty)
     }
 
     // hasIPv6 has a defined Bool value before load.
     @Test func hasIPv6HasDefinedValueBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         // Value is a Bool — just ensure it was initialized without crashing.
         _ = vm.hasIPv6
     }
 
     @Test func ispInfoPopulatedAfterSuccessfulLoad() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.publicIP == "1.2.3.4")
         #expect(vm.ispInfo?.isp == "Test ISP")
     }
 
     @Test func ispInfoPublicIPSetOnSuccess() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.publicIP == "1.2.3.4")
     }
 
     @Test func ispInfoISPNameSetOnSuccess() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.isp == "Test ISP")
     }
 
     @Test func ispInfoCitySetOnSuccess() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.city == "Denver")
     }
 
     @Test func ispInfoCountrySetOnSuccess() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.country == "US")
     }
 
     @Test func ispInfoNilAfterFailedLoad() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService())
+        let vm = ConnectivityCardViewModel(service: FailingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo == nil)
     }
 
     @Test func loadErrorSetAfterFailedLoad() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService())
+        let vm = ConnectivityCardViewModel(service: FailingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError != nil)
     }
 
     @Test func loadErrorNilAfterSuccessfulLoad() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == nil)
     }
@@ -314,20 +314,16 @@ struct ConnectivityCardViewModelExtendedTests {
     // Verifies that a successful load after a prior failed load clears loadError.
     // Approach: use two separate vm instances — one that fails, one that succeeds —
     // to keep the test focused without needing a mutable stub.
-    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
-    // still alive, so the loop gets to run; tests that return right after one load() free the
-    // view model first and the loop exits without pinging.
-    @Test(.liveProvider) func loadErrorClearedOnSuccessAfterPriorError() async {
+    @Test func loadErrorClearedOnSuccessAfterPriorError() async {
         // First, confirm a failing load populates loadError.
-        let failingVM = ConnectivityCardViewModel(service: FailingISPService())
+        let failingVM = ConnectivityCardViewModel(service: FailingISPService(), anchorPing: { _ in nil })
         await failingVM.load()
         #expect(failingVM.loadError != nil)
         #expect(failingVM.ispInfo == nil)
 
         // Then confirm a fresh vm with a succeeding service starts with no loadError
         // and remains nil after load — i.e. success never pollutes loadError.
-        let succeedingVM = ConnectivityCardViewModel(service: SucceedingISPService())
+        let succeedingVM = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await succeedingVM.load()
         #expect(succeedingVM.loadError == nil)
         #expect(succeedingVM.ispInfo != nil)
@@ -335,21 +331,21 @@ struct ConnectivityCardViewModelExtendedTests {
 
     // Rate-limit error message must match the specific localizedDescription.
     @Test func loadErrorContainsRateLimitedDescription() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.rateLimited))
+        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.rateLimited), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == ISPLookupError.rateLimited.errorDescription)
     }
 
     // Invalid-response error message must match the specific localizedDescription.
     @Test func loadErrorContainsInvalidResponseDescription() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.invalidResponse))
+        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.invalidResponse), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == ISPLookupError.invalidResponse.errorDescription)
     }
 
     // When city is nil but country is set, ispInfo.city is nil and country is populated.
     @Test func countryOnlyLocationFieldsSetCorrectly() async throws {
-        let vm = ConnectivityCardViewModel(service: CountryOnlyISPService())
+        let vm = ConnectivityCardViewModel(service: CountryOnlyISPService(), anchorPing: { _ in nil })
         await vm.load()
         let info = try #require(vm.ispInfo)
         #expect(info.city == nil)
@@ -358,7 +354,7 @@ struct ConnectivityCardViewModelExtendedTests {
 
     // All optional fields are surfaced correctly from the ViewModel.
     @Test func allISPInfoFieldsPopulatedOnFullLoad() async throws {
-        let vm = ConnectivityCardViewModel(service: FullInfoISPService())
+        let vm = ConnectivityCardViewModel(service: FullInfoISPService(), anchorPing: { _ in nil })
         await vm.load()
         let info = try #require(vm.ispInfo)
         #expect(info.publicIP == "203.0.113.42")
@@ -374,25 +370,21 @@ struct ConnectivityCardViewModelExtendedTests {
     // dnsServers must be non-empty after a successful load (either a real value or the
     // "System DNS" fallback — never an empty string).
     @Test func dnsServersNonEmptyAfterLoad() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(!vm.dnsServers.isEmpty)
     }
 
     // After a failed ISP load, dnsServers still has a value (DNS loading is independent).
     @Test func dnsServersNonEmptyEvenAfterISPFailure() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService())
+        let vm = ConnectivityCardViewModel(service: FailingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(!vm.dnsServers.isEmpty)
     }
 
     // Multiple sequential load() calls must not leave any property in an invalid state.
-    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
-    // still alive, so the loop gets to run; tests that return right after one load() free the
-    // view model first and the loop exits without pinging.
-    @Test(.liveProvider) func multipleLoadsDoNotCorruptState() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+    @Test func multipleLoadsDoNotCorruptState() async {
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         await vm.load()
         #expect(vm.ispInfo != nil)
@@ -401,12 +393,9 @@ struct ConnectivityCardViewModelExtendedTests {
 
     // Verifies that anchorLatencies is populated after a full load() completes.
     // pingAllAnchors() runs in a background Task, so we poll briefly for results.
-    // Live only: load() queues ConnectivityCardViewModel's anchor loop, whose hard-wired
-    // ShellPingService pings public anchor hosts. This test awaits again while the view model is
-    // still alive, so the loop gets to run; tests that return right after one load() free the
-    // view model first and the loop exits without pinging.
-    @Test(.liveProvider) func anchorLatenciesPopulatedAfterLoad() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+    // A stand-in ping answers 12.5 ms for every anchor, so nothing is sent.
+    @Test func anchorLatenciesPopulatedAfterLoad() async {
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in 12.5 })
         await vm.load()
 
         // Anchor pings run asynchronously — wait up to 10s for results.
@@ -419,8 +408,7 @@ struct ConnectivityCardViewModelExtendedTests {
 
         #expect(!vm.anchorLatencies.isEmpty,
                 "Expected anchor latencies to be populated within 10s of load()")
-        #expect(vm.anchorLatencies["Google"] != nil || vm.anchorLatencies["Cloudflare"] != nil
-             || vm.anchorLatencies["AWS"] != nil   || vm.anchorLatencies["Apple"] != nil,
-                "At least one anchor key should be populated after load()")
+        #expect(vm.anchorLatencies == ["Google": 12.5, "Cloudflare": 12.5, "AWS": 12.5, "Apple": 12.5],
+                "Every anchor should carry the stand-in latency")
     }
 }

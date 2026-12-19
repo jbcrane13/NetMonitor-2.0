@@ -54,21 +54,21 @@ struct ISPCardViewModelErrorTests {
 struct ConnectivityCardViewModelErrorTests {
 
     @Test func loadErrorSetWhenLookupFails() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService())
+        let vm = ConnectivityCardViewModel(service: FailingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError != nil)
         #expect(vm.ispInfo == nil)
     }
 
     @Test func loadErrorNilWhenLookupSucceeds() async {
-        let vm = ConnectivityCardViewModel(service: SucceedingISPService())
+        let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == nil)
         #expect(vm.ispInfo?.publicIP == "1.2.3.4")
     }
 
     @Test func loadErrorContainsLocalizedDescription() async {
-        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.invalidResponse))
+        let vm = ConnectivityCardViewModel(service: FailingISPService(error: ISPLookupError.invalidResponse), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == ISPLookupError.invalidResponse.errorDescription)
     }
