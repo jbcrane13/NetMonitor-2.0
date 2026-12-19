@@ -16,39 +16,42 @@ import Testing
 @MainActor
 struct SpeedTestServiceCancellationTests {
 
-    /// A service whose latency probes go to a per-session mock and whose download and upload go
-    /// to the loopback discard port, so a run that gets going never leaves this host.
-    private func makeOfflineService() -> SpeedTestService {
-        let session = MockURLProtocol.makeSession { request in
-            // swiftlint:disable:next force_unwrapping
-            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
-        }
-        let service = SpeedTestService(session: session)
-        service.selectedServer = .offlineLoopback
-        service.duration = 0.1
-        return service
+    /// `nonisolated`, like the mock handlers below (`@Sendable`): MockURLProtocol calls them on a
+    /// URL-loading thread, not the main actor this suite runs on.
+    nonisolated private static func okResponse(_ request: URLRequest) -> (HTTPURLResponse, Data) {
+        // swiftlint:disable:next force_unwrapping
+        (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
     }
 
-    // startTest() runs after stopTest() here (the Task starts once the test suspends), so the
-    // stop lands before the run is registered and cancels nothing: the run goes ahead; the offline
-    // service keeps it on this host, and the test awaits it.
-    @Test("stopTest() before startTest() registers its run stops nothing, and the run settles not running")
-    func stopTestBeforeRunRegistersIsHarmless() async {
-        let service = makeOfflineService()
-        // Start the test in a background task, then immediately stop
-        let testTask = Task {
-            try? await service.startTest()
+    // The run's Task and this test both run on the main actor, and the test doesn't suspend
+    // between creating the Task and calling stopTest(), so the stop always lands before
+    // startTest() has begun and registered its run. It has nothing to cancel, and doesn't carry
+    // over: the run that follows goes through every phase, on this host, and returns its result.
+    @Test("stopTest() before startTest() registers its run doesn't stop that run: it completes")
+    func stopTestBeforeRunRegistersLeavesRunToComplete() async throws {
+        let probes = RequestLog()
+        let session = MockURLProtocol.makeSession { @Sendable request in
+            probes.record(request)
+            return Self.okResponse(request)
         }
-        // Cancel almost immediately — well before any phase completes
+        let stub = try await LoopbackSpeedTestServer()
+        defer { stub.stop() }
+        let service = SpeedTestService(session: session)
+        service.useLoopback(stub)
+
+        let run = Task { try await service.startTest() }
         service.stopTest()
-        testTask.cancel()
-        // Service state must be consistent after cancellation
-        #expect(service.isRunning == false)
+        #expect(service.isRunning == false, "nothing was running yet")
         #expect(service.phase == .idle)
-        // The stop came before startTest() registered its run, so it stopped nothing: the run
-        // goes on (on loopback) and ends by itself.
-        _ = await testTask.value
+
+        // Not cancelled, and the result is kept: a stop that carried over into this run would
+        // make it throw CancellationError here.
+        let outcome = await run.result
+        #expect(throws: Never.self, "the early stop must not cancel the run that follows") { try outcome.get() }
+        #expect(service.phase == .complete)
         #expect(service.isRunning == false)
+        #expect(service.errorMessage == nil)
+        #expect(probes.count == 3, "the run measured latency: all three probes reached the mock")
     }
 
     @Test("stopTest() is safe before any test is started")
@@ -60,19 +63,33 @@ struct SpeedTestServiceCancellationTests {
         #expect(service.phase == .idle)
     }
 
-    @Test("startTest() sets isRunning = true immediately")
-    func startTestSetsIsRunningImmediately() async {
-        let service = makeOfflineService()
-        let started = Task {
-            try? await service.startTest()
+    @Test("isRunning is true while a started run is held in its first latency probe")
+    func isRunningWhileRunIsInFlight() async {
+        // The first latency probe stays in flight until the test opens the gate, so the run is
+        // past startTest()'s set-up and still under way when the test reads isRunning, however
+        // the runner schedules the two. The wait for the probe is bounded, and so is the gate.
+        let gate = ProbeGate()
+        defer { gate.open() }
+        let session = MockURLProtocol.makeSession { @Sendable request in
+            gate.enterAndWait()
+            return Self.okResponse(request)
         }
-        // The run's Task is queued on the main actor ahead of this test, so one yield lets
-        // startTest() run to its first suspension, which comes after it sets isRunning.
-        await Task.yield()
-        #expect(service.isRunning, "startTest() sets isRunning before its first suspension")
+        let service = SpeedTestService(session: session)
+        // Nothing the held run could reach leaves this host: the stop below ends it in latency.
+        service.selectedServer = .offlineLoopback
+        service.duration = 0.1
+        #expect(service.isRunning == false)
+
+        let run = Task { try await service.startTest() }
+        let isHeld = await gate.waitForEntry(timeout: .seconds(5))
+        #expect(isHeld, "a latency probe should be in flight")
+        #expect(service.isRunning, "isRunning must be true while the run is in flight")
+        #expect(service.phase == .latency)
+
         service.stopTest()
-        started.cancel()
-        _ = await started.value
+        gate.open()
+        let outcome = await run.result
+        #expect(throws: CancellationError.self) { try outcome.get() }
         #expect(service.isRunning == false)
     }
 

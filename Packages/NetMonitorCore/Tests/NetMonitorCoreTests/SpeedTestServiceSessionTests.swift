@@ -57,7 +57,7 @@ extension GlobalMockURLProtocolSuites {
 
             // The stub checks below need a long transfer window under load. This stub records
             // requests without answering them, so each stream makes just one.
-            let stub = try await LoopbackSpeedTestServer(answers: false)
+            let stub = try await LoopbackSpeedTestServer(isAnswering: false)
             defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)
@@ -85,7 +85,7 @@ extension GlobalMockURLProtocolSuites {
             }
 
             // Records without answering, as in injectedSessionMeasuresLatency.
-            let stub = try await LoopbackSpeedTestServer(answers: false)
+            let stub = try await LoopbackSpeedTestServer(isAnswering: false)
             defer { stub.stop() }
             let service = SpeedTestService(session: MockURLProtocol.makeSession())
             service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)

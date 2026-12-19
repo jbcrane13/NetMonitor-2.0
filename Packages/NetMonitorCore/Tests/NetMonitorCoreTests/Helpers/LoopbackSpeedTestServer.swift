@@ -17,19 +17,19 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
     /// The status every request gets.
     let status: Int
     /// False: requests are recorded but never answered (see `init`).
-    let answers: Bool
+    let isAnswering: Bool
     private let lock = NSLock()
     private var requestLines: [String] = [] // guarded by `lock`
 
     /// Starts listening on 127.0.0.1 at a free port, answering every request with `status`.
     ///
-    /// With `answers: false` the stub records each request and reads it to the end but never
+    /// With `isAnswering: false` the stub records each request and reads it to the end but never
     /// answers it, so each download or upload stream makes one request per phase rather than a new
     /// one each time the last completes. A test that only checks that requests arrived can then use
     /// a long transfer window without opening thousands of loopback connections.
-    init(status: Int = 200, answers: Bool = true) async throws {
+    init(status: Int = 200, isAnswering: Bool = true) async throws {
         self.status = status
-        self.answers = answers
+        self.isAnswering = isAnswering
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         parameters.allowLocalEndpointReuse = true
@@ -108,7 +108,7 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
                 let text = String(bytes: head[head.startIndex..<end.lowerBound], encoding: .utf8) ?? ""
                 let line = text.components(separatedBy: "\r\n").first ?? ""
                 lock.withLock { requestLines.append(line) }
-                guard answers else {
+                guard isAnswering else {
                     Self.discardUntilClosed(connection)
                     return
                 }
@@ -177,7 +177,7 @@ extension SpeedTestService {
     /// (rounded up to the service's 200 ms sampling step), whatever has arrived by then.
     /// - Against an answering stub the default is 0.1 s. That's enough for a run that only has to
     ///   finish; a test that asserts a request *reached* the stub passes `requestWindow`, with a stub
-    ///   that doesn't answer (`answers: false`), so the long window adds no connections.
+    ///   that doesn't answer (`isAnswering: false`), so the long window adds no connections.
     /// - Against a refusing stub the default is `requestWindow`, so the refusal is counted before
     ///   the download phase ends: the phase throws only for a refusal it has counted by then.
     /// Under heavy CPU contention a loopback request took up to a few hundred milliseconds to arrive,

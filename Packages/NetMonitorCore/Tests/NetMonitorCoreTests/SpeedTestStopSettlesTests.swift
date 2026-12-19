@@ -74,7 +74,11 @@ struct SpeedTestStopSettlesTests {
         #expect(service.isRunning == false)
         #expect(service.errorMessage == nil, "a stop is not an error")
         #expect(service.latency == 0, "the stopped run must not record a latency")
-        #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
+        // The phase check above is what catches a stopped run that goes on to download: it stays
+        // in .download. This stub check is secondary: such a run cancels its requests at once, so
+        // they may never reach the stub (with the post-latency cancellation check removed, the
+        // run reached .download but this check still held, 20 of 20).
+        #expect(!stub.sawDownload && !stub.sawUpload, "no download or upload request reached the stub")
     }
 
     /// Known issue: a stop that lands once `startTest()` has registered its run, but before the
@@ -104,7 +108,9 @@ struct SpeedTestStopSettlesTests {
 
         #expect(throws: CancellationError.self) { try outcome.get() }
         #expect(service.isRunning == false)
-        #expect(!stub.sawDownload && !stub.sawUpload, "the stopped run must not go on to download or upload")
+        // Secondary, as in stopDuringLatencySettlesIdle: the phase check below is what catches a
+        // stopped run that went on to download.
+        #expect(!stub.sawDownload && !stub.sawUpload, "no download or upload request reached the stub")
         #expect(service.phase == .idle || service.phase == .latency, "settles idle, or in the known .latency")
         // Intermittent: if the run reaches its first step before the queued stop runs, the stop
         // lands during the latency phase and the run correctly settles idle.
@@ -113,46 +119,6 @@ struct SpeedTestStopSettlesTests {
             isIntermittent: true
         ) {
             #expect(service.phase == .idle)
-        }
-    }
-}
-
-/// Holds a mocked probe in flight until the test opens it. The probe runs on a URL-loading
-/// thread, so it blocks there, bounded by `timeout` so a failed test can't hang the runner.
-/// Once open, every later probe passes straight through.
-private final class ProbeGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var entered = false
-    private var isOpen = false
-
-    var hasEntered: Bool {
-        lock.withLock { entered }
-    }
-
-    func enterAndWait(timeout: TimeInterval = 10) {
-        let alreadyOpen = lock.withLock {
-            entered = true
-            return isOpen
-        }
-        guard !alreadyOpen else { return }
-        if semaphore.wait(timeout: .now() + timeout) == .success {
-            semaphore.signal() // pass the release on to any other waiting probe
-        }
-    }
-
-    func open() {
-        let wasOpen = lock.withLock {
-            defer { isOpen = true }
-            return isOpen
-        }
-        if !wasOpen { semaphore.signal() }
-    }
-
-    func waitForEntry(timeout: Duration) async {
-        let deadline = ContinuousClock.now + timeout
-        while !hasEntered, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 }
