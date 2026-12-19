@@ -188,7 +188,10 @@ final class BackgroundTaskService {
         // Schedule the next refresh
         scheduleRefreshTask()
 
-        var taskCancelled = false
+        // Set by the expiration handler before it returns, so a check that runs before the main
+        // actor reaches the handler's completion still sees the expiry.
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        var taskCancelled: Bool { expired.withLock { $0 } }
         let completionGuard = OSAllocatedUnfairLock(initialState: false)
         func complete(_ success: Bool) {
             let shouldComplete = completionGuard.withLock { didComplete -> Bool in
@@ -211,8 +214,8 @@ final class BackgroundTaskService {
         // Check network status and update widget data
         task.expirationHandler = {
             Self.logger.warning("⏰ Refresh task expiration handler called")
+            expired.withLock { $0 = true }
             Task { @MainActor in
-                taskCancelled = true
                 complete(false)
             }
         }
@@ -220,6 +223,10 @@ final class BackgroundTaskService {
         let networkMonitor = NetworkMonitorService.shared
         let gatewayService = GatewayService()
 
+        guard !taskCancelled else {
+            Self.logger.info("Task expired before gateway detection")
+            return
+        }
         Self.logger.debug("Detecting gateway...")
         await gatewayService.detectGateway()
         guard !taskCancelled else {
@@ -274,7 +281,10 @@ final class BackgroundTaskService {
         // Schedule the next sync
         scheduleSyncTask()
 
-        var taskCancelled = false
+        // Set by the expiration handler before it returns, so a check that runs before the main
+        // actor reaches the handler's completion still sees the expiry.
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        var taskCancelled: Bool { expired.withLock { $0 } }
         let completionGuard = OSAllocatedUnfairLock(initialState: false)
         func complete(_ success: Bool) {
             let shouldComplete = completionGuard.withLock { didComplete -> Bool in
@@ -296,8 +306,8 @@ final class BackgroundTaskService {
 
         task.expirationHandler = {
             Self.logger.warning("⏰ Sync task expiration handler called")
+            expired.withLock { $0 = true }
             Task { @MainActor in
-                taskCancelled = true
                 complete(false)
             }
         }
@@ -307,6 +317,10 @@ final class BackgroundTaskService {
         let publicIPService = PublicIPService()
 
         // Full network check
+        guard !taskCancelled else {
+            Self.logger.info("Task expired before gateway detection")
+            return
+        }
         Self.logger.debug("Detecting gateway...")
         await gatewayService.detectGateway()
 
