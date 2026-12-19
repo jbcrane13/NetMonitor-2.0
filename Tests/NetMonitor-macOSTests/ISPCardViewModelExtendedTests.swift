@@ -392,23 +392,27 @@ struct ConnectivityCardViewModelExtendedTests {
     }
 
     // Verifies that anchorLatencies is populated after a full load() completes.
-    // pingAllAnchors() runs in a background Task, so we poll briefly for results.
+    // pingAllAnchors() runs in a background Task that publishes each anchor's result as its ping
+    // finishes, so the test waits (at most 10 s) until all four have arrived before comparing.
     // A stand-in ping answers 12.5 ms for every anchor, so nothing is sent.
     @Test func anchorLatenciesPopulatedAfterLoad() async {
         let vm = ConnectivityCardViewModel(service: SucceedingISPService(), anchorPing: { _ in 12.5 })
         await vm.load()
 
-        // Anchor pings run asynchronously — wait up to 10s for results.
-        for _ in 0..<20 {
-            if !vm.anchorLatencies.isEmpty {
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(500))
-        }
+        await waitUntil(timeout: .seconds(10)) { vm.anchorLatencies.count == 4 }
 
-        #expect(!vm.anchorLatencies.isEmpty,
-                "Expected anchor latencies to be populated within 10s of load()")
+        #expect(vm.anchorLatencies.count == 4,
+                "Expected all four anchor results within 10s of load(), got \(vm.anchorLatencies)")
         #expect(vm.anchorLatencies == ["Google": 12.5, "Cloudflare": 12.5, "AWS": 12.5, "Apple": 12.5],
                 "Every anchor should carry the stand-in latency")
+    }
+}
+
+/// Polls `condition` on the main actor until it holds or `timeout` passes.
+@MainActor
+private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }
