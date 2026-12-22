@@ -20,8 +20,7 @@ final class WiFiHeatmapToolUITests: MacOSUITestCase {
     /// The heatmap screen opens with its sidebar showing this Mac's live Wi-Fi (SSID, BSSID,
     /// nearby access points), so keep its screenshots only when a test fails, and never attach them to a PR.
     private func captureHeatmapScreenshot(named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
+        guard let attachment = windowAttachment(named: name) else { return }
         attachment.lifetime = .deleteOnSuccess
         add(attachment)
     }

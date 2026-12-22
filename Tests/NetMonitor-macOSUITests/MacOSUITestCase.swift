@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 /// Shared base class for deterministic macOS UI tests.
@@ -80,13 +81,71 @@ class MacOSUITestCase: XCTestCase {
         "\(element.value ?? "")"
     }
 
-    /// Captures a screenshot and attaches it to the test for visual review.
+    /// Captures a screenshot of the app's window and attaches it to the test for visual review.
     func captureScreenshot(named name: String) {
-        let screenshot = app.screenshot()
-        let attachment = XCTAttachment(screenshot: screenshot)
-        attachment.name = name
+        guard let attachment = windowAttachment(named: name) else { return }
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// A picture of the app's window, never of the screen: on macOS `app.screenshot()` covers the
+    /// whole display, with whatever else is open on the host. A window capture still shows what
+    /// lies on top of it, so this looks right before and right after, and drops the picture if
+    /// either look finds something there. A skipped picture is logged and doesn't fail the test.
+    func windowAttachment(named name: String) -> XCTAttachment? {
+        let window = app.windows.firstMatch
+        guard window.exists else {
+            print("Screenshot '\(name)' skipped: no app window")
+            return nil
+        }
+        let frame = window.frame
+        guard isUncovered(frame, name: name) else { return nil }
+        let screenshot = window.screenshot()
+        guard isUncovered(frame, name: name) else { return nil }
+        print("Screenshot '\(name)' captured: window frame \(frame), image size \(screenshot.image.size)")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        return attachment
+    }
+
+    private func isUncovered(_ frame: CGRect, name: String) -> Bool {
+        let above = windowsOnTop(of: frame)
+        if above?.isEmpty == true { return true }
+        print("Screenshot '\(name)' skipped: \(above?.joined(separator: ", ") ?? "app window not listed")")
+        return false
+    }
+
+    /// Owner and bounds of each window of another process above the app's window at `frame`, or nil
+    /// when that window can't be told apart. Needs no permission: no titles, no contents.
+    private func windowsOnTop(of frame: CGRect) -> [String]? {
+        // Front to back.
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        let processes = Set(windows.filter { ($0[kCGWindowOwnerName as String] as? String)?.hasPrefix("NetMonitor") == true }
+            .compactMap { $0[kCGWindowOwnerPID as String] as? Int })
+        // With a second NetMonitor running, its window could be taken for the one under test.
+        guard processes.count == 1, let appProcess = processes.first else { return nil }
+        var above: [String] = []
+        for info in windows {
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            guard let dictionary = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dictionary) else { continue }
+            if info[kCGWindowOwnerPID as String] as? Int == appProcess {
+                // Its own sheets and popovers above the window are part of the picture.
+                if abs(bounds.minX - frame.minX) < 2, abs(bounds.minY - frame.minY) < 2,
+                   abs(bounds.width - frame.width) < 2, abs(bounds.height - frame.height) < 2 {
+                    return above
+                }
+            } else if bounds.intersects(frame), !isDockShell(info, owner: owner, bounds: bounds) {
+                above.append("\(owner) \(bounds)")
+            }
+        }
+        return nil
+    }
+
+    /// The Dock keeps a transparent window at its own level over the whole display.
+    private func isDockShell(_ info: [String: Any], owner: String, bounds: CGRect) -> Bool {
+        owner == "Dock" && info[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.dockWindow))
+            && bounds == CGDisplayBounds(CGMainDisplayID())
     }
 
     /// Poll until at least one of the given elements exists.
