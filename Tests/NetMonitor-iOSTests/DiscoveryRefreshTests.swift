@@ -244,7 +244,7 @@ struct DiscoveryRefreshTests {
 
     @Test func aReturnOntoAnotherNetworkBeforeOnboardingStartsNoScan() async {
         let rescans = Count()
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { _ in rescans.value += 1 })
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { rescans.value += $1 ? 1 : 0 })
         refresh.allowsAutomaticScan = { _ in false }
 
         let resumes = await returnFromBackground(ontoAnotherNetwork: true, refresh: refresh, rescans: rescans)
@@ -266,7 +266,7 @@ struct DiscoveryRefreshTests {
 
     @Test func aReturnOntoAnotherNetworkOnceOnboardedScansIt() async {
         let rescans = Count()
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { _ in rescans.value += 1 })
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, now: { Self.now }, rescan: { rescans.value += $1 ? 1 : 0 })
         refresh.allowsAutomaticScan = { $0 == .networkChange }
 
         _ = await returnFromBackground(ontoAnotherNetwork: true, refresh: refresh, rescans: rescans)

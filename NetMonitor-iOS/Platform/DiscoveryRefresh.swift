@@ -34,7 +34,7 @@ final class DiscoveryRefresh {
     private let network: @MainActor () -> NetworkProfile?
     private let detectsSubnet: @MainActor () -> Bool
     private let now: () -> Date
-    private let rescan: @MainActor (NetworkProfile?) async -> Void
+    private let rescan: @MainActor (NetworkProfile?, _ scans: Bool) async -> Void
     /// Whether the app may start a scan by itself for a trigger (`automaticScanAllowed`). Entering
     /// the Map is the user's own move and is not asked about.
     var allowsAutomaticScan: @MainActor (Trigger) -> Bool = { _ in true }
@@ -48,15 +48,16 @@ final class DiscoveryRefresh {
     /// - Parameters:
     ///   - network: the network to scan; nil scans the subnet the phone detects.
     ///   - detectsSubnet: whether the phone's Wi-Fi has a subnet to scan when `network` has none.
-    ///   - rescan: scans a network the phone just joined, ending a scan of the one it left.
+    ///   - rescan: ends a scan of the network the phone left and drops its devices, then, if told
+    ///     to, scans the one it joined.
     init(
         discovery: any DeviceDiscoveryServiceProtocol,
         network: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         detectsSubnet: @escaping @MainActor () -> Bool = { true },
         now: @escaping () -> Date = Date.init,
-        rescan: (@MainActor (NetworkProfile?) async -> Void)? = nil
+        rescan: (@MainActor (NetworkProfile?, _ scans: Bool) async -> Void)? = nil
     ) {
-        self.rescan = rescan ?? { await discovery.scanNetwork(profile: $0) }
+        self.rescan = rescan ?? { if $1 { await discovery.scanNetwork(profile: $0) } }
         self.discovery = discovery
         self.network = network
         self.detectsSubnet = detectsSubnet
@@ -87,11 +88,11 @@ final class DiscoveryRefresh {
         await workerEnd()
     }
 
-    /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet or
-    /// it is no local network (Wi-Fi was left for cellular).
+    /// The phone joined `profile`'s network: the old one's scan and devices go, and this one is
+    /// scanned, unless automatic scans are not allowed yet or it is no local network (Wi-Fi was left
+    /// for cellular).
     func networkChanged(to profile: NetworkProfile?) async {
-        guard allowsAutomaticScan(.networkChange), isOnLocalNetwork else { return }
-        await rescan(profile)
+        await rescan(profile, allowsAutomaticScan(.networkChange) && isOnLocalNetwork)
     }
 
     /// Scans a network someone asked for (the Map's button, a network picked or added), once no

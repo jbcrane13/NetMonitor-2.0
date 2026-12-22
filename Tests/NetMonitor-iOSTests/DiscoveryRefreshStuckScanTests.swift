@@ -42,8 +42,12 @@ struct DiscoveryRefreshStuckScanTests {
         let displayName = "Fixture"
         let weight: Double = 1.0
         let gate: Gate
+        var finds: DiscoveredDevice?
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+            if let finds {
+                await accumulator.upsert(finds)
+            }
             await gate.wait()
             await onProgress(1)
         }
@@ -91,7 +95,8 @@ struct DiscoveryRefreshStuckScanTests {
     }
 
     /// Opens every phase gate until `work` has returned or the time is up; false when it has not.
-    private func finishes(_ scans: Scans, _ work: Task<Void, Never>, within limit: Duration = .seconds(2)) async -> Bool {
+    /// With no `scans` the gates stay shut.
+    private func finishes(_ scans: Scans?, _ work: Task<Void, Never>, within limit: Duration = .seconds(2)) async -> Bool {
         let done = Done()
         let watcher = Task {
             await work.value
@@ -99,7 +104,7 @@ struct DiscoveryRefreshStuckScanTests {
         }
         let deadline = ContinuousClock.now.advanced(by: limit)
         while !done.value, ContinuousClock.now < deadline {
-            scans.gates.forEach { $0.finish() }
+            scans?.gates.forEach { $0.finish() }
             try? await Task.sleep(for: .milliseconds(2))
         }
         watcher.cancel()
@@ -127,7 +132,7 @@ struct DiscoveryRefreshStuckScanTests {
         let phone = Phone()
         phone.network = home
         let refresh = DiscoveryRefresh(
-            discovery: service, network: { phone.network }, rescan: { await service.rescanAfterNetworkChange(profile: $0) }
+            discovery: service, network: { phone.network }, rescan: { await service.rescanAfterNetworkChange(profile: $0, scans: $1) }
         )
 
         // The launch scan is held in its command to the Mac, which never returns.
@@ -169,6 +174,89 @@ struct DiscoveryRefreshStuckScanTests {
         #expect(service.lastScanDate == beforeRelease, "the stuck scan, let go at last, changes nothing")
         #expect(service.completedScanToken?.networkID == tokenBeforeRelease)
         #expect(!service.isScanning)
+    }
+
+    // MARK: - Leaving a network without joining one to scan
+
+    /// A service whose every scan finds the printer, with one scan of `home` done.
+    private func serviceThatScanned(_ home: NetworkProfile, _ scans: Scans) async throws -> DeviceDiscoveryService {
+        let defaults = try #require(UserDefaults(suiteName: "refresh-leaving-\(UUID().uuidString)"))
+        let printer = DiscoveredDevice(
+            ipAddress: "10.0.1.20", hostname: "Home Printer", vendor: nil, macAddress: nil, latency: 1,
+            discoveredAt: Date(), source: .local
+        )
+        let service = DeviceDiscoveryService(userDefaults: defaults, joinClock: .forTests, surroundings: .isolated) { _, _ in
+            let gate = Gate()
+            scans.gates.append(gate)
+            return ScanPipeline(steps: [ScanPipeline.Step(phases: [GatedPhase(gate: gate, finds: printer)], concurrent: false)])
+        }
+        #expect(await finishes(scans, Task { await service.scanNetwork(profile: home) }))
+        return service
+    }
+
+    private static func cellular() -> NetworkProfile {
+        NetworkProfile(
+            id: UUID(), interfaceName: "pdp_ip0", ipAddress: "10.80.3.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0x0A50_0307, broadcastAddress: 0x0A50_0307, interfaceAddress: 0x0A50_0307, netmask: 0xFFFF_FFFF
+            ),
+            connectionType: .cellular, name: "Cellular", gatewayIP: "10.80.3.7", subnet: "10.80.3.7/32",
+            isLocal: true, discoveryMethod: .auto
+        )
+    }
+
+    /// Without a new scan the old network's still ends and its devices still go: on a switch to
+    /// cellular, and on joining another Wi-Fi while automatic scans are not allowed.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func leavingANetworkMidScanEndsItsScanAndClearsItsDevices(forCellular: Bool) async throws {
+        let scans = Scans()
+        let home = Self.network(1)
+        let service = try await serviceThatScanned(home, scans)
+        let phone = Phone()
+        phone.network = home
+        let refresh = DiscoveryRefresh(
+            discovery: service, network: { phone.network }, detectsSubnet: { false },
+            rescan: { await service.rescanAfterNetworkChange(profile: $0, scans: $1) }
+        )
+        refresh.allowsAutomaticScan = { _ in forCellular }
+        let lastScan = service.lastScanDate
+        let running = Task { await service.scanNetwork(profile: home) }
+        await waitUntil { scans.gates.count == 2 }
+        #expect(service.isScanning)
+        #expect(service.discoveredDevices.map(\.ipAddress) == ["10.0.1.20"])
+
+        let joined = forCellular ? Self.cellular() : Self.network(2)
+        phone.network = joined
+        let change = Task { await refresh.networkChanged(to: joined) }
+        #expect(await finishes(nil, change), "nothing to wait for: no scan was started")
+
+        #expect(!service.isScanning, "the old network's scan has ended")
+        #expect(service.discoveredDevices.isEmpty, "and its devices are gone")
+        #expect(scans.gates.count == 2, "with no scan in its place")
+        #expect(await finishes(scans, running))
+        #expect(await finishes(scans, change))
+        #expect(service.discoveredDevices.isEmpty, "the ended scan publishes nothing")
+        #expect(service.lastScanDate == lastScan)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func portForwardsNamesNoDeviceOfTheWiFiLeftForCellular() async throws {
+        let scans = Scans()
+        let home = Self.network(1)
+        let service = try await serviceThatScanned(home, scans)
+        let phone = Phone()
+        phone.network = home
+        let refresh = DiscoveryRefresh(
+            discovery: service, network: { phone.network }, detectsSubnet: { false },
+            rescan: { await service.rescanAfterNetworkChange(profile: $0, scans: $1) }
+        )
+        #expect(PortForwardsToolView.names(grouped: [], scanned: service.discoveredDevices) == ["10.0.1.20": "Home Printer"])
+
+        phone.network = Self.cellular()
+        let change = Task { await refresh.networkChanged(to: phone.network) }
+        #expect(await finishes(nil, change), "nothing to wait for: no scan was started")
+        #expect(PortForwardsToolView.names(grouped: [], scanned: service.discoveredDevices).isEmpty)
+        #expect(scans.gates.count == 1, "no scan of the cellular interface")
+        #expect(await finishes(scans, change))
     }
 
     @MainActor

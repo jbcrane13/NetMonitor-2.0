@@ -753,7 +753,9 @@ extension DeviceDiscoveryService {
     /// Changes that arrive while one waits share its wait, and only the last network joined is
     /// scanned. Whatever scan holds the slot when the wait ends is ended too (another change's, or
     /// one that was waiting its turn), so no two scans hold the slot at once (#718).
-    public func rescanAfterNetworkChange(profile: NetworkProfile?) async {
+    ///
+    /// With `scans` false (Wi-Fi was left for cellular) all but the new scan is done.
+    public func rescanAfterNetworkChange(profile: NetworkProfile?, scans: Bool = true) async {
         networkChanges += 1
         let change = networkChanges
         while let running = scanTask {
@@ -781,6 +783,7 @@ extension DeviceDiscoveryService {
         discoveredDevices = []
         scanProgress = 0
         scanPhase = .idle
+        guard scans else { return }
         await scanNetwork(profile: profile)
     }
 }

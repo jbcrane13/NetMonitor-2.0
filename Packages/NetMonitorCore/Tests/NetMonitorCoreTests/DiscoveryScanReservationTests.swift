@@ -293,6 +293,29 @@ struct DiscoveryScanReservationTests {
         #expect(!service.isScanning)
     }
 
+    /// Wi-Fi left for cellular: there is nothing to scan, but the old network's scan and devices go.
+    @Test(.timeLimit(.minutes(1))) func aNetworkChangeWithNothingToScanEndsTheScanAndClearsTheList() async throws {
+        let scans = Scans()
+        scans.finds = ["10.0.1.20", "10.0.1.21"]
+        let service = try makeService(scans)
+        await end(scans, Task { await service.scanNetwork(profile: Self.network(1)) })
+        #expect(service.discoveredDevices.map(\.ipAddress) == ["10.0.1.20"])
+        let old = Task { await service.scanNetwork(profile: Self.network(1)) }
+        await waitUntil { scans.started == 2 }
+
+        let change = Task { await service.rescanAfterNetworkChange(profile: Self.network(2), scans: false) }
+        await waitUntil { !service.isScanning && service.discoveredDevices.isEmpty }
+        // A scan would have started by now.
+        try? await Task.sleep(for: .milliseconds(50))
+        let started = scans.started
+        #expect(!service.isScanning)
+        #expect(service.discoveredDevices.isEmpty)
+        await end(scans, old, change)
+
+        #expect(started == 2, "no scan in its place")
+        #expect(service.discoveredDevices.isEmpty, "the ended scan publishes nothing")
+    }
+
     // MARK: - A stopped scan still winding down
 
     @Test(.timeLimit(.minutes(1))) func aScanAskedForAfterAStopWaitsForTheStoppedScanToLeave() async throws {

@@ -160,7 +160,7 @@ struct DiscoveryRefreshNetworkTests {
         let quiet = Quiet()
         // As the service's network-change scan: the running scan ends as dropped, then the
         // network joined is scanned.
-        let joined = DiscoveryRefresh(discovery: discovery, network: { nil }, rescan: { [discovery] profile in
+        let joined = DiscoveryRefresh(discovery: discovery, network: { nil }, rescan: { [discovery] profile, _ in
             discovery.endScan(dropped: true)
             await waitUntil { !discovery.isScanning }
             await discovery.scanNetwork(profile: profile)

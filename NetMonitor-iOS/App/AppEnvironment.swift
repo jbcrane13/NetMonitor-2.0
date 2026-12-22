@@ -126,7 +126,7 @@ final class AppEnvironment {
                 detectsSubnet: { fake || NetworkUtilities.detectLocalIPv4Network() != nil },
                 now: { Date().addingTimeInterval(UITestBootstrap.addedScanAge) },
                 // Drops the old network's devices and lets its scan wind down first (#359).
-                rescan: { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: $0) }
+                rescan: { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: $0, scans: $1) }
             )
         )
     }
