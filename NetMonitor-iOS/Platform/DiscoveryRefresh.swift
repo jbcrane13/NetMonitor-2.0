@@ -87,9 +87,10 @@ final class DiscoveryRefresh {
         await workerEnd()
     }
 
-    /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet.
+    /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet or
+    /// it is no local network (Wi-Fi was left for cellular).
     func networkChanged(to profile: NetworkProfile?) async {
-        guard allowsAutomaticScan(.networkChange) else { return }
+        guard allowsAutomaticScan(.networkChange), isOnLocalNetwork else { return }
         await rescan(profile)
     }
 
@@ -139,8 +140,16 @@ final class DiscoveryRefresh {
     /// for does: a return's scan may be running, during which the service would ignore it (#718).
     func runReplacements(for recovery: ScanRecovery) {
         recovery.rescan = { [self] profile in
-            Task { await scan(profile) }
+            Task { await runReplacement(of: profile) }
         }
+    }
+
+    /// The replacement of a dropped scan of `profile`: none of the phone's network when, its turn
+    /// come, the phone is on no local one.
+    func runReplacement(of profile: NetworkProfile?) async {
+        await turn()
+        guard profile != nil || isOnLocalNetwork else { return }
+        await scan(profile)
     }
 
     /// Whether the last scan that ran to the end was of the network the phone is on and is still

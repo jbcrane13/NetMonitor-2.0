@@ -405,6 +405,15 @@ extension DiscoveryRefreshNetworkTests {
 // MARK: - No network named, and no network at all
 
 extension DiscoveryRefreshNetworkTests {
+    /// The profile manager saves the cellular interface as the local network when it is the only one.
+    private static let cellular = NetworkProfile(
+        id: UUID(), interfaceName: "pdp_ip0", ipAddress: "10.80.3.7",
+        network: NetworkUtilities.IPv4Network(
+            networkAddress: 0x0A50_0307, broadcastAddress: 0x0A50_0307, interfaceAddress: 0x0A50_0307, netmask: 0xFFFF_FFFF
+        ),
+        connectionType: .cellular, name: "Cellular", gatewayIP: "10.80.3.7", subnet: "10.80.3.7/32", isLocal: true, discoveryMethod: .auto
+    )
+
     /// Makes the request, ends the one scan it may start, and returns the networks scanned so far.
     private func networksScanned(after trigger: DiscoveryRefresh.Trigger, in refresh: DiscoveryRefresh) async -> [UUID?] {
         let before = discovery.scans.count
@@ -438,18 +447,44 @@ extension DiscoveryRefreshNetworkTests {
         #expect(await networksScanned(after: trigger, in: refresh) == [phone.network?.id])
     }
 
-    /// The profile manager saves the cellular interface as the local network when it is the only one.
     @Test(.timeLimit(.minutes(1))) func noScanStartsByItselfOnCellular() async {
-        let cellular = NetworkProfile(
-            id: UUID(), interfaceName: "pdp_ip0", ipAddress: "10.80.3.7",
-            network: NetworkUtilities.IPv4Network(
-                networkAddress: 0x0A50_0307, broadcastAddress: 0x0A50_0307, interfaceAddress: 0x0A50_0307, netmask: 0xFFFF_FFFF
-            ),
-            connectionType: .cellular, name: "Cellular", gatewayIP: "10.80.3.7", subnet: "10.80.3.7/32", isLocal: true, discoveryMethod: .auto
-        )
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { cellular }, detectsSubnet: { false })
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { Self.cellular }, detectsSubnet: { false })
         #expect(await networksScanned(after: .launch, in: refresh).isEmpty)
         #expect(await networksScanned(after: .foregroundReturn, in: refresh).isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingWiFiForCellularStartsNoScan() async {
+        let phone = Phone()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
+        phone.network = Self.cellular
+        await end([Task { await refresh.networkChanged(to: Self.cellular) }])
+        #expect(discovery.scans.isEmpty)
+
+        phone.network = Self.local(1)
+        await end([Task { await refresh.networkChanged(to: phone.network) }])
+        #expect(discovery.scans.map { $0?.id } == [phone.network?.id], "back on Wi-Fi, the change scans")
+    }
+
+    /// A Wi-Fi scan dropped by leaving for cellular asks for a replacement of the phone's network.
+    @Test(.timeLimit(.minutes(1))) func aDroppedScanIsNotReplacedOnCellular() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { Self.cellular }, detectsSubnet: { false })
+        await end([Task { await refresh.runReplacement(of: nil) }])
+        #expect(discovery.scans.isEmpty)
+
+        await end([Task { await refresh.runReplacement(of: Self.branch) }])
+        #expect(discovery.scans.map { $0?.id } == [Self.branch.id], "a network picked by hand may be reached another way")
+    }
+
+    /// The phone leaves Wi-Fi while the replacement waits behind another scan.
+    @Test(.timeLimit(.minutes(1))) func aReplacementWhoseTurnComesOnCellularStartsNoScan() async {
+        let phone = Phone()
+        phone.network = Self.local(1)
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
+        let manual = await waiting { _ = await refresh.scan(Self.branch) }
+        let replacement = await waiting { await refresh.runReplacement(of: nil) }
+        phone.network = Self.cellular
+        await end([manual, replacement])
+        #expect(discovery.scans.map { $0?.id } == [Self.branch.id])
     }
 
     @Test(.timeLimit(.minutes(1))) func aWiFiNetworkNotSavedYetIsStillScanned() async {
