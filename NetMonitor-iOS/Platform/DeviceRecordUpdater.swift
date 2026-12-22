@@ -92,7 +92,8 @@ final class DeviceRecordUpdater {
     /// taken are `completedScanDevices`, that scan's own, never a running or stopped scan's list.
     /// A scan whose rows couldn't be saved stays pending and is tried again at the next change.
     func handleScanChange() {
-        if !discoveryService.isScanning, let scanDate = discoveryService.lastScanDate, scanDate != capturedScanDate {
+        // Whether or not a scan runs: one that waited its turn may have started already (#718).
+        if let scanDate = discoveryService.lastScanDate, scanDate != capturedScanDate {
             capturedScanDate = scanDate
             pending.append(CompletedScan(
                 date: scanDate, devices: discoveryService.completedScanDevices, macSightings: discoveryService.completedScanMacSightings,

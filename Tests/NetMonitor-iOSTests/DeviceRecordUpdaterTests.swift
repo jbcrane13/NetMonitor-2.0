@@ -218,6 +218,65 @@ final class DeviceRecordUpdaterTests {
         #expect(try rows(context).first?.lastSeen == start)
     }
 
+    /// #718: a scan that waited its turn takes the slot as soon as the one before it gives it back,
+    /// which can be before the updater hears of either. The finished scan is saved all the same,
+    /// from its own devices, never the running scan's list.
+    @Test func aScanIsSavedThoughTheNextOneIsAlreadyRunning() throws {
+        let (container, context) = try makeStore()
+        defer { withExtendedLifetime(container) {} }
+        let discovery = MockDeviceDiscoveryService()
+        let clock = Clock(start)
+        let updater = try makeUpdater(discovery, context, clock: clock)
+        discovery.isScanning = true
+        updater.handleScanChange()
+
+        discovery.completedDevices = [device(0)]
+        discovery.lastScanDate = clock.now
+        discovery.discoveredDevices = [device(1)]
+        updater.handleScanChange()
+        #expect(try rows(context).map(\.ipAddress) == ["192.168.9.10"])
+        #expect(try rows(context).first?.lastSeen == start)
+
+        clock.now = start.addingTimeInterval(60)
+        discovery.completedDevices = [device(0), device(1)]
+        discovery.lastScanDate = clock.now
+        discovery.isScanning = false
+        updater.handleScanChange()
+        #expect(try rows(context).map(\.lastSeen) == [clock.now, clock.now])
+    }
+
+    /// As above, but the network path changed after the first scan was published (#628): it is
+    /// dropped and reported while the next one runs, and the next one is saved.
+    @Test func aScanGoneStaleIsRetractedThoughTheNextOneIsAlreadyRunning() throws {
+        let (container, context) = try makeStore()
+        defer { withExtendedLifetime(container) {} }
+        let discovery = MockDeviceDiscoveryService()
+        let clock = Clock(start)
+        let join = NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream)
+        let updater = try DeviceRecordUpdater(
+            discoveryService: discovery, reconciler: makeReconciler(context), currentNetworkProfileID: { self.home },
+            clock: { clock.now }, joinClock: join
+        )
+        join.generation.notePathUpdate() // the monitor's first report, not a change
+        discovery.isScanning = true
+        discovery.completedDevices = [device(0)]
+        discovery.completedScanToken = join.token(for: nil)
+        discovery.lastScanDate = clock.now
+        join.generation.notePathUpdate()
+        updater.handleScanChange()
+        #expect(try rows(context).isEmpty)
+        #expect(discovery.retracted.count == 1)
+
+        clock.now = start.addingTimeInterval(60)
+        discovery.completedDevices = [device(1)]
+        discovery.completedScanToken = join.token(for: nil)
+        discovery.lastScanDate = clock.now
+        discovery.isScanning = false
+        updater.handleScanChange()
+        #expect(try rows(context).map(\.ipAddress) == ["192.168.9.11"])
+        #expect(discovery.retracted.count == 1)
+    }
+
     /// The user stopped the scan, or a Wi-Fi switch cancelled it: its partial list is not a result.
     @Test func aStoppedScanSavesNothing() throws {
         let (container, context) = try makeStore()
@@ -268,14 +327,14 @@ final class DeviceRecordUpdaterTests {
         #expect(try rows(context).count == 2)
     }
 
-    @Test func nothingIsSavedWhileAScanRuns() throws {
+    @Test func nothingIsSavedOfAScanStillRunning() throws {
         let (container, context) = try makeStore()
         defer { withExtendedLifetime(container) {} }
         let discovery = MockDeviceDiscoveryService()
         let updater = try makeUpdater(discovery, context, clock: Clock(start))
+        // Its partial list; `lastScanDate` moves only when a scan has run to the end.
         discovery.isScanning = true
         discovery.discoveredDevices = [device(0)]
-        discovery.lastScanDate = start
         updater.handleScanChange()
         #expect(try rows(context).isEmpty)
     }
