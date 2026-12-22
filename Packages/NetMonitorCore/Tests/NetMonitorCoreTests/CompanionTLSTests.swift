@@ -94,9 +94,18 @@ struct CompanionTLSLoopbackTests {
 
     @Test("A client certificate the Mac hasn't pinned is refused")
     func unpinnedClient() async throws {
-        let harness = try await LoopbackHarness(server: mac, acceptsClient: { [phone] in $0 == phone.pin })
+        let unpinnedClient = CompanionIdentity()
+        let pinDecisions = Locked<[Data: Bool]>([:])
+        let harness = try await LoopbackHarness(server: mac, acceptsClient: { [phone] pin in
+            let accepted = pin == phone.pin
+            pinDecisions.with { $0[pin] = accepted }
+            return accepted
+        })
         defer { harness.stop() }
-        _ = await harness.connect(client: CompanionIdentity(), pinning: mac.pin)
+
+        let outcome = await harness.connect(client: unpinnedClient, pinning: mac.pin)
+        #expect(outcome.session == nil)
+        #expect(pinDecisions.with { $0[unpinnedClient.pin] } == false)
         #expect(await harness.nextServerSession(timeout: .milliseconds(500)) == nil)
         #expect(await harness.serverFailures() >= 1)
     }
