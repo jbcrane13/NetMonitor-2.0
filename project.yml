@@ -14,20 +14,6 @@ packages:
   NetworkScanKit:
     path: Packages/NetworkScanKit
 
-schemes:
-  # Written out (not autocreated) to turn XCTest's own screenshots and screen recordings off: they
-  # cover the whole display. Explicit captures go through MacOSUITestCase.captureScreenshot.
-  NetMonitor-macOS:
-    build:
-      targets:
-        NetMonitor-macOS: all
-    test:
-      targets:
-        - NetMonitor-macOSTests
-        - NetMonitor-macOSUITests
-      captureScreenshotsAutomatically: false
-      preferredScreenCaptureFormat: screenshots
-
 targets:
   NetMonitor-macOS:
     type: application
