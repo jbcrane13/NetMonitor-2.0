@@ -77,9 +77,14 @@ final class LoopbackHarness: @unchecked Sendable {
             }
         }
         listener.start(queue: queue)
-        _ = await poll(timeout: .seconds(5)) { ready.with { $0 } ? true : nil }
-        // swiftlint:disable:next force_unwrapping
-        port = listener.port!
+        guard let boundPort = await poll(timeout: .seconds(5), { () -> NWEndpoint.Port? in
+            guard ready.with({ $0 }), let port = listener.port, port.rawValue != 0 else { return nil }
+            return port
+        }) else {
+            listener.cancel()
+            throw CompanionLoopbackError.listenerDidNotBind
+        }
+        port = boundPort
     }
 
     private static func receiveAll(_ connection: NWConnection, into sink: Locked<Data>) {
@@ -168,7 +173,10 @@ private func requireParameters(_ parameters: NWParameters?) throws -> NWParamete
     return parameters
 }
 
-private enum CompanionLoopbackError: Error { case noParameters }
+private enum CompanionLoopbackError: Error {
+    case noParameters
+    case listenerDidNotBind
+}
 
 /// A plain TCP relay to `target` that records every byte it forwards, in both directions.
 final class RecordingRelay: @unchecked Sendable {
@@ -197,9 +205,14 @@ final class RecordingRelay: @unchecked Sendable {
             }
         }
         listener.start(queue: queue)
-        _ = await poll(timeout: .seconds(5)) { ready.with { $0 } ? true : nil }
-        // swiftlint:disable:next force_unwrapping
-        port = listener.port!
+        guard let boundPort = await poll(timeout: .seconds(5), { () -> NWEndpoint.Port? in
+            guard ready.with({ $0 }), let port = listener.port, port.rawValue != 0 else { return nil }
+            return port
+        }) else {
+            listener.cancel()
+            throw CompanionLoopbackError.listenerDidNotBind
+        }
+        port = boundPort
     }
 
     private static func pipe(from source: NWConnection, to sink: NWConnection, recording bytes: Locked<Data>) {
