@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import XCTest
 
 /// Shared base class for deterministic macOS UI tests.
@@ -89,35 +90,63 @@ class MacOSUITestCase: XCTestCase {
     }
 
     /// A picture of the app's window, never of the screen: on macOS `app.screenshot()` covers the
-    /// whole display, with whatever else is open on the host. A window capture still shows what
-    /// lies on top of it, so this looks right before and right after, and drops the picture if
-    /// either look finds something there. A skipped picture is logged and doesn't fail the test.
+    /// whole display, and an element's screenshot is cut out of the composited screen, so it takes
+    /// whatever passes over it. `screencapture -l` records the window's own pixels (and its sheets).
+    /// It is also skipped with anything from another process on top, looked at right before and
+    /// right after. A skipped picture is logged and doesn't fail the test.
     func windowAttachment(named name: String) -> XCTAttachment? {
+        // Never asks: without the permission there is no picture, and no prompt.
+        guard CGPreflightScreenCaptureAccess() else { return skip(name, "no screen-capture permission") }
         let window = app.windows.firstMatch
-        guard window.exists else {
-            print("Screenshot '\(name)' skipped: no app window")
-            return nil
-        }
+        guard window.exists else { return skip(name, "no app window") }
         let frame = window.frame
-        guard isUncovered(frame, name: name) else { return nil }
-        let screenshot = window.screenshot()
-        guard isUncovered(frame, name: name) else { return nil }
-        print("Screenshot '\(name)' captured: window frame \(frame), image size \(screenshot.image.size)")
-        let attachment = XCTAttachment(screenshot: screenshot)
+        guard let windowID = uncoveredWindow(at: frame, name: name) else { return nil }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l\(windowID)", file.path]
+        do {
+            try capture.run()
+        } catch {
+            return skip(name, "screencapture did not start: \(error.localizedDescription)")
+        }
+        capture.waitUntilExit()
+        guard capture.terminationStatus == 0, let data = try? Data(contentsOf: file),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return skip(name, "screencapture wrote no picture (status \(capture.terminationStatus))")
+        }
+        guard uncoveredWindow(at: frame, name: name) == windowID else { return nil }
+
+        print("Screenshot '\(name)' captured: window frame \(frame), image \(image.width)x\(image.height) px")
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
         attachment.name = name
         return attachment
     }
 
-    private func isUncovered(_ frame: CGRect, name: String) -> Bool {
-        let above = windowsOnTop(of: frame)
-        if above?.isEmpty == true { return true }
-        print("Screenshot '\(name)' skipped: \(above?.joined(separator: ", ") ?? "app window not listed")")
-        return false
+    private func skip(_ name: String, _ reason: String) -> XCTAttachment? {
+        print("Screenshot '\(name)' skipped: \(reason)")
+        return nil
     }
 
-    /// Owner and bounds of each window of another process above the app's window at `frame`, or nil
-    /// when that window can't be told apart. Needs no permission: no titles, no contents.
-    private func windowsOnTop(of frame: CGRect) -> [String]? {
+    /// The window number of the app's window at `frame` when nothing lies on it.
+    private func uncoveredWindow(at frame: CGRect, name: String) -> Int? {
+        guard let found = appWindow(at: frame) else {
+            _ = skip(name, "app window not listed")
+            return nil
+        }
+        guard found.above.isEmpty else {
+            _ = skip(name, found.above.joined(separator: ", "))
+            return nil
+        }
+        return found.number
+    }
+
+    /// The app's window at `frame`, with the owner and bounds of each window of another process
+    /// above it; nil when it can't be told apart. The list needs no permission: no titles, no contents.
+    private func appWindow(at frame: CGRect) -> (number: Int, above: [String])? {
         // Front to back.
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         let processes = Set(windows.filter { ($0[kCGWindowOwnerName as String] as? String)?.hasPrefix("NetMonitor") == true }
@@ -133,7 +162,7 @@ class MacOSUITestCase: XCTestCase {
                 // Its own sheets and popovers above the window are part of the picture.
                 if abs(bounds.minX - frame.minX) < 2, abs(bounds.minY - frame.minY) < 2,
                    abs(bounds.width - frame.width) < 2, abs(bounds.height - frame.height) < 2 {
-                    return above
+                    return (info[kCGWindowNumber as String] as? Int).map { ($0, above) }
                 }
             } else if bounds.intersects(frame), !isDockShell(info, owner: owner, bounds: bounds) {
                 above.append("\(owner) \(bounds)")
