@@ -119,6 +119,7 @@ class MacOSUITestCase: XCTestCase {
         }
         guard finished.wait(timeout: .now() + 10) == .success else {
             capture.terminate()
+            if finished.wait(timeout: .now() + 2) != .success { kill(capture.processIdentifier, SIGKILL) }
             return logSkipped(name, "screencapture did not finish")
         }
         guard capture.terminationStatus == 0, let data = try? Data(contentsOf: file),
@@ -126,7 +127,8 @@ class MacOSUITestCase: XCTestCase {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return logSkipped(name, "screencapture wrote no picture (status \(capture.terminationStatus))")
         }
-        guard uncoveredWindow(at: frame, name: name) == windowID else { return nil }
+        guard let after = uncoveredWindow(at: frame, name: name) else { return nil }
+        guard after == windowID else { return logSkipped(name, "another window took its place") }
 
         print("Screenshot '\(name)' captured: window frame \(frame), image \(image.width)x\(image.height) px")
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")

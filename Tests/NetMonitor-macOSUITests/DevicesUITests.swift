@@ -79,11 +79,9 @@ final class DevicesUITests: MacOSUITestCase {
 
         sortMenu.click()
 
+        // Its own items: the menu bar's items exist whether or not this menu opened.
         XCTAssertTrue(
-            waitForEither(
-                [app.menuItems.firstMatch, app.menuButtons.firstMatch],
-                timeout: 3
-            ),
+            sortMenu.menuItems.firstMatch.waitForExistence(timeout: 3),
             "Sort menu should open and show at least one menu item"
         )
         // The open menu is a window of its own, so the main window's picture wouldn't show it.
