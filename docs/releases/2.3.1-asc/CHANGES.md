@@ -60,7 +60,6 @@ Paths are at `5995c800`. "Core" is `Packages/NetMonitorCore/Sources/NetMonitorCo
 | "More than 15 network tools" | All | Mac `ToolsView.swift` lists 17 tools, plus Ask on OS 27 |
 | "No accounts / ads / subscriptions" | All | No account system, ad SDK or app purchase flow in the source |
 | "Device list and history are stored on your Mac" | All | SwiftData store and the event file; the vendor lookup sends only the MAC prefix |
-| macOS 27 hides MAC addresses | macOS 27 | Epic #376 finding; #481 |
 
 ## Why the Mac description changed
 
