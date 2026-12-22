@@ -109,3 +109,54 @@ final class LaunchScanUITests: IOSUITestCase {
         XCTAssertFalse(value.localizedCaseInsensitiveContains("found"), "The launch scan should have saved the device: \(value)")
     }
 }
+
+/// Entering the Map five minutes after the last scan scans again, with no scan control tapped, and
+/// sooner than that it doesn't. `UITEST_SCAN_AGE` ages the last scan for that rule, so the test
+/// doesn't wait; the launch and return scans stay off, so only the Map's entry can scan.
+@MainActor
+class MapEntryScanUITestCase: IOSUITestCase {
+    var scanAge: String { "0" }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_SCAN_AGE": scanAge]
+    }
+
+    /// Opens the Map, checks the first scan was saved at the clock's start, and opens the Map again.
+    func enterTheMapTwice() {
+        enterTheMap()
+        XCTAssertEqual(date(lastSeen(becoming: firstScan)), firstScan, "The first entry's scan should save 192.168.1.10 at 08:00")
+        enterTheMap()
+        // Longer than the UI-test scan takes, so a scan this entry started is saved before it is looked for.
+        sleep(2)
+    }
+
+    private func enterTheMap() {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        requireExists(app.byID("screen_networkMap"), timeout: 10, message: "The Map should open")
+    }
+}
+
+final class StaleMapEntryScanUITests: MapEntryScanUITestCase {
+    override var scanAge: String { "300" }
+
+    func testEnteringTheMapFiveMinutesAfterAScanScansAgainWithoutATap() {
+        enterTheMapTwice()
+        captureScreenshot(named: "718-ios-6-map-after-stale-entry")
+        let scannedAgain = firstScan.addingTimeInterval(600)
+        let seen = lastSeen(becoming: scannedAgain)
+        XCTAssertEqual(date(seen), scannedAgain, "Entering the Map with a stale scan should scan again: Last Seen is '\(seen)'")
+        captureScreenshot(named: "718-ios-7-detail-after-stale-entry")
+    }
+}
+
+final class FreshMapEntryScanUITests: MapEntryScanUITestCase {
+    /// Far enough under five minutes for a slow run not to reach it.
+    override var scanAge: String { "60" }
+
+    func testEnteringTheMapSoonAfterAScanDoesNotScanAgain() {
+        enterTheMapTwice()
+        let seen = lastSeenOfFirstDevice()?.value ?? ""
+        XCTAssertEqual(date(seen), firstScan, "Entering the Map with a fresh scan should not scan again: Last Seen is '\(seen)'")
+        captureScreenshot(named: "718-ios-8-detail-after-fresh-entry")
+    }
+}

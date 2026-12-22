@@ -249,6 +249,16 @@ extension UITestBootstrap {
         #endif
     }
 
+    /// `UITEST_SCAN_AGE=<seconds>`: how much older than it is the last scan reads to the Map's
+    /// stale-entry rule, so a test needn't wait five minutes. Always 0 in release builds.
+    static var addedScanAge: TimeInterval {
+        #if DEBUG
+        isUITesting ? ProcessInfo.processInfo.environment["UITEST_SCAN_AGE"].flatMap(TimeInterval.init) ?? 0 : 0
+        #else
+        0
+        #endif
+    }
+
     /// With `UITEST_RETURN_SCAN=1` and `UITEST_FAKE_DEVICES=1`: a return from the background scans
     /// again, as it does outside UI tests (#718), against the UI-test discovery. Always false in
     /// release builds.
