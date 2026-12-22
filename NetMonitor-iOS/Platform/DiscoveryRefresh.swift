@@ -135,10 +135,11 @@ final class DiscoveryRefresh {
     }
 
     /// Runs the replacement scans `recovery` asks for (#628): of the manual network the dropped scan
-    /// scanned, or with nil the network the phone is on now.
+    /// scanned, or with nil the network the phone is on now. Each waits its turn as any scan asked
+    /// for does: a return's scan may be running, during which the service would ignore it (#718).
     func runReplacements(for recovery: ScanRecovery) {
         recovery.rescan = { [self] profile in
-            Task { await discovery.scanNetwork(profile: profile ?? network()) }
+            Task { await scan(profile) }
         }
     }
 
