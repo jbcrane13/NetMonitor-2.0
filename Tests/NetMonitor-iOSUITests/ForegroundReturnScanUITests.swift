@@ -160,3 +160,40 @@ final class FreshMapEntryScanUITests: MapEntryScanUITestCase {
         captureScreenshot(named: "718-ios-8-detail-after-fresh-entry")
     }
 }
+
+/// Coming back from a Shortcuts Wi-Fi reading that never came (#569): the simulator has no "Wi-Fi to
+/// NetMonitor" shortcut, so the run fails as a cancelled one does. The return is an ordinary one and
+/// scans, once the app has stopped waiting for the reading.
+@MainActor
+final class ShortcutsReturnScanUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_RETURN_SCAN": "1"]
+    }
+
+    func testReturningFromAShortcutsRunWithoutAReadingScans() {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        requireExists(app.byID("screen_networkMap"), timeout: 10, message: "The Map should open")
+        XCTAssertEqual(date(lastSeen(becoming: firstScan)), firstScan, "The first scan should save 192.168.1.10 at 08:00")
+
+        // Test the shortcut from the heatmap's setup: Shortcuts opens and has no such shortcut.
+        openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
+        let test = app.byID("shortcutSetup_button_test")
+        // The setup opens by itself only the first time.
+        if !test.waitForExistence(timeout: 3) {
+            requireExists(app.byID("heatmap_button_shortcutSetupStart"), message: "The heatmap should offer the setup").tap()
+        }
+        scrollToElement(test)
+        requireExists(test, message: "The setup should offer a test").tap()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "Shortcuts should open over the app")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "The app should come back")
+        requireExists(app.byID("shortcutSetup_button_retry"), timeout: 15, message: "The test should report that no reading came")
+        captureScreenshot(named: "569-ios-1-no-reading")
+        app.byID("shortcutSetup_button_skip").tap()
+
+        let returned = firstScan.addingTimeInterval(600)
+        let seen = lastSeen(becoming: returned)
+        XCTAssertEqual(date(seen), returned, "The return should scan: Last Seen is '\(seen)'")
+        captureScreenshot(named: "569-ios-2-detail-after-return")
+    }
+}

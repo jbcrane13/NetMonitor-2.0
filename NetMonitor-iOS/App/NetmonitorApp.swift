@@ -23,7 +23,7 @@ struct NetmonitorApp: App {
     /// The connected Mac's inventory, computed once per change for every device view (#585).
     @State private var macInventory: MacInventoryModel?
     /// Counts a return from the background as a join and starts its scan (#709, #718).
-    @State private var foregroundReturn = ForegroundReturn(joinClock: .shared)
+    @State private var foregroundReturn = ForegroundReturn.shared
     @Environment(\.scenePhase) private var scenePhase
 
     private static var isUITesting: Bool {
