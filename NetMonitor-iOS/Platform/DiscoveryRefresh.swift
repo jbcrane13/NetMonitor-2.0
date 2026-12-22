@@ -140,10 +140,12 @@ final class DiscoveryRefresh {
 
     /// Whether the last scan that ran to the end was of the network the phone is on and is still
     /// current: a scan of a manual or companion network stays current too, but is no refresh of
-    /// this one. A scan with no network named was of the subnet the phone detected.
+    /// this one. A scan with no network named was of the subnet the phone detected: it stands for the
+    /// phone's network only while none is named still, since the Map lists none of its devices under
+    /// a network saved afterwards.
     private var lastScanIsOfThePhonesNetwork: Bool {
         guard discovery.lastScanIsCurrent else { return false }
-        guard let scanned = discovery.completedScanToken?.networkID else { return true }
+        guard let scanned = discovery.completedScanToken?.networkID else { return network() == nil }
         return scanned == network()?.id
     }
 

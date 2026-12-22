@@ -196,7 +196,8 @@ struct ReviewPromptHookTests {
             networkProfileManager: profileManager(harness),
             pingService: MockPingService(),
             userDefaults: harness.defaults,
-            reviewPrompt: harness.policy
+            reviewPrompt: harness.policy,
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: { nil })
         )
 
         for _ in 0..<3 { await vm.enterMap() }

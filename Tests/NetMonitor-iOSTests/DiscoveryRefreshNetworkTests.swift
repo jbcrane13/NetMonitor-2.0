@@ -401,3 +401,29 @@ extension DiscoveryRefreshNetworkTests {
         #expect(scanned == [Self.branch.id, nil], "whatever subnet the phone is on, not the network it left")
     }
 }
+
+// MARK: - No network named, and no network at all
+
+extension DiscoveryRefreshNetworkTests {
+    /// Makes the request, ends the one scan it may start, and returns the networks scanned so far.
+    private func networksScanned(after trigger: DiscoveryRefresh.Trigger, in refresh: DiscoveryRefresh) async -> [UUID?] {
+        let before = discovery.scans.count
+        let request = Task { await refresh.request(trigger) }
+        await waitUntil({ discovery.scans.count > before }, timeout: .milliseconds(200))
+        await end([request])
+        return discovery.scans.map { $0?.id }
+    }
+
+    /// The Map lists the devices of the network now saved, and that scan's devices carry none.
+    @Test(.timeLimit(.minutes(1))) func aFreshScanWithNoNetworkNamedDoesNotExcuseAMapEntryOnceTheNetworkIsSaved() async {
+        let home = Self.local(1)
+        let phone = Phone()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network })
+        #expect(await networksScanned(after: .launch, in: refresh) == [nil])
+        #expect(await networksScanned(after: .mapEntry, in: refresh) == [nil], "while none is saved, it is the phone's network's scan")
+
+        phone.network = home
+
+        #expect(await networksScanned(after: .mapEntry, in: refresh) == [nil, home.id])
+    }
+}
