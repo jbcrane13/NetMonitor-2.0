@@ -3,13 +3,13 @@
 Paste into App Review Information for each app.
 
 ## NetMonitor (iOS)
-- Pairing with a Mac is optional. It needs a Mac running NetMonitor Pro on the same local network. In NetMonitor Pro, open Settings › Companion and click Pair iPhone…; on the iPhone, open Settings › Connect to Mac and scan the QR code or type the code, Compare the code on both screens, tap They Match on the iPhone, and click Pair on the Mac. The iPhone's standalone tools work without pairing.
+- Pairing with a Mac is optional. It needs a Mac running NetMonitor Pro on the same local network. In NetMonitor Pro, open Settings › Companion and click Pair iPhone…; on the iPhone or iPad, open Settings › Connect to Mac and scan the QR code or type the code. Compare the code on both screens, tap They Match on the iPhone or iPad, and click Pair on the Mac. The standalone tools on iPhone and iPad work without pairing.
 - The assistant features (explanations, plain-language questions, typed alert rules, summaries, modem status lights) need iOS 27 with Apple Intelligence, or for some of them a paired Mac that has it. The model runs on device (or on the paired Mac over the local network). When neither device can provide the required model capability, model-generated options are hidden or replaced with standard controls or wording. Reading modem lights requires a compatible iPhone model with on-device image input.
 - Camera: used for AR room scanning (floor plans for Wi-Fi surveys), reading a device label (Scan Label on a device's details) and reading a modem's status lights. Photos are processed on the device.
 - Local network permission is required for discovery.
 
 ## NetMonitor Pro (macOS)
-- Pairing an iPhone is optional and needs NetMonitor on an iPhone on the same local network.
+- Pairing is optional and needs NetMonitor on an iPhone or iPad on the same local network.
 - The assistant features need macOS 27 with Apple Intelligence.
 
 ## Could change App Privacy answers or the age rating (for the lead to check in ASC)

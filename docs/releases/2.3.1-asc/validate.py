@@ -11,6 +11,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMITS = {"whatsNew": 4000, "description": 4000, "promotionalText": 170, "keywords": 100}
+REQUIRED = ("whatsNew", "description")
 # English variants may match en-US (Canadian spelling is the same for this copy).
 ENGLISH = {"en-US", "en-AU", "en-CA", "en-GB"}
 
@@ -29,11 +30,15 @@ def main():
             errors.append(f"{app}: locales differ: missing {set(live) - set(new)}, extra {set(new) - set(live)}")
         for locale, fields in sorted(new.items()):
             where = f"{app} {locale}"
-            if not fields.get("whatsNew", "").strip():
-                errors.append(f"{where}: empty whatsNew")
+            for name in REQUIRED:
+                value = fields.get(name)
+                if not isinstance(value, str) or not value.strip():
+                    errors.append(f"{where}: {name} is missing, blank or not a string")
             for name, value in fields.items():
                 if name not in LIMITS:
                     errors.append(f"{where}: unknown field {name}")
+                elif not isinstance(value, str):
+                    errors.append(f"{where}: {name} is not a string")
                 elif len(value) > LIMITS[name]:
                     errors.append(f"{where}: {name} is {len(value)} characters, limit {LIMITS[name]}")
             if fields.get("whatsNew") == live.get(locale, {}).get("whatsNew"):
@@ -42,7 +47,7 @@ def main():
                 for name, value in fields.items():
                     if value == new.get("en-US", {}).get(name):
                         errors.append(f"{where}: {name} equals en-US")
-        longest = {name: max((len(f[name]) for f in new.values() if name in f), default=0) for name in LIMITS}
+        longest = {name: max((len(f[name]) for f in new.values() if isinstance(f.get(name), str)), default=0) for name in LIMITS}
         print(f"{app}: {len(new)} locales, longest: " + ", ".join(f"{k} {v}" for k, v in longest.items() if v))
     for error in errors:
         print("FAIL", error)
