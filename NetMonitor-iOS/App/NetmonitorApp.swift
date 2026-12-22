@@ -22,6 +22,8 @@ struct NetmonitorApp: App {
     @State private var presence = DevicePresenceModel()
     /// The connected Mac's inventory, computed once per change for every device view (#585).
     @State private var macInventory: MacInventoryModel?
+    /// Counts a return from the background as a join and starts its scan (#709, #718).
+    @State private var foregroundReturn = ForegroundReturn(joinClock: .shared)
     @Environment(\.scenePhase) private var scenePhase
 
     private static var isUITesting: Bool {
@@ -79,6 +81,16 @@ struct NetmonitorApp: App {
         // The retired change registry and scan-diff baseline (#603) are dead data now (#619).
         LegacyDeviceChangeRegistry.clearOnce()
         let environment = AppEnvironment.live()
+        // Every scan the app starts by itself asks first: none without a store or before onboarding
+        // has asked for local network access, and under a UI test only the ones the test asked for.
+        environment.discoveryRefresh.allowsAutomaticScan = { trigger in
+            DiscoveryRefresh.automaticScanAllowed(
+                uiTesting: Self.isUITesting,
+                uiTestOptIn: trigger == .launch ? UITestBootstrap.scansAtLaunch : UITestBootstrap.scansOnForegroundReturn,
+                storeDegraded: Self.persistenceOutcome.isDegraded,
+                onboarded: UserDefaults.standard.bool(forKey: "hasCompletedOnboarding")
+            )
+        }
         _environment = State(initialValue: environment)
         // The Timeline listens for device events from launch (#603), so a scan a background launch
         // reconciles before any view appears is logged; `onAppear` starts the rest of its watching.
@@ -136,11 +148,37 @@ struct NetmonitorApp: App {
     /// scanned or the network the phone is on now. Not under unit tests.
     private func startScanRecovery() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        let discovery = environment.deviceDiscovery
+        let refresh = environment.discoveryRefresh
         ScanRecovery.shared.rescan = { profile in
-            Task { await discovery.scanNetwork(profile: profile ?? CurrentNetwork.detected()) }
+            Task {
+                // One retracted since it finished is reported by the drop it raises, not as completed.
+                if let scan = await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }),
+                   refresh.isCurrent(scan) {
+                    ScanRecovery.shared.replacementCompleted(of: profile, scan: scan)
+                }
+            }
+        }
+        // The UI-test devices carry the UI-test network's ID.
+        ScanRecovery.shared.phonesNetwork = {
+            UITestFakeDeviceFeed.isEnabled ? UITestBootstrap.networkProfileID : CurrentNetwork.detected()?.id
         }
         DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
+    }
+
+    /// A cold launch scans whatever the last scan's age (#718); called once the launch's services
+    /// are up, and again when onboarding is dismissed. Not before onboarding has asked for local
+    /// network access: the scan would raise that prompt first.
+    private func scanAtLaunch() {
+        // Not for a launch in the background (a refresh task, a Shortcut): that work runs its own
+        // scan, which the service would ignore during this one. The first time the app is opened
+        // then counts as a return, which scans.
+        guard scenePhase != .background, environment.discoveryRefresh.allowsAutomaticScan(.launch) else { return }
+        // Detects and saves the local network first, so the scan's devices are filed under it. On a
+        // network other than the one last saved, the network change scans it itself.
+        if networkChangeMonitor?.checkNow() == true {
+            return
+        }
+        Task { await environment.discoveryRefresh.request(.launch) }
     }
 
     /// Starts keeping the saved device rows current after each scan, once (#582).
@@ -156,9 +194,9 @@ struct NetmonitorApp: App {
             // network the phone has left (#589).
             currentNetworkProfileID: { CurrentNetwork.detected()?.id },
             clock: UITestBootstrap.scanClock ?? Date.init,
-            onSaved: { [presence, sharedModelContainer] networks, devices in
-                // Rows were reconciled: a new replacement chain (#628).
-                ScanRecovery.shared.scanSaved()
+            onSaved: { [presence, sharedModelContainer] networks, devices, date in
+                // Rows were reconciled: those networks' replacements are no longer owed (#628).
+                ScanRecovery.shared.scanSaved(networks: networks, date: date)
                 presence.refresh()
                 // The dashboard count and the widget, from the saved devices this scan updated (#594).
                 SavedDeviceSummaryModel.shared.publish(
@@ -197,7 +235,7 @@ struct NetmonitorApp: App {
                 .onOpenURL { url in
                     deepLinkRouter.handle(url: url)
                 }
-                .sheet(isPresented: $showOnboarding) {
+                .sheet(isPresented: $showOnboarding, onDismiss: scanAtLaunch) {
                     OnboardingView(isPresented: $showOnboarding)
                 }
                 .onAppear {
@@ -224,6 +262,8 @@ struct NetmonitorApp: App {
                     startMacInventory()
 
                     if Self.isUITesting || Self.persistenceOutcome.isDegraded {
+                        // Only a UI test that asked for the launch scan gets one (UITEST_LAUNCH_SCAN).
+                        scanAtLaunch()
                         return
                     }
 
@@ -269,22 +309,27 @@ struct NetmonitorApp: App {
                     // scan the new one, the way the Mac does (#359).
                     if networkChangeMonitor == nil {
                         let monitor = LocalNetworkChangeMonitor(profileManager: NetworkProfileManager()) { local in
-                            Task { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: local) }
+                            Task { await environment.discoveryRefresh.networkChanged(to: local) }
                         }
                         monitor.start()
                         networkChangeMonitor = monitor
                     }
+
+                    scanAtLaunch()
                 }
                 .onChange(of: scenePhase) { previous, phase in
-                    // A network change while the app was suspended may never reach the path
-                    // monitor, so check again whenever the app comes back.
+                    // Back from the background: the return counts as a join (#579, #709), the network
+                    // is detected again, and the devices are scanned again (#718), if automatic scans
+                    // are allowed (`allowsAutomaticScan`).
+                    foregroundReturn.sceneChanged(
+                        from: previous,
+                        to: phase,
+                        networkChanged: { networkChangeMonitor?.checkNow() ?? false },
+                        refresh: { Task { await environment.discoveryRefresh.request(.foregroundReturn) } }
+                    )
+                    // A manual network's replacement that could not start in the background (#718).
                     if phase == .active {
-                        networkChangeMonitor?.checkNow()
-                    }
-                    // Back from the background, the phone may be on another LAN with the same path:
-                    // Ask pings again only after a scan (#579).
-                    if previous == .background, phase == .active {
-                        NetworkJoinClock.shared.noteResume()
+                        ScanRecovery.shared.returnedToForeground()
                     }
                     // Save events still waiting for the write debounce before iOS suspends the app (#491).
                     if phase == .background {
