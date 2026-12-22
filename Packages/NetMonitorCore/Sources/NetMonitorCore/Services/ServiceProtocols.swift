@@ -149,7 +149,6 @@ public protocol NetworkMonitorServiceProtocol: AnyObject, Sendable {
     @MainActor func stopMonitoring()
 }
 
-/// Protocol for device discovery (orchestrates NetworkScanKit).
 /// A scan that ran to the end and was published: its own date, token and devices, whatever scan
 /// has been published since (#718).
 public struct FinishedScan: Sendable {
@@ -183,6 +182,7 @@ public enum ScanOutcome: Sendable {
     }
 }
 
+/// Protocol for device discovery (orchestrates NetworkScanKit).
 public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor var discoveredDevices: [DiscoveredDevice] { get }
     @MainActor var isScanning: Bool { get }

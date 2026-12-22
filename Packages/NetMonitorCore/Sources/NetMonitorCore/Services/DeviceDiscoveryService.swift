@@ -664,14 +664,14 @@ extension DeviceDiscoveryService {
         return reservedScan
     }
 
-    /// Takes the slot and runs the scan, after a stopped scan still winding down has left: that one
-    /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
-    /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once; it
-    /// ends after `stoppedScanGrace` whatever the stopped scan does.
     public func scanIsCurrent(_ scan: FinishedScan) -> Bool {
         joinClock.isCurrent(scan.token)
     }
 
+    /// Takes the slot and runs the scan, after a stopped scan still winding down has left: that one
+    /// is cancelled but may be in a step that takes a while to notice. Each scan has its own engine,
+    /// and a stopped one publishes nothing, so the wait only keeps two scans from probing at once; it
+    /// ends after `stoppedScanGrace` whatever the stopped scan does.
     private func runScan(subnet: String?, profile: NetworkProfile?) async -> ScanOutcome {
         guard let scan = reserveScan() else { return .notStarted }
         scanningProfile = profile
