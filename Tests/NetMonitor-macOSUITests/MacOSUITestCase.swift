@@ -82,9 +82,10 @@ class MacOSUITestCase: XCTestCase {
         "\(element.value ?? "")"
     }
 
-    /// Captures a screenshot of the app's window and attaches it to the test for visual review.
-    func captureScreenshot(named name: String) {
-        guard let attachment = windowAttachment(named: name) else { return }
+    /// Captures a screenshot of the app's window, or of another of its windows such as an open menu,
+    /// and attaches it to the test for visual review.
+    func captureScreenshot(named name: String, of target: XCUIElement? = nil) {
+        guard let attachment = windowAttachment(named: name, of: target) else { return }
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -94,10 +95,11 @@ class MacOSUITestCase: XCTestCase {
     /// whatever passes over it. `screencapture -l` records the window's own pixels (and its sheets).
     /// It is also skipped with anything from another process on top, looked at right before and
     /// right after. A skipped picture is logged and doesn't fail the test.
-    func windowAttachment(named name: String) -> XCTAttachment? {
+    /// `target` is another window of the app, such as an open menu; the main window by default.
+    func windowAttachment(named name: String, of target: XCUIElement? = nil) -> XCTAttachment? {
         // Never asks: without the permission there is no picture, and no prompt.
         guard CGPreflightScreenCaptureAccess() else { return skip(name, "no screen-capture permission") }
-        let window = app.windows.firstMatch
+        let window = target ?? app.windows.firstMatch
         guard window.exists else { return skip(name, "no app window") }
         let frame = window.frame
         guard let windowID = uncoveredWindow(at: frame, name: name) else { return nil }

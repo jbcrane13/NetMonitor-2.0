@@ -86,7 +86,8 @@ final class DevicesUITests: MacOSUITestCase {
             ),
             "Sort menu should open and show at least one menu item"
         )
-        captureScreenshot(named: "Devices_SortMenu")
+        // The open menu is a window of its own, so the main window's picture wouldn't show it.
+        captureScreenshot(named: "Devices_SortMenu", of: sortMenu.menus.firstMatch)
 
         app.typeKey(.escape, modifierFlags: [])
     }
