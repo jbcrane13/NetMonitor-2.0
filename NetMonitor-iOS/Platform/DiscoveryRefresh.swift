@@ -140,7 +140,9 @@ final class DiscoveryRefresh {
     /// for does: a return's scan may be running, during which the service would ignore it (#718).
     func runReplacements(for recovery: ScanRecovery) {
         recovery.rescan = { [self] profile in
+            guard profile != nil || isOnLocalNetwork else { return false }
             Task { await runReplacement(of: profile) }
+            return true
         }
     }
 

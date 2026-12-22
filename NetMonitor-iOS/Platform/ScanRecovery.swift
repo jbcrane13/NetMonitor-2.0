@@ -5,7 +5,7 @@ import UIKit
 /// points: `DeviceDiscoveryService` (a finished scan, or a published one retracted before it was
 /// saved) and the UI-test discovery's path-change seam. One coalesced replacement once the path is
 /// quiet, in the foreground only, at most `ReplacementScans.maxAttempts` per chain; an attempt the
-/// app couldn't start (it left the foreground) isn't spent. A chain starts again only after rows are
+/// app couldn't start (it left the foreground, or its network for cellular) isn't spent. A chain starts again only after rows are
 /// reconciled (`scanSaved()`).
 @MainActor
 final class ScanRecovery {
@@ -17,8 +17,8 @@ final class ScanRecovery {
     private let replacements: ReplacementScans
     private let isActive: @MainActor () -> Bool
     /// Scans a network: the manual network a dropped scan scanned, or, with nil, the network the
-    /// phone is on now. Set by the app at launch.
-    var rescan: (@MainActor (NetworkProfile?) -> Void)?
+    /// phone is on now; false when there is none to scan. Set by the app at launch.
+    var rescan: (@MainActor (NetworkProfile?) -> Bool)?
     /// Set while a replacement is being started, for the UI-test discovery's path-change seam.
     private var startingReplacement = false
 
@@ -57,9 +57,8 @@ final class ScanRecovery {
         guard isActive(), rescan != nil else { return }
         let target = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
         replacements.scanDropped { [weak self] in
-            guard let self, isActive(), let rescan else { return false }
+            guard let self, isActive(), let rescan, rescan(target) else { return false }
             startingReplacement = true
-            rescan(target)
             return true
         }
     }

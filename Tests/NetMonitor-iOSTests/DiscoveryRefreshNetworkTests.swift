@@ -475,6 +475,28 @@ extension DiscoveryRefreshNetworkTests {
         #expect(discovery.scans.map { $0?.id } == [Self.branch.id], "a network picked by hand may be reached another way")
     }
 
+    /// A replacement skipped there leaves the chain its attempts for the next Wi-Fi network.
+    @Test(.timeLimit(.minutes(1))) func aReplacementSkippedOnCellularIsNotAnAttempt() async {
+        let phone = Phone()
+        phone.network = Self.local(1)
+        let quiet = Quiet()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
+        let recovery = self.recovery(quiet, refresh)
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        phone.network = Self.cellular
+        discovery.endScan(dropped: true)
+        await launch.value
+        #expect(recovery.attempts == 1, "a replacement is waiting")
+
+        await waitUntil {
+            quiet.end()
+            return recovery.attempts == 0
+        }
+        #expect(recovery.attempts == 0)
+        #expect(discovery.scans.count == 1)
+    }
+
     /// The phone leaves Wi-Fi while the replacement waits behind another scan.
     @Test(.timeLimit(.minutes(1))) func aReplacementWhoseTurnComesOnCellularStartsNoScan() async {
         let phone = Phone()

@@ -21,7 +21,10 @@ struct ScanRecoveryTests {
     @Test func aReplacementScansTheManualNetworkTheDroppedScanScanned() async {
         let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in }, isActive: { true })
         var scanned: [NetworkProfile?] = []
-        recovery.rescan = { scanned.append($0) }
+        recovery.rescan = {
+            scanned.append($0)
+            return true
+        }
         let manual = Self.profile("Office", local: false)
         recovery.scanDropped(manual)
         await waitUntil { scanned.count == 1 }
@@ -31,7 +34,10 @@ struct ScanRecoveryTests {
     @Test func aLocalNetworkIsDetectedAgainForItsReplacement() async {
         let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in }, isActive: { true })
         var scanned: [NetworkProfile?] = []
-        recovery.rescan = { scanned.append($0) }
+        recovery.rescan = {
+            scanned.append($0)
+            return true
+        }
         recovery.scanDropped(Self.profile("Home", local: true))
         await waitUntil { scanned.count == 1 }
         #expect(scanned == [nil], "nil: the network the phone is on now")
@@ -43,7 +49,10 @@ struct ScanRecoveryTests {
             generation: JoinGeneration(), quietSleep: { _ in try? await Task.sleep(for: .milliseconds(50)) }, isActive: { active }
         )
         var scanned = 0
-        recovery.rescan = { _ in scanned += 1 }
+        recovery.rescan = { _ in
+            scanned += 1
+            return true
+        }
         recovery.scanDropped(nil)
         active = false
         await waitUntil { recovery.attempts == 0 }
