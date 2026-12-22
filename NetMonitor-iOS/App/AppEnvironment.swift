@@ -102,7 +102,7 @@ final class AppEnvironment {
             }
         }
         return AppEnvironment(
-            networkMonitor: NetworkMonitorService.shared,
+            networkMonitor: networkMonitor(),
             deviceDiscovery: fake ? UITestFakeDiscoveryService.shared : DeviceDiscoveryService.shared,
             macConnection: MacConnectionService.shared,
             publicIP: publicIPService(),
@@ -114,6 +114,16 @@ final class AppEnvironment {
             currentNetworkProfileID: networkID,
             connectedNetworkProfileID: connectedNetworkID
         )
+    }
+
+    /// The real monitor, or under `UITEST_OFFLINE` (Debug builds only) one with no network path.
+    private static func networkMonitor() -> any NetworkMonitorServiceProtocol {
+        #if DEBUG
+        if UITestOfflineNetworkMonitor.isRequested {
+            return UITestOfflineNetworkMonitor()
+        }
+        #endif
+        return NetworkMonitorService.shared
     }
 
     /// The real service, or under `UITEST_FAKE_ISP` (Debug builds only) one with fixture values.

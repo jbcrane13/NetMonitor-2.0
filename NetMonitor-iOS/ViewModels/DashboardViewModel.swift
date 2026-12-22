@@ -22,8 +22,6 @@ final class DashboardViewModel {
     private var lastLoggedWiFiSSID: String?
     /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
     private(set) var autoRefreshSetting = 0
-    /// Whether the last finished refresh found a gateway; nil until one finishes (#722).
-    private(set) var lastRefreshFoundGateway: Bool?
 
     /// Deterministic device fixture for UI tests (see #318). Inert unless
     /// launched with `UITEST_FAKE_DEVICES=1`.
@@ -237,7 +235,6 @@ final class DashboardViewModel {
         }
 
         await gatewayService.detectGateway()
-        lastRefreshFoundGateway = gatewayService.gateway != nil
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -450,8 +447,7 @@ extension DashboardViewModel {
             isConnected: isConnected,
             connectionType: connectionType,
             isScanning: isScanning,
-            autoRefreshInterval: autoRefreshSetting,
-            gatewayFound: lastRefreshFoundGateway
+            autoRefreshInterval: autoRefreshSetting
         )
     }
 

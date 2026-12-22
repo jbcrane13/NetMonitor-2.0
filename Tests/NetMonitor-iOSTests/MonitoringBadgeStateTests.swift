@@ -10,19 +10,15 @@ struct MonitoringBadgeStateTests {
         isConnected: Bool = true,
         connectionType: ConnectionType = .wifi,
         isScanning: Bool = false,
-        autoRefreshInterval: Int = 60,
-        gatewayFound: Bool? = true
+        autoRefreshInterval: Int = 60
     ) -> MonitoringBadgeState {
         .resolve(
             isConnected: isConnected,
             connectionType: connectionType,
             isScanning: isScanning,
-            autoRefreshInterval: autoRefreshInterval,
-            gatewayFound: gatewayFound
+            autoRefreshInterval: autoRefreshInterval
         )
     }
-
-    private static let gatewayResults: [Bool?] = [nil, true, false]
 
     // MARK: - One state each
 
@@ -55,74 +51,45 @@ struct MonitoringBadgeStateTests {
         #expect(resolve(isConnected: false, connectionType: .none) == .offline)
     }
 
-    @Test func aRefreshThatFoundNoGatewayIsNoGateway() {
-        #expect(resolve(gatewayFound: false) == .noGateway)
-    }
-
-    @Test func beforeTheFirstRefreshFinishesNothingHasFailed() {
-        #expect(resolve(gatewayFound: nil) == .live)
-        #expect(resolve(autoRefreshInterval: 0, gatewayFound: nil) == .manual)
-    }
-
-    // MARK: - Precedence: offline, cellular, scanning, no gateway, manual, live
+    // MARK: - Precedence: offline, cellular, scanning, manual, live
 
     @Test func offlineWinsOverEverything() {
         for type in ConnectionType.allCases {
             for isScanning in [false, true] {
                 for interval in [0, 60] {
-                    for gatewayFound in Self.gatewayResults {
-                        let state = resolve(
-                            isConnected: false, connectionType: type, isScanning: isScanning,
-                            autoRefreshInterval: interval, gatewayFound: gatewayFound
-                        )
-                        #expect(state == .offline, "\(type) scanning=\(isScanning) interval=\(interval) gateway=\(String(describing: gatewayFound))")
-                    }
+                    let state = resolve(isConnected: false, connectionType: type, isScanning: isScanning, autoRefreshInterval: interval)
+                    #expect(state == .offline, "\(type) scanning=\(isScanning) interval=\(interval)")
                 }
             }
         }
     }
 
-    @Test func cellularWinsOverScanningNoGatewayAndManual() {
+    @Test func cellularWinsOverScanningAndManual() {
         for isScanning in [false, true] {
             for interval in [0, 60] {
-                for gatewayFound in Self.gatewayResults {
-                    let state = resolve(
-                        connectionType: .cellular, isScanning: isScanning,
-                        autoRefreshInterval: interval, gatewayFound: gatewayFound
-                    )
-                    #expect(state == .cellular, "scanning=\(isScanning) interval=\(interval) gateway=\(String(describing: gatewayFound))")
-                }
+                let state = resolve(connectionType: .cellular, isScanning: isScanning, autoRefreshInterval: interval)
+                #expect(state == .cellular, "scanning=\(isScanning) interval=\(interval)")
             }
         }
     }
 
-    @Test func scanningWinsOverNoGatewayAndManual() {
+    @Test func scanningWinsOverManual() {
         for type in [ConnectionType.wifi, .ethernet, .none] {
             for interval in [0, 60] {
-                for gatewayFound in Self.gatewayResults {
-                    let state = resolve(
-                        connectionType: type, isScanning: true,
-                        autoRefreshInterval: interval, gatewayFound: gatewayFound
-                    )
-                    #expect(state == .scanning, "\(type) interval=\(interval) gateway=\(String(describing: gatewayFound))")
-                }
+                let state = resolve(connectionType: type, isScanning: true, autoRefreshInterval: interval)
+                #expect(state == .scanning, "\(type) interval=\(interval)")
             }
         }
-    }
-
-    @Test func noGatewayWinsOverManual() {
-        #expect(resolve(autoRefreshInterval: 0, gatewayFound: false) == .noGateway)
     }
 
     // MARK: - What the badge shows
 
-    @Test func wordsAreShortAndDistinct() {
+    @Test func eachStateHasItsWord() {
         let words = Dictionary(uniqueKeysWithValues: MonitoringBadgeState.allCases.map { ($0, $0.word) })
         #expect(words == [
             .offline: "OFFLINE",
             .cellular: "CELLULAR",
             .scanning: "SCANNING",
-            .noGateway: "NO GATEWAY",
             .manual: "MANUAL",
             .live: "LIVE"
         ])
@@ -132,14 +99,13 @@ struct MonitoringBadgeStateTests {
         #expect(MonitoringBadgeState.allCases.filter(\.isPulsing) == [.scanning, .live])
     }
 
-    /// Red with no path, orange for a failed refresh, grey when nothing runs by itself, green when it does.
+    /// Red with no path, grey when nothing runs by itself, green when it does.
     @Test func dotColourFollowsTheState() {
         let colours = Dictionary(uniqueKeysWithValues: MonitoringBadgeState.allCases.map { ($0, $0.status) })
         #expect(colours == [
             .offline: .offline,
             .cellular: .unknown,
             .scanning: .online,
-            .noGateway: .idle,
             .manual: .unknown,
             .live: .online
         ])

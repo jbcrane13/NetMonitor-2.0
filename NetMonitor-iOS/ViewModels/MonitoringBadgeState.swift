@@ -8,8 +8,6 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
     case cellular
     /// A device scan is running.
     case scanning
-    /// The last finished refresh found no gateway on the local network.
-    case noGateway
     /// Auto-Refresh is Manual: nothing updates until the user refreshes.
     case manual
     /// On a local network and refreshing on the Auto-Refresh interval.
@@ -21,7 +19,6 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
         case .offline: "OFFLINE"
         case .cellular: "CELLULAR"
         case .scanning: "SCANNING"
-        case .noGateway: "NO GATEWAY"
         case .manual: "MANUAL"
         case .live: "LIVE"
         }
@@ -32,34 +29,27 @@ enum MonitoringBadgeState: Equatable, CaseIterable {
         self == .scanning || self == .live
     }
 
-    /// The dot's colour: red with no path, orange for a failed refresh, grey when nothing runs by
-    /// itself, green when it does.
+    /// The dot's colour: red with no path, grey when nothing runs by itself, green when it does.
     var status: StatusType {
         switch self {
         case .offline: .offline
-        case .noGateway: .idle
         case .cellular, .manual: .unknown
         case .scanning, .live: .online
         }
     }
 
-    /// The first that applies, in this order: offline, cellular, scanning, no gateway, manual, live.
-    /// What stops the app watching the local network comes before what it is doing, and what it
-    /// is doing now before the result of its last refresh.
-    /// - Parameters:
-    ///   - autoRefreshInterval: seconds between automatic refreshes; 0 is Manual.
-    ///   - gatewayFound: whether the last finished refresh found a gateway; nil before the first one finishes.
+    /// The first that applies, in this order: offline, cellular, scanning, manual, live. What stops
+    /// the app watching the local network comes before what it is doing.
+    /// - Parameter autoRefreshInterval: seconds between automatic refreshes; 0 is Manual.
     static func resolve(
         isConnected: Bool,
         connectionType: ConnectionType,
         isScanning: Bool,
-        autoRefreshInterval: Int,
-        gatewayFound: Bool?
+        autoRefreshInterval: Int
     ) -> MonitoringBadgeState {
         guard isConnected else { return .offline }
         if connectionType == .cellular { return .cellular }
         if isScanning { return .scanning }
-        if gatewayFound == false { return .noGateway }
         return autoRefreshInterval > 0 ? .live : .manual
     }
 }
