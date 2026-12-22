@@ -230,6 +230,31 @@ final class ShortcutsReturnTests {
         #expect(scans.isEmpty, "the network change scans that network itself")
     }
 
+    private var reading: ShortcutsWiFiReading {
+        ShortcutsWiFiReading(
+            ssid: "Test", bssid: "", rssi: -50, noise: -90, channel: 36, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: time
+        )
+    }
+
+    /// The user ran the shortcut from the Shortcuts app or Siri: only a trip the app started is exempt.
+    @Test func aReadingTheAppDidNotAskForLeavesTheReturnAnOrdinaryOne() async throws {
+        let bridge = WiFiReadingBridge.makeForTesting()
+        move(.inactive, .background)
+        bridge.publish(reading) // what `SaveWiFiReadingIntent` does
+        move(.inactive, .active)
+        #expect(joins == 1)
+        #expect(scans == [1])
+
+        // Nor does a trip of the app's that is over exempt it.
+        let provider = ShortcutsWiFiProvider(bridge: bridge, foregroundReturn: handler) { _ in true }
+        #expect(try await provider.fetchWiFiSignal(timeout: 0.05) == nil)
+        move(.inactive, .background)
+        bridge.publish(reading)
+        move(.inactive, .active)
+        #expect(joins == 2)
+        #expect(scans == [1, 2])
+    }
+
     @Test func theProviderReportsItsTripWhetherOrNotAReadingArrives() async throws {
         let bridge = WiFiReadingBridge.makeForTesting()
         let provider = ShortcutsWiFiProvider(bridge: bridge, foregroundReturn: handler) { [weak self] _ in
@@ -240,9 +265,7 @@ final class ShortcutsReturnTests {
         #expect(scans == [1], "no reading came: an ordinary return")
 
         let waiting = Task { try await provider.fetchWiFiSignal(timeout: 5) }
-        let reading = ShortcutsWiFiReading(
-            ssid: "Test", bssid: "", rssi: -50, noise: -90, channel: 36, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: time
-        )
+        let reading = reading
         let publisher = Task {
             while !Task.isCancelled {
                 bridge.publish(reading)
