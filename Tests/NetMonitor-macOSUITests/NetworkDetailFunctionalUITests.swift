@@ -31,14 +31,19 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         }
     }
 
+    /// The first device row's text.
+    private var firstRowText: XCUIElement {
+        app.staticTexts.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
+        ).firstMatch
+    }
+
     /// First device row in the devices panel. Starts a scan if the panel is empty;
     /// skips when the node's network yields no devices.
     private func firstDeviceRow() throws -> XCUIElement {
         // The row's id is stamped onto each of its children, and the first is the 7 pt presence
         // dot, which can't be clicked. The row's text carries the same id and takes the click.
-        let deviceRow = app.staticTexts.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
-        ).firstMatch
+        let deviceRow = firstRowText
 
         if !deviceRow.waitForExistence(timeout: 5) {
             let scanButton = app.buttons["networkDevicesPanel_button_scan"]
@@ -84,7 +89,7 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
 
     /// The UI-test scan returns fixed devices in well under a second, so the disabled button and
     /// progress bar can come and go between two polls: wait for what the scan leaves behind.
-    func testRescanButtonTriggersScan() {
+    func testScanButtonRunsFirstScan() {
         ensureLocalNetworkDetailVisible()
 
         let scanButton = app.buttons["networkDevicesPanel_button_scan"]
@@ -94,9 +99,7 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         requireExists(emptyState, timeout: 5, message: "Devices panel should be empty before the scan")
         scanButton.click()
 
-        let scanned = app.staticTexts.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
-        ).firstMatch
+        let scanned = firstRowText
         requireExists(scanned, timeout: 45, message: "The scan should list the devices it found")
         XCTAssertTrue(waitForDisappearance(emptyState), "The empty state should give way to the results")
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),

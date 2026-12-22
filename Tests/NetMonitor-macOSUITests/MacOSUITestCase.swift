@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import ImageIO
 import XCTest
@@ -98,9 +99,9 @@ class MacOSUITestCase: XCTestCase {
     /// `target` is another window of the app, such as an open menu; the main window by default.
     func windowAttachment(named name: String, of target: XCUIElement? = nil) -> XCTAttachment? {
         // Never asks: without the permission there is no picture, and no prompt.
-        guard CGPreflightScreenCaptureAccess() else { return skip(name, "no screen-capture permission") }
+        guard CGPreflightScreenCaptureAccess() else { return logSkipped(name, "no screen-capture permission") }
         let window = target ?? app.windows.firstMatch
-        guard window.exists else { return skip(name, "no app window") }
+        guard window.exists else { return logSkipped(name, "no app window") }
         let frame = window.frame
         guard let windowID = uncoveredWindow(at: frame, name: name) else { return nil }
 
@@ -109,16 +110,21 @@ class MacOSUITestCase: XCTestCase {
         let capture = Process()
         capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         capture.arguments = ["-x", "-o", "-l\(windowID)", file.path]
+        let finished = DispatchSemaphore(value: 0)
+        capture.terminationHandler = { _ in finished.signal() }
         do {
             try capture.run()
         } catch {
-            return skip(name, "screencapture did not start: \(error.localizedDescription)")
+            return logSkipped(name, "screencapture did not start: \(error.localizedDescription)")
         }
-        capture.waitUntilExit()
+        guard finished.wait(timeout: .now() + 10) == .success else {
+            capture.terminate()
+            return logSkipped(name, "screencapture did not finish")
+        }
         guard capture.terminationStatus == 0, let data = try? Data(contentsOf: file),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return skip(name, "screencapture wrote no picture (status \(capture.terminationStatus))")
+            return logSkipped(name, "screencapture wrote no picture (status \(capture.terminationStatus))")
         }
         guard uncoveredWindow(at: frame, name: name) == windowID else { return nil }
 
@@ -128,7 +134,7 @@ class MacOSUITestCase: XCTestCase {
         return attachment
     }
 
-    private func skip(_ name: String, _ reason: String) -> XCTAttachment? {
+    private func logSkipped(_ name: String, _ reason: String) -> XCTAttachment? {
         print("Screenshot '\(name)' skipped: \(reason)")
         return nil
     }
@@ -136,23 +142,27 @@ class MacOSUITestCase: XCTestCase {
     /// The window number of the app's window at `frame` when nothing lies on it.
     private func uncoveredWindow(at frame: CGRect, name: String) -> Int? {
         guard let found = appWindow(at: frame) else {
-            _ = skip(name, "app window not listed")
+            _ = logSkipped(name, "app window not listed")
             return nil
         }
         guard found.above.isEmpty else {
-            _ = skip(name, found.above.joined(separator: ", "))
+            _ = logSkipped(name, found.above.joined(separator: ", "))
             return nil
         }
         return found.number
     }
+
+    /// The app, and the name isolated test-host builds give it. Matching by name would also take in
+    /// the UI test runner.
+    private static let appBundleIDs = ["com.netmonitor.NetMonitor", "com.netmonitor.NetMonitor.xcuitest"]
 
     /// The app's window at `frame`, with the owner and bounds of each window of another process
     /// above it; nil when it can't be told apart. The list needs no permission: no titles, no contents.
     private func appWindow(at frame: CGRect) -> (number: Int, above: [String])? {
         // Front to back.
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        let processes = Set(windows.filter { ($0[kCGWindowOwnerName as String] as? String)?.hasPrefix("NetMonitor") == true }
-            .compactMap { $0[kCGWindowOwnerPID as String] as? Int })
+        let processes = Set(Self.appBundleIDs.flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:))
+            .map { Int($0.processIdentifier) })
         // With a second NetMonitor running, its window could be taken for the one under test.
         guard processes.count == 1, let appProcess = processes.first else { return nil }
         var above: [String] = []
