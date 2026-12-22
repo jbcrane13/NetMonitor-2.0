@@ -18,8 +18,7 @@ final class DeviceRecordUpdater {
     private let clock: @MainActor () -> Date
     /// Called after a scan is saved and recorded, with the networks it saved and its devices, so
     /// presence is read again (#583) and the saved-device count and widget are published (#594).
-    /// Called with a reconciled scan's networks, devices and date (`lastScanDate` when it finished).
-    private let onSaved: @MainActor (Set<UUID>, [DiscoveredDevice], Date) -> Void
+    private let onSaved: @MainActor (Set<UUID>, [DiscoveredDevice]) -> Void
     /// The one guard (#628): a completed scan's token, checked right before it is reconciled. A
     /// scan whose token is current also establishes the network for Ask's pings (#579), since every
     /// join invalidates tokens.
@@ -57,7 +56,7 @@ final class DeviceRecordUpdater {
         currentNetworkProfileID: @escaping @MainActor () -> UUID?,
         clock: @escaping @MainActor () -> Date = Date.init,
         joinClock: NetworkJoinClock = .shared,
-        onSaved: @escaping @MainActor (Set<UUID>, [DiscoveredDevice], Date) -> Void = { _, _, _ in }
+        onSaved: @escaping @MainActor (Set<UUID>, [DiscoveredDevice]) -> Void = { _, _ in }
     ) {
         self.joinClock = joinClock
         self.discoveryService = discoveryService
@@ -126,7 +125,7 @@ final class DeviceRecordUpdater {
                 if let token = scan.token {
                     joinClock.scanReconciled(token, at: scan.reconciledAt)
                 }
-                onSaved(Set(scan.devices.compactMap { $0.networkProfileID ?? scan.network }), scan.devices, scan.date)
+                onSaved(Set(scan.devices.compactMap { $0.networkProfileID ?? scan.network }), scan.devices)
                 continue
             }
             pending[0].attempts += 1

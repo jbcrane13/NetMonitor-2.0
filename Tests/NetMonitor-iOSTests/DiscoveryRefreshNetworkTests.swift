@@ -24,11 +24,6 @@ struct DiscoveryRefreshNetworkTests {
         var value = 0
     }
 
-    @MainActor
-    private final class Outcomes {
-        var values: [Bool] = []
-    }
-
     /// The quiet period before a replacement: over when the test says so.
     private final class Quiet: @unchecked Sendable {
         private let lock = NSLock()
@@ -49,7 +44,6 @@ struct DiscoveryRefreshNetworkTests {
         }
     }
 
-    /// Ends every scan (and quiet period) until `requests` have returned, so a failing run ends too.
     /// Starts `work` and returns once it has run to its first wait: the test and the work share
     /// the main actor, so the test goes on only when the work has suspended.
     private func waiting(_ work: @escaping @MainActor () async -> Void) async -> Task<Void, Never> {
@@ -62,6 +56,7 @@ struct DiscoveryRefreshNetworkTests {
         return task
     }
 
+    /// Ends every scan (and quiet period) until `requests` have returned, so a failing run ends too.
     private func end(_ requests: [Task<Void, Never>], _ quiet: Quiet? = nil) async {
         let opener = Task {
             while !Task.isCancelled {
@@ -134,7 +129,7 @@ struct DiscoveryRefreshNetworkTests {
 
     private func recovery(_ quiet: Quiet, _ refresh: DiscoveryRefresh) -> ScanRecovery {
         let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
-        recovery.rescan = { profile in Task { await refresh.replaceDroppedScan(of: profile) } }
+        refresh.runReplacements(for: recovery)
         discovery.onDropped = { recovery.scanDropped($0) }
         return recovery
     }
@@ -159,29 +154,6 @@ struct DiscoveryRefreshNetworkTests {
         await end([manual], quiet)
 
         #expect(scanned == [nil, Self.branch.id, nil], "the manual network's scan does not cover the phone's network")
-    }
-
-    @Test(.timeLimit(.minutes(1))) func aDroppedLocalScansReplacementIsNotRunAfterAnotherScanOfThePhonesNetwork() async {
-        let quiet = Quiet()
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
-        _ = recovery(quiet, refresh)
-        let launch = Task { await refresh.request(.launch) }
-        await waitUntil { discovery.isScanning }
-        discovery.endScan(dropped: true)
-        await launch.value
-
-        // Such as the Tools scan, started during the quiet period.
-        let other = Task { await discovery.scanNetwork(profile: nil) }
-        await waitUntil { discovery.isScanning }
-        quiet.end()
-        await waitUntil({ discovery.scans.count > 2 }, timeout: .milliseconds(100))
-        discovery.endScan()
-        await other.value
-        await waitUntil({ discovery.scans.count > 2 }, timeout: .milliseconds(200))
-        let started = discovery.scans.count
-        await end([], quiet)
-
-        #expect(started == 2, "that scan is the replacement")
     }
 
     @Test(.timeLimit(.minutes(1))) func aManualNetworksScanEndedByANetworkChangeIsScannedAgainAfterTheNewNetwork() async {
@@ -383,34 +355,6 @@ struct DiscoveryRefreshNetworkTests {
 
         #expect(scanned == [before.id, Self.branch.id], "a network someone picked is never swapped for the phone's")
         #expect(result.scanned?.network?.id == Self.branch.id)
-    }
-
-    @Test func aNetworkChangeScanStandsInForThePhonesNetworksReplacement() async {
-        let superseded = Count()
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, willScan: { superseded.value += 1 }, rescan: { _ in })
-        refresh.allowsAutomaticScan = { _ in true }
-
-        await refresh.networkChanged(to: Self.local(2))
-
-        #expect(superseded.value == 1, "as before any automatic scan of the phone's network")
-    }
-
-    // MARK: - What a replacement reports
-
-    @Test(.timeLimit(.minutes(1))) func aReplacementReportsWhetherItsNetworkWasScannedToTheEnd() async {
-        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
-        let outcomes = Outcomes()
-        let completed = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch) != nil) }
-        discovery.endScan()
-        await completed.value
-        let dropped = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: Self.branch) != nil) }
-        discovery.endScan(dropped: true)
-        await dropped.value
-        let refused = await waiting { await outcomes.values.append(refresh.replaceDroppedScan(of: nil, admit: { false }) != nil) }
-        await refused.value
-
-        #expect(outcomes.values == [true, false, false])
-        #expect(discovery.scans.map { $0?.id } == [Self.branch.id, Self.branch.id], "one not admitted starts no scan")
     }
 
     // MARK: - What a scan asked for reports

@@ -148,20 +148,7 @@ struct NetmonitorApp: App {
     /// scanned or the network the phone is on now. Not under unit tests.
     private func startScanRecovery() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        let refresh = environment.discoveryRefresh
-        ScanRecovery.shared.rescan = { profile in
-            Task {
-                // One retracted since it finished is reported by the drop it raises, not as completed.
-                if let scan = await refresh.replaceDroppedScan(of: profile, admit: { ScanRecovery.shared.admitReplacement(of: profile) }),
-                   refresh.isCurrent(scan) {
-                    ScanRecovery.shared.replacementCompleted(of: profile, scan: scan)
-                }
-            }
-        }
-        // The UI-test devices carry the UI-test network's ID.
-        ScanRecovery.shared.phonesNetwork = {
-            UITestFakeDeviceFeed.isEnabled ? UITestBootstrap.networkProfileID : CurrentNetwork.detected()?.id
-        }
+        environment.discoveryRefresh.runReplacements(for: .shared)
         DeviceDiscoveryService.shared.onScanDropped = { ScanRecovery.shared.scanDropped($0) }
     }
 
@@ -194,9 +181,9 @@ struct NetmonitorApp: App {
             // network the phone has left (#589).
             currentNetworkProfileID: { CurrentNetwork.detected()?.id },
             clock: UITestBootstrap.scanClock ?? Date.init,
-            onSaved: { [presence, sharedModelContainer] networks, devices, date in
-                // Rows were reconciled: those networks' replacements are no longer owed (#628).
-                ScanRecovery.shared.scanSaved(networks: networks, date: date)
+            onSaved: { [presence, sharedModelContainer] networks, devices in
+                // Rows were reconciled: a new replacement chain (#628).
+                ScanRecovery.shared.scanSaved()
                 presence.refresh()
                 // The dashboard count and the widget, from the saved devices this scan updated (#594).
                 SavedDeviceSummaryModel.shared.publish(
@@ -327,10 +314,6 @@ struct NetmonitorApp: App {
                         networkChanged: { networkChangeMonitor?.checkNow() ?? false },
                         refresh: { Task { await environment.discoveryRefresh.request(.foregroundReturn) } }
                     )
-                    // A manual network's replacement that could not start in the background (#718).
-                    if phase == .active {
-                        ScanRecovery.shared.returnedToForeground()
-                    }
                     // Save events still waiting for the write debounce before iOS suspends the app (#491).
                     if phase == .background {
                         NetworkEventService.shared.flush()

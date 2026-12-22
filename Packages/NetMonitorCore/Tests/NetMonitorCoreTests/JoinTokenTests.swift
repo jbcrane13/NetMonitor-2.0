@@ -151,27 +151,6 @@ struct ReplacementScansTests {
         #expect(started == 1)
     }
 
-    /// #718: a replacement reported as started that could not start after all (its turn came in
-    /// the background) gives its attempt back, so the network is still owed both.
-    @Test func aReturnedAttemptCanBeUsedAgain() async {
-        let gate = Gate()
-        let replacements = ReplacementScans(generation: JoinGeneration()) { _ in await gate.sleep() }
-        var started = 0
-        for round in 1...3 {
-            replacements.scanDropped { started += 1
-            return true
-            }
-            await sleeping(gate)
-            gate.release()
-            await waitUntil { started == round }
-            replacements.returnAttempt()
-        }
-        #expect(started == 3, "more than maxAttempts: each one was given back")
-        #expect(replacements.attempts == 0)
-        replacements.returnAttempt()
-        #expect(replacements.attempts == 0, "never below none")
-    }
-
     @Test func itWaitsWhileThePathKeepsChanging() async {
         let generation = JoinGeneration()
         generation.notePathUpdate()

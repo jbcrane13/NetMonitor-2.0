@@ -106,12 +106,6 @@ public final class ReplacementScans {
         return true
     }
 
-    /// A replacement `start` reported as started could not start after all (its turn came with the
-    /// app in the background): its attempt is given back.
-    public func returnAttempt() {
-        attempts = max(0, attempts - 1)
-    }
-
     /// A scan saved, or the user started one: a new chain, and a replacement still waiting is no
     /// longer needed.
     public func reset() {

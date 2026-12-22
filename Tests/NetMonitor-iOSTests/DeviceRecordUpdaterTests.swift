@@ -121,7 +121,7 @@ final class DeviceRecordUpdaterTests {
         var saves = 0
         let updater = try DeviceRecordUpdater(
             discoveryService: discovery, reconciler: makeReconciler(context), currentNetworkProfileID: { self.home },
-            clock: { clock.now }, joinClock: join, onSaved: { _, _, _ in saves += 1 }
+            clock: { clock.now }, joinClock: join, onSaved: { _, _ in saves += 1 }
         )
         let unfiled = DiscoveredDevice(
             ipAddress: "192.168.9.10", hostname: "host-0", vendor: nil, macAddress: "AA:00:00:00:09:00",

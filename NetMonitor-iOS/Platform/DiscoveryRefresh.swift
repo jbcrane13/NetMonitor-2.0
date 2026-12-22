@@ -33,7 +33,6 @@ final class DiscoveryRefresh {
     private let discovery: any DeviceDiscoveryServiceProtocol
     private let network: @MainActor () -> NetworkProfile?
     private let now: () -> Date
-    private let willScan: @MainActor () -> Void
     private let rescan: @MainActor (NetworkProfile?) async -> Void
     /// Whether the app may start a scan by itself for a trigger (`automaticScanAllowed`). Entering
     /// the Map is the user's own move and is not asked about.
@@ -47,20 +46,17 @@ final class DiscoveryRefresh {
 
     /// - Parameters:
     ///   - network: the network to scan; nil scans the subnet the phone detects.
-    ///   - willScan: called right before each scan starts.
     ///   - rescan: scans a network the phone just joined, ending a scan of the one it left.
     init(
         discovery: any DeviceDiscoveryServiceProtocol,
         network: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         now: @escaping () -> Date = Date.init,
-        willScan: @escaping @MainActor () -> Void = {},
         rescan: (@MainActor (NetworkProfile?) async -> Void)? = nil
     ) {
         self.rescan = rescan ?? { await discovery.scanNetwork(profile: $0) }
         self.discovery = discovery
         self.network = network
         self.now = now
-        self.willScan = willScan
     }
 
     /// Whether the app may start a scan by itself (launch, return, network change): never without a
@@ -90,9 +86,6 @@ final class DiscoveryRefresh {
     /// The phone joined `profile`'s network: scans it, unless automatic scans are not allowed yet.
     func networkChanged(to profile: NetworkProfile?) async {
         guard allowsAutomaticScan(.networkChange) else { return }
-        // As before any automatic scan of the phone's network: it stands in for that network's
-        // replacement scan.
-        willScan()
         await rescan(profile)
     }
 
@@ -137,31 +130,12 @@ final class DiscoveryRefresh {
         discovery.scanIsCurrent(scan)
     }
 
-    /// Scans again for a scan that was dropped (#628): the manual network it scanned, or with nil
-    /// the network the phone is on. Either waits its turn behind a running scan, which may be of
-    /// another network. A scan of the phone's network that ran to the end meanwhile is the
-    /// replacement for it.
-    ///
-    /// `admit` is asked right before the scan starts, with no suspension between: the app may have
-    /// left the foreground while the replacement waited, and then no scan starts. Returns the scan
-    /// of that network that ran to the end: this one, or one it waited behind.
-    @discardableResult
-    func replaceDroppedScan(of manual: NetworkProfile?, admit: @MainActor () -> Bool = { true }) async -> FinishedScan? {
-        let last = discovery.lastScanDate
-        await turn()
-        if let date = discovery.lastScanDate, date != last, lastScanCovers(manual) {
-            // The scan it waited behind: the last one published, so these are that scan's.
-            return FinishedScan(date: date, token: discovery.completedScanToken, devices: discovery.completedScanDevices)
+    /// Runs the replacement scans `recovery` asks for (#628): of the manual network the dropped scan
+    /// scanned, or with nil the network the phone is on now.
+    func runReplacements(for recovery: ScanRecovery) {
+        recovery.rescan = { [self] profile in
+            Task { await discovery.scanNetwork(profile: profile ?? network()) }
         }
-        guard admit() else { return nil }
-        return await discovery.scan(profile: manual ?? network()).finished
-    }
-
-    /// Whether the last scan that ran to the end, still current, was of `manual`, or with nil of
-    /// the phone's network.
-    private func lastScanCovers(_ manual: NetworkProfile?) -> Bool {
-        guard let manual else { return lastScanIsOfThePhonesNetwork }
-        return discovery.lastScanIsCurrent && discovery.completedScanToken?.networkID == manual.id
     }
 
     /// Whether the last scan that ran to the end was of the network the phone is on and is still
@@ -221,7 +195,6 @@ final class DiscoveryRefresh {
             // A return that arrived while this waited is covered by the scan starting now; one
             // that arrives during it still gets one more.
             scansAgain = false
-            willScan()
             await discovery.scanNetwork(profile: network())
         } while scansAgain
         // Cleared in the same main-actor turn as the loop's last check, so no request joins a

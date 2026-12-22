@@ -118,9 +118,9 @@ struct DiscoveryRefreshTests {
 
     private let discovery = GatedDiscoveryService()
 
-    private func makeRefresh(network: NetworkProfile? = nil, willScan: @escaping @MainActor () -> Void = {}) -> DiscoveryRefresh {
+    private func makeRefresh(network: NetworkProfile? = nil) -> DiscoveryRefresh {
         discovery.clock = { Self.now }
-        return DiscoveryRefresh(discovery: discovery, network: { network }, now: { Self.now }, willScan: willScan)
+        return DiscoveryRefresh(discovery: discovery, network: { network }, now: { Self.now })
     }
 
     /// Makes the request and ends the one scan it may start; returns how many scans started.
@@ -421,36 +421,6 @@ struct DiscoveryRefreshTests {
         await returned.value
         #expect(discovery.scans.count == 1)
     }
-
-    @Test func theScanAfterADroppedOneReplacesScanRecoverysReplacement() async {
-        let (quiet, endQuiet) = AsyncStream<Void>.makeStream()
-        let recovery = ScanRecovery(
-            generation: JoinGeneration(),
-            quietSleep: { _ in
-                for await _ in quiet { return }
-            },
-            isActive: { true }
-        )
-        var replacements = 0
-        recovery.rescan = { _ in replacements += 1 }
-        discovery.onDropped = { _ in recovery.scanDropped(nil) }
-        let refresh = makeRefresh(willScan: { recovery.scanSuperseded() })
-
-        let launch = Task { await refresh.request(.launch) }
-        await waitUntil { discovery.isScanning }
-        let returned = Task { await refresh.request(.foregroundReturn) }
-        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
-        discovery.endScan(dropped: true)
-        await waitUntil { discovery.scans.count == 2 && discovery.isScanning }
-        discovery.endScan()
-        await launch.value
-        await returned.value
-
-        endQuiet.yield()
-        await waitUntil({ replacements > 0 }, timeout: .milliseconds(200))
-        #expect(replacements == 0, "one scan after the dropped one, not two")
-        #expect(discovery.scans.count == 2)
-    }
 }
 
 // MARK: - A manual network's dropped scan and a return (#628)
@@ -460,19 +430,10 @@ extension DiscoveryRefreshTests {
     private final class Quiet: @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: [CheckedContinuation<Void, Never>] = []
-        private var started = 0
-
-        /// How many quiet periods have started.
-        var periods: Int {
-            lock.withLock { started }
-        }
 
         func wait() async {
             await withCheckedContinuation { continuation in
-                lock.withLock {
-                    started += 1
-                    waiting.append(continuation)
-                }
+                lock.withLock { waiting.append(continuation) }
             }
         }
 
@@ -489,7 +450,7 @@ extension DiscoveryRefreshTests {
     /// the resume drops it and the return scans the phone's own network. Returns once that scan
     /// runs, with the manual network's replacement waiting out its quiet period.
     private func returnDuringAManualScan(_ recovery: ScanRecovery, _ refresh: DiscoveryRefresh) async -> [Task<Void, Never>] {
-        recovery.rescan = { profile in Task { await refresh.replaceDroppedScan(of: profile) } }
+        refresh.runReplacements(for: recovery)
         discovery.onDropped = { recovery.scanDropped($0) }
         let manual = Task { _ = await refresh.scan(Self.branch) }
         await waitUntil { discovery.isScanning }
@@ -518,7 +479,7 @@ extension DiscoveryRefreshTests {
     @Test(.timeLimit(.minutes(1))) func aReturnDuringAManualNetworksScanStillReplacesThatScan() async {
         let quiet = Quiet()
         let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
-        let refresh = makeRefresh(willScan: { recovery.scanSuperseded() })
+        let refresh = makeRefresh()
         let requests = await returnDuringAManualScan(recovery, refresh)
 
         // The quiet period ends while the scan of the phone's network still runs.
@@ -531,40 +492,5 @@ extension DiscoveryRefreshTests {
         await end(requests, quiet)
 
         #expect(scanned == [Self.branch.id, nil, Self.branch.id], "a scan of the phone's network is not the manual network's replacement")
-    }
-
-    @Test(.timeLimit(.minutes(1))) func aSavedScanOfThePhonesNetworkLeavesAManualNetworksReplacementWaiting() async {
-        let quiet = Quiet()
-        let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
-        let refresh = makeRefresh(willScan: { recovery.scanSuperseded() })
-        let requests = await returnDuringAManualScan(recovery, refresh)
-
-        // The scan of the phone's network ends and is saved before the quiet period is over.
-        discovery.endScan()
-        await waitUntil { !discovery.isScanning }
-        let periods = quiet.periods
-        recovery.scanSaved(networks: [UUID()])
-        // The replacement that is still owed starts its quiet period again.
-        await waitUntil({ quiet.periods > periods }, timeout: .milliseconds(500))
-        quiet.end()
-        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(500))
-        let scanned = discovery.scans.map { $0?.id }
-        await end(requests, quiet)
-
-        #expect(scanned == [Self.branch.id, nil, Self.branch.id])
-    }
-
-    @Test(.timeLimit(.minutes(1))) func aSavedScanOfTheManualNetworkEndsItsReplacement() async {
-        let quiet = Quiet()
-        let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
-        var replacements = 0
-        recovery.rescan = { _ in replacements += 1 }
-        recovery.scanDropped(Self.branch)
-        // Such as the scan button, tapped during the quiet period.
-        recovery.scanSaved(networks: [Self.branch.id])
-        quiet.end()
-        await waitUntil({ replacements > 0 }, timeout: .milliseconds(200))
-        quiet.end()
-        #expect(replacements == 0)
     }
 }
