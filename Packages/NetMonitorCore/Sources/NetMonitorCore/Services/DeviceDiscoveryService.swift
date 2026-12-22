@@ -386,8 +386,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         cachedDevicesByProfileID[before.cacheKey] = before.cached
         cachedTokensByKey[before.cacheKey] = before.cachedToken
         persistCachedDevices()
-        discoveredDevices = before.cached ?? []
-        discoveredDevicesToken = before.cachedToken ?? .unverified
+        // Only while the list is still this scan's: a network change may have cleared it since.
+        if discoveredDevicesToken == token {
+            (discoveredDevices, discoveredDevicesToken) = (before.cached ?? [], before.cachedToken ?? .unverified)
+        }
         beforeLastPublish = nil
         droppedScanCount += 1
         onScanDropped?(profile)
@@ -781,6 +783,7 @@ extension DeviceDiscoveryService {
         // No scan's task is left, and nothing was awaited since: the slot is free to take.
         isScanning = false
         discoveredDevices = []
+        discoveredDevicesToken = .unverified
         scanProgress = 0
         scanPhase = .idle
         guard scans else { return }

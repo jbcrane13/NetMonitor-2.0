@@ -127,8 +127,10 @@ struct DiscoveryRefreshNetworkTests {
 
     // MARK: - A replacement for the phone's network waits its turn (#628)
 
-    private func recovery(_ quiet: Quiet, _ refresh: DiscoveryRefresh) -> ScanRecovery {
-        let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: { true })
+    private func recovery(
+        _ quiet: Quiet, _ refresh: DiscoveryRefresh, isActive: @escaping @MainActor () -> Bool = { true }
+    ) -> ScanRecovery {
+        let recovery = ScanRecovery(generation: JoinGeneration(), quietSleep: { _ in await quiet.wait() }, isActive: isActive)
         refresh.runReplacements(for: recovery)
         discovery.onDropped = { recovery.scanDropped($0) }
         return recovery
@@ -154,6 +156,43 @@ struct DiscoveryRefreshNetworkTests {
         await end([manual], quiet)
 
         #expect(scanned == [nil, Self.branch.id, nil], "the manual network's scan does not cover the phone's network")
+    }
+
+    @MainActor
+    private final class App {
+        var isActive = true
+        var timesAsked = 0
+    }
+
+    /// The app leaves the foreground while the replacement waits behind another scan.
+    @Test(.timeLimit(.minutes(1))) func aReplacementWhoseTurnComesInTheBackgroundStartsNoScan() async {
+        let quiet = Quiet()
+        let app = App()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        _ = recovery(quiet, refresh, isActive: {
+            app.timesAsked += 1
+            return app.isActive
+        })
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        discovery.endScan(dropped: true)
+        await launch.value
+        let manual = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil { discovery.isScanning }
+        // Asked when the scan is dropped, and again when the quiet period ends: from then it waits.
+        await waitUntil {
+            quiet.end()
+            return app.timesAsked == 2
+        }
+        #expect(app.timesAsked == 2)
+
+        app.isActive = false
+        discovery.endScan()
+        await waitUntil({ discovery.scans.count == 3 }, timeout: .milliseconds(200))
+        let scanned = discovery.scans.map { $0?.id }
+        await end([manual], quiet)
+
+        #expect(scanned == [nil, Self.branch.id])
     }
 
     @Test(.timeLimit(.minutes(1))) func aManualNetworksScanEndedByANetworkChangeIsScannedAgainAfterTheNewNetwork() async {
@@ -453,6 +492,46 @@ extension DiscoveryRefreshNetworkTests {
         #expect(await networksScanned(after: .foregroundReturn, in: refresh).isEmpty)
     }
 
+    private static func vpn(_ interface: String) -> NetworkProfile {
+        NetworkProfile(
+            id: UUID(), interfaceName: interface, ipAddress: "10.8.0.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0x0A08_0000, broadcastAddress: 0x0A08_00FF, interfaceAddress: 0x0A08_0007, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .ethernet, name: "VPN", gatewayIP: "10.8.0.1", subnet: "10.8.0.0/24", isLocal: true, discoveryMethod: .auto
+        )
+    }
+
+    /// A VPN's interface is typed as wired and ranks above cellular, so it is the network detected.
+    @Test(.timeLimit(.minutes(1)), arguments: ["utun4", "ipsec0", "ppp0"])
+    func noScanStartsByItselfOnAVPNOverCellular(_ interface: String) async {
+        let tunnel = Self.vpn(interface)
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { tunnel }, detectsSubnet: { false })
+        for trigger in [DiscoveryRefresh.Trigger.launch, .foregroundReturn, .mapEntry] {
+            _ = await networksScanned(after: trigger, in: refresh)
+            #expect(discovery.scans.isEmpty, "\(trigger)")
+        }
+        await end([Task { await refresh.networkChanged(to: tunnel) }])
+        #expect(discovery.scans.isEmpty, "a network change")
+    }
+
+    /// With a VPN on over Wi-Fi both interfaces are up, Wi-Fi first: the network saved, and scanned,
+    /// is the Wi-Fi one.
+    @Test(.timeLimit(.minutes(1))) func aVPNOverWiFiStillScansTheWiFiNetwork() async throws {
+        let suite = "refresh-vpn-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let interfaces = [Self.local(1), Self.vpn("utun4")]
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { interfaces })
+        let wifi = try #require(manager.localProfile)
+        #expect(wifi.interfaceName == "en0")
+        let refresh = DiscoveryRefresh(discovery: discovery, network: {
+            CurrentNetwork.detected(active: { interfaces }, saved: { NetworkProfileManager.savedLocalProfile(in: defaults) })
+        }, detectsSubnet: { false })
+        #expect(await networksScanned(after: .launch, in: refresh) == [wifi.id])
+        #expect(await networksScanned(after: .foregroundReturn, in: refresh) == [wifi.id, wifi.id])
+    }
+
     @Test(.timeLimit(.minutes(1))) func leavingWiFiForCellularStartsNoScan() async {
         let phone = Phone()
         let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
@@ -468,10 +547,10 @@ extension DiscoveryRefreshNetworkTests {
     /// A Wi-Fi scan dropped by leaving for cellular asks for a replacement of the phone's network.
     @Test(.timeLimit(.minutes(1))) func aDroppedScanIsNotReplacedOnCellular() async {
         let refresh = DiscoveryRefresh(discovery: discovery, network: { Self.cellular }, detectsSubnet: { false })
-        await end([Task { await refresh.runReplacement(of: nil) }])
+        await end([Task { await refresh.runReplacement(of: nil, isActive: { true }) }])
         #expect(discovery.scans.isEmpty)
 
-        await end([Task { await refresh.runReplacement(of: Self.branch) }])
+        await end([Task { await refresh.runReplacement(of: Self.branch, isActive: { true }) }])
         #expect(discovery.scans.map { $0?.id } == [Self.branch.id], "a network picked by hand may be reached another way")
     }
 
@@ -503,7 +582,7 @@ extension DiscoveryRefreshNetworkTests {
         phone.network = Self.local(1)
         let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
         let manual = await waiting { _ = await refresh.scan(Self.branch) }
-        let replacement = await waiting { await refresh.runReplacement(of: nil) }
+        let replacement = await waiting { await refresh.runReplacement(of: nil, isActive: { true }) }
         phone.network = Self.cellular
         await end([manual, replacement])
         #expect(discovery.scans.map { $0?.id } == [Self.branch.id])

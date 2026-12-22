@@ -435,7 +435,7 @@ final class BackgroundTaskService {
                DeviceDiscoveryService.shared.completedScanDevices, macSightings: DeviceDiscoveryService.shared.completedScanMacSightings,
                scanDate: scanDate, network: network?.id
            ) {
-            ScanRecovery.shared.scanSaved()
+            ScanRecovery.shared.scanSaved(network.map { [$0.id] } ?? [])
         }
         await deviceEventAlertsPosted()
     }

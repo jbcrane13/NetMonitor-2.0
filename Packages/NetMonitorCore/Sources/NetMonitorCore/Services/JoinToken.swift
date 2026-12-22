@@ -67,6 +67,7 @@ public final class ReplacementScans {
     /// Replacements started or waiting in this chain.
     public private(set) var attempts = 0
     private var pending: Task<Void, Never>?
+    public var isWaiting: Bool { pending != nil }
     private let generation: JoinGeneration
     private let sleep: @Sendable (Duration) async -> Void
 

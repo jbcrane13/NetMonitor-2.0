@@ -183,7 +183,7 @@ struct NetmonitorApp: App {
             clock: UITestBootstrap.scanClock ?? Date.init,
             onSaved: { [presence, sharedModelContainer] networks, devices in
                 // Rows were reconciled: a new replacement chain (#628).
-                ScanRecovery.shared.scanSaved()
+                ScanRecovery.shared.scanSaved(networks)
                 presence.refresh()
                 // The dashboard count and the widget, from the saved devices this scan updated (#594).
                 SavedDeviceSummaryModel.shared.publish(

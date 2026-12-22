@@ -140,18 +140,18 @@ final class DiscoveryRefresh {
     /// scanned, or with nil the network the phone is on now. Each waits its turn as any scan asked
     /// for does: a return's scan may be running, during which the service would ignore it (#718).
     func runReplacements(for recovery: ScanRecovery) {
-        recovery.rescan = { [self] profile in
+        recovery.rescan = { [self, isActive = recovery.isActive] profile in
             guard profile != nil || isOnLocalNetwork else { return false }
-            Task { await runReplacement(of: profile) }
+            Task { await runReplacement(of: profile, isActive: isActive) }
             return true
         }
     }
 
-    /// The replacement of a dropped scan of `profile`: none of the phone's network when, its turn
-    /// come, the phone is on no local one.
-    func runReplacement(of profile: NetworkProfile?) async {
+    /// The replacement of a dropped scan of `profile`: none when, its turn come, the app has left the
+    /// foreground, nor of the phone's network when the phone is on no local one.
+    func runReplacement(of profile: NetworkProfile?, isActive: @MainActor () -> Bool) async {
         await turn()
-        guard profile != nil || isOnLocalNetwork else { return }
+        guard isActive(), profile != nil || isOnLocalNetwork else { return }
         await scan(profile)
     }
 
@@ -203,7 +203,10 @@ final class DiscoveryRefresh {
     /// find nothing, and publish that as the latest scan, to the widget too. The cellular interface
     /// is saved as the local network when it is the only one, and is not one to scan.
     private var isOnLocalNetwork: Bool {
-        network().map { $0.connectionType != .cellular } ?? detectsSubnet()
+        guard let network = network() else { return detectsSubnet() }
+        // A VPN's interface is typed as wired and ranks above cellular, so without Wi-Fi it is the one saved.
+        let isTunnel = ["utun", "ipsec", "ppp"].contains { network.interfaceName.hasPrefix($0) }
+        return network.connectionType != .cellular && !isTunnel
     }
 
     private func run() async {

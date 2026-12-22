@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 import NetMonitorCore
-import NetworkScanKit
 
 /// Lists the port forwards the router opened through UPnP (#400). Read-only.
 ///
@@ -135,17 +134,13 @@ struct PortForwardsToolView: View {
 
     // MARK: - Loading
 
-    private func load() {
-        state.load(interface: "en0", deviceNames: Self.names(grouped: groupedRows, scanned: env.deviceDiscovery.discoveredDevices))
-    }
-
     /// Each address's name: a device of several interfaces by its device's name at every address
     /// (#594), else the scan's.
-    static func names(grouped: [LocalDevice], scanned: [DiscoveredDevice]) -> [String: String] {
-        var names = GroupedDeviceNames.byAddress(grouped)
-        for device in scanned where names[device.ipAddress] == nil {
+    private func load() {
+        var names = GroupedDeviceNames.byAddress(groupedRows)
+        for device in env.deviceDiscovery.discoveredDevices where names[device.ipAddress] == nil {
             names[device.ipAddress] = device.displayName == device.ipAddress ? nil : device.displayName
         }
-        return names
+        state.load(interface: "en0", deviceNames: names)
     }
 }

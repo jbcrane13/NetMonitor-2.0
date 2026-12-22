@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import SwiftData
 import Testing
 @testable import NetMonitor_iOS
 
@@ -179,13 +180,15 @@ struct DiscoveryRefreshStuckScanTests {
     // MARK: - Leaving a network without joining one to scan
 
     /// A service whose every scan finds the printer, with one scan of `home` done.
-    private func serviceThatScanned(_ home: NetworkProfile, _ scans: Scans) async throws -> DeviceDiscoveryService {
+    private func serviceThatScanned(
+        _ home: NetworkProfile, _ scans: Scans, joinClock: NetworkJoinClock = .forTests
+    ) async throws -> DeviceDiscoveryService {
         let defaults = try #require(UserDefaults(suiteName: "refresh-leaving-\(UUID().uuidString)"))
         let printer = DiscoveredDevice(
             ipAddress: "10.0.1.20", hostname: "Home Printer", vendor: nil, macAddress: nil, latency: 1,
             discoveredAt: Date(), source: .local
         )
-        let service = DeviceDiscoveryService(userDefaults: defaults, joinClock: .forTests, surroundings: .isolated) { _, _ in
+        let service = DeviceDiscoveryService(userDefaults: defaults, joinClock: joinClock, surroundings: .isolated) { _, _ in
             let gate = Gate()
             scans.gates.append(gate)
             return ScanPipeline(steps: [ScanPipeline.Step(phases: [GatedPhase(gate: gate, finds: printer)], concurrent: false)])
@@ -239,7 +242,7 @@ struct DiscoveryRefreshStuckScanTests {
         #expect(service.lastScanDate == lastScan)
     }
 
-    @Test(.timeLimit(.minutes(1))) func portForwardsNamesNoDeviceOfTheWiFiLeftForCellular() async throws {
+    @Test(.timeLimit(.minutes(1))) func leavingWiFiForCellularClearsAFinishedScansDevices() async throws {
         let scans = Scans()
         let home = Self.network(1)
         let service = try await serviceThatScanned(home, scans)
@@ -249,14 +252,48 @@ struct DiscoveryRefreshStuckScanTests {
             discovery: service, network: { phone.network }, detectsSubnet: { false },
             rescan: { await service.rescanAfterNetworkChange(profile: $0, scans: $1) }
         )
-        #expect(PortForwardsToolView.names(grouped: [], scanned: service.discoveredDevices) == ["10.0.1.20": "Home Printer"])
+        #expect(service.discoveredDevices.map(\.ipAddress) == ["10.0.1.20"])
 
         phone.network = Self.cellular()
         let change = Task { await refresh.networkChanged(to: phone.network) }
         #expect(await finishes(nil, change), "nothing to wait for: no scan was started")
-        #expect(PortForwardsToolView.names(grouped: [], scanned: service.discoveredDevices).isEmpty)
+        #expect(service.discoveredDevices.isEmpty)
         #expect(scans.gates.count == 1, "no scan of the cellular interface")
         #expect(await finishes(scans, change))
+    }
+
+    /// A scan published just before the switch and not saved yet: the updater takes it back only
+    /// after the list was cleared.
+    @Test(.timeLimit(.minutes(1))) func aScanTakenBackAfterTheSwitchToCellularLeavesTheListEmpty() async throws {
+        let scans = Scans()
+        let home = Self.network(1)
+        let clock = NetworkJoinClock.forTests
+        let service = try await serviceThatScanned(home, scans, joinClock: clock)
+        let firstScan = service.lastScanDate
+        let schema = Schema([LocalDevice.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let history = try ScanHistory(defaults: #require(UserDefaults(suiteName: "refresh-retract-\(UUID().uuidString)")))
+        let updater = DeviceRecordUpdater(
+            discoveryService: service, reconciler: ScanReconciler(context: container.mainContext, history: history),
+            currentNetworkProfileID: { nil }, joinClock: clock
+        )
+        let phone = Phone()
+        phone.network = home
+        let refresh = DiscoveryRefresh(
+            discovery: service, network: { phone.network }, detectsSubnet: { false },
+            rescan: { await service.rescanAfterNetworkChange(profile: $0, scans: $1) }
+        )
+        #expect(await finishes(scans, Task { await service.scanNetwork(profile: home) }))
+        #expect(service.lastScanDate != firstScan)
+
+        clock.noteResume()
+        phone.network = Self.cellular()
+        #expect(await finishes(nil, Task { await refresh.networkChanged(to: phone.network) }))
+        #expect(service.discoveredDevices.isEmpty)
+        updater.handleScanChange()
+
+        #expect(service.lastScanDate == firstScan, "the scan was taken back")
+        #expect(service.discoveredDevices.isEmpty, "the Wi-Fi network's devices stay gone")
     }
 
     @MainActor
