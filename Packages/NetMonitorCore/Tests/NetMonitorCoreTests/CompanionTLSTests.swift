@@ -103,10 +103,13 @@ struct CompanionTLSLoopbackTests {
         })
         defer { harness.stop() }
 
-        _ = await harness.connect(client: unpinnedClient, pinning: mac.pin)
+        let marker = try CompanionMessage.error(ErrorPayload(code: "X", message: "unpinned-client-marker"))
+            .encodeLengthPrefixed()
+        _ = await harness.connect(client: unpinnedClient, pinning: mac.pin, sending: marker)
         #expect(await harness.nextServerSession(timeout: .milliseconds(500)) == nil)
         #expect(await harness.serverFailures() >= 1)
         #expect(pinDecisions.with { $0[unpinnedClient.pin] } == false)
+        #expect(await harness.nextServerBytes(timeout: .milliseconds(500)).isEmpty)
     }
 
     @Test("A client without a certificate is refused")
