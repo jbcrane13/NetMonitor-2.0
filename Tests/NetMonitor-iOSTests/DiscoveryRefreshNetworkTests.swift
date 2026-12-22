@@ -426,4 +426,42 @@ extension DiscoveryRefreshNetworkTests {
 
         #expect(await networksScanned(after: .mapEntry, in: refresh) == [nil, home.id])
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [DiscoveryRefresh.Trigger.launch, .foregroundReturn, .mapEntry])
+    func noScanStartsByItselfWithoutALocalNetwork(_ trigger: DiscoveryRefresh.Trigger) async {
+        let phone = Phone()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { phone.network }, detectsSubnet: { false })
+        #expect(await networksScanned(after: trigger, in: refresh).isEmpty, "there is only a guessed subnet to scan")
+
+        // The next request is not held up by the one that had nothing to scan.
+        phone.network = Self.local(1)
+        #expect(await networksScanned(after: trigger, in: refresh) == [phone.network?.id])
+    }
+
+    /// The profile manager saves the cellular interface as the local network when it is the only one.
+    @Test(.timeLimit(.minutes(1))) func noScanStartsByItselfOnCellular() async {
+        let cellular = NetworkProfile(
+            id: UUID(), interfaceName: "pdp_ip0", ipAddress: "10.80.3.7",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0x0A50_0307, broadcastAddress: 0x0A50_0307, interfaceAddress: 0x0A50_0307, netmask: 0xFFFF_FFFF
+            ),
+            connectionType: .cellular, name: "Cellular", gatewayIP: "10.80.3.7", subnet: "10.80.3.7/32", isLocal: true, discoveryMethod: .auto
+        )
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { cellular }, detectsSubnet: { false })
+        #expect(await networksScanned(after: .launch, in: refresh).isEmpty)
+        #expect(await networksScanned(after: .foregroundReturn, in: refresh).isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aWiFiNetworkNotSavedYetIsStillScanned() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, detectsSubnet: { true })
+        #expect(await networksScanned(after: .launch, in: refresh) == [nil])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScanSomeoneAskedForRunsWithoutALocalNetwork() async {
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil }, detectsSubnet: { false })
+        let asked = Task { _ = await refresh.scan(Self.branch) }
+        await waitUntil({ discovery.isScanning }, timeout: .milliseconds(200))
+        await end([asked])
+        #expect(discovery.scans.map { $0?.id } == [Self.branch.id], "a network picked by hand may be reached another way")
+    }
 }

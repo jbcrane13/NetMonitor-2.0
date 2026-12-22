@@ -32,6 +32,7 @@ final class DiscoveryRefresh {
 
     private let discovery: any DeviceDiscoveryServiceProtocol
     private let network: @MainActor () -> NetworkProfile?
+    private let detectsSubnet: @MainActor () -> Bool
     private let now: () -> Date
     private let rescan: @MainActor (NetworkProfile?) async -> Void
     /// Whether the app may start a scan by itself for a trigger (`automaticScanAllowed`). Entering
@@ -46,16 +47,19 @@ final class DiscoveryRefresh {
 
     /// - Parameters:
     ///   - network: the network to scan; nil scans the subnet the phone detects.
+    ///   - detectsSubnet: whether the phone's Wi-Fi has a subnet to scan when `network` has none.
     ///   - rescan: scans a network the phone just joined, ending a scan of the one it left.
     init(
         discovery: any DeviceDiscoveryServiceProtocol,
         network: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
+        detectsSubnet: @escaping @MainActor () -> Bool = { true },
         now: @escaping () -> Date = Date.init,
         rescan: (@MainActor (NetworkProfile?) async -> Void)? = nil
     ) {
         self.rescan = rescan ?? { await discovery.scanNetwork(profile: $0) }
         self.discovery = discovery
         self.network = network
+        self.detectsSubnet = detectsSubnet
         self.now = now
     }
 
@@ -182,6 +186,13 @@ final class DiscoveryRefresh {
         }
     }
 
+    /// Whether the phone is on a local network. Without one the service would scan a guessed subnet,
+    /// find nothing, and publish that as the latest scan, to the widget too. The cellular interface
+    /// is saved as the local network when it is the only one, and is not one to scan.
+    private var isOnLocalNetwork: Bool {
+        network().map { $0.connectionType != .cellular } ?? detectsSubnet()
+    }
+
     private func run() async {
         repeat {
             scansAgain = false
@@ -197,6 +208,7 @@ final class DiscoveryRefresh {
             // A return that arrived while this waited is covered by the scan starting now; one
             // that arrives during it still gets one more.
             scansAgain = false
+            guard isOnLocalNetwork else { break }
             await discovery.scanNetwork(profile: network())
         } while scansAgain
         // Cleared in the same main-actor turn as the loop's last check, so no request joins a

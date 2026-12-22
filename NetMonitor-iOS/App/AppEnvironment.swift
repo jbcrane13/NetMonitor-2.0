@@ -119,8 +119,11 @@ final class AppEnvironment {
             scanScheduler: ScanSchedulerService.shared,
             currentNetworkProfileID: networkID,
             connectedNetworkProfileID: connectedNetworkID,
+            // The UI-test discovery names no network in its scans and never touches the host's.
             discoveryRefresh: DiscoveryRefresh(
                 discovery: discovery,
+                network: { fake ? nil : CurrentNetwork.detected() },
+                detectsSubnet: { fake || NetworkUtilities.detectLocalIPv4Network() != nil },
                 // Drops the old network's devices and lets its scan wind down first (#359).
                 rescan: { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: $0) }
             )
