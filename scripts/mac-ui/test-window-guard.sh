@@ -124,6 +124,22 @@ check 'at once' test $((SECONDS - started)) -lt 10
 check 'and the command did not run' test ! -e "$work/ran-auth"
 hide "$auth"
 
+# Stopping the wrapper must end it even when the command ignores SIGINT and SIGTERM.
+bash "$here/with-unlocked-console.sh" bash -c "trap '' INT TERM; echo \$\$ > '$work/stubborn.pid'; exec sleep 60" > "$work/log" 2>&1 &
+stubborn=$!
+for _ in {1..30}; do
+    [[ ! -s "$work/stubborn.pid" ]] || break
+    sleep 1
+done
+check 'the stubborn command is running' kill -0 "$(cat "$work/stubborn.pid")"
+started=$SECONDS
+kill -TERM "$stubborn"
+status=0
+wait "$stubborn" || status=$?
+check 'stopping a run whose command ignores signals: exit 143' test "$status" = 143
+check 'within 30 s' test $((SECONDS - started)) -lt 30
+check 'and that command is gone' stopped "$(cat "$work/stubborn.pid")"
+
 guard_path=$NM_MAC_WINDOW_GUARD
 unset NM_MAC_WINDOW_GUARD
 run true

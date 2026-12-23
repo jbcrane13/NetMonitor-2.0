@@ -101,13 +101,17 @@ wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
 "$@" &
 test_pid=$!
+# Asks the command to stop, then kills it if it ignores both signals: 8 s for each.
 stop_test() {
-    kill -INT "$test_pid" 2>/dev/null || true
-    for _ in {1..8}; do
-        kill -0 "$test_pid" 2>/dev/null || break
-        sleep 1
+    local signal
+    for signal in INT TERM; do
+        kill "-$signal" "$test_pid" 2>/dev/null || true
+        for _ in {1..8}; do
+            kill -0 "$test_pid" 2>/dev/null || break 2
+            sleep 1
+        done
     done
-    kill -TERM "$test_pid" 2>/dev/null || true
+    kill -KILL "$test_pid" 2>/dev/null || true
     wait "$test_pid" 2>/dev/null || true
 }
 trap 'stop_test; exit 130' INT
