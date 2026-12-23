@@ -75,10 +75,10 @@ Paths are at `5995c800`. "Core" is `Packages/NetMonitorCore/Sources/NetMonitorCo
 
 Neither is in any JSON, and neither is listed as a known issue (lead's direction, #767).
 
-- #718 (iOS): add to What's New only if its fix ships: "• The Network Map and device list now refresh when you open NetMonitor or come back to it."
+- #718 (iOS): the fix is #779. The store copy doesn't mention it (Friend's direction).
 - #719 is open. No release copy or PR may say it is fixed. #727 may be mentioned only as "may help, unverified on a device"; the store copy doesn't mention it.
 
-Check the #718 wording against the merged fix. #736's behaviour wasn't reviewed for this copy.
+#736's behaviour wasn't reviewed for this copy.
 
 ## Internal check before submission (not reviewer text)
 
