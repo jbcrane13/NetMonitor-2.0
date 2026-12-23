@@ -302,11 +302,10 @@ extension IOSUITestCase {
         app.tabBars.buttons["Map"].tap()
         let scan = app.buttons["networkMap_button_scan"]
         XCTAssertTrue(scan.waitForExistence(timeout: 8), "The Map should offer a scan", file: file, line: line)
-        // Opening the Map starts a scan of its own, and a tap while it runs is ignored. Its devices
-        // being listed with the button idle means that scan is over.
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "The Map's first scan should list devices", file: file, line: line)
-        XCTAssertTrue(waitForValue("Idle", of: scan, timeout: 30), "The Map's first scan should end", file: file, line: line)
+        // Opening the Map starts a scan of its own, and a tap while it runs is ignored. Wait for that
+        // one to start and then end. (Under UI tests the Map lists nothing, so it scans on every entry.)
+        XCTAssertTrue(waitForValue("Scanning", of: scan, timeout: 15), "The Map's own scan should start", file: file, line: line)
+        XCTAssertTrue(waitForValue("Idle", of: scan, timeout: 30), "The Map's own scan should end", file: file, line: line)
         scan.tap()
         XCTAssertTrue(waitForValue("Scanning", of: scan, timeout: 5), "The tapped scan should start", file: file, line: line)
         app.tabBars.buttons["Dashboard"].tap()
