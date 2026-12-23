@@ -10,7 +10,7 @@ The release code is `5995c800`; the inventory is `git log d54748e1..5995c800`, n
 |---|---|---|
 | whatsNew | We’ve updated the App Store listing to better reflect the network tools available on iPhone and iPad. | • Pair with NetMonitor Pro on your Mac by QR code or typed code. The link is now encrypted. Only paired iPhones and iPads can use companion features. If you used the Mac link before, update both apps and pair again.<br>• Your iPhone or iPad now shows the devices your paired Mac has found.<br>• New Troubleshoot tool: pick a problem and NetMonitor checks your connection step by step and tells you what to try next.<br>• Scan a device's label with the camera to read its serial number and MAC address, then review what was found.<br>• A device with several connections, such as Wi-Fi and Ethernet, can be grouped as one device.<br>• Timeline has Today, 7 Days, 30 Days and All filters, and the dashboard charts your health score over time.<br>• Devices show Online, Offline or Not checked recently, and a saved device goes offline after at least three missed scans and 15 minutes without being seen. NetMonitor also does a better job of keeping each network's saved devices separate.<br>• Fixes: ping replies show their real TTL, tapping a device on the Network Map or in scan results opens its details or says why it can't, and SSL Monitor shows the certificate issuer.<br>• With iOS 27 and Apple Intelligence: ask questions about your network in plain words, describe a problem to Troubleshoot, get explanations of tool results, type alert rules in plain English, get maker and model suggestions from a device label, read a modem's status lights from a photo on devices that support on-device image recognition, and see short summaries on the dashboard and in PDF reports, and clearer wording in supported alerts. With your permission, a paired Mac with Apple Intelligence can help with explanations, summaries, typed rules and problem descriptions when the model on the iPhone or iPad is unavailable. |
 | description: added paragraph 1 | (none) | Not sure what's wrong? Troubleshoot checks your connection step by step and tells you what it found. Use the camera to read and review a device label’s serial number and MAC address. Pair with NetMonitor Pro over an encrypted link to see devices your Mac has found. |
-| description: added paragraph 2 | (none) | With iOS 27 and Apple Intelligence, you can also ask questions about your network in plain words and get plain-language explanations of tool results. These run on your device. |
+| description: added paragraph 2 | (none) | With iOS 27 and Apple Intelligence, you can also ask questions about your network in plain words and get plain-language explanations of tool results. These run on your device or, for explanations, on a paired Mac if you allow it. |
 
 ## NetMonitor Pro (macOS)
 
@@ -62,12 +62,16 @@ Paths are at `5995c800`. "Core" is `Packages/NetMonitorCore/Sources/NetMonitorCo
 | "No accounts / ads / subscriptions" | All | No account system, ad SDK or app purchase flow in the source |
 | "Device list and history are stored on your Mac" | All | SwiftData store and the event file; the vendor lookup sends only the MAC prefix |
 
+## Left out of What's New
+
+The Heatmap advisor (#551) and device identity suggestions (#496) get no bullet of their own in this release.
+
 ## Why the Mac description changed
 
 - False or misleading live claims removed: "Zero cloud", "Everything runs locally", "without ... sending a single byte off your machine", "No data ever leaves your device". The tools listed in `REVIEW-NOTES.md` contact online services.
 - "10 professional network tools" undercounts the build.
 - Removed as unsupported: "No tracking", "No analytics", "Find devices other apps miss", "complete picture", "20+" global nodes (up to 20 are requested), the satellite map, freeform heatmapping on the Mac, running remote diagnostics from either platform, and "every device".
-- Every live section stays. To fit 4000 characters in every locale, the new tools are one line of names, the grouping sentence is left out of Device Discovery, and the assistant features are described in What's New only (with a paragraph of their own, fr-CA ran to 4831). Longest is now 3517.
+- Every live section stays. To fit 4000 characters in every locale, the new tools are one line of names, the grouping sentence is left out of Device Discovery, and the assistant features are described in What's New only (with a paragraph of their own, fr-CA ran to 4831). Longest is now 3538.
 - Tool names and UI labels stay in English: the apps have no string catalogs.
 - Port Forwards is not added to the description: not verified in a running Mac build.
 
@@ -77,8 +81,6 @@ Neither is in any JSON. Both are under "Known issues" in `../2.3.1.md`.
 
 - #718 (iOS): 2.3.1 ships without the fix (Blake's decision). No release copy says the app scans by itself at launch, on return or on opening the Map.
 - #719 is open. No release copy or PR may say it is fixed. #727 may be mentioned only as "may help, unverified on a device"; the store copy doesn't mention it.
-
-#736's behaviour wasn't reviewed for this copy.
 
 ## Internal check before submission (not reviewer text)
 

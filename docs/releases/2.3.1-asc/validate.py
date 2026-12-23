@@ -10,7 +10,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIMITS = {"whatsNew": 4000, "description": 4000, "promotionalText": 170, "keywords": 100}
+LIMITS = {"whatsNew": 4000, "description": 4000}
+# These don't change in 2.3.1; an update that carried them could clear or overwrite the live fields.
+UNCHANGED = {"promotionalText", "keywords"}
 REQUIRED = ("whatsNew", "description")
 # English variants may match en-US (Canadian spelling is the same for this copy).
 ENGLISH = {"en-US", "en-AU", "en-CA", "en-GB"}
@@ -35,7 +37,9 @@ def main():
                 if not isinstance(value, str) or not value.strip():
                     errors.append(f"{where}: {name} is missing, blank or not a string")
             for name, value in fields.items():
-                if name not in LIMITS:
+                if name in UNCHANGED:
+                    errors.append(f"{where}: {name} must not be in the update")
+                elif name not in LIMITS:
                     errors.append(f"{where}: unknown field {name}")
                 elif not isinstance(value, str):
                     errors.append(f"{where}: {name} is not a string")
