@@ -1,13 +1,22 @@
 #!/bin/bash
 # Runs one UI test command while the screen is unlocked and no window is in the way.
 #   swiftc scripts/mac-ui/mac-window-preflight.swift -o <out>
-#   NM_MAC_WINDOW_GUARD=<out> bash scripts/mac-ui/with-unlocked-console.sh xcodebuild test-without-building ...
+#   NM_MAC_WINDOW_GUARD=<out> NM_MAC_UI_APP=<built app> \
+#     bash scripts/mac-ui/with-unlocked-console.sh xcodebuild test-without-building ...
 # NM_MAC_WINDOW_GUARD: the built window check. Without it only the screen lock and login prompts are checked.
-# NM_MAC_UI_BUNDLE_ID: the app under test (default: com.netmonitor.NetMonitor, what this repo builds).
-# Exits with the command's status, or 73 low disk space, 74 screen locked, 75 authentication prompt,
-# 76 window list unavailable, 79 a window overlapped the app under test for 120 s.
+# NM_MAC_UI_APP: the built .app the test launches. The wrapper opens it first, because a UI test closes its
+# app when it ends and the check needs the app's window to see what is on top of it.
+# Exits with the command's status, or, when it blocked the command: 64 no app given, 73 low disk space,
+# 74 screen locked, 75 authentication prompt, 76 window list unavailable, 77 the app opened no window,
+# 79 a window overlapped the app for 120 s. The last line then says NOT RUN or STOPPED: report that as
+# blocked, not as a test failure.
 set -euo pipefail
-bash "$(dirname "$0")/check-internal-space.sh"
+
+not_run() {
+    echo 'NOT RUN: the command was not started'
+    exit "$1"
+}
+bash "$(dirname "$0")/check-internal-space.sh" || not_run $?
 
 console_open() {
     local state
@@ -16,7 +25,6 @@ console_open() {
        "$state" == *'"kCGSSessionOnConsoleKey" => true'* ]]
 }
 
-app_seen=0
 guard() {
     console_open || { echo 'BLOCKED: console locked or absent'; return 74; }
     local front metadata rc=0
@@ -28,7 +36,6 @@ guard() {
     esac
     if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
         metadata="$("$NM_MAC_WINDOW_GUARD" --prelaunch "$@")" || rc=$?
-        [[ "$metadata" != *'App under test window:'* ]] || app_seen=1
         if ((rc)); then
             printf '%s\n' "$metadata"
             return "$rc"
@@ -64,12 +71,33 @@ wait_for_clear_window() {
     done
 }
 
+# Opens the app under test unless it already has a window on screen.
+open_app() {
+    local attempt rc
+    for attempt in {0..15}; do
+        rc=0
+        "$NM_MAC_WINDOW_GUARD" > /dev/null || rc=$?
+        ((rc == 77)) || return 0
+        ((attempt > 0)) || open -g -a "$NM_MAC_UI_APP" --args --uitesting || true
+        sleep 1
+    done
+    echo 'BLOCKED: the app under test opened no window'
+    return 77
+}
+
 # Run only one XCTest method per invocation. The next case cannot start
 # while this wrapper checks or waits for an overlapping window.
-[[ -n "${NM_MAC_WINDOW_GUARD:-}" ]] || echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
-app_under_test="${NM_MAC_UI_BUNDLE_ID:-com.netmonitor.NetMonitor (default)}"
-printf 'App under test: %s\n' "$app_under_test"
-wait_for_clear_window
+if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
+    NM_MAC_UI_BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${NM_MAC_UI_APP:-}/Contents/Info.plist")" ||
+        { echo 'BLOCKED: NM_MAC_UI_APP is not set to a built app'; not_run 64; }
+    export NM_MAC_UI_BUNDLE_ID
+    printf 'App under test: %s\n' "$NM_MAC_UI_BUNDLE_ID"
+    wait_for_clear_window || not_run $?
+    open_app || not_run $?
+else
+    echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
+fi
+wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
 "$@" &
 test_pid=$!
@@ -89,11 +117,9 @@ while kill -0 "$test_pid" 2>/dev/null; do
     wait_for_clear_window --xcodebuild-active || code=$?
     if ((code)); then
         stop_test
+        echo 'STOPPED: the command was running'
         exit "$code"
     fi
     sleep 2
 done
-if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]] && ((app_seen == 0)); then
-    echo "WARNING: no window of the app under test was seen, so overlaps were not checked: $app_under_test"
-fi
 wait "$test_pid"

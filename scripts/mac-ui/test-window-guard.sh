@@ -1,17 +1,20 @@
 #!/bin/bash
 # Checks the Mac UI window guard against real windows: small plain ones in the bottom-left corner of
-# this Mac's screen, for about 3 minutes. Needs an unlocked screen, with NetMonitor not running. Don't
-# run it on a Mac that is running UI tests: its windows would be on that screen too.
+# this Mac's screen, for about 5 minutes. Needs an unlocked screen. Don't run it on a Mac that is running
+# UI tests: its windows would be on that screen too.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
-export NM_MAC_UI_BUNDLE_ID=com.netmonitor.window-guard-test
+trap 'kill $(jobs -p) 2>/dev/null || true; quit_app; rm -rf "$work"' EXIT
+app_id=com.netmonitor.window-guard-test
+export NM_MAC_UI_APP="$work/AppUnderTest.app"
 export NM_MAC_WINDOW_GUARD="$work/check-windows"
 
 cat > "$work/window.swift" <<'SWIFT'
 import AppKit
-let numbers = CommandLine.arguments.dropFirst().compactMap { Double($0) }
+// x, y and layer. The wrapper opens the app under test without them, so it gets its usual place.
+var numbers = CommandLine.arguments.dropFirst().compactMap { Double($0) }
+if numbers.isEmpty { numbers = [40, 120, 0] }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let frame = NSRect(x: numbers[0], y: numbers[1], width: 200, height: 120)
@@ -24,8 +27,8 @@ SWIFT
 swiftc "$here/mac-window-preflight.swift" -o "$NM_MAC_WINDOW_GUARD"
 swiftc "$work/window.swift" -o "$work/window"
 
-# show NAME BUNDLE_ID X Y LAYER: opens a window owned by an app called NAME; its pid is in $shown.
-show() {
+# bundle NAME BUNDLE_ID: makes NAME.app, which opens one plain window.
+bundle() {
     local contents="$work/$1.app/Contents"
     mkdir -p "$contents/MacOS"
     cp "$work/window" "$contents/MacOS/$1"
@@ -33,7 +36,11 @@ show() {
     plutil -insert CFBundleIdentifier -string "$2" "$contents/Info.plist"
     plutil -insert CFBundleExecutable -string "$1" "$contents/Info.plist"
     plutil -insert CFBundleName -string "$1" "$contents/Info.plist"
-    "$contents/MacOS/$1" "$3" "$4" "$5" 2>/dev/null &
+}
+# show NAME X Y LAYER: opens a window owned by an app called NAME; its pid is in $shown.
+show() {
+    bundle "$1" "$app_id.$1"
+    "$work/$1.app/Contents/MacOS/$1" "$2" "$3" "$4" 2>/dev/null &
     shown=$!
     sleep 2
 }
@@ -58,44 +65,48 @@ check() {
 }
 lacks() { ! grep -q "$1" "$2"; }
 stopped() { ! kill -0 "$1" 2>/dev/null; }
-# look [NAME=VALUE...]: runs the window check alone. run COMMAND...: runs COMMAND under the wrapper.
+app_running() { pgrep -f "$NM_MAC_UI_APP/" > /dev/null; }
+# As a UI test does when it ends, close the app under test.
+quit_app() {
+    pkill -f "$NM_MAC_UI_APP/" || true
+    sleep 1
+}
+# look: runs the window check alone. run COMMAND...: runs COMMAND under the wrapper.
 # Both set $status and $work/log.
 look() {
     status=0
-    env "$@" "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
+    NM_MAC_UI_BUNDLE_ID="$app_id" "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
 }
 run() {
     status=0
     bash "$here/with-unlocked-console.sh" "$@" > "$work/log" 2>&1 || status=$?
 }
 
+bundle AppUnderTest "$app_id"
 look
 check 'no app window yet: exit 77' test "$status" = 77
+status=0
+env -u NM_MAC_UI_APP bash "$here/with-unlocked-console.sh" touch "$work/ran-no-app" > "$work/log" 2>&1 || status=$?
+check 'no app given: exit 64' test "$status" = 64
+check 'and the command did not run' test ! -e "$work/ran-no-app"
 
-show AppUnderTest "$NM_MAC_UI_BUNDLE_ID" 40 120 0
-look
-check 'the configured app is recognised' test "$status" = 0
-look -u NM_MAC_UI_BUNDLE_ID
-check 'unset app setting: NetMonitor' grep -q 'window of com.netmonitor.NetMonitor yet' "$work/log"
-look NM_MAC_UI_BUNDLE_ID=
-check 'empty app setting: NetMonitor' grep -q 'window of com.netmonitor.NetMonitor yet' "$work/log"
-
-show OrdinaryApp com.netmonitor.window-guard-test.ordinary 60 140 0
+show OrdinaryApp 60 140 0
 ordinary=$shown
-show FarAlert com.netmonitor.window-guard-test.far 700 120 8
+show FarAlert 700 120 8
 far=$shown
-look
-check 'the ordinary window is on screen' grep -q 'Allowed ordinary app window: OrdinaryApp' "$work/log"
-check 'the distant alert is on screen' grep -q 'Nonblocking window: FarAlert' "$work/log"
 run touch "$work/ran-clear"
-check 'neither stops a run' test "$status" = 0
+check 'the wrapper opens the app under test' app_running
+check 'an ordinary window and a distant alert do not stop a run' test "$status" = 0
 check 'the command ran' test -e "$work/ran-clear"
 check 'without a pause' lacks PAUSE "$work/log"
-check 'and without a warning' lacks WARNING "$work/log"
+look
+check 'the app is recognised' grep -q 'App under test window: AppUnderTest' "$work/log"
+check 'the ordinary window was on screen' grep -q 'Allowed ordinary app window: OrdinaryApp' "$work/log"
+check 'the distant alert was on screen' grep -q 'Nonblocking window: FarAlert' "$work/log"
 hide "$ordinary"
 hide "$far"
 
-show Alert com.netmonitor.window-guard-test.alert 60 140 8
+show Alert 60 140 8
 alert=$shown
 (sleep 15; kill "$alert") &
 run touch "$work/ran-after-pause"
@@ -104,7 +115,7 @@ check 'the run continues once it clears' grep -q 'Overlap cleared' "$work/log"
 check 'and succeeds' test "$status" = 0
 check 'and the command ran' test -e "$work/ran-after-pause"
 
-show coreautha com.netmonitor.window-guard-test.auth 700 120 0
+show coreautha 700 120 0
 auth=$shown
 started=$SECONDS
 run touch "$work/ran-auth"
@@ -118,13 +129,26 @@ unset NM_MAC_WINDOW_GUARD
 run true
 export NM_MAC_WINDOW_GUARD=$guard_path
 check 'a run without the window check says so' grep -q 'WARNING: NM_MAC_WINDOW_GUARD is not set' "$work/log"
-app_id=$NM_MAC_UI_BUNDLE_ID
-NM_MAC_UI_BUNDLE_ID=com.netmonitor.window-guard-test.wrong
-run sleep 3
-NM_MAC_UI_BUNDLE_ID=$app_id
-check 'a run that never saw its app says so' grep -q 'WARNING: no window of the app under test' "$work/log"
 
-# One alert that stays: it must stop a test that is already running and keep a new one from starting.
+# Between two tests the app is closed. An alert that sits where it opens must keep the next test from
+# starting, say why, and let the same test run once it is gone.
+quit_app
+show Alert 60 140 8
+alert=$shown
+started=$SECONDS
+run touch "$work/ran-next"
+check 'an alert that stays keeps the next test from starting: exit 79' test "$status" = 79
+check 'after 120 s' test $((SECONDS - started)) -ge 119
+check 'and the command did not run' test ! -e "$work/ran-next"
+check 'the log names the window' grep -q 'Overlapping higher-layer window: Alert, layer=8' "$work/log"
+check 'and gives the reason' grep -q 'BLOCKED: higher-layer overlap persisted for 120 s' "$work/log"
+check 'and says the test was not run' grep -q '^NOT RUN' "$work/log"
+hide "$alert"
+run touch "$work/ran-next"
+check 'the same test runs on retry' test "$status" = 0
+check 'and really ran' test -e "$work/ran-next"
+
+# An alert that appears during a test and stays must stop that test.
 bash "$here/with-unlocked-console.sh" bash -c "echo \$\$ > '$work/test.pid'; exec sleep 300" > "$work/running.log" 2>&1 &
 running=$!
 for _ in {1..30}; do
@@ -132,19 +156,15 @@ for _ in {1..30}; do
     sleep 1
 done
 check 'the long test is running' kill -0 "$(cat "$work/test.pid")"
-show Alert com.netmonitor.window-guard-test.alert 60 140 8
-started=$SECONDS
-(sleep 60; kill -0 "$(cat "$work/test.pid")" && touch "$work/alive-after-60") &
-run touch "$work/ran-blocked"
-check 'an alert that stays keeps the next test from starting: exit 79' test "$status" = 79
-check 'after 120 s' test $((SECONDS - started)) -ge 119
-check 'and the command did not run' test ! -e "$work/ran-blocked"
+show Alert 60 140 8
+sleep 60
+check 'it is still running 60 s into the overlap' kill -0 "$(cat "$work/test.pid")"
 status=0
 wait "$running" || status=$?
 cp "$work/running.log" "$work/log"
-check 'the running test is still going 60 s into the overlap' test -e "$work/alive-after-60"
 check 'an alert that stays stops the running test: exit 79' test "$status" = 79
 check 'and its process is gone' stopped "$(cat "$work/test.pid")"
+check 'and the log says it was stopped' grep -q '^STOPPED' "$work/log"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo 'All window guard checks passed'

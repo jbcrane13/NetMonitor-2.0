@@ -8,9 +8,8 @@ import Foundation
 //   <out> [--prelaunch] [--xcodebuild-active]
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
-// NM_MAC_UI_BUNDLE_ID: the app under test (default: com.netmonitor.NetMonitor, what this repo builds).
-// Overlaps are judged against that app's windows, so a wrong ID means no overlap is ever found.
-// Exit codes: 0 clear, 75 authentication window, 76 window list unavailable, 77 no window of the app
+// NM_MAC_UI_BUNDLE_ID: the app under test. Overlaps are judged against that app's windows.
+// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable, 77 no window of the app
 // under test, 79 a higher-layer window overlaps the app under test.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
@@ -30,8 +29,12 @@ func windowBounds(_ window: [String: Any]) -> CGRect? {
 let display = CGDisplayBounds(CGMainDisplayID())
 let menuBand = CGRect(x: display.minX, y: display.minY, width: display.width, height: 200)
 let menuOwners: Set<String> = ["MenuBarAgent", "Control Center", "SystemUIServer"]
-let configuredBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"] ?? ""
-let testBundleID = configuredBundleID.isEmpty ? "com.netmonitor.NetMonitor" : configuredBundleID
+guard let testBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"], !testBundleID.isEmpty
+else {
+    print("BLOCKED: NM_MAC_UI_BUNDLE_ID is not set")
+    exit(64)
+}
+
 let testPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: testBundleID).map { Int($0.processIdentifier) })
 func belongsToTestApp(_ window: [String: Any]) -> Bool {
     guard let pid = window[kCGWindowOwnerPID as String] as? Int
