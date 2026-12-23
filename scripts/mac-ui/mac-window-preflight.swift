@@ -15,13 +15,15 @@ import Foundation
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
 let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-guard let windows = CGWindowListCopyWindowInfo(filter, kCGNullWindowID) as? [[String: Any]], !windows.isEmpty else {
+guard let windows = CGWindowListCopyWindowInfo(filter, kCGNullWindowID) as? [[String: Any]], !windows.isEmpty
+else {
     print("BLOCKED: on-screen window metadata unavailable")
     exit(76)
 }
 
 func windowBounds(_ window: [String: Any]) -> CGRect? {
-    guard let dictionary = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    guard let dictionary = window[kCGWindowBounds as String] as? NSDictionary
+    else { return nil }
     return CGRect(dictionaryRepresentation: dictionary)
 }
 
@@ -32,13 +34,15 @@ let configuredBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_I
 let testBundleID = configuredBundleID.isEmpty ? "com.netmonitor.NetMonitor" : configuredBundleID
 let testPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: testBundleID).map { Int($0.processIdentifier) })
 func belongsToTestApp(_ window: [String: Any]) -> Bool {
-    guard let pid = window[kCGWindowOwnerPID as String] as? Int else { return false }
+    guard let pid = window[kCGWindowOwnerPID as String] as? Int
+    else { return false }
     return testPIDs.contains(pid)
 }
 
 let testAppWindows = windows.filter(belongsToTestApp)
 let testAppBounds = testAppWindows.compactMap(windowBounds)
-guard prelaunch || (!testAppBounds.isEmpty && testAppBounds.count == testAppWindows.count) else {
+guard prelaunch || (!testAppBounds.isEmpty && testAppBounds.count == testAppWindows.count)
+else {
     print("No verified on-screen window of \(testBundleID) yet")
     exit(77)
 }
@@ -54,7 +58,8 @@ for window in windows {
         print("BLOCKED: authentication window (\(owner), layer=\(layer))")
         exit(75)
     }
-    guard let bounds = windowBounds(window), !bounds.isNull, !bounds.isEmpty else {
+    guard let bounds = windowBounds(window), !bounds.isNull, !bounds.isEmpty
+    else {
         print("Window bounds unavailable: \(owner), layer=\(layer)")
         continue
     }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the Mac UI window guard against real windows: small plain ones in the bottom-left corner of
-# this Mac's screen, for about 3 minutes. Needs an unlocked screen. Don't run it on a Mac that is
-# running UI tests: its windows would be on that screen too.
+# this Mac's screen, for about 3 minutes. Needs an unlocked screen, with NetMonitor not running. Don't
+# run it on a Mac that is running UI tests: its windows would be on that screen too.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -134,12 +134,15 @@ done
 check 'the long test is running' kill -0 "$(cat "$work/test.pid")"
 show Alert com.netmonitor.window-guard-test.alert 60 140 8
 started=$SECONDS
+(sleep 60; kill -0 "$(cat "$work/test.pid")" && touch "$work/alive-after-60") &
 run touch "$work/ran-blocked"
 check 'an alert that stays keeps the next test from starting: exit 79' test "$status" = 79
 check 'after 120 s' test $((SECONDS - started)) -ge 119
 check 'and the command did not run' test ! -e "$work/ran-blocked"
 status=0
 wait "$running" || status=$?
+cp "$work/running.log" "$work/log"
+check 'the running test is still going 60 s into the overlap' test -e "$work/alive-after-60"
 check 'an alert that stays stops the running test: exit 79' test "$status" = 79
 check 'and its process is gone' stopped "$(cat "$work/test.pid")"
 

@@ -67,6 +67,8 @@ wait_for_clear_window() {
 # Run only one XCTest method per invocation. The next case cannot start
 # while this wrapper checks or waits for an overlapping window.
 [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]] || echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
+app_under_test="${NM_MAC_UI_BUNDLE_ID:-com.netmonitor.NetMonitor (default)}"
+printf 'App under test: %s\n' "$app_under_test"
 wait_for_clear_window
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
 "$@" &
@@ -92,6 +94,6 @@ while kill -0 "$test_pid" 2>/dev/null; do
     sleep 2
 done
 if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]] && ((app_seen == 0)); then
-    echo "WARNING: no window of the app under test was seen, so overlaps were not checked (NM_MAC_UI_BUNDLE_ID: ${NM_MAC_UI_BUNDLE_ID:-default})"
+    echo "WARNING: no window of the app under test was seen, so overlaps were not checked: $app_under_test"
 fi
 wait "$test_pid"
