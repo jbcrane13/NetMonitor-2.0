@@ -42,86 +42,106 @@ hide() {
     wait "$1" 2>/dev/null || true
     sleep 1
 }
-# expect NAME STATUS LOG: compares the wrapper's exit status in $status, and shows the log on a mismatch.
+# check NAME COMMAND...: COMMAND must succeed. Use it for every check: under macOS's bash 3.2, set -e
+# ignores a failing [[ ]] or (( )).
 failures=0
-expect() {
-    if [[ "$status" == "$2" ]]; then
-        echo "ok: $1"
+check() {
+    local name="$1"
+    shift
+    if "$@"; then
+        echo "ok: $name"
     else
-        echo "FAILED: $1 (exit $status, expected $2)"
-        sed 's/^/    /' "$3"
+        echo "FAILED: $name ($*)"
+        [[ ! -f "$work/log" ]] || sed 's/^/    /' "$work/log"
         failures=$((failures + 1))
     fi
 }
-# run LOG COMMAND...: runs COMMAND under the wrapper and sets $status.
-run() {
-    local log="$1"
-    shift
+lacks() { ! grep -q "$1" "$2"; }
+stopped() { ! kill -0 "$1" 2>/dev/null; }
+# look [NAME=VALUE...]: runs the window check alone. run COMMAND...: runs COMMAND under the wrapper.
+# Both set $status and $work/log.
+look() {
     status=0
-    bash "$here/with-unlocked-console.sh" "$@" > "$log" 2>&1 || status=$?
+    env "$@" "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
 }
-has() { grep -q "$2" "$1" || { echo "missing '$2' in:"; cat "$1"; return 1; }; }
+run() {
+    status=0
+    bash "$here/with-unlocked-console.sh" "$@" > "$work/log" 2>&1 || status=$?
+}
 
-status=0
-"$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
-expect 'no app window yet is reported' 77 "$work/log"
+look
+check 'no app window yet: exit 77' test "$status" = 77
 
 show AppUnderTest "$NM_MAC_UI_BUNDLE_ID" 40 120 0
-status=0
-"$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
-expect 'the configured app is recognised' 0 "$work/log"
-status=0
-env -u NM_MAC_UI_BUNDLE_ID "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
-expect 'the default app is NetMonitor, not this one' 77 "$work/log"
+look
+check 'the configured app is recognised' test "$status" = 0
+look -u NM_MAC_UI_BUNDLE_ID
+check 'unset app setting: NetMonitor' grep -q 'window of com.netmonitor.NetMonitor yet' "$work/log"
+look NM_MAC_UI_BUNDLE_ID=
+check 'empty app setting: NetMonitor' grep -q 'window of com.netmonitor.NetMonitor yet' "$work/log"
 
 show OrdinaryApp com.netmonitor.window-guard-test.ordinary 60 140 0
 ordinary=$shown
 show FarAlert com.netmonitor.window-guard-test.far 700 120 8
 far=$shown
-run "$work/log" touch "$work/ran-clear"
-expect 'an ordinary window and a distant alert do not stop a run' 0 "$work/log"
-[[ -e "$work/ran-clear" ]]
-if grep PAUSE "$work/log"; then exit 1; fi
+look
+check 'the ordinary window is on screen' grep -q 'Allowed ordinary app window: OrdinaryApp' "$work/log"
+check 'the distant alert is on screen' grep -q 'Nonblocking window: FarAlert' "$work/log"
+run touch "$work/ran-clear"
+check 'neither stops a run' test "$status" = 0
+check 'the command ran' test -e "$work/ran-clear"
+check 'without a pause' lacks PAUSE "$work/log"
+check 'and without a warning' lacks WARNING "$work/log"
 hide "$ordinary"
 hide "$far"
 
 show Alert com.netmonitor.window-guard-test.alert 60 140 8
 alert=$shown
 (sleep 15; kill "$alert") &
-run "$work/log" touch "$work/ran-after-pause"
-expect 'an overlapping alert pauses the run, which continues once it clears' 0 "$work/log"
-has "$work/log" PAUSE
-has "$work/log" 'Overlap cleared'
-[[ -e "$work/ran-after-pause" ]]
+run touch "$work/ran-after-pause"
+check 'an overlapping alert pauses the run' grep -q PAUSE "$work/log"
+check 'the run continues once it clears' grep -q 'Overlap cleared' "$work/log"
+check 'and succeeds' test "$status" = 0
+check 'and the command ran' test -e "$work/ran-after-pause"
 
 show coreautha com.netmonitor.window-guard-test.auth 700 120 0
 auth=$shown
 started=$SECONDS
-run "$work/log" touch "$work/ran-auth"
-expect 'an authentication window stops the run' 75 "$work/log"
-((SECONDS - started < 10))
-[[ ! -e "$work/ran-auth" ]]
+run touch "$work/ran-auth"
+check 'an authentication window stops the run: exit 75' test "$status" = 75
+check 'at once' test $((SECONDS - started)) -lt 10
+check 'and the command did not run' test ! -e "$work/ran-auth"
 hide "$auth"
 
-status=0
-env -u NM_MAC_WINDOW_GUARD bash "$here/with-unlocked-console.sh" true > "$work/log" 2>&1 || status=$?
-expect 'a run without the window check still runs' 0 "$work/log"
-has "$work/log" 'WARNING: NM_MAC_WINDOW_GUARD is not set'
+guard_path=$NM_MAC_WINDOW_GUARD
+unset NM_MAC_WINDOW_GUARD
+run true
+export NM_MAC_WINDOW_GUARD=$guard_path
+check 'a run without the window check says so' grep -q 'WARNING: NM_MAC_WINDOW_GUARD is not set' "$work/log"
+app_id=$NM_MAC_UI_BUNDLE_ID
+NM_MAC_UI_BUNDLE_ID=com.netmonitor.window-guard-test.wrong
+run sleep 3
+NM_MAC_UI_BUNDLE_ID=$app_id
+check 'a run that never saw its app says so' grep -q 'WARNING: no window of the app under test' "$work/log"
 
 # One alert that stays: it must stop a test that is already running and keep a new one from starting.
 bash "$here/with-unlocked-console.sh" bash -c "echo \$\$ > '$work/test.pid'; exec sleep 300" > "$work/running.log" 2>&1 &
 running=$!
-sleep 4
+for _ in {1..30}; do
+    [[ ! -s "$work/test.pid" ]] || break
+    sleep 1
+done
+check 'the long test is running' kill -0 "$(cat "$work/test.pid")"
 show Alert com.netmonitor.window-guard-test.alert 60 140 8
 started=$SECONDS
-run "$work/log" touch "$work/ran-blocked"
-expect 'an alert that stays keeps the next test from starting' 79 "$work/log"
-((SECONDS - started >= 119))
-[[ ! -e "$work/ran-blocked" ]]
+run touch "$work/ran-blocked"
+check 'an alert that stays keeps the next test from starting: exit 79' test "$status" = 79
+check 'after 120 s' test $((SECONDS - started)) -ge 119
+check 'and the command did not run' test ! -e "$work/ran-blocked"
 status=0
 wait "$running" || status=$?
-expect 'an alert that stays stops the running test' 79 "$work/running.log"
-if kill -0 "$(cat "$work/test.pid")" 2>/dev/null; then echo 'FAILED: the test process is still running'; exit 1; fi
+check 'an alert that stays stops the running test: exit 79' test "$status" = 79
+check 'and its process is gone' stopped "$(cat "$work/test.pid")"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo 'All window guard checks passed'

@@ -3,12 +3,13 @@ import CoreGraphics
 import Darwin
 import Foundation
 
-// Decides whether the windows on screen allow a Mac UI test to run. Reads window owners, layers and
-// bounds only. Build: swiftc scripts/mac-ui/mac-window-preflight.swift -o <out>. Usage:
+// Decides whether the windows on screen allow a Mac UI test to run. Reads window owners, layers, bounds
+// and titles, and never prints a title. Build: swiftc scripts/mac-ui/mac-window-preflight.swift -o <out>. Usage:
 //   <out> [--prelaunch] [--xcodebuild-active]
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
-// NM_MAC_UI_BUNDLE_ID: the app under test (default: NetMonitor's UI test build).
+// NM_MAC_UI_BUNDLE_ID: the app under test (default: com.netmonitor.NetMonitor, what this repo builds).
+// Overlaps are judged against that app's windows, so a wrong ID means no overlap is ever found.
 // Exit codes: 0 clear, 75 authentication window, 76 window list unavailable, 77 no window of the app
 // under test, 79 a higher-layer window overlaps the app under test.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
@@ -27,7 +28,8 @@ func windowBounds(_ window: [String: Any]) -> CGRect? {
 let display = CGDisplayBounds(CGMainDisplayID())
 let menuBand = CGRect(x: display.minX, y: display.minY, width: display.width, height: 200)
 let menuOwners: Set<String> = ["MenuBarAgent", "Control Center", "SystemUIServer"]
-let testBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"] ?? "com.netmonitor.NetMonitor.xcuitest"
+let configuredBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"] ?? ""
+let testBundleID = configuredBundleID.isEmpty ? "com.netmonitor.NetMonitor" : configuredBundleID
 let testPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: testBundleID).map { Int($0.processIdentifier) })
 func belongsToTestApp(_ window: [String: Any]) -> Bool {
     guard let pid = window[kCGWindowOwnerPID as String] as? Int else { return false }
