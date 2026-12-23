@@ -155,21 +155,29 @@ check 'at once' test $((SECONDS - started)) -lt 10
 check 'and the command did not run' test ! -e "$work/ran-auth"
 hide "$auth"
 
-# Stopping the wrapper must end it even when the command ignores SIGINT and SIGTERM.
-bash "$here/with-unlocked-console.sh" bash -c "trap '' INT TERM; echo \$\$ > '$work/stubborn.pid'; exec sleep 60" > "$work/log" 2>&1 &
-stubborn=$!
-for _ in {1..30}; do
-    [[ ! -s "$work/stubborn.pid" ]] || break
-    sleep 1
-done
-check 'the stubborn command is running' kill -0 "$(cat "$work/stubborn.pid")"
-started=$SECONDS
-kill -TERM "$stubborn"
-status=0
-wait "$stubborn" || status=$?
-check 'stopping a run whose command ignores signals: exit 143' test "$status" = 143
-check 'within 30 s' test $((SECONDS - started)) -lt 30
-check 'and that command is gone' stopped "$(cat "$work/stubborn.pid")"
+# stop_run NAME SETUP: stops the wrapper while its command, after SETUP, has a child that ignores signals.
+stop_run() {
+    rm -f "$work/child.pid" "$work/parent.pid"
+    bash "$here/with-unlocked-console.sh" bash -c "$2 echo \$\$ > '$work/parent.pid'; wait" > "$work/log" 2>&1 &
+    local wrapper=$!
+    for _ in {1..30}; do
+        [[ ! -s "$work/child.pid" || ! -s "$work/parent.pid" ]] || break
+        sleep 1
+    done
+    check "$1: the command is running" kill -0 "$(cat "$work/parent.pid")" "$(cat "$work/child.pid")"
+    started=$SECONDS
+    kill -TERM "$wrapper"
+    status=0
+    wait "$wrapper" || status=$?
+    check "$1: stopping it gives exit 143" test "$status" = 143
+    check "$1: within 30 s" test $((SECONDS - started)) -lt 30
+    check "$1: the command is gone" stopped "$(cat "$work/parent.pid")"
+    check "$1: its child is gone" stopped "$(cat "$work/child.pid")"
+}
+child="trap '' INT TERM; sleep 90 & echo \$! > '$work/child.pid';"
+stop_run 'command that ignores signals' "$child"
+stop_run 'command that exits before its child' "$child trap 'exit 0' INT TERM;"
+stop_run 'child in its own process group' "set -m; $child set +m; trap 'exit 0' INT TERM;"
 
 guard_path=$NM_MAC_WINDOW_GUARD
 unset NM_MAC_WINDOW_GUARD

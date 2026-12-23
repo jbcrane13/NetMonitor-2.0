@@ -100,11 +100,23 @@ else
 fi
 wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
+# Its own process group, so that stopping it can also reach processes whose parent has already exited.
+set -m
 "$@" &
 test_pid=$!
-# Asks the command to stop, then kills it if it ignores both signals: 8 s for each.
+set +m
+# Lists the process groups of a process and everything it started; `timeout`, for one, makes its own.
+process_groups() {
+    local child
+    ps -o pgid= -p "$1" || true
+    for child in $(pgrep -P "$1" || true); do
+        process_groups "$child"
+    done
+}
+# Asks the command to stop, 8 s for each signal, then kills whatever is left of it and its children.
 stop_test() {
-    local signal
+    local signal group groups
+    groups="$test_pid $(process_groups "$test_pid")"
     for signal in INT TERM; do
         kill "-$signal" "$test_pid" 2>/dev/null || true
         for _ in {1..8}; do
@@ -112,7 +124,10 @@ stop_test() {
             sleep 1
         done
     done
-    kill -KILL "$test_pid" 2>/dev/null || true
+    groups="$groups $(process_groups "$test_pid")"
+    for group in $groups; do
+        kill -KILL -- "-$group" 2>/dev/null || true
+    done
     wait "$test_pid" 2>/dev/null || true
 }
 trap 'stop_test; exit 130' INT
