@@ -71,11 +71,11 @@ Paths are at `5995c800`. "Core" is `Packages/NetMonitorCore/Sources/NetMonitorCo
 - Tool names and UI labels stay in English: the apps have no string catalogs.
 - Port Forwards is not added to the description: not verified in a running Mac build.
 
-## Pending: #718, and #719 (no claim)
+## #718 and #719: known issues, no claim
 
-Neither is in any JSON, and neither is listed as a known issue (lead's direction, #767).
+Neither is in any JSON. Both are under "Known issues" in `../2.3.1.md`.
 
-- #718 (iOS): the fix is #779. The store copy doesn't mention it (Friend's direction).
+- #718 (iOS): 2.3.1 ships without the fix (Blake's decision). No release copy says the app scans by itself at launch, on return or on opening the Map.
 - #719 is open. No release copy or PR may say it is fixed. #727 may be mentioned only as "may help, unverified on a device"; the store copy doesn't mention it.
 
 #736's behaviour wasn't reviewed for this copy.
