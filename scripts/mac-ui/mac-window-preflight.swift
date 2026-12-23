@@ -3,6 +3,14 @@ import CoreGraphics
 import Darwin
 import Foundation
 
+// Decides whether the windows on screen allow a Mac UI test to run. Reads window owners, layers and
+// bounds only. Build: swiftc scripts/mac-ui/mac-window-preflight.swift -o <out>. Usage:
+//   <out> [--prelaunch] [--xcodebuild-active]
+//   --prelaunch: the app under test may have no window yet
+//   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
+// NM_MAC_UI_BUNDLE_ID: the app under test (default: NetMonitor's UI test build).
+// Exit codes: 0 clear, 75 authentication window, 76 window list unavailable, 77 no window of the app
+// under test, 79 a higher-layer window overlaps the app under test.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
 let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
@@ -19,17 +27,17 @@ func windowBounds(_ window: [String: Any]) -> CGRect? {
 let display = CGDisplayBounds(CGMainDisplayID())
 let menuBand = CGRect(x: display.minX, y: display.minY, width: display.width, height: 200)
 let menuOwners: Set<String> = ["MenuBarAgent", "Control Center", "SystemUIServer"]
-let testBundleID = "com.netmonitor.NetMonitor.xcuitest"
+let testBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"] ?? "com.netmonitor.NetMonitor.xcuitest"
 let testPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: testBundleID).map { Int($0.processIdentifier) })
 func belongsToTestApp(_ window: [String: Any]) -> Bool {
     guard let pid = window[kCGWindowOwnerPID as String] as? Int else { return false }
     return testPIDs.contains(pid)
 }
 
-let monitorWindows = windows.filter(belongsToTestApp)
-let monitorBounds = monitorWindows.compactMap(windowBounds)
-guard prelaunch || (!monitorBounds.isEmpty && monitorBounds.count == monitorWindows.count) else {
-    print("No verified on-screen NetMonitor test window yet")
+let testAppWindows = windows.filter(belongsToTestApp)
+let testAppBounds = testAppWindows.compactMap(windowBounds)
+guard prelaunch || (!testAppBounds.isEmpty && testAppBounds.count == testAppWindows.count) else {
+    print("No verified on-screen window of \(testBundleID) yet")
     exit(77)
 }
 
@@ -55,25 +63,23 @@ for window in windows {
     let title = window[kCGWindowName as String] as? String ?? ""
     let detail = "\(owner), layer=\(layer), bounds=\(bounds), title=\(title.isEmpty ? "unreadable" : "readable")"
     if belongsToTestApp(window) {
-        print("NetMonitor test app window: \(detail)")
+        print("App under test window: \(detail)")
     } else if owner == "Window Server", layer == Int(CGWindowLevelForKey(.mainMenuWindow)), title == "Menubar" {
         print("Allowed: \(detail)")
     } else if owner == "Dock", layer == Int(CGWindowLevelForKey(.dockWindow)), bounds == display {
         print("Allowed: \(detail)")
     } else if xcodebuildActive, owner == "AutomationModeUI", layer == 1000,
-              bounds == display, bounds.size == CGSize(width: 3440, height: 1440),
-              title.isEmpty, automationOverlays == 0 {
+              bounds == display, title.isEmpty, automationOverlays == 0 {
         automationOverlays += 1
         print("Allowed XCTest-time AutomationModeUI overlay: \(detail)")
     } else if owner == "Notification Center", layer == 23, bounds == display,
-              bounds.size == CGSize(width: 3440, height: 1440), title.isEmpty,
-              notificationShelves == 0 {
+              title.isEmpty, notificationShelves == 0 {
         notificationShelves += 1
         print("Allowed permanent Notification Center host window: \(detail)")
     } else if menuOwners.contains(owner), menuBand.contains(bounds),
               bounds.width < 500, bounds.height < 400 {
         print("Allowed small system menu-bar window: \(detail)")
-    } else if layer > 0, monitorBounds.contains(where: { $0.intersects(bounds) }) {
+    } else if layer > 0, testAppBounds.contains(where: { $0.intersects(bounds) }) {
         print("Overlapping higher-layer window: \(detail)")
         blocked = true
     } else {

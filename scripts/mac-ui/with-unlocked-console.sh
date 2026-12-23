@@ -1,4 +1,11 @@
 #!/bin/bash
+# Runs one UI test command while the screen is unlocked and no window is in the way.
+#   swiftc scripts/mac-ui/mac-window-preflight.swift -o <out>
+#   NM_MAC_WINDOW_GUARD=<out> bash scripts/mac-ui/with-unlocked-console.sh xcodebuild test-without-building ...
+# NM_MAC_WINDOW_GUARD: the built window check. Without it only the screen lock and login prompts are checked.
+# NM_MAC_UI_BUNDLE_ID: the app under test (default: NetMonitor's UI test build).
+# Exits with the command's status, or 73 low disk space, 74 screen locked, 75 authentication prompt,
+# 76 window list unavailable, 79 a window overlapped the app under test for 120 s.
 set -euo pipefail
 bash "$(dirname "$0")/check-internal-space.sh"
 
@@ -57,13 +64,14 @@ wait_for_clear_window() {
 
 # Run only one XCTest method per invocation. The next case cannot start
 # while this wrapper checks or waits for an overlapping window.
+[[ -n "${NM_MAC_WINDOW_GUARD:-}" ]] || echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
 wait_for_clear_window
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
 "$@" &
 test_pid=$!
 stop_test() {
     kill -INT "$test_pid" 2>/dev/null || true
-    for attempt in {1..8}; do
+    for _ in {1..8}; do
         kill -0 "$test_pid" 2>/dev/null || break
         sleep 1
     done
