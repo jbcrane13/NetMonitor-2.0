@@ -191,18 +191,28 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
 }
 
 #if DEBUG
-/// `UITEST_OFFLINE=1` gives the app no network path, which the simulator can't otherwise show (#722).
+/// A fixed network path, so a test doesn't read the test host's (#722). `UITEST_OFFLINE=1` gives the
+/// app no path, which the simulator can't otherwise show; `UITEST_WIFI=1` a connected Wi-Fi one.
 @MainActor
-final class UITestOfflineNetworkMonitor: NetworkMonitorServiceProtocol {
-    static var isRequested: Bool {
-        UITestBootstrap.isUITesting && ProcessInfo.processInfo.environment["UITEST_OFFLINE"] == "1"
+final class UITestNetworkMonitor: NetworkMonitorServiceProtocol {
+    /// The monitor the launch environment asks for, or nil for the real one. Offline wins.
+    static var requested: UITestNetworkMonitor? {
+        guard UITestBootstrap.isUITesting else { return nil }
+        let environment = ProcessInfo.processInfo.environment
+        if environment["UITEST_OFFLINE"] == "1" { return UITestNetworkMonitor(connectionType: .none) }
+        if environment["UITEST_WIFI"] == "1" { return UITestNetworkMonitor(connectionType: .wifi) }
+        return nil
     }
 
-    let isConnected = false
-    let connectionType = ConnectionType.none
+    let connectionType: ConnectionType
     let isExpensive = false
     let isConstrained = false
-    let statusText = "No Connection"
+    var isConnected: Bool { connectionType != .none }
+    var statusText: String { isConnected ? connectionType.displayName : "No Connection" }
+
+    private init(connectionType: ConnectionType) {
+        self.connectionType = connectionType
+    }
 
     func startMonitoring() {}
     func stopMonitoring() {}

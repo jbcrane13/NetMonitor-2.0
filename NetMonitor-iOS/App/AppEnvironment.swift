@@ -116,11 +116,11 @@ final class AppEnvironment {
         )
     }
 
-    /// The real monitor, or under `UITEST_OFFLINE` (Debug builds only) one with no network path.
+    /// The real monitor, or under `UITEST_OFFLINE` / `UITEST_WIFI` (Debug builds only) a fixed path.
     private static func networkMonitor() -> any NetworkMonitorServiceProtocol {
         #if DEBUG
-        if UITestOfflineNetworkMonitor.isRequested {
-            return UITestOfflineNetworkMonitor()
+        if let fixed = UITestNetworkMonitor.requested {
+            return fixed
         }
         #endif
         return NetworkMonitorService.shared

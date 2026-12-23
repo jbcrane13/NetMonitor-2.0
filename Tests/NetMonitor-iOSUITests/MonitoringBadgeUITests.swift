@@ -7,12 +7,12 @@ import XCTest
 final class MonitoringBadgeManualUITests: IOSUITestCase {
     /// The UI-test scan: a real one could still be running when the badge is read.
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1"]
     }
 
     func testBadgeSaysManualOnceAutoRefreshIsSetToManual() {
         XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
-        // Auto-Refresh is 1 minute under UI tests, and the simulator is on the host's network.
+        // Auto-Refresh is 1 minute under UI tests, and `UITEST_WIFI` gives a connected path.
         XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 20), "With Auto-Refresh on the badge should say LIVE, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord()
         captureScreenshot(named: "MonitoringBadge_Live")
@@ -36,7 +36,7 @@ final class MonitoringBadgeManualUITests: IOSUITestCase {
 @MainActor
 final class MonitoringBadgeScanningUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
     }
 
     func testBadgeSaysScanningWhileAScanRuns() {
@@ -63,7 +63,7 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
     }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
     }
 
     func testBadgeIsNotClippedAtAnAccessibilityTextSize() {
