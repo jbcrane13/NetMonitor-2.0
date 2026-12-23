@@ -4,7 +4,7 @@
 #   NM_MAC_WINDOW_GUARD=<out> NM_MAC_UI_APP=<built app> \
 #     bash scripts/mac-ui/with-unlocked-console.sh xcodebuild test-without-building ...
 # NM_MAC_WINDOW_GUARD: the built window check. Without it only the screen lock and login prompts are checked.
-# NM_MAC_UI_APP: the built .app the test launches. The wrapper opens it first, because a UI test closes its
+# NM_MAC_UI_APP: full path of the built .app the test launches. The wrapper opens it first, because a UI test closes its
 # app when it ends and the check needs the app's window to see what is on top of it.
 # Exits with the command's status, or, when it blocked the command: 64 no app given, 73 low disk space,
 # 74 screen locked, 75 authentication prompt, 76 window list unavailable, 77 the app opened no window,
@@ -35,7 +35,7 @@ guard() {
             return 75 ;;
     esac
     if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
-        metadata="$("$NM_MAC_WINDOW_GUARD" --prelaunch "$@")" || rc=$?
+        metadata="$("$NM_MAC_WINDOW_GUARD" "$@")" || rc=$?
         if ((rc)); then
             printf '%s\n' "$metadata"
             return "$rc"
@@ -44,6 +44,9 @@ guard() {
     fi
 }
 
+test_pid=
+running() { [[ -n "$test_pid" ]] && kill -0 "$test_pid" 2>/dev/null; }
+# wait_for_clear_window [OPTION...]: the options go to the window check.
 wait_for_clear_window() {
     local deadline now remaining status=0
     guard "$@" || status=$?
@@ -59,9 +62,8 @@ wait_for_clear_window() {
         printf 'PAUSE: overlapping window at %s; %s s until overlap cutoff\n' "$(date)" "$remaining"
         sleep "$((remaining < 10 ? remaining : 10))"
         status=0
-        if [[ "${1:-}" == --xcodebuild-active ]] && ! kill -0 "$test_pid" 2>/dev/null; then
-            set --
-        fi
+        # A test that ended during the wait keeps its own result.
+        [[ -z "$test_pid" ]] || running || return 0
         guard "$@" || status=$?
         if ((status == 0)); then
             printf 'Overlap cleared at %s\n' "$(date)"
@@ -88,11 +90,10 @@ open_app() {
 # Run only one XCTest method per invocation. The next case cannot start
 # while this wrapper checks or waits for an overlapping window.
 if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
-    NM_MAC_UI_BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${NM_MAC_UI_APP:-}/Contents/Info.plist")" ||
-        { echo 'BLOCKED: NM_MAC_UI_APP is not set to a built app'; not_run 64; }
-    export NM_MAC_UI_BUNDLE_ID
-    printf 'App under test: %s\n' "$NM_MAC_UI_BUNDLE_ID"
-    wait_for_clear_window || not_run $?
+    [[ "${NM_MAC_UI_APP:-}" == /* && -d "$NM_MAC_UI_APP" ]] ||
+        { echo 'BLOCKED: NM_MAC_UI_APP is not the full path of a built app'; not_run 64; }
+    printf 'App under test: %s\n' "$NM_MAC_UI_APP"
+    wait_for_clear_window --prelaunch || not_run $?
     open_app || not_run $?
 else
     echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
@@ -116,10 +117,10 @@ stop_test() {
 }
 trap 'stop_test; exit 130' INT
 trap 'stop_test; exit 143' TERM
-while kill -0 "$test_pid" 2>/dev/null; do
+while running; do
     code=0
-    wait_for_clear_window --xcodebuild-active || code=$?
-    if ((code)); then
+    wait_for_clear_window --prelaunch --xcodebuild-active || code=$?
+    if ((code)) && running; then
         stop_test
         echo 'STOPPED: the command was running'
         exit "$code"

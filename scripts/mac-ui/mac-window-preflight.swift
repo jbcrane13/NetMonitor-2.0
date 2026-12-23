@@ -8,7 +8,7 @@ import Foundation
 //   <out> [--prelaunch] [--xcodebuild-active]
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
-// NM_MAC_UI_BUNDLE_ID: the app under test. Overlaps are judged against that app's windows.
+// NM_MAC_UI_APP: full path of the .app under test. Overlaps are judged against that copy's windows.
 // Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable, 77 no window of the app
 // under test, 79 a higher-layer window overlaps the app under test.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
@@ -29,38 +29,45 @@ func windowBounds(_ window: [String: Any]) -> CGRect? {
 let display = CGDisplayBounds(CGMainDisplayID())
 let menuBand = CGRect(x: display.minX, y: display.minY, width: display.width, height: 200)
 let menuOwners: Set<String> = ["MenuBarAgent", "Control Center", "SystemUIServer"]
-guard let testBundleID = ProcessInfo.processInfo.environment["NM_MAC_UI_BUNDLE_ID"], !testBundleID.isEmpty
+guard let testAppPath = ProcessInfo.processInfo.environment["NM_MAC_UI_APP"], !testAppPath.isEmpty
 else {
-    print("BLOCKED: NM_MAC_UI_BUNDLE_ID is not set")
+    print("BLOCKED: NM_MAC_UI_APP is not set")
     exit(64)
 }
 
-let testPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: testBundleID).map { Int($0.processIdentifier) })
+let testAppURL = URL(fileURLWithPath: testAppPath).resolvingSymlinksInPath()
+let testPIDs = Set(NSWorkspace.shared.runningApplications
+    .filter { $0.bundleURL?.resolvingSymlinksInPath().path == testAppURL.path }
+    .map { Int($0.processIdentifier) })
 func belongsToTestApp(_ window: [String: Any]) -> Bool {
     guard let pid = window[kCGWindowOwnerPID as String] as? Int
     else { return false }
     return testPIDs.contains(pid)
 }
 
+let authenticationOwners: Set<String> = ["SecurityAgent", "coreautha", "CoreAuthUI"]
+for window in windows {
+    let owner = window[kCGWindowOwnerName as String] as? String ?? ""
+    if authenticationOwners.contains(owner) {
+        print("BLOCKED: authentication window (\(owner), layer=\(window[kCGWindowLayer as String] as? Int ?? -1))")
+        exit(75)
+    }
+}
+
 let testAppWindows = windows.filter(belongsToTestApp)
 let testAppBounds = testAppWindows.compactMap(windowBounds)
 guard prelaunch || (!testAppBounds.isEmpty && testAppBounds.count == testAppWindows.count)
 else {
-    print("No verified on-screen window of \(testBundleID) yet")
+    print("No verified on-screen window of \(testAppPath) yet")
     exit(77)
 }
 
 var blocked = false
 var automationOverlays = 0
 var notificationShelves = 0
-let authenticationOwners: Set<String> = ["SecurityAgent", "coreautha", "CoreAuthUI"]
 for window in windows {
     let owner = window[kCGWindowOwnerName as String] as? String ?? "(unknown owner)"
     let layer = window[kCGWindowLayer as String] as? Int ?? -1
-    if authenticationOwners.contains(owner) {
-        print("BLOCKED: authentication window (\(owner), layer=\(layer))")
-        exit(75)
-    }
     guard let bounds = windowBounds(window), !bounds.isNull, !bounds.isEmpty
     else {
         print("Window bounds unavailable: \(owner), layer=\(layer)")

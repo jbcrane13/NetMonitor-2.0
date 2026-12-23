@@ -1,10 +1,16 @@
 #!/bin/bash
 # Checks the Mac UI window guard against real windows: small plain ones in the bottom-left corner of
-# this Mac's screen, for about 5 minutes. Needs an unlocked screen. Don't run it on a Mac that is running
-# UI tests: its windows would be on that screen too.
+# this Mac's screen, for about 6 minutes. Needs an unlocked screen. Run it under this Mac's shared
+# test lock (AGENTS.md, Test Execution Policy): a UI test or a second copy of this script on the same screen
+# would see these windows, and this script would see theirs.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
+# As a UI test does when it ends, close the app under test.
+quit_app() {
+    pkill -f "$NM_MAC_UI_APP/" || true
+    sleep 1
+}
 trap 'kill $(jobs -p) 2>/dev/null || true; quit_app; rm -rf "$work"' EXIT
 app_id=com.netmonitor.window-guard-test
 export NM_MAC_UI_APP="$work/AppUnderTest.app"
@@ -59,23 +65,18 @@ check() {
         echo "ok: $name"
     else
         echo "FAILED: $name ($*)"
-        [[ ! -f "$work/log" ]] || sed 's/^/    /' "$work/log"
+        grep -vE '^(Allowed|Nonblocking)' "$work/log" | sed 's/^/    /' || true
         failures=$((failures + 1))
     fi
 }
 lacks() { ! grep -q "$1" "$2"; }
 stopped() { ! kill -0 "$1" 2>/dev/null; }
 app_running() { pgrep -f "$NM_MAC_UI_APP/" > /dev/null; }
-# As a UI test does when it ends, close the app under test.
-quit_app() {
-    pkill -f "$NM_MAC_UI_APP/" || true
-    sleep 1
-}
 # look: runs the window check alone. run COMMAND...: runs COMMAND under the wrapper.
 # Both set $status and $work/log.
 look() {
     status=0
-    NM_MAC_UI_BUNDLE_ID="$app_id" "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
+    "$NM_MAC_WINDOW_GUARD" > "$work/log" || status=$?
 }
 run() {
     status=0
@@ -89,6 +90,20 @@ status=0
 env -u NM_MAC_UI_APP bash "$here/with-unlocked-console.sh" touch "$work/ran-no-app" > "$work/log" 2>&1 || status=$?
 check 'no app given: exit 64' test "$status" = 64
 check 'and the command did not run' test ! -e "$work/ran-no-app"
+bundle NoWindow "$app_id.NoWindow"
+printf '#!/bin/bash\nexec sleep 40\n' > "$work/NoWindow.app/Contents/MacOS/NoWindow"
+status=0
+NM_MAC_UI_APP="$work/NoWindow.app" bash "$here/with-unlocked-console.sh" touch "$work/ran-no-window" > "$work/log" 2>&1 || status=$?
+check 'an app that opens no window: exit 77' test "$status" = 77
+check 'and the command did not run' test ! -e "$work/ran-no-window"
+mkdir "$work/other"
+cp -R "$NM_MAC_UI_APP" "$work/other/"
+"$work/other/AppUnderTest.app/Contents/MacOS/AppUnderTest" 40 120 0 2>/dev/null &
+other=$!
+sleep 2
+look
+check 'another copy of the same app does not count' test "$status" = 77
+hide "$other"
 
 show OrdinaryApp 60 140 0
 ordinary=$shown
@@ -114,6 +129,22 @@ check 'an overlapping alert pauses the run' grep -q PAUSE "$work/log"
 check 'the run continues once it clears' grep -q 'Overlap cleared' "$work/log"
 check 'and succeeds' test "$status" = 0
 check 'and the command ran' test -e "$work/ran-after-pause"
+
+quit_app
+show Alert 60 140 8
+(sleep 8; quit_app) &
+run touch "$work/ran-app-gone"
+check 'the app quitting during a pause does not count as clear: exit 77' test "$status" = 77
+check 'and the command did not run' test ! -e "$work/ran-app-gone"
+hide "$shown"
+
+(sleep 8; exec "$work/Alert.app/Contents/MacOS/Alert" 60 140 8 2>/dev/null) &
+alert=$!
+run bash -c 'sleep 12; exit 3'
+check 'a test that fails under an alert keeps its own result' test "$status" = 3
+check 'though the alert was seen' grep -q PAUSE "$work/log"
+check 'and is not reported as stopped' lacks STOPPED "$work/log"
+hide "$alert"
 
 show coreautha 700 120 0
 auth=$shown
