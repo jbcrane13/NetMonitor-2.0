@@ -9,8 +9,8 @@ import Foundation
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
 // NM_MAC_UI_APP: full path of the .app under test. Overlaps are judged against that copy's windows.
-// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable, 77 no window of the app
-// under test, 79 a higher-layer window overlaps the app under test.
+// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable,
+// 77 no window of the app under test, 79 a higher-layer window overlaps the app under test.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
 let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
