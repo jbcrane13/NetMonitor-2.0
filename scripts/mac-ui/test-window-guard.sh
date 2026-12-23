@@ -178,6 +178,7 @@ child="trap '' INT TERM; sleep 90 & echo \$! > '$work/child.pid';"
 stop_run 'command that ignores signals' "$child"
 stop_run 'command that exits before its child' "$child trap 'exit 0' INT TERM;"
 stop_run 'child in its own process group' "set -m; $child set +m; trap 'exit 0' INT TERM;"
+stop_run 'child started while stopping' "stop() { set -m; $child sleep 3; exit 0; }; $child trap stop INT TERM;"
 
 guard_path=$NM_MAC_WINDOW_GUARD
 unset NM_MAC_WINDOW_GUARD
