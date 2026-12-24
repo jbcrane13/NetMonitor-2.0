@@ -3,8 +3,8 @@ import Synchronization
 import Testing
 @testable import NetMonitorCore
 
-/// A traced hop on this device's own network is shown, but its address is never sent to the
-/// geolocation provider (#726). Every request goes to a per-session stub.
+/// An address that isn't public (a private hop, the router) is never sent to the geolocation
+/// provider (#726). Every request goes to a per-session stub.
 @Suite("geolocation sends only public addresses (#726)")
 struct GeoLocationPrivacyTests {
 

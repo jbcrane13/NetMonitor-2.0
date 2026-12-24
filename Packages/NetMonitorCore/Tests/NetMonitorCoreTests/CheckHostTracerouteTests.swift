@@ -726,24 +726,30 @@ extension CheckHostTracerouteTests {
 
 extension CheckHostTracerouteTests {
 
-    /// The path of the Stop button. The next poll is 30 s away, so only an interrupted wait
-    /// can end the trace this soon.
-    @Test("stop() ends the remote wait promptly")
-    func stopEndsTheRemoteWait() async {
-        let stub = StubCheckHost { _ in Self.pending }
+    /// The path of the Stop button, at both moments of the remote wait: while a poll is held
+    /// open (for 4 s), and between polls (the next one 30 s away).
+    @Test("stop() ends the remote wait promptly", arguments: [true, false])
+    func stopEndsTheRemoteWait(pollIsHeldOpen: Bool) async {
+        let stub = StubCheckHost(pollDelay: pollIsHeldOpen ? 4 : 0) { _ in Self.pending }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 3, pollSpacing: .seconds(30)),
             probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
         )
         let consumer = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2))
-        await Self.waitUntil { !stub.requests.isEmpty }
+        await Self.waitUntil { stub.polls >= 1 }
+        if !pollIsHeldOpen {
+            // Time for the first poll's answer to be read and the pause after it to begin.
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        #expect(stub.polls == 1)
         #expect(await service.isRunning)
         let stopped = ContinuousClock.now
 
         await service.stop()
 
         #expect(await consumer.value.isEmpty)
-        #expect(ContinuousClock.now - stopped < .seconds(3))
+        #expect(ContinuousClock.now - stopped < .milliseconds(2500))
+        #expect(stub.polls == 1)
     }
 
     /// A TTL-1 probe that nothing answers is still sent from whatever network the device is on

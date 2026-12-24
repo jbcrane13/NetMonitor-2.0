@@ -17,9 +17,9 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     public func lookup(ip: String) async throws -> GeoLocation {
         let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Only a global address is ever sent to the provider. A traced hop on this device's own
-        // network (the router, a LAN device, a carrier-NAT hop, loopback) has no place on a map,
-        // and its address is nobody else's business.
+        // Only a global address is ever sent to the provider. A private, link-local, carrier-NAT
+        // or loopback hop has no place on a map, and its address is nobody else's business. A
+        // local network numbered from public space is not told apart here (#808).
         guard NetworkUtilities.isGlobalAddress(cleanIP) == true else { throw GeoLocationError.notPublic }
 
         if let cached = cache[cleanIP] {
