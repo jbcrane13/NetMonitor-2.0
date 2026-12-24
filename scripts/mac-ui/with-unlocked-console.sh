@@ -121,11 +121,12 @@ process_groups() {
 # Asks the command to stop, 8 s for each signal, then kills whatever is left of it and its children.
 # Not reached: a process in its own group whose parent exited before it could be listed.
 stop_test() {
-    local signal group groups
+    local signal deadline group groups
     groups="$test_pid $(process_groups "$test_pid")"
     for signal in INT TERM; do
         kill "-$signal" "$test_pid" 2>/dev/null || true
-        for _ in {1..8}; do
+        deadline=$((SECONDS + 8))
+        while ((SECONDS < deadline)); do
             kill -0 "$test_pid" 2>/dev/null || break 2
             groups="$groups $(process_groups "$test_pid")"
             sleep 1

@@ -170,7 +170,8 @@ stop_run() {
     status=0
     wait "$wrapper" || status=$?
     check "$1: stopping it gives exit 143" test "$status" = 143
-    check "$1: within 30 s" test $((SECONDS - started)) -lt 30
+    # Normally 20 s at most; a busy Mac takes longer. A hang lasts at least as long as the child, 90 s.
+    check "$1: within 60 s" test $((SECONDS - started)) -lt 60
     check "$1: the command is gone" stopped "$(cat "$work/parent.pid")"
     check "$1: its child is gone" stopped "$(cat "$work/child.pid")"
 }
