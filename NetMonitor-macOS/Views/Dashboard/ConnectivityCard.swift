@@ -118,8 +118,13 @@ struct ConnectivityCard: View {
     }
 
     private func anchorPill(name: String, host _: String) -> some View {
-        // "—" until the first ping finishes, and when the anchor answered but its time couldn't be read
-        let latencyText = vm.anchorPings[name].map(ConnectivityCardViewModel.pillText) ?? "—"
+        // vm.anchorLatencies[name] is nil when not yet measured,
+        // .some(nil) when unreachable, .some(latency) when live
+        let latencyText: String = {
+            guard let entry = vm.anchorLatencies[name] else { return "—" }
+            guard let ms = entry else { return "✕" }
+            return String(format: "%.0fms", ms)
+        }()
         return HStack(spacing: 4) {
             Text(name)
                 .font(.system(size: 10))

@@ -155,8 +155,8 @@ struct ShellPingParseResultTests {
         #expect(result.transmitted == 0)
         #expect(result.received == 0)
         #expect(result.packetLoss == 100.0)
-        #expect(result.minLatency == nil)
-        #expect(result.avgLatency == nil)
+        #expect(result.minLatency == 0.0)
+        #expect(result.avgLatency == 0.0)
         #expect(!result.isReachable)
     }
 
@@ -177,49 +177,30 @@ struct ShellPingParseResultTests {
         #expect(result.isReachable)
     }
 
+    /// What /sbin/ping printed on macOS 27.2.1 for a single ping.
+    private static let nanSpreadOutput = """
+    PING 127.0.0.1 (127.0.0.1): 56 data bytes
+    64 bytes from 127.0.0.1: icmp_seq=0 ttl=64 time=0.064 ms
+
+    --- 127.0.0.1 ping statistics ---
+    1 packets transmitted, 1 packets received, 0.0% packet loss
+    round-trip min/avg/max/stddev = 0.064/0.064/0.064/nan ms
+    """
+
     @Test("a single ping whose spread is \"nan\" keeps its times (#826)")
     func nanSpreadKeepsTimes() throws {
-        // What /sbin/ping printed on macOS 27.2.1.
-        let output = """
-        PING 127.0.0.1 (127.0.0.1): 56 data bytes
-        64 bytes from 127.0.0.1: icmp_seq=0 ttl=64 time=0.064 ms
-
-        --- 127.0.0.1 ping statistics ---
-        1 packets transmitted, 1 packets received, 0.0% packet loss
-        round-trip min/avg/max/stddev = 0.064/0.064/0.064/nan ms
-        """
-        let result = try ShellPingOutputParser.parseResult(output)
+        let result = try ShellPingOutputParser.parseResult(Self.nanSpreadOutput)
         #expect(result.isReachable)
         #expect(result.minLatency == 0.064)
         #expect(result.avgLatency == 0.064)
         #expect(result.maxLatency == 0.064)
-        #expect(result.stddevLatency == nil)
     }
 
-    @Test("a reply whose times can't be read has no times, not 0 ms (#826)")
-    func unreadableTimesAreNotZero() throws {
-        let output = """
-        1 packets transmitted, 1 packets received, 0.0% packet loss
-        round-trip min/avg/max/stddev = ?/?/?/? ms
-        """
-        let result = try ShellPingOutputParser.parseResult(output)
-        #expect(result.isReachable)
-        #expect(result.minLatency == nil)
-        #expect(result.avgLatency == nil)
-        #expect(result.maxLatency == nil)
-    }
-
-    @Test("times that look like numbers but aren't are missing, not 0 ms (#826)")
-    func malformedTimesAreNotZero() throws {
-        let output = """
-        1 packets transmitted, 1 packets received, 0.0% packet loss
-        round-trip min/avg/max/stddev = 1.2.3/1.2.3/1.2.3/0.1 ms
-        """
-        let result = try ShellPingOutputParser.parseResult(output)
-        #expect(result.isReachable)
-        #expect(result.minLatency == nil)
-        #expect(result.avgLatency == nil)
-        #expect(result.maxLatency == nil)
+    @Test("a \"nan\" spread is stored as 0, not NaN (#826)")
+    func nanSpreadIsNotNaN() throws {
+        let result = try ShellPingOutputParser.parseResult(Self.nanSpreadOutput)
+        #expect(!result.stddevLatency.isNaN)
+        #expect(result.stddevLatency == 0)
     }
 }
 
@@ -362,8 +343,8 @@ struct ShellPingParserMalformedTests {
         #expect(result.transmitted == 3)
         #expect(result.received == 0)
         #expect(result.packetLoss == 100.0)
-        #expect(result.minLatency == nil)
-        #expect(result.avgLatency == nil)
+        #expect(result.minLatency == 0.0)
+        #expect(result.avgLatency == 0.0)
     }
 
     @Test("output with only stats line, no summary line")

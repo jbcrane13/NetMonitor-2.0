@@ -8,11 +8,10 @@ struct ShellPingResult {
     let transmitted: Int
     let received: Int
     let packetLoss: Double      // 0-100
-    // Times in ms; nil when the output has none that can be read.
-    let minLatency: Double?
-    let avgLatency: Double?
-    let maxLatency: Double?
-    let stddevLatency: Double?
+    let minLatency: Double      // ms
+    let avgLatency: Double      // ms
+    let maxLatency: Double      // ms
+    let stddevLatency: Double   // ms
 
     var isReachable: Bool { received > 0 }
 }
@@ -76,10 +75,10 @@ enum ShellPingOutputParser {
     private static let summaryPattern = try! NSRegularExpression(
         pattern: #"(\d+) packets transmitted, (\d+) (?:packets )?received, ([0-9.]+)% packet loss"#
     )
-    // The spread can be "nan", often for a single ping; the other times are still good (#826).
+    // For a single ping the spread can be "nan"; the other times are still good (#826).
     // swiftlint:disable:next force_try
     private static let statsPattern = try! NSRegularExpression(
-        pattern: #"min/avg/max/(?:stddev|mdev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/(?:([0-9.]+)|nan) ms"#
+        pattern: #"min/avg/max/(?:stddev|mdev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+|nan) ms"#
     )
     // swiftlint:disable:next force_try
     private static let timeoutPattern = try! NSRegularExpression(
@@ -112,8 +111,7 @@ enum ShellPingOutputParser {
     static func parseResult(_ output: String) throws -> ShellPingResult {
         let lines = output.components(separatedBy: .newlines)
         var transmitted = 0, received = 0
-        var packetLoss: Double = 100
-        var minL: Double?, avgL: Double?, maxL: Double?, stddev: Double?
+        var packetLoss: Double = 100, minL: Double = 0, avgL: Double = 0, maxL: Double = 0, stddev: Double = 0
         for line in lines {
             let range = NSRange(line.startIndex..., in: line)
             if let match = summaryPattern.firstMatch(in: line, range: range),
@@ -127,11 +125,13 @@ enum ShellPingOutputParser {
             if let match = statsPattern.firstMatch(in: line, range: range),
                let range1 = Range(match.range(at: 1), in: line),
                let range2 = Range(match.range(at: 2), in: line),
-               let range3 = Range(match.range(at: 3), in: line) {
-                minL = Double(line[range1])
-                avgL = Double(line[range2])
-                maxL = Double(line[range3])
-                stddev = Range(match.range(at: 4), in: line).flatMap { Double(line[$0]) }
+               let range3 = Range(match.range(at: 3), in: line),
+               let range4 = Range(match.range(at: 4), in: line) {
+                minL = Double(line[range1]) ?? 0
+                avgL = Double(line[range2]) ?? 0
+                maxL = Double(line[range3]) ?? 0
+                // Double("nan") is NaN, so "nan" is stored as 0
+                stddev = line[range4] == "nan" ? 0 : Double(line[range4]) ?? 0
             }
         }
         return ShellPingResult(transmitted: transmitted, received: received, packetLoss: packetLoss,

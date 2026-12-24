@@ -621,11 +621,10 @@ private extension ProDeviceDetailView {
               result.isReachable, let row = rowToUpdate(memberID, startedWith: token) else { return }
 
         let samples = [result.minLatency, result.avgLatency, result.maxLatency]
-            .compactMap(\.self)
             .filter { $0 > 0 }
         latencyHistory = samples
 
-        Self.recordAnswer(result, on: row)
+        row.updateLatency(result.avgLatency)
         try? modelContext.save()
     }
 
@@ -724,15 +723,9 @@ private extension ProDeviceDetailView {
     ))
 }
 
-// MARK: - Latency and port enrichment
+// MARK: - Port enrichment (#549)
 
 extension ProDeviceDetailView {
-    /// Saves a ping the device answered. The device counts as seen even when the time couldn't be read (#826).
-    static func recordAnswer(_ result: ShellPingResult, on row: LocalDevice) {
-        guard let latency = result.avgLatency else { return row.updateStatus(to: .online) }
-        row.updateLatency(latency)
-    }
-
     /// The open ports among the quick scan's (`QuickPortScanPhase.commonPorts`, #549), so a device
     /// opened before any scan is probed on the same ports a scan would probe.
     nonisolated static func probeOpenPorts(

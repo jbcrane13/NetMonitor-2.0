@@ -249,10 +249,10 @@ struct ConnectivityCardViewModelExtendedTests {
         #expect(!vm.dnsServers.isEmpty)
     }
 
-    // anchorPings must be empty before any load has been attempted.
-    @Test func anchorPingsEmptyBeforeLoad() {
+    // anchorLatencies must be empty before any load has been attempted.
+    @Test func anchorLatenciesEmptyBeforeLoad() {
         let vm = ConnectivityCardViewModel(service: SucceedingISPService())
-        #expect(vm.anchorPings.isEmpty)
+        #expect(vm.anchorLatencies.isEmpty)
     }
 
     // hasIPv6 has a defined Bool value before load.
@@ -391,24 +391,24 @@ struct ConnectivityCardViewModelExtendedTests {
         #expect(vm.loadError == nil)
     }
 
-    // Verifies that anchorPings is populated after a full load() completes.
+    // Verifies that anchorLatencies is populated after a full load() completes.
     // pingAllAnchors() runs in a background Task, so we poll briefly for results.
-    @Test func anchorPingsPopulatedAfterLoad() async {
+    @Test func anchorLatenciesPopulatedAfterLoad() async {
         let vm = ConnectivityCardViewModel(service: SucceedingISPService())
         await vm.load()
 
         // Anchor pings run asynchronously — wait up to 10s for results.
         for _ in 0..<20 {
-            if !vm.anchorPings.isEmpty {
+            if !vm.anchorLatencies.isEmpty {
                 break
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
 
-        #expect(!vm.anchorPings.isEmpty,
-                "Expected anchor pings to be populated within 10s of load()")
-        #expect(vm.anchorPings["Google"] != nil || vm.anchorPings["Cloudflare"] != nil
-             || vm.anchorPings["AWS"] != nil   || vm.anchorPings["Apple"] != nil,
+        #expect(!vm.anchorLatencies.isEmpty,
+                "Expected anchor latencies to be populated within 10s of load()")
+        #expect(vm.anchorLatencies["Google"] != nil || vm.anchorLatencies["Cloudflare"] != nil
+             || vm.anchorLatencies["AWS"] != nil   || vm.anchorLatencies["Apple"] != nil,
                 "At least one anchor key should be populated after load()")
     }
 }
