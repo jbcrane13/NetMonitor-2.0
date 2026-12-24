@@ -176,6 +176,32 @@ struct ShellPingParseResultTests {
         #expect(result.avgLatency == 15.000)
         #expect(result.isReachable)
     }
+
+    /// What /sbin/ping printed on macOS 27.2.1 for a single ping.
+    private static let nanSpreadOutput = """
+    PING 127.0.0.1 (127.0.0.1): 56 data bytes
+    64 bytes from 127.0.0.1: icmp_seq=0 ttl=64 time=0.064 ms
+
+    --- 127.0.0.1 ping statistics ---
+    1 packets transmitted, 1 packets received, 0.0% packet loss
+    round-trip min/avg/max/stddev = 0.064/0.064/0.064/nan ms
+    """
+
+    @Test("a single ping whose spread is \"nan\" keeps its times (#826)")
+    func nanSpreadKeepsTimes() throws {
+        let result = try ShellPingOutputParser.parseResult(Self.nanSpreadOutput)
+        #expect(result.isReachable)
+        #expect(result.minLatency == 0.064)
+        #expect(result.avgLatency == 0.064)
+        #expect(result.maxLatency == 0.064)
+    }
+
+    @Test("a \"nan\" spread is stored as 0, not NaN (#826)")
+    func nanSpreadIsNotNaN() throws {
+        let result = try ShellPingOutputParser.parseResult(Self.nanSpreadOutput)
+        #expect(!result.stddevLatency.isNaN)
+        #expect(result.stddevLatency == 0)
+    }
 }
 
 // MARK: - ShellPingOutputParser - Malformed & Edge Case Tests

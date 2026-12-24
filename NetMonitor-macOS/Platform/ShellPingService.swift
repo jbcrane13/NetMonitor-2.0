@@ -75,9 +75,10 @@ enum ShellPingOutputParser {
     private static let summaryPattern = try! NSRegularExpression(
         pattern: #"(\d+) packets transmitted, (\d+) (?:packets )?received, ([0-9.]+)% packet loss"#
     )
+    // For a single ping the spread can be "nan"; the other times are still good (#826).
     // swiftlint:disable:next force_try
     private static let statsPattern = try! NSRegularExpression(
-        pattern: #"min/avg/max/(?:stddev|mdev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+) ms"#
+        pattern: #"min/avg/max/(?:stddev|mdev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+|nan) ms"#
     )
     // swiftlint:disable:next force_try
     private static let timeoutPattern = try! NSRegularExpression(
@@ -129,7 +130,8 @@ enum ShellPingOutputParser {
                 minL = Double(line[range1]) ?? 0
                 avgL = Double(line[range2]) ?? 0
                 maxL = Double(line[range3]) ?? 0
-                stddev = Double(line[range4]) ?? 0
+                // Double("nan") is NaN, so "nan" is stored as 0
+                stddev = line[range4] == "nan" ? 0 : Double(line[range4]) ?? 0
             }
         }
         return ShellPingResult(transmitted: transmitted, received: received, packetLoss: packetLoss,
