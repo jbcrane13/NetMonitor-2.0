@@ -95,12 +95,12 @@ extension GlobalMockURLProtocolSuites {
                     "isp": "Google LLC"
                 }
                 """
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(json.utf8))
             }
 
@@ -133,12 +133,12 @@ extension GlobalMockURLProtocolSuites {
                     "isp": "TestISP"
                 }
                 """
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(json.utf8))
             }
 
@@ -155,12 +155,12 @@ extension GlobalMockURLProtocolSuites {
         func http404ThrowsHTTPError() async {
             let session = MockURLProtocol.makeSession()
             MockURLProtocol.requestHandler = { request in
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 404,
                     httpVersion: nil,
                     headerFields: nil
-                )!
+                ))
                 return (response, Data())
             }
 
@@ -183,12 +183,12 @@ extension GlobalMockURLProtocolSuites {
         func http500ThrowsHTTPError() async {
             let session = MockURLProtocol.makeSession()
             MockURLProtocol.requestHandler = { request in
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 500,
                     httpVersion: nil,
                     headerFields: nil
-                )!
+                ))
                 return (response, Data())
             }
 
@@ -213,12 +213,12 @@ extension GlobalMockURLProtocolSuites {
         func malformedJSONThrowsDecodingError() async {
             let session = MockURLProtocol.makeSession()
             MockURLProtocol.requestHandler = { request in
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data("{ not valid json".utf8))
             }
 
@@ -241,12 +241,12 @@ extension GlobalMockURLProtocolSuites {
                     "country": "US"
                 }
                 """
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(json.utf8))
             }
 
@@ -271,12 +271,12 @@ extension GlobalMockURLProtocolSuites {
                     "message": "reserved range"
                 }
                 """
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(json.utf8))
             }
 
@@ -299,12 +299,12 @@ extension GlobalMockURLProtocolSuites {
         func http429RateLimitThrowsHTTPError() async {
             let session = MockURLProtocol.makeSession()
             MockURLProtocol.requestHandler = { request in
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 429,
                     httpVersion: nil,
                     headerFields: nil
-                )!
+                ))
                 return (response, Data())
             }
 
@@ -342,12 +342,12 @@ extension GlobalMockURLProtocolSuites {
                     "lon": -118.0
                 }
                 """
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(json.utf8))
             }
 

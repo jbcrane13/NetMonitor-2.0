@@ -19,11 +19,11 @@ struct GeoLocationMalformedContractTests {
 
     private func makeService(json: String) -> GeoLocationService {
         let session = MockURLProtocol.makeSession { request in
-            let response = HTTPURLResponse(
+            let response = try #require(HTTPURLResponse(
                 url: request.url ?? URL(string: "https://example.com")!,
                 statusCode: 200, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"]
-            )!
+            ))
             return (response, Data(json.utf8))
         }
         return GeoLocationService(session: session)
@@ -139,11 +139,11 @@ struct GeoLocationMalformedContractTests {
         let service = makeService(json: json)
         let location = try await service.lookup(ip: "8.8.4.99")
 
-        #expect(location.country == "",
+        #expect(location.country.isEmpty,
                 "Missing country defaults to empty string — silent data loss")
-        #expect(location.countryCode == "")
-        #expect(location.region == "")
-        #expect(location.city == "")
+        #expect(location.countryCode.isEmpty)
+        #expect(location.region.isEmpty)
+        #expect(location.city.isEmpty)
         #expect(location.latitude == 0.0,
                 "Missing lat defaults to 0.0 — Null Island")
         #expect(location.longitude == 0.0,

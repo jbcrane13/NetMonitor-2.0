@@ -22,7 +22,9 @@ extension GlobalMockURLProtocolSuites {
                 let resultsJSON = try MockURLProtocol.loadFixture(named: "globalping-result-complete.json")
                 let session = MockURLProtocol.makeSession { request in
                     let data = request.httpMethod == "POST" ? Data(submitJSON.utf8) : Data(resultsJSON.utf8)
-                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                    let url = request.url ?? URL(fileURLWithPath: "/")
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (response, data)
                 }
 
                 let service = WorldPingService(session: session)
@@ -41,7 +43,9 @@ extension GlobalMockURLProtocolSuites {
                 let resultsJSON = try MockURLProtocol.loadFixture(named: "globalping-result-complete.json")
                 let session = MockURLProtocol.makeSession { request in
                     let data = request.httpMethod == "POST" ? Data(submitJSON.utf8) : Data(resultsJSON.utf8)
-                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                    let url = request.url ?? URL(fileURLWithPath: "/")
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (response, data)
                 }
 
                 let service = WorldPingService(session: session)
@@ -64,7 +68,9 @@ extension GlobalMockURLProtocolSuites {
                 let resultsJSON = try MockURLProtocol.loadFixture(named: "globalping-result-complete.json")
                 let session = MockURLProtocol.makeSession { request in
                     let data = request.httpMethod == "POST" ? Data(submitJSON.utf8) : Data(resultsJSON.utf8)
-                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                    let url = request.url ?? URL(fileURLWithPath: "/")
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (response, data)
                 }
 
                 let service = WorldPingService(session: session)
@@ -89,7 +95,9 @@ extension GlobalMockURLProtocolSuites {
                 let resultsJSON = try MockURLProtocol.loadFixture(named: "globalping-result-all-timeout.json")
                 let session = MockURLProtocol.makeSession { request in
                     let data = request.httpMethod == "POST" ? Data(submitJSON.utf8) : Data(resultsJSON.utf8)
-                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                    let url = request.url ?? URL(fileURLWithPath: "/")
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (response, data)
                 }
 
                 let service = WorldPingService(session: session)
@@ -106,12 +114,12 @@ extension GlobalMockURLProtocolSuites {
             @Test("HTTP error on submit finishes stream empty and sets lastError")
             func httpErrorOnSubmitFinishesEmptyWithLastError() async throws {
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 500,
                         httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data("{\"error\": \"internal server error\"}".utf8))
                 }
 
@@ -148,7 +156,9 @@ extension GlobalMockURLProtocolSuites {
                 let resultsJSON = try MockURLProtocol.loadFixture(named: "globalping-result-complete.json")
                 let session = MockURLProtocol.makeSession { request in
                     let data = request.httpMethod == "POST" ? Data(submitJSON.utf8) : Data(resultsJSON.utf8)
-                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                    let url = request.url ?? URL(fileURLWithPath: "/")
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                    return (response, data)
                 }
 
                 let service = WorldPingService(session: session)
@@ -172,11 +182,11 @@ extension GlobalMockURLProtocolSuites {
             func successResponseMapsAllFields() async throws {
                 let json = try MockURLProtocol.loadFixture(named: "ip-api-success.json")
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 200, httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data(json.utf8))
                 }
 
@@ -199,12 +209,12 @@ extension GlobalMockURLProtocolSuites {
                 var requestCount = 0
                 let session = MockURLProtocol.makeSession { request in
                     requestCount += 1
-                    let response = HTTPURLResponse(
-                        url: request.url!,
+                    let response = try #require(HTTPURLResponse(
+                        url: request.url ?? URL(fileURLWithPath: "/"),
                         statusCode: 200,
                         httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data(json.utf8))
                 }
 
@@ -219,11 +229,11 @@ extension GlobalMockURLProtocolSuites {
             func failStatusThrowsLookupFailed() async throws {
                 let json = try MockURLProtocol.loadFixture(named: "ip-api-failure.json")
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 200, httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data(json.utf8))
                 }
 
@@ -243,11 +253,11 @@ extension GlobalMockURLProtocolSuites {
             @Test("HTTP 429 (rate limit): throws GeoLocationError.httpError")
             func http429ThrowsHTTPError() async throws {
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 429, httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data("{\"status\":\"fail\",\"message\":\"rate limited\"}".utf8))
                 }
 
@@ -265,11 +275,11 @@ extension GlobalMockURLProtocolSuites {
             @Test("HTTP 500 (server error): throws GeoLocationError.httpError")
             func http500ThrowsHTTPError() async throws {
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 500, httpVersion: nil,
                         headerFields: nil
-                    )!
+                    ))
                     return (response, Data("{}".utf8))
                 }
 
@@ -302,11 +312,11 @@ extension GlobalMockURLProtocolSuites {
             @Test("Malformed JSON response: throws, not a silent nil result")
             func malformedJSONThrows() async throws {
                 let session = MockURLProtocol.makeSession { request in
-                    let response = HTTPURLResponse(
+                    let response = try #require(HTTPURLResponse(
                         url: request.url ?? URL(string: "https://example.com")!,
                         statusCode: 200, httpVersion: nil,
                         headerFields: ["Content-Type": "application/json"]
-                    )!
+                    ))
                     return (response, Data("not valid json".utf8))
                 }
 

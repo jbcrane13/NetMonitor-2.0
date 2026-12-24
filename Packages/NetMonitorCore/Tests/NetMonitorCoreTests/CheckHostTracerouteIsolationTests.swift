@@ -64,11 +64,11 @@ extension CheckHostTracerouteTests {
     func pollSpacingIsBounded() async {
         let stub = StubCheckHost { _ in Self.pending }
         var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .seconds(5))
-        checkHost.pollLimit = .milliseconds(300)
+        checkHost.pollLimit = .seconds(1)
         let started = ContinuousClock.now
 
         #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
-        #expect(ContinuousClock.now - started < .milliseconds(2500))
+        #expect(ContinuousClock.now - started < .seconds(3))
         #expect(stub.polls == 1)
     }
 
