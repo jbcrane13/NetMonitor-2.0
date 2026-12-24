@@ -3,8 +3,8 @@ import Synchronization
 import Testing
 @testable import NetMonitorCore
 
-// MARK: - The route this device would use (#747): no router on the network, a tunnel,
-// a target that answers only on a retry, and a remote route longer than the limit
+// MARK: - The route this device would use (#747): no router on the network, a VPN,
+// an echo that proves nothing, and a remote route longer than the limit
 
 extension CheckHostTracerouteTests {
 
@@ -25,44 +25,34 @@ extension CheckHostTracerouteTests {
         #expect(trace.requests.isEmpty)
     }
 
-    /// A split-tunnel VPN sends a publicly numbered address (an internal host, say) into its
-    /// tunnel, though no interface's own network holds it. The address is not named to anyone.
-    @Test("a public target sent into a tunnel is not sent to check-host.net", arguments: [true, false])
-    func tunnelledPublicTargetStaysHere(hasICMPSocket: Bool) async {
+    /// A VPN carries all traffic, and no interface's own network holds the target. As on main,
+    /// check-host.net traces it. Whether it should while a VPN is up is still to be decided.
+    @Test("with a VPN carrying all traffic, a public target still goes to check-host.net", arguments: [true, false])
+    func publicTargetOverAVPNGoesRemote(hasICMPSocket: Bool) async {
         for tunnel in [Link.siteTunnel, Link.meshTunnel] {
-            await Self.expectNoRoute(Self.trace(
-                "8.8.4.9", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: Link.evidence(from: tunnel), tcpProbe: Self.tcpReached
-            ))
+            let trace = await Self.trace("8.8.4.9", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: Link.evidence(from: tunnel))
+
+            #expect(trace.hops.map(\.ipAddress) == ["8.8.4.1"])
+            #expect(!trace.requests.isEmpty)
         }
     }
 
-    /// The kernel's choice couldn't be read, and there is a tunnel it could have chosen.
-    @Test("with a tunnel up and no known source, a public target is not sent to check-host.net")
-    func unknownSourceBesideATunnelStaysHere() async {
-        await Self.expectNoRoute(Self.trace("8.8.4.9", probe: Self.echo, evidence: Link.evidence(from: nil), tcpProbe: Self.tcpReached))
-    }
+    // MARK: An echo that proves nothing: the trace goes on over TCP
 
-    /// With no ICMP socket, the TCP trace still shows a tunnelled target it reaches further on.
-    @Test("with no ICMP socket, a public target behind a tunnel is traced over TCP")
-    func tunnelledPublicTargetIsTracedOverTCP() async {
-        let trace = await Self.trace("8.8.4.9", probe: Self.noSocket, evidence: Link.evidence(from: Link.siteTunnel)) { _, ttl in
-            ttl < 3 ? .timeout : .connected(9)
-        }
+    /// Reached at TTL 2: TCP keeps to the TTL that the ICMP probe ignored.
+    private static let tcpReachedAtTwo: TracerouteService.TCPProbe = { _, ttl in ttl < 2 ? .timeout : .connected(9) }
 
-        #expect(trace.hops.map(\.ipAddress) == [nil, nil, "8.8.4.9"])
+    /// A private target behind a router, and a public one that may be on this device's network:
+    /// neither is for a remote node, and neither is claimed as hop 1.
+    @Test("a target whose first echo proves nothing is traced over TCP, with no remote request", arguments: ["10.20.0.10", "8.8.4.40"])
+    func unprovenFirstEchoIsTracedOverTCP(target: String) async {
+        let publicLAN = InterfaceAddress(address: Link.address("8.8.4.20"), netmask: 0xFFFF_FF00)
+        let evidence = LinkEvidence(interfaces: [Link.wifi, publicLAN], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute])
+
+        let trace = await Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReachedAtTwo)
+
+        #expect(trace.hops.map(\.ipAddress) == [nil, target])
         #expect(trace.requests.isEmpty)
-    }
-
-    /// An iPhone's cellular interface is point-to-point like a tunnel, and is not one.
-    @Test("a public target sent over a point-to-point interface that is no tunnel still goes to check-host.net")
-    func cellularTargetStillGoesRemote() async {
-        let cellular = InterfaceAddress(address: Link.address("10.33.7.4"), netmask: .max, peer: Link.address("10.33.7.4"), isPointToPoint: true)
-        let evidence = LinkEvidence(interfaces: [cellular, Link.siteTunnel], source: cellular.address, gatewayRoutes: [Link.defaultRoute])
-
-        let trace = await Self.trace("8.8.4.9", probe: Self.echo, evidence: evidence)
-
-        #expect(trace.hops.map(\.ipAddress) == ["8.8.4.1"])
-        #expect(!trace.requests.isEmpty)
     }
 
     /// Once the ICMP trace has begun, whatever the first probe came to, the target stays here:
@@ -74,18 +64,25 @@ extension CheckHostTracerouteTests {
         case "error": ICMPResponse(kind: .error, sourceIP: nil, rtt: 0)
         default: ICMPResponse(kind: .timeExceeded(routerIP: "192.168.1.1", originalSequence: 1), sourceIP: "192.168.1.1", rtt: 1)
         }
-        let isFirst = Mutex(true)
-        let probe: TracerouteService.Probe = { target, ttl, timeout in
-            let answersFirst = isFirst.withLock { isFirst in
-                defer { isFirst = false }
-                return isFirst
+        func probe() -> TracerouteService.Probe {
+            let isFirst = Mutex(true)
+            return { target, ttl, timeout in
+                let answersFirst = isFirst.withLock { isFirst in
+                    defer { isFirst = false }
+                    return isFirst
+                }
+                return answersFirst ? first : await Self.echo(target, ttl, timeout)
             }
-            return answersFirst ? first : await Self.echo(target, ttl, timeout)
         }
         let evidence = Link.evidence(from: Link.wifi)
 
         #expect(evidence.standing(of: "8.8.4.9") == .elsewhere)
-        await Self.expectNoRoute(Self.trace("8.8.4.9", probe: probe, evidence: evidence, tcpProbe: Self.tcpReached))
+        await Self.expectNoRoute(Self.trace("8.8.4.9", probe: probe(), evidence: evidence, tcpProbe: Self.tcpReached))
+
+        // TCP keeps to the TTL, so the route it finds is shown.
+        let recovered = await Self.trace("8.8.4.9", probe: probe(), evidence: evidence, tcpProbe: Self.tcpReachedAtTwo)
+        #expect(recovered.hops.map(\.ipAddress) == [nil, "8.8.4.9"])
+        #expect(recovered.requests.isEmpty)
     }
 
     /// Three silent hops, then one that answers. Under a limit of three the remote route has

@@ -195,11 +195,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         guard isActive else { return }
         let onLink = vantage.reading() == .onLink
 
-        // The target answered a TTL-1 probe with nothing to show it is on this device's
-        // link: either setsockopt(IP_TTL) is being ignored, or the target really is one hop
-        // away by a path that proves nothing (a tunnel, a route this device can't read).
-        // The two can't be told apart, so ICMP is not used.
-        var firstHopIsUnproven = false
+        var mayAskRemoteNode = remoteNodeCanReachTarget
         if let send, let peekResponse {
             switch peekResponse.kind {
             case .echoReply where onLink:
@@ -212,34 +208,30 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 ))
                 return
             case .echoReply:
-                firstHopIsUnproven = true
+                // Nothing shows the target is on this device's link: either
+                // setsockopt(IP_TTL) is being ignored, or it really is one hop away by a path
+                // that proves nothing (a tunnel, a route this device can't read). The two
+                // can't be told apart, so ICMP is not used.
+                break
             case .timeExceeded, .timeout, .error:
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
                 // trace by ICMP. The trace holds its own TTL-1 answers to the same rule, and
                 // from here the target is named to no remote node, whatever the trace finds.
                 let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
                 guard await !performICMPTrace(request, send: send, vantage: vantage, continuation: continuation), isActive else { return }
-                Self.showNoRoute(to: host, continuation: continuation)
-                return
+                mayAskRemoteNode = false
             }
         }
 
         // A remote node is asked only about a target that is on none of this device's
-        // networks and isn't sent into a tunnel. One that is on-link, or that may be local
-        // though nothing proves it one hop away, is traced from here whatever its address
-        // range (#726).
-        if remoteNodeCanReachTarget, vantage.reading() == .elsewhere {
-            // The node is given the address that passed those checks, never the name that
-            // was typed: a name can be private, and can mean another address out there.
+        // networks. One that is on-link, or that may be local though nothing proves it one
+        // hop away, is traced from here whatever its address range (#726).
+        if mayAskRemoteNode, vantage.reading() == .elsewhere {
             let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
             guard await !performHTTPTracerouteFallback(request, vantage: vantage, continuation: continuation) else { return }
-        } else if firstHopIsUnproven {
-            // No remote node can reach a private target, and the TCP fallback relies on
-            // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
-            // ends here.
-            Self.showNoRoute(to: host, continuation: continuation)
-            return
         }
+        // TCP may keep to the TTL that ICMP ignored. If it doesn't, the target is reached at
+        // TTL 1 again, and still not claimed as hop 1 without evidence.
         await performTCPFallback(
             host: host,
             targetIP: targetIP,
@@ -248,11 +240,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
             vantage: vantage,
             continuation: continuation
         )
-    }
-
-    /// Ends a trace with one unanswered hop: it claims no route, and can't say why (#750).
-    private static func showNoRoute(to host: String, continuation: AsyncStream<TracerouteHop>.Continuation) {
-        continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
     }
 
     private struct TraceRequest {
@@ -279,7 +266,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     if destination reached: break
     /// ```
     /// - Returns: `false`, with no hop shown, when the target answered at TTL 1 without
-    ///   being on this device's link.
+    ///   being on this device's link: the caller goes on over TCP.
     private func performICMPTrace(
         _ request: TraceRequest,
         send: Probe,
@@ -376,7 +363,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // The evidence is read once more where the request is sent: the network can change
         // between the decision to ask and the asking.
         let maySend: @Sendable () -> Bool = { !Task.isCancelled && vantage.reading() == .elsewhere }
-        guard let hops = await checkHost.hops(to: request.targetIP, maySend: maySend, isRunning: { !Task.isCancelled }) else {
+        // The node is given what was typed. The address a name resolved to can be this
+        // network's own DNS answer, which is nobody else's business.
+        guard let hops = await checkHost.hops(to: request.host, maySend: maySend, isRunning: { !Task.isCancelled }) else {
             return false
         }
         let shown = hops.filter { $0.hopNumber <= request.maxHops }
@@ -446,10 +435,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Reached at TTL 1 without being on this device's link: the probe wasn't held to
             // one hop, or the target is one hop through a tunnel. A TCP probe can't tell
-            // which, so no route is claimed.
+            // which, so no route is claimed, and the trace can't say why (#750).
             // The evidence is read again now the answer is in.
             if destinationReached, ttl == 1, vantage.reading() != .onLink {
-                Self.showNoRoute(to: host, continuation: continuation)
+                continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
                 break
             }
 

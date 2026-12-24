@@ -30,7 +30,7 @@ struct CheckHostTraceroute: Sendable {
     }
 
     /// Asks a check-host.net node to trace `host` and waits for its route. `host` is what
-    /// the service is told, so the caller passes the address it has checked, not a name.
+    /// the service is told, so the caller passes what was typed, not what it resolved to.
     /// - Parameters:
     ///   - maySend: asked in the task that sends the submit, with nothing between the
     ///     answer and the request: the last word on whether `host` may be named to the service.

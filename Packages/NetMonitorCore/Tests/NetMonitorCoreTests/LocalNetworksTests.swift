@@ -120,14 +120,6 @@ struct LocalNetworksTests {
         NetworkFixtures.Record(family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.20"), netmask: netmask)
     }
 
-    @Test("a tunnel's record gives a tunnel's address", arguments: [true, false])
-    func tunnelIsKept(isTunnel: Bool) {
-        var record = Fixtures.wifi
-        record.isTunnel = isTunnel
-
-        #expect(Networks(records: [record]).ipv4.map(\.isTunnel) == [isTunnel])
-    }
-
     @Test("an IPv4 netmask of ones then zeros is read", arguments: [
         0x0000_0000, 0x8000_0000, 0xFFFF_FF00, 0xFFFF_FF80, 0xFFFF_FFFE, 0xFFFF_FFFF
     ] as [UInt32])

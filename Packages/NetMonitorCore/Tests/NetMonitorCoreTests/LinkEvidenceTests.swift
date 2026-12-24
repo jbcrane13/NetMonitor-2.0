@@ -57,11 +57,11 @@ enum LinkFixtures {
     static let wifi = InterfaceAddress(address: address("192.168.1.20"), netmask: 0xFFFF_FF00)
     /// A mesh VPN's tunnel: a /32 whose far end is itself. Peers are reached by routes.
     static let meshTunnel = InterfaceAddress(
-        address: address("100.101.1.10"), netmask: .max, peer: address("100.101.1.10"), isPointToPoint: true, isTunnel: true
+        address: address("100.101.1.10"), netmask: .max, peer: address("100.101.1.10"), isPointToPoint: true
     )
     /// A site VPN's tunnel: 10.8.0.2/8, far end 10.8.0.1. Most of 10.0.0.0/8 is behind its server.
     static let siteTunnel = InterfaceAddress(
-        address: address("10.8.0.2"), netmask: 0xFF00_0000, peer: address("10.8.0.1"), isPointToPoint: true, isTunnel: true
+        address: address("10.8.0.2"), netmask: 0xFF00_0000, peer: address("10.8.0.1"), isPointToPoint: true
     )
     /// The default route, through the Wi-Fi router.
     static let defaultRoute = NetworkUtilities.GatewayRoute(destination: 0, netmask: 0)
@@ -254,9 +254,8 @@ struct LinkEvidenceTests {
     @Test("a target's standing: proven on-link, possibly local, or elsewhere", arguments: [
         ("192.168.1.40", "wifi", "onLink"), ("192.168.1.40", "site", "possiblyLocal"), ("192.168.1.40", "none", "possiblyLocal"),
         ("10.8.0.1", "site", "onLink"), ("10.8.0.77", "site", "possiblyLocal"), ("10.8.0.1", "wifi", "possiblyLocal"),
-        ("127.0.0.1", "none", "onLink"), ("8.8.4.9", "wifi", "elsewhere"),
-        ("8.8.4.9", "site", "possiblyLocal"), ("8.8.4.9", "mesh", "possiblyLocal"), ("8.8.4.9", "none", "possiblyLocal"),
-        ("100.102.2.70", "mesh", "possiblyLocal"), ("not an address", "wifi", "possiblyLocal")
+        ("127.0.0.1", "none", "onLink"), ("8.8.4.9", "wifi", "elsewhere"), ("8.8.4.9", "none", "elsewhere"),
+        ("8.8.4.9", "site", "elsewhere"), ("100.102.2.70", "mesh", "elsewhere"), ("not an address", "wifi", "possiblyLocal")
     ])
     func standing(address: String, sentFrom: String, expected: String) {
         let sources = ["wifi": LinkFixtures.wifi, "site": LinkFixtures.siteTunnel, "mesh": LinkFixtures.meshTunnel]
@@ -322,15 +321,6 @@ struct LinkEvidenceTests {
         #expect(NetworkUtilities.parseConnectedRoutes(wifi + LinkFixtures.defaultMessage) == nil)
         #expect(NetworkUtilities.parseConnectedRoutes([]) == nil)
         #expect(NetworkUtilities.parseConnectedRoutes(Array(wifi.dropLast(6))) == nil)
-    }
-
-    // MARK: - Tunnels are told by name
-
-    @Test("a tunnel's interface is told by its name", arguments: [
-        ("utun3", true), ("ipsec0", true), ("ppp0", true), ("en0", false), ("pdp_ip0", false), ("bridge100", false), ("awdl0", false)
-    ])
-    func tunnelNames(name: String, expected: Bool) {
-        #expect(NetworkUtilities.isTunnel(interface: name) == expected)
     }
 
     /// The real lookups on this host, which has a default route: the routing table is readable,

@@ -164,9 +164,10 @@ struct CheckHostTracerouteTests {
     }
 
     /// Traces `host` and returns its hops and the requests made of check-host.net.
+    /// Unless told otherwise, TCP ignores the TTL as ICMP does: nothing real is ever connected to.
     static func trace(
         _ host: String, probe: @escaping TracerouteService.Probe, evidence: LinkEvidence, maxHops: Int = 3,
-        remote: String = oneHop, tcpProbe: TracerouteService.TCPProbe? = nil
+        remote: String = oneHop, tcpProbe: @escaping TracerouteService.TCPProbe = tcpReached
     ) async -> (hops: [TracerouteHop], requests: [String]) {
         let stub = StubCheckHost { _ in remote }
         let service = TracerouteService(
@@ -756,7 +757,7 @@ extension CheckHostTracerouteTests {
                 standing.withLock { $0 = call == 2 ? .elsewhere : .onLink }
                 return ICMPResponse(kind: call < 3 ? .timeout : .echoReply(sequence: 1), sourceIP: call < 3 ? nil : target, rtt: 4.2)
             },
-            linkStanding: { _ in standing.withLock { $0 } }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
+            linkStanding: { _ in standing.withLock { $0 } }, tcpProbe: Self.tcpReached, nameOf: { _ in nil }
         )
 
         let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value

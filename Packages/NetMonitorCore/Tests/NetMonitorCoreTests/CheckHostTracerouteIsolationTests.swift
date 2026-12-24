@@ -7,23 +7,25 @@ import Testing
 
 extension CheckHostTracerouteTests {
 
-    /// The checks look at the address a name resolved to here; the node must get that
-    /// address. A search-domain label is nobody else's business, and out there the name
-    /// could mean another host.
-    @Test("check-host.net is given the resolved address, never the name that was typed", arguments: ["payroll", "intranet.corp.example"])
-    func remoteNodeGetsTheCheckedAddress(name: String) async {
+    /// The name resolves here to an internal host with a public address, on another subnet
+    /// behind the ordinary Wi-Fi router. That address is this network's own DNS answer, so
+    /// only what was typed is sent, as on main.
+    @Test("check-host.net is given what was typed, never the address a name resolved to", arguments: [
+        "payroll", "intranet.corp.example", "8.8.4.9"
+    ])
+    func remoteNodeGetsWhatWasTyped(typed: String) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
-            resolve: { $0 == name ? "8.8.4.9" : nil }
+            probe: Self.echo, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
+            resolve: { $0 == typed ? "8.8.4.9" : nil }
         )
 
-        let hops = await Self.collect(service.trace(host: name, maxHops: 3, timeout: 0.2)).value
+        let hops = await Self.collect(service.trace(host: typed, maxHops: 3, timeout: 0.2)).value
 
         #expect(hops.map(\.ipAddress) == ["8.8.4.1"])
-        #expect(stub.requests.first?.contains("host=8.8.4.9&") == true)
-        #expect(stub.requests.allSatisfy { !$0.contains(name) })
+        #expect(stub.requests.first?.contains("host=\(typed)&") == true)
+        #expect(typed == "8.8.4.9" || stub.requests.allSatisfy { !$0.contains("8.8.4.9") })
     }
 
     /// A name that resolves to a local address is traced from here, and not named to anyone.

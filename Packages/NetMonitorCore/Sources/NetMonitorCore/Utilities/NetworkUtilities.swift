@@ -390,14 +390,6 @@ extension NetworkUtilities {
         /// The far end of a point-to-point link.
         var peer: UInt32?
         var isPointToPoint = false
-        /// A VPN's or another tunnel's interface (see ``isTunnel(interface:)``).
-        var isTunnel = false
-    }
-
-    /// Whether `name` is a tunnel's interface. Told by its name: the point-to-point flag is
-    /// also set on an iPhone's cellular interface (`pdp_ip0`), which is no tunnel.
-    static func isTunnel(interface name: String) -> Bool {
-        ["utun", "ipsec", "ppp"].contains { name.hasPrefix($0) }
     }
 
     /// An IPv4 route, through a gateway unless it is one of ``LinkEvidence/connectedRoutes``.
@@ -410,11 +402,10 @@ extension NetworkUtilities {
     enum LinkStanding: Sendable, Equatable {
         /// Proven to be on a link this device is on: one hop away.
         case onLink
-        /// Inside one of this device's networks, sent into a tunnel, or nothing is known about
-        /// either, with no proof it is one hop away. Not claimed as a hop, and not shown to
-        /// anyone else.
+        /// Inside one of this device's networks, or nothing is known about them, with no proof
+        /// it is one hop away. Not claimed as a hop, and not shown to anyone else.
         case possiblyLocal
-        /// On none of this device's networks, and not sent into a tunnel.
+        /// On none of this device's networks.
         case elsewhere
     }
 
@@ -433,9 +424,7 @@ extension NetworkUtilities {
     ///   sandbox can hide the table, which then looks empty.
     ///
     /// Loopback needs none of it. Without that proof a target inside any interface's network
-    /// (or any target, when no interface can be listed) may still be local. So may one the
-    /// kernel sends into a tunnel: a VPN can route addresses that no interface's network
-    /// holds, and only its far side knows whose they are.
+    /// (or any target, when no interface can be listed) may still be local.
     struct LinkEvidence: Sendable {
         var interfaces: [InterfaceAddress]
         /// The address the kernel sends from to reach the target; nil when it couldn't be learned.
@@ -464,14 +453,7 @@ extension NetworkUtilities {
                 return .onLink
             }
             let isHeld = ownAddresses.contains(target) || LocalNetworks(ipv4: interfaces).holds(target)
-            return interfaces.isEmpty || isInventoryIncomplete || isHeld || mayEnterTunnel ? .possiblyLocal : .elsewhere
-        }
-
-        /// Whether the kernel sends to the target through a tunnel, or could: the interface it
-        /// sends from isn't known and there is a tunnel among those that are up.
-        private var mayEnterTunnel: Bool {
-            let sending = interfaces.filter { $0.address == source }
-            return (sending.isEmpty ? interfaces : sending).contains(where: \.isTunnel)
+            return interfaces.isEmpty || isInventoryIncomplete || isHeld ? .possiblyLocal : .elsewhere
         }
 
         private func isProvenOnLink(_ target: UInt32) -> Bool {

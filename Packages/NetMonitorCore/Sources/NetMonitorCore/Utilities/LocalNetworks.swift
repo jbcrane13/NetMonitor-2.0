@@ -19,7 +19,6 @@ extension NetworkUtilities {
         /// The far end of a point-to-point link.
         var peer: [UInt8]?
         var isPointToPoint = false
-        var isTunnel = false
         /// On a loopback interface: one of this device's own addresses, not a network.
         var isLoopback = false
     }
@@ -105,8 +104,7 @@ extension NetworkUtilities {
                     isIPv4Incomplete = isIPv4Incomplete || netmask == nil || hasUnreadPeer
                     ipv4.append(InterfaceAddress(
                         address: address, netmask: netmask ?? .max,
-                        peer: record.isPointToPoint ? ipv4Value(record.peer) : nil, isPointToPoint: record.isPointToPoint,
-                        isTunnel: record.isTunnel
+                        peer: record.isPointToPoint ? ipv4Value(record.peer) : nil, isPointToPoint: record.isPointToPoint
                     ))
                 case AF_INET6:
                     guard record.address.count == 16 else {
@@ -197,8 +195,7 @@ extension NetworkUtilities {
                     family: family, address: addressBytes(address, family: family) ?? [],
                     netmask: declared(interface.ifa_netmask).flatMap { netmaskBytes($0, family: family) },
                     peer: isPointToPoint ? declared(interface.ifa_dstaddr).flatMap { peerBytes($0, family: family) } : nil,
-                    isPointToPoint: isPointToPoint, isTunnel: isTunnel(interface: String(cString: interface.ifa_name)),
-                    isLoopback: flags & IFF_LOOPBACK != 0
+                    isPointToPoint: isPointToPoint, isLoopback: flags & IFF_LOOPBACK != 0
                 ))
             }
             return LocalNetworks(records: records)
