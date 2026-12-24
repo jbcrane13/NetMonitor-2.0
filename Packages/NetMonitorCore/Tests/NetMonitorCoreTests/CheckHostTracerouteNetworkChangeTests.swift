@@ -64,14 +64,14 @@ extension CheckHostTracerouteTests {
             interfaces: networks.ipv4, source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute], isInventoryIncomplete: networks.isIPv4Incomplete
         )
 
-        await Self.expectNoRoute(Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached))
+        await Self.expectReachedOverTCP(Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached), at: target)
     }
 
     /// The standing is read before the probe, after it, and before the remote request. The
     /// network changes between two of the readings: whichever way, the target may have
-    /// been local at some point, so it is not named to the remote node, and no reading
-    /// alone makes it one hop.
-    @Test("a target whose standing changes during the trace is not sent to check-host.net, and is not one hop", arguments: [
+    /// been local at some point, so it is not named to the remote node. The echo proves
+    /// nothing, and the hop shown is TCP's.
+    @Test("a target whose standing changes during the trace is not sent to check-host.net, and is shown when TCP reaches it", arguments: [
         [Standing.possiblyLocal, .elsewhere, .elsewhere], [.onLink, .elsewhere, .elsewhere],
         [.elsewhere, .possiblyLocal, .possiblyLocal], [.elsewhere, .onLink, .onLink],
         [.elsewhere, .elsewhere, .possiblyLocal], [.elsewhere, .elsewhere, .onLink]
@@ -88,14 +88,13 @@ extension CheckHostTracerouteTests {
 
         let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
 
-        #expect(stub.requests.isEmpty)
-        #expect(hops.allSatisfy { $0.ipAddress == nil })
+        Self.expectReachedOverTCP((hops, stub.requests), at: "8.8.4.9")
         #expect(taken.withLock { $0 } >= 2)
     }
 
     /// No ICMP socket, so TCP probes trace. The target was on-link at the first two readings
-    /// and is not at the third: a connect at TTL 1 is not one hop.
-    @Test("a target that stops being on-link before the TCP probes is not one hop", arguments: [
+    /// and is not at the third: it may be local, so a connect at TTL 1 is shown, as on main.
+    @Test("a target that stops being on-link before the TCP probes is shown when TCP reaches it", arguments: [
         [Standing.onLink, .onLink, .elsewhere], [.onLink, .onLink, .possiblyLocal]
     ])
     func changedStandingBeforeTheTCPProbes(readings: [NetworkUtilities.LinkStanding]) async {
@@ -110,9 +109,7 @@ extension CheckHostTracerouteTests {
 
         let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
 
-        #expect(hops.map(\.hopNumber) == [1])
-        #expect(hops.allSatisfy { $0.ipAddress == nil && $0.isTimeout })
-        #expect(stub.requests.isEmpty)
+        Self.expectReachedOverTCP((hops, stub.requests), at: "192.168.1.40")
     }
 
     /// The same, with the probe held while the device changes network, both ways.
@@ -131,8 +128,7 @@ extension CheckHostTracerouteTests {
         isLocal.withLock { $0.toggle() }
         gate.open()
 
-        #expect(await collected.value.allSatisfy { $0.ipAddress == nil })
-        #expect(stub.requests.isEmpty)
+        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "8.8.4.9")
     }
 
     /// A standing that never changes still goes to the remote node: the readings agree.
@@ -233,15 +229,16 @@ extension CheckHostTracerouteTests {
 
     /// The record hides a /25 gateway route as a /24, which is no more specific than Wi-Fi's
     /// own /24: read loosely, 192.168.1.140 would pass for one hop.
-    @Test("a dump whose netmask length hides a set byte proves nothing: no one-hop claim", arguments: [true, false])
+    @Test("a dump whose netmask length hides a set byte proves nothing, and the target is shown when TCP reaches it", arguments: [true, false])
     func hiddenNetmaskByteProvesNothing(hasICMPSocket: Bool) async {
         let routes = NetworkUtilities.parseGatewayRoutes(Link.defaultMessage + Link.hiddenNetmaskByteMessage)
         let evidence = Link.evidence(from: Link.wifi, gatewayRoutes: routes)
 
         #expect(routes == nil)
         #expect(!evidence.isOnLink("192.168.1.140"))
-        await Self.expectNoRoute(
-            Self.trace("192.168.1.140", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+        await Self.expectReachedOverTCP(
+            Self.trace("192.168.1.140", probe: hasICMPSocket ? Self.echo : Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached),
+            at: "192.168.1.140"
         )
     }
 
@@ -279,8 +276,7 @@ extension CheckHostTracerouteTests {
         if changeIsCounted { counter.advance() }
         release.signal()
 
-        #expect(await collected.value.allSatisfy { $0.ipAddress == nil })
-        #expect(stub.requests.isEmpty)
+        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "8.8.4.9")
     }
 
     /// With no change, the same name still goes to the remote node by its address.
@@ -303,7 +299,7 @@ extension CheckHostTracerouteTests {
     /// again. The network changes while that probe is out, and then an echo arrives: the
     /// evidence from before the change doesn't make it one hop. The change shows either in
     /// the standing or, when the device is back where it was, only in the change counter.
-    @Test("an echo to a later TTL-1 probe, after the network changed, is not one hop", arguments: [true, false])
+    @Test("an echo to a later TTL-1 probe, after the network changed, is not one hop: the hop shown is the one TCP reaches", arguments: [true, false])
     func laterTTL1EchoAfterANetworkChange(standingChanges: Bool) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let gate = Gate()
@@ -331,11 +327,11 @@ extension CheckHostTracerouteTests {
         }
         gate.open()
 
-        await Self.expectNoRoute((collected.value, stub.requests))
+        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "192.168.1.40")
     }
 
     /// The same with no ICMP socket: the first TCP connect is out when the network changes.
-    @Test("a TCP connect at TTL 1 that returns after the network changed is not one hop", arguments: [true, false])
+    @Test("a TCP connect at TTL 1 that returns after the network changed is shown, with no remote request", arguments: [true, false])
     func tcpConnectAfterANetworkChange(standingChanges: Bool) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let release = DispatchSemaphore(value: 0)
@@ -365,7 +361,7 @@ extension CheckHostTracerouteTests {
         }
         release.signal()
 
-        await Self.expectNoRoute((collected.value, stub.requests))
+        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "192.168.1.40")
     }
 
     /// With no change, a lost peek followed by an echo at TTL 1 is still one hop.
@@ -394,7 +390,7 @@ extension CheckHostTracerouteTests {
             interfaces: networks.ipv4, source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute], isInventoryIncomplete: networks.isIPv4Incomplete
         )
 
-        await Self.expectNoRoute(Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached))
+        await Self.expectReachedOverTCP(Self.trace(target, probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached), at: target)
     }
 
     // MARK: Round 9: the last word is at the request, each TCP answer is weighed, stop during resolution
@@ -427,8 +423,7 @@ extension CheckHostTracerouteTests {
         let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
 
         #expect(readings.withLock { $0 } >= 4)
-        #expect(stub.requests.isEmpty)
-        #expect(hops.allSatisfy { $0.ipAddress == nil })
+        Self.expectReachedOverTCP((hops, stub.requests), at: "8.8.4.9")
     }
 
     @Test("text that isn't an address is not for a remote node", arguments: ["", "printer", "8.8.8", "8.8.8.8.8", "8.8.8.8 "])
@@ -450,8 +445,8 @@ extension CheckHostTracerouteTests {
 
     /// No ICMP socket. The first TCP connect at TTL 1 answers while the target reads as
     /// elsewhere; it reads on-link again before the batch ends, and the change count
-    /// never moves. The reading at the first answer is not forgotten.
-    @Test("a TTL-1 TCP answer that came while the target was elsewhere is not one hop, though it is on-link again after the batch")
+    /// never moves. The readings disagree, so the target may be local, and it is shown.
+    @Test("a target that reads elsewhere for only part of the TTL-1 TCP batch is shown")
     func tcpAnswerWhileElsewhere() async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let probes = Mutex(0)
@@ -465,7 +460,7 @@ extension CheckHostTracerouteTests {
 
         let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
 
-        await Self.expectNoRoute((hops, stub.requests))
+        Self.expectReachedOverTCP((hops, stub.requests), at: "192.168.1.40")
     }
 
     /// The name is being resolved when the trace is stopped. Once the answer is back,
@@ -509,7 +504,7 @@ extension CheckHostTracerouteTests {
     // MARK: Round 10: loopback aliases, and hops that name no host
 
     /// A public address on a loopback interface is this device's own: it is not named to
-    /// the remote node, and no hop count is claimed for it.
+    /// the remote node, and it is shown when TCP reaches it.
     @Test("an address on a loopback interface is not sent to check-host.net")
     func loopbackAliasStaysHere() async {
         let evidence = LinkEvidence(
@@ -517,8 +512,8 @@ extension CheckHostTracerouteTests {
             ownAddresses: [Link.address("8.8.4.77")]
         )
 
-        await Self.expectNoRoute(Self.trace("8.8.4.77", probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached))
-        await Self.expectNoRoute(Self.trace("8.8.4.77", probe: Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached))
+        await Self.expectReachedOverTCP(Self.trace("8.8.4.77", probe: Self.echo, evidence: evidence, tcpProbe: Self.tcpReached), at: "8.8.4.77")
+        await Self.expectReachedOverTCP(Self.trace("8.8.4.77", probe: Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached), at: "8.8.4.77")
     }
 
     /// The same when the alias is known only from the interfaces read as the trace began.
@@ -531,7 +526,9 @@ extension CheckHostTracerouteTests {
             localAtStart: { { $0 == "8.8.4.77" } }
         )
 
-        await Self.expectNoRoute((Self.collect(service.trace(host: "8.8.4.77", maxHops: 3, timeout: 0.2)).value, stub.requests))
+        let hops = await Self.collect(service.trace(host: "8.8.4.77", maxHops: 3, timeout: 0.2)).value
+
+        Self.expectReachedOverTCP((hops, stub.requests), at: "8.8.4.77")
     }
 
     private static func parsed(_ body: String) -> [TracerouteHop]? {

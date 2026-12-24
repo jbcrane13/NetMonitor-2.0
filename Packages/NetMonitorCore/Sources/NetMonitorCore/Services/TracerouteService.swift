@@ -231,7 +231,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             guard await !performHTTPTracerouteFallback(request, vantage: vantage, continuation: continuation) else { return }
         }
         // TCP may keep to the TTL that ICMP ignored. If it doesn't, the target is reached at
-        // TTL 1 again, and still not claimed as hop 1 without evidence.
+        // TTL 1 again, and not claimed as hop 1 if it is on none of this device's networks.
         await performTCPFallback(
             host: host,
             targetIP: targetIP,
@@ -433,11 +433,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // Stopped while the probes were out: what they found is not shown.
             guard isActive else { break }
 
-            // Reached at TTL 1 without being on this device's link: the probe wasn't held to
-            // one hop, or the target is one hop through a tunnel. A TCP probe can't tell
-            // which, so no route is claimed, and the trace can't say why (#750).
+            // Reached at TTL 1 though it is on none of this device's networks: the probe
+            // wasn't held to one hop, or the target is one hop through a tunnel. A TCP probe
+            // can't tell which, so no route is claimed, and the trace can't say why (#750).
+            // A target that may be local is shown: it answered, and may well be one hop away.
             // The evidence is read again now the answer is in.
-            if destinationReached, ttl == 1, vantage.reading() != .onLink {
+            if destinationReached, ttl == 1, vantage.reading() == .elsewhere {
                 continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
                 break
             }
@@ -483,11 +484,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // Set IP TTL before connecting when performing traceroute probes
         if let ttlValue = ttl {
             var ttlOption = ttlValue
-            // A probe sent with the default TTL would reach the target at any hop.
-            guard setsockopt(fd, IPPROTO_IP, IP_TTL, &ttlOption, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-                close(fd)
-                return .error
-            }
+            setsockopt(fd, IPPROTO_IP, IP_TTL, &ttlOption, socklen_t(MemoryLayout<Int32>.size))
         }
 
         // Set non-blocking
