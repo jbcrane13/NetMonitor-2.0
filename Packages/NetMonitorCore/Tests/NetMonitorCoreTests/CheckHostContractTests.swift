@@ -9,13 +9,9 @@ import Testing
 /// unavailable (e.g., iOS Simulator, sandboxed environments). The fixture files in
 /// TestFixtures/ capture the real API response shapes.
 ///
-/// ## Integration Gap
-/// `TracerouteService.performHTTPTracerouteFallback` uses `URLSession.shared` internally
-/// rather than an injected session, so full end-to-end mock testing requires a further
-/// refactor (add `init(session:)` to TracerouteService). These tests validate the JSON
-/// format contracts by parsing the fixture data directly — ensuring that if the API
-/// response shape ever changes, or if TracerouteService's parser assumptions change,
-/// the discrepancy is caught immediately.
+/// ## Traceroute
+/// These fixtures are ping results. The traceroute result has a different shape; its
+/// fixture and the client's tests are in `CheckHostTracerouteTests` (#726).
 ///
 /// ## What is tested
 /// 1. Submit response format: `request_id` field is present and non-empty
@@ -298,6 +294,9 @@ struct CheckHostContractTests {
         let resultNodeKeys = Set(resultJSON.keys)
         let overlap = submitNodeKeys.intersection(resultNodeKeys)
 
-        #expect(!overlap.isEmpty, "Submit and result fixtures should share at least one common node key — if this fails the fixtures may be mismatched.")
+        #expect(
+            !overlap.isEmpty,
+            "Submit and result fixtures should share at least one common node key — if this fails the fixtures may be mismatched."
+        )
     }
 }

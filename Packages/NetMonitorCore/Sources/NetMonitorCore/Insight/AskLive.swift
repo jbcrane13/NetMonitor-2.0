@@ -188,10 +188,17 @@ public extension AskLiveTools {
 @MainActor
 public final class NetworkJoinClock {
     /// Started once at app launch (both apps touch it at startup).
-    public static let shared: NetworkJoinClock = {
-        let generation = JoinGeneration()
-        return NetworkJoinClock(changes: NetworkJoinClock.systemPathChanges(counting: generation), generation: generation)
-    }()
+    public static let shared = NetworkJoinClock(changes: NetworkJoinClock.systemPathChanges(counting: sharedGeneration), generation: sharedGeneration)
+
+    /// The shared clock's change counter. It counts only once `shared` is started.
+    nonisolated private static let sharedGeneration = JoinGeneration()
+
+    /// The shared clock's change counter, for code that isn't on the main actor. Asking
+    /// for it starts the shared clock, so that the counter counts.
+    nonisolated public static func countingGeneration() -> JoinGeneration {
+        Task { @MainActor in _ = shared }
+        return sharedGeneration
+    }
 
     /// Path updates, resumes and joins since launch (#628).
     public let generation: JoinGeneration

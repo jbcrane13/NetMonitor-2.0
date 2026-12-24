@@ -20,11 +20,11 @@ struct GeoLocationExtendedContractTests {
     /// the given JSON with HTTP 200.
     private func makeService(json: String) -> GeoLocationService {
         let session = MockURLProtocol.makeSession { request in
-            let response = HTTPURLResponse(
+            let response = try #require(HTTPURLResponse(
                 url: request.url ?? URL(string: "https://example.com")!,
                 statusCode: 200, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"]
-            )!
+            ))
             return (response, Data(json.utf8))
         }
         return GeoLocationService(session: session)
@@ -46,7 +46,7 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "203.0.113.1")
+        let location = try await service.lookup(ip: "8.8.4.1")
 
         #expect(location.country == "Germany")
         #expect(location.countryCode == "DE")
@@ -66,7 +66,7 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "198.51.100.1")
+        let location = try await service.lookup(ip: "8.8.5.1")
 
         #expect(location.latitude == 0.0)
         #expect(location.longitude == 0.0)
@@ -86,9 +86,9 @@ struct GeoLocationExtendedContractTests {
         }
         """
         let service = makeService(json: json)
-        let location = try await service.lookup(ip: "192.0.2.1")
+        let location = try await service.lookup(ip: "8.8.6.1")
 
-        #expect(location.city == "")
+        #expect(location.city.isEmpty)
         #expect(location.country == "Australia")
     }
 
@@ -111,22 +111,23 @@ struct GeoLocationExtendedContractTests {
         var requestCount = 0
         let session = MockURLProtocol.makeSession { request in
             requestCount += 1
-            let url = request.url!
+            let url = request.url ?? URL(fileURLWithPath: "/")
             let ip = url.pathComponents.last ?? ""
             let json: String
             if ip == "8.8.8.8" {
                 json = """
-                {"status":"success","country":"United States","countryCode":"US","region":"CA","city":"Mountain View","lat":37.386,"lon":-122.0838,"isp":"Google LLC"}
+                {"status":"success","country":"United States","countryCode":"US","region":"CA","city":"Mountain View",\
+                "lat":37.386,"lon":-122.0838,"isp":"Google LLC"}
                 """
             } else {
                 json = """
                 {"status":"success","country":"Germany","countryCode":"DE","region":"BE","city":"Berlin","lat":52.52,"lon":13.405,"isp":"Provider"}
                 """
             }
-            let response = HTTPURLResponse(
+            let response = try #require(HTTPURLResponse(
                 url: url, statusCode: 200, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"]
-            )!
+            ))
             return (response, Data(json.utf8))
         }
 
@@ -148,7 +149,7 @@ struct GeoLocationExtendedContractTests {
         """
         let service = makeService(json: json)
         do {
-            _ = try await service.lookup(ip: "10.0.0.1")
+            _ = try await service.lookup(ip: "9.9.9.1")
             Issue.record("Expected GeoLocationError.lookupFailed to be thrown")
         } catch let error as GeoLocationError {
             if case .lookupFailed(let message) = error {
@@ -162,11 +163,11 @@ struct GeoLocationExtendedContractTests {
     @Test("HTTP 403 throws GeoLocationError.httpError")
     func http403ThrowsHTTPError() async throws {
         let session = MockURLProtocol.makeSession { request in
-            let response = HTTPURLResponse(
+            let response = try #require(HTTPURLResponse(
                 url: request.url ?? URL(string: "https://example.com")!,
                 statusCode: 403, httpVersion: nil,
                 headerFields: nil
-            )!
+            ))
             return (response, Data("{}".utf8))
         }
 
@@ -184,13 +185,13 @@ struct GeoLocationExtendedContractTests {
     @Test("Empty JSON object with success status: produces GeoLocation with empty strings")
     func emptySuccessResponseProducesDefaults() async throws {
         let service = makeService(json: "{\"status\":\"success\"}")
-        let location = try await service.lookup(ip: "203.0.113.50")
+        let location = try await service.lookup(ip: "8.8.4.50")
 
         // All non-optional fields default to empty string / 0
-        #expect(location.country == "")
-        #expect(location.countryCode == "")
-        #expect(location.city == "")
-        #expect(location.region == "")
+        #expect(location.country.isEmpty)
+        #expect(location.countryCode.isEmpty)
+        #expect(location.city.isEmpty)
+        #expect(location.region.isEmpty)
         #expect(location.latitude == 0.0)
         #expect(location.longitude == 0.0)
     }
@@ -199,7 +200,7 @@ struct GeoLocationExtendedContractTests {
     func failureWithoutMessageThrowsUnknownError() async throws {
         let service = makeService(json: "{\"status\":\"fail\"}")
         do {
-            _ = try await service.lookup(ip: "10.0.0.1")
+            _ = try await service.lookup(ip: "9.9.9.1")
             Issue.record("Expected error to be thrown")
         } catch let error as GeoLocationError {
             if case .lookupFailed(let message) = error {

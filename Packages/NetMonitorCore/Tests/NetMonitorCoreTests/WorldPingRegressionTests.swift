@@ -36,7 +36,9 @@ extension GlobalMockURLProtocolSuites {
         private func makeGlobalpingSession(submitData: Data, pollData: Data) -> URLSession {
             MockURLProtocol.makeSession { request in
                 let data = request.httpMethod == "POST" ? submitData : pollData
-                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+                let url = request.url ?? URL(fileURLWithPath: "/")
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (response, data)
             }
         }
 
@@ -51,7 +53,7 @@ extension GlobalMockURLProtocolSuites {
             let service = WorldPingService(session: session)
 
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 5) { results.append(r) }
+            for await result in await service.ping(host: "google.com", maxNodes: 5) { results.append(result) }
 
             // City comes from probe.city; country is mapped from continent code via continentName()
             let frankfurt = results.first { $0.city == "Frankfurt" }
@@ -73,7 +75,7 @@ extension GlobalMockURLProtocolSuites {
             let service = WorldPingService(session: session)
 
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 5) { results.append(r) }
+            for await result in await service.ping(host: "google.com", maxNodes: 5) { results.append(result) }
 
             let successCount = results.filter { $0.isSuccess }.count
             #expect(successCount == 5, "All 5 finished nodes with timings should be isSuccess=true; got \(successCount)")
@@ -90,7 +92,7 @@ extension GlobalMockURLProtocolSuites {
             let service = WorldPingService(session: session)
 
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 5) { results.append(r) }
+            for await result in await service.ping(host: "google.com", maxNodes: 5) { results.append(result) }
 
             let frankfurt = results.first { $0.city == "Frankfurt" }
             let latency = try #require(frankfurt?.latencyMs)
@@ -109,7 +111,7 @@ extension GlobalMockURLProtocolSuites {
             let service = WorldPingService(session: session)
 
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "unreachable.test", maxNodes: 5) { results.append(r) }
+            for await result in await service.ping(host: "unreachable.test", maxNodes: 5) { results.append(result) }
 
             #expect(results.count == 5)
             #expect(results.allSatisfy { !$0.isSuccess }, "Nodes without timings should be isSuccess=false")
@@ -137,19 +139,19 @@ extension GlobalMockURLProtocolSuites {
                 let isSubmit = request.httpMethod == "POST"
                 let statusCode = isSubmit ? 200 : 404
                 let body = isSubmit ? submitJSON : "{\"error\":\"measurement not found\"}"
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: statusCode,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(body.utf8))
             }
 
             let service = WorldPingService(session: session)
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 1) {
-                results.append(r)
+            for await result in await service.ping(host: "google.com", maxNodes: 1) {
+                results.append(result)
             }
 
             #expect(results.isEmpty, "HTTP 404 on poll must finish stream empty")
@@ -164,19 +166,19 @@ extension GlobalMockURLProtocolSuites {
                 let isSubmit = request.httpMethod == "POST"
                 let statusCode = isSubmit ? 200 : 500
                 let body = isSubmit ? submitJSON : "{\"error\":\"internal server error\"}"
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: statusCode,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(body.utf8))
             }
 
             let service = WorldPingService(session: session)
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 1) {
-                results.append(r)
+            for await result in await service.ping(host: "google.com", maxNodes: 1) {
+                results.append(result)
             }
 
             #expect(results.isEmpty, "HTTP 500 on poll endpoint must NOT yield results — stream must finish empty")
@@ -190,19 +192,19 @@ extension GlobalMockURLProtocolSuites {
                 let isSubmit = request.httpMethod == "POST"
                 let statusCode = isSubmit ? 200 : 429
                 let body = isSubmit ? submitJSON : "{\"error\":\"rate limited\"}"
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: statusCode,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(body.utf8))
             }
 
             let service = WorldPingService(session: session)
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 1) {
-                results.append(r)
+            for await result in await service.ping(host: "google.com", maxNodes: 1) {
+                results.append(result)
             }
 
             #expect(results.isEmpty, "HTTP 429 on poll must finish stream empty")
@@ -226,19 +228,19 @@ extension GlobalMockURLProtocolSuites {
             let session = MockURLProtocol.makeSession { request in
                 let isSubmit = request.httpMethod == "POST"
                 let body = isSubmit ? submitJSON : pollJSON
-                let response = HTTPURLResponse(
-                    url: request.url!,
+                let response = try #require(HTTPURLResponse(
+                    url: request.url ?? URL(fileURLWithPath: "/"),
                     statusCode: 200,
                     httpVersion: nil,
                     headerFields: ["Content-Type": "application/json"]
-                )!
+                ))
                 return (response, Data(body.utf8))
             }
 
             let service = WorldPingService(session: session)
             var results: [WorldPingLocationResult] = []
-            for await r in await service.ping(host: "google.com", maxNodes: 1) {
-                results.append(r)
+            for await result in await service.ping(host: "google.com", maxNodes: 1) {
+                results.append(result)
             }
 
             #expect(!results.isEmpty, "Happy path must produce results")
@@ -254,8 +256,9 @@ extension GlobalMockURLProtocolSuites {
 
 struct GeoLocationServiceATSRegressionTests {
 
+    /// A real request to ip-api.com: runs only with `NETMONITOR_PROVIDER_TESTS=1`.
     @Test("GeoLocationService URL scheme is http — Info.plist must have ATS exception",
-          .tags(.integration))
+          .tags(.integration), .enabled(if: LiveTestGate.allowsProviderCalls))
     func geoLookupReturnsRealLocation() async throws {
         // Regression: ATS was blocking http://ip-api.com on iOS.
         // This test FAILS if the NSAppTransportSecurity exception for ip-api.com
