@@ -173,6 +173,7 @@ stop_run() {
     # Normally 20 s at most; a busy Mac takes longer. A hang lasts at least as long as the child, 90 s.
     check "$1: within 60 s" test $((SECONDS - started)) -lt 60
     check "$1: the command is gone" stopped "$(cat "$work/parent.pid")"
+    check "$1: without a warning about leftovers" lacks 'WARNING: could not confirm' "$work/log"
     check "$1: its child is gone" stopped "$(cat "$work/child.pid")"
 }
 child="trap '' INT TERM; sleep 90 & echo \$! > '$work/child.pid';"
@@ -186,7 +187,7 @@ stop_run 'command that keeps starting children' \
 mkdir "$work/broken"
 printf '#!/bin/bash\nexit 1\n' > "$work/broken/ps"
 chmod +x "$work/broken/ps"
-PATH="$work/broken:$PATH" stop_run 'process list unavailable' "$child"
+PATH="$work/broken:$PATH" stop_run 'ps not working' "set -m; $child set +m; trap 'exit 0' INT TERM;"
 
 guard_path=$NM_MAC_WINDOW_GUARD
 unset NM_MAC_WINDOW_GUARD

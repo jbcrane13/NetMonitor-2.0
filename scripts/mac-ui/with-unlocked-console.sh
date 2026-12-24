@@ -109,33 +109,32 @@ for name in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
 os.setsid()
 os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
 test_pid=$!
-# Kills everything in the session, looking again until nothing is left, for up to 10 s.
+# Kills everything in the session, looking again until three looks in a row find nothing, for up to 10 s.
+# One empty look isn't enough: a process can start a child and exit while the list is being read.
 kill_session() {
     python3 -c '
-import os, signal, subprocess, sys, time
+import ctypes, os, signal, sys, time
 session = int(sys.argv[1])
-deadline = time.monotonic() + 10
-def members():
-    for pid in subprocess.run(["ps", "-axo", "pid="], capture_output=True, text=True).stdout.split():
-        try:
-            if os.getsid(int(pid)) == session:
-                yield int(pid)
-        except OSError:
-            pass
-while True:
+system = ctypes.CDLL(None)
+def in_session(pid):
     try:
-        os.killpg(session, signal.SIGKILL)
+        return pid > 0 and os.getsid(pid) == session
     except OSError:
-        pass
-    found = list(members())
+        return False
+deadline = time.monotonic() + 10
+empty = 0
+while empty < 3 and time.monotonic() < deadline:
+    pids = (ctypes.c_int * (system.proc_listallpids(None, 0) + 1000))()
+    count = system.proc_listallpids(pids, ctypes.sizeof(pids))
+    found = [pid for pid in pids[:max(count, 0)] if in_session(pid)]
     for pid in found:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
-    if not found or time.monotonic() > deadline:
-        break
-    time.sleep(0.1)' "$1"
+    empty = 0 if found or count <= 0 else empty + 1
+    time.sleep(0.05)
+sys.exit(empty < 3)' "$1"
 }
 # Asks the command to stop, 8 s for each signal, then kills whatever is left of it and what it started.
 stop_test() {
@@ -148,7 +147,10 @@ stop_test() {
             sleep 1
         done
     done
-    kill_session "$test_pid" || kill -KILL "$test_pid" 2>/dev/null || true
+    if ! kill_session "$test_pid"; then
+        echo 'WARNING: could not confirm that everything the command started has stopped'
+        kill -KILL "$test_pid" 2>/dev/null || true
+    fi
     wait "$test_pid" 2>/dev/null || true
 }
 trap 'stop_test; exit 130' INT
