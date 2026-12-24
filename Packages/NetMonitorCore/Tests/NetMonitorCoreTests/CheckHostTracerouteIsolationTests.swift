@@ -159,6 +159,11 @@ extension CheckHostTracerouteTests {
         #expect(checkHost.pollSpacing * (checkHost.pollAttempts - 1) >= .seconds(45))
     }
 
+    @Test("the app's own time limit is 60 seconds")
+    func timeLimitIsSixtySeconds() {
+        #expect(CheckHostTraceroute().pollLimit == .seconds(60))
+    }
+
     @Test("a result that is ready on the 14th poll (27 s at the real spacing) is returned")
     func slowResultIsReturned() async {
         let stub = StubCheckHost { poll in poll < 14 ? Self.pending : Self.oneHop }
