@@ -106,6 +106,7 @@ set -m
 test_pid=$!
 set +m
 # Lists the process groups of a process and everything it started; `timeout`, for one, makes its own.
+# If that fails it lists nothing: the kill below must still happen.
 process_groups() {
     ps -axo pid=,ppid=,pgid= | awk -v root="$1" '
         { parent[$1] = $2; group[$1] = $3 }
@@ -115,7 +116,7 @@ process_groups() {
                 while (p != root + 0 && p > 1) p = parent[p] + 0
                 if (p == root + 0) print group[pid]
             }
-        }'
+        }' || true
 }
 # Asks the command to stop, 8 s for each signal, then kills whatever is left of it and its children.
 # Not reached: a process in its own group whose parent exited before it could be listed.
