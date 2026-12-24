@@ -107,11 +107,15 @@ test_pid=$!
 set +m
 # Lists the process groups of a process and everything it started; `timeout`, for one, makes its own.
 process_groups() {
-    local child
-    ps -o pgid= -p "$1" || true
-    for child in $(pgrep -P "$1" || true); do
-        process_groups "$child"
-    done
+    ps -axo pid=,ppid=,pgid= | awk -v root="$1" '
+        { parent[$1] = $2; group[$1] = $3 }
+        END {
+            for (pid in group) {
+                p = pid + 0
+                while (p != root + 0 && p > 1) p = parent[p] + 0
+                if (p == root + 0) print group[pid]
+            }
+        }'
 }
 # Asks the command to stop, 8 s for each signal, then kills whatever is left of it and its children.
 # Not reached: a process in its own group whose parent exited before it could be listed.
@@ -126,6 +130,9 @@ stop_test() {
             sleep 1
         done
     done
+    # Paused, it can't start anything between this last look and the kill.
+    kill -STOP "$test_pid" 2>/dev/null || true
+    groups="$groups $(process_groups "$test_pid")"
     for group in $groups; do
         kill -KILL -- "-$group" 2>/dev/null || true
     done
