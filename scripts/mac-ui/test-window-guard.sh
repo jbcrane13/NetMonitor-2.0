@@ -179,6 +179,7 @@ child="trap '' INT TERM; sleep 90 & echo \$! > '$work/child.pid';"
 stop_run 'command that ignores signals' "$child"
 stop_run 'command that exits before its child' "$child trap 'exit 0' INT TERM;"
 stop_run 'child in its own process group' "set -m; $child set +m; trap 'exit 0' INT TERM;"
+stop_run 'child whose parent exited earlier' "(set -m; $child); trap 'exit 0' INT TERM; sleep 90 &"
 stop_run 'child started while stopping' "stop() { set -m; $child sleep 3; exit 0; }; $child trap stop INT TERM;"
 stop_run 'command that keeps starting children' \
     "trap '' INT TERM; echo \$\$ > '$work/parent.pid'; set -m; while :; do $child sleep 0.7; done;"

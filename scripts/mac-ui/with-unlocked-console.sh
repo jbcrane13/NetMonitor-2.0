@@ -100,44 +100,55 @@ else
 fi
 wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
-# Its own process group, so that stopping it can also reach processes whose parent has already exited.
-set -m
-"$@" &
+# The command gets its own session. Everything it starts stays in that session, even in another process
+# group or after its parent has exited, so stopping it can find them all.
+python3 -c '
+import os, signal, sys
+for name in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(name, signal.SIG_DFL)
+os.setsid()
+os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
 test_pid=$!
-set +m
-# Lists the process groups of a process and everything it started; `timeout`, for one, makes its own.
-# If that fails it lists nothing: the kill below must still happen.
-process_groups() {
-    ps -axo pid=,ppid=,pgid= | awk -v root="$1" '
-        { parent[$1] = $2; group[$1] = $3 }
-        END {
-            for (pid in group) {
-                p = pid + 0
-                while (p != root + 0 && p > 1) p = parent[p] + 0
-                if (p == root + 0) print group[pid]
-            }
-        }' || true
+# Kills everything in the session, looking again until nothing is left, for up to 10 s.
+kill_session() {
+    python3 -c '
+import os, signal, subprocess, sys, time
+session = int(sys.argv[1])
+deadline = time.monotonic() + 10
+def members():
+    for pid in subprocess.run(["ps", "-axo", "pid="], capture_output=True, text=True).stdout.split():
+        try:
+            if os.getsid(int(pid)) == session:
+                yield int(pid)
+        except OSError:
+            pass
+while True:
+    try:
+        os.killpg(session, signal.SIGKILL)
+    except OSError:
+        pass
+    found = list(members())
+    for pid in found:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if not found or time.monotonic() > deadline:
+        break
+    time.sleep(0.1)' "$1"
 }
-# Asks the command to stop, 8 s for each signal, then kills whatever is left of it and its children.
-# Not reached: a process in its own group whose parent exited before it could be listed.
+# Asks the command to stop, 8 s for each signal, then kills whatever is left of it and what it started.
 stop_test() {
-    local signal deadline group groups
-    groups="$test_pid $(process_groups "$test_pid")"
+    local signal deadline
     for signal in INT TERM; do
         kill "-$signal" "$test_pid" 2>/dev/null || true
         deadline=$((SECONDS + 8))
         while ((SECONDS < deadline)); do
             kill -0 "$test_pid" 2>/dev/null || break 2
-            groups="$groups $(process_groups "$test_pid")"
             sleep 1
         done
     done
-    # Paused, it can't start anything between this last look and the kill.
-    kill -STOP "$test_pid" 2>/dev/null || true
-    groups="$groups $(process_groups "$test_pid")"
-    for group in $groups; do
-        kill -KILL -- "-$group" 2>/dev/null || true
-    done
+    kill_session "$test_pid" || kill -KILL "$test_pid" 2>/dev/null || true
     wait "$test_pid" 2>/dev/null || true
 }
 trap 'stop_test; exit 130' INT
