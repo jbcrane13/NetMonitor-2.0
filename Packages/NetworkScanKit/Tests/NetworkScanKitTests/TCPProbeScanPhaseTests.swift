@@ -101,8 +101,8 @@ struct TCPProbeScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         #expect(await accumulator.isEmpty)
@@ -137,8 +137,8 @@ struct TCPProbeScanPhaseTests {
         )
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         // 192.168.1.1 was already known; only 192.168.1.2 would be probed
@@ -172,8 +172,8 @@ struct TCPProbeScanPhaseTests {
         )
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         // All hosts already known — should skip directly to progress 1.0
@@ -197,8 +197,8 @@ struct TCPProbeScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         // Should complete without crash regardless of probe results
@@ -235,8 +235,8 @@ struct TCPProbeScanPhaseTests {
         )
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         // Should complete — enrichment may or may not succeed depending on network
@@ -248,7 +248,7 @@ struct TCPProbeScanPhaseTests {
     @Test("with every host already known, latency enrichment still runs and confirms the device (#378)")
     func allKnownHostsStillEnrichLatency() async {
         let probed = TCPProbedIPs()
-        let phase = TCPProbeScanPhase(maxConcurrentHosts: 2) { ip, _, _ in
+        let phase = TCPProbeScanPhase(maxConcurrentHosts: 2) { ip, _, _, _ in
             await probed.append(ip)
             return 7
         }
@@ -271,7 +271,7 @@ struct TCPProbeScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
-        #expect(await probed.values == ["192.168.1.1"])
+        #expect(await Set(probed.values) == ["192.168.1.1"])
         let device = await accumulator.snapshot().first
         #expect(device?.latency == 7)
         #expect(device?.isCached == false)
@@ -291,8 +291,8 @@ struct TCPProbeScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = TCPProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         let values = await collector.values
@@ -315,7 +315,7 @@ struct TCPProbeScanPhaseTests {
 
 private actor TCPProgressCollector {
     private var _values: [Double] = []
-    func append(_ v: Double) { _values.append(v) }
+    func append(_ value: Double) { _values.append(value) }
     var values: [Double] { _values }
 }
 
