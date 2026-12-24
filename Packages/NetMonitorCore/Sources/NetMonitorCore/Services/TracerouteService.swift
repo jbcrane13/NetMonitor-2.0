@@ -336,8 +336,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
     // MARK: - HTTP Traceroute Fallback (check-host.net)
 
     /// Traces through check-host.net (see ``CheckHostTraceroute``).
-    /// - Returns: `false`, with no hop shown, when the API failed or no hop within the
-    ///   request's limit answered, so the caller can fall back to a TCP probe.
+    /// - Returns: `false`, with no hop shown, when the API failed, no hop within the request's
+    ///   limit answered, or a late route stops short of the target, so the caller can fall back
+    ///   to a TCP probe.
     private func performHTTPTracerouteFallback(
         _ request: TraceRequest,
         vantage: Vantage,
@@ -346,15 +347,23 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // The evidence is read once more where the request is sent: the network can change
         // between the decision to ask and the asking.
         let maySend: @Sendable () -> Bool = { !Task.isCancelled && vantage.reading() == .elsewhere }
+        let shown: @Sendable ([TracerouteHop]) -> [TracerouteHop] = { hops in hops.filter { $0.hopNumber <= request.maxHops } }
+        // A late route is worth showing only when it gets to the target. One that stops short
+        // must not hide a target that this device can reach over TCP.
+        let reachesTarget: @Sendable ([TracerouteHop]) -> Bool = { hops in
+            shown(hops).contains { $0.ipAddress == request.targetIP || $0.hostname?.lowercased() == request.host.lowercased() }
+        }
         // The node is given what was typed. The address a name resolved to can be this
         // network's own DNS answer, which is nobody else's business.
-        guard let hops = await checkHost.hops(to: request.host, maySend: maySend, isRunning: { !Task.isCancelled }) else {
+        guard let route = await checkHost.hops(
+            to: request.host, maySend: maySend, acceptsLate: reachesTarget, isRunning: { !Task.isCancelled }
+        ) else {
             return false
         }
-        let shown = hops.filter { $0.hopNumber <= request.maxHops }
-        guard shown.contains(where: { !$0.isTimeout }) else { return false }
+        let hops = shown(route)
+        guard hops.contains(where: { !$0.isTimeout }) else { return false }
         // The trace may have been stopped while the result was on its way.
-        for hop in shown {
+        for hop in hops {
             guard isActive else { return false }
             continuation.yield(hop)
         }

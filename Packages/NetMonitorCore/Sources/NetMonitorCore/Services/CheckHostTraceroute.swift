@@ -14,6 +14,10 @@ struct CheckHostTraceroute: Sendable {
     /// result took 27 s to be ready (#726).
     var pollAttempts = 24
     var pollSpacing: Duration = .seconds(2)
+    /// A result that isn't ready by this poll (18 s of pauses, plus the requests' own time) is
+    /// late, and a service that has failed this many polls is given up on: the trace from this
+    /// device has waited long enough.
+    static let promptPolls = 10
     /// The longest the whole exchange may take, from the request for a trace to its result,
     /// however slowly the service answers; no single request is given longer than ``requestLimit``.
     var pollLimit: Duration = .seconds(60)
@@ -24,8 +28,10 @@ struct CheckHostTraceroute: Sendable {
         /// A valid answer whose node hasn't finished.
         case pending
         case hops([TracerouteHop])
-        /// Not a result and never going to be one: not JSON, not an object, nothing for the
-        /// node that was asked, or an unknown shape.
+        /// Not a JSON object, such as a gateway's error page: the next poll may be answered.
+        case failed
+        /// Not a result and never going to be one: nothing for the node that was asked, or an
+        /// unknown shape.
         case unreadable
     }
 
@@ -34,10 +40,12 @@ struct CheckHostTraceroute: Sendable {
     /// - Parameters:
     ///   - maySend: asked in the task that sends the submit, with nothing between the
     ///     answer and the request: the last word on whether `host` may be named to the service.
+    ///   - acceptsLate: whether a route that wasn't ready by poll ``promptPolls`` will do.
     ///   - isRunning: asked before each poll; the wait ends when it says no.
     /// - Returns: the route, or `nil` when the service didn't give one in which a hop answered.
     func hops(
-        to host: String, maySend: @escaping @Sendable () -> Bool = { true }, isRunning: @Sendable () async -> Bool
+        to host: String, maySend: @escaping @Sendable () -> Bool = { true },
+        acceptsLate: @Sendable ([TracerouteHop]) -> Bool = { _ in true }, isRunning: @Sendable () async -> Bool
     ) async -> [TracerouteHop]? {
         guard var components = URLComponents(string: "https://check-host.net/check-traceroute") else {
             return nil
@@ -73,6 +81,7 @@ struct CheckHostTraceroute: Sendable {
         pollRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         pollRequest.timeoutInterval = 15
 
+        var failedPolls = 0
         for attempt in 0..<pollAttempts {
             if attempt > 0 {
                 try? await Task.sleep(for: min(pollSpacing, deadline - clock.now))
@@ -80,15 +89,17 @@ struct CheckHostTraceroute: Sendable {
             let remaining = deadline - clock.now
             guard await isRunning(), remaining > .zero else { return nil }
 
-            guard let (pollData, pollResponse) = await data(for: pollRequest, within: min(requestLimit, remaining)) else { continue }
-            // An error status won't turn into a route by asking again.
-            guard Self.isSuccess(pollResponse) else { return nil }
-            switch Self.parseResult(pollData, nodes: nodes) {
+            let poll = await data(for: pollRequest, within: min(requestLimit, remaining))
+            switch poll.map({ Self.read($0.0, $0.1, nodes: nodes) }) ?? .failed {
             case .pending:
                 continue
+            case .failed:
+                failedPolls += 1
+                guard failedPolls < Self.promptPolls else { return nil }
             case .hops(let hops):
                 // An error or empty result reads as hops that never answered: not a route.
-                return hops.contains { !$0.isTimeout } ? hops : nil
+                guard hops.contains(where: { !$0.isTimeout }) else { return nil }
+                return attempt < Self.promptPolls || acceptsLate(hops) ? hops : nil
             case .unreadable:
                 return nil
             }
@@ -121,6 +132,17 @@ struct CheckHostTraceroute: Sendable {
         (response as? HTTPURLResponse).map { (200 ..< 300).contains($0.statusCode) } ?? false
     }
 
+    /// Reads the answer to a poll, its status included.
+    private static func read(_ data: Data, _ response: URLResponse, nodes: Set<String>) -> PollResult {
+        guard !isSuccess(response) else { return parseResult(data, nodes: nodes) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        // A busy or failing service says so for a moment. Any other error status with an object
+        // for a body is an answer, and won't turn into a route by asking again.
+        if status >= 500 || status == 429 || status == 408 { return .failed }
+        guard case .failed = parseResult(data, nodes: nodes) else { return .unreadable }
+        return .failed
+    }
+
     /// Whether a check-host.net node could reach `ipv4` at all. An address that isn't global
     /// (loopback, private, link-local, carrier-NAT, …) means something only on this device's
     /// own network, so a remote node can't trace it.
@@ -137,7 +159,7 @@ struct CheckHostTraceroute: Sendable {
     /// Times are milliseconds, as strings; numbers are read too.
     /// - Parameter nodes: the nodes that were given the trace; nil reads any key as a node.
     static func parseResult(_ data: Data, nodes: Set<String>? = nil) -> PollResult {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .unreadable }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .failed }
         // `{"error": null}` and the like say nothing of the node that was asked.
         let answers = json.filter { nodes?.contains($0.key) ?? true }
         guard !answers.isEmpty else { return .unreadable }

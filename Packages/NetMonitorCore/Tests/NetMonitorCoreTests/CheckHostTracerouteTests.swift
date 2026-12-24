@@ -14,6 +14,7 @@ struct CheckHostTracerouteTests {
         private var urls: [String] = []
         private let result: @Sendable (_ poll: Int) -> String
         private let pollStatus: Int
+        private let failingPolls: Int
         private let submitStatus: Int
         private let submitBody: String?
         private let submitDelay: TimeInterval
@@ -25,17 +26,19 @@ struct CheckHostTracerouteTests {
         nonisolated(unsafe) var resultFor: (@Sendable (_ host: String) -> String)?
 
         /// - Parameter result: the body for the nth poll of the result (from 1).
-        /// - Parameter pollStatus: the HTTP status every poll answers with.
+        /// - Parameter pollStatus: the HTTP status the first `failingPolls` polls answer with; any later one gets 200.
         /// - Parameter submitStatus: the HTTP status the request for a trace answers with.
         /// - Parameter submitBody: what the request for a trace answers with, in place of an accepted one.
         /// - Parameter submitDelay: how long the request for a trace is held before it answers.
         /// - Parameter pollDelay: how long every poll is held before it answers.
         /// - Parameter requestIDIsHost: the request id is the host asked about, so polls can be told apart.
         init(
-            pollStatus: Int = 200, submitStatus: Int = 200, submitBody: String? = nil, submitDelay: TimeInterval = 0,
-            pollDelay: TimeInterval = 0, requestIDIsHost: Bool = false, result: @escaping @Sendable (_ poll: Int) -> String
+            pollStatus: Int = 200, failingPolls: Int = .max, submitStatus: Int = 200, submitBody: String? = nil,
+            submitDelay: TimeInterval = 0, pollDelay: TimeInterval = 0, requestIDIsHost: Bool = false,
+            result: @escaping @Sendable (_ poll: Int) -> String
         ) {
             self.pollStatus = pollStatus
+            self.failingPolls = failingPolls
             self.submitStatus = submitStatus
             self.submitBody = submitBody
             self.submitDelay = submitDelay
@@ -91,7 +94,8 @@ struct CheckHostTracerouteTests {
                 } else {
                     body = self.result(polls)
                 }
-                let status = url.contains("/check-traceroute") ? self.submitStatus : self.pollStatus
+                let pollStatus = polls <= self.failingPolls ? self.pollStatus : 200
+                let status = isSubmit ? self.submitStatus : pollStatus
                 let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: status, httpVersion: nil, headerFields: nil)
                 return (response ?? HTTPURLResponse(), Data(body.utf8))
             }
@@ -537,11 +541,10 @@ extension CheckHostTracerouteTests {
 
 extension CheckHostTracerouteTests {
 
-    /// Only a node that is still null is worth waiting for. An error page, a wrong shape or an
-    /// error status will not turn into a route, so the wait ends at once and the fallback runs.
+    /// An object with nothing for the node that was asked, or under a status that says the
+    /// request itself is wrong, will not turn into a route: the wait ends and the fallback runs.
     @Test("a poll that can't be a result ends the wait at the first poll", arguments: [
-        ("<html><body>502 Bad Gateway</body></html>", 200), ("[]", 200), ("{}", 200), ("\"busy\"", 200),
-        (#"{"ir1.node.check-host.net":null}"#, 503), (#"{"ir1.node.check-host.net":null}"#, 404)
+        ("{}", 200), (#"{"ir1.node.check-host.net":null}"#, 404)
     ])
     func unreadablePollEndsTheWait(body: String, status: Int) async {
         let stub = StubCheckHost(pollStatus: status) { _ in body }
@@ -551,6 +554,33 @@ extension CheckHostTracerouteTests {
 
         #expect(hops == nil)
         #expect(stub.polls == 1)
+    }
+
+    /// A gateway's error page or a busy service passes: main asked again too.
+    @Test("a poll that fails for a moment is asked again, and the route is shown", arguments: [
+        ("<html><body>503 Service Unavailable</body></html>", 503), ("<html><body>502 Bad Gateway</body></html>", 502),
+        ("<html><body>502 Bad Gateway</body></html>", 200), ("[]", 200), ("\"busy\"", 200), ("", 200),
+        (#"{"error":"busy"}"#, 503), (#"{"error":"limit exceeded"}"#, 429), ("", 408),
+        ("<html><body>403 Forbidden</body></html>", 403)
+    ])
+    func transientPollFailureIsRetried(body: String, status: Int) async {
+        let stub = StubCheckHost(pollStatus: status, failingPolls: 2) { poll in poll <= 2 ? body : Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        let hops = await checkHost.hops(to: "8.8.4.9") { true }
+
+        #expect(hops?.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(stub.polls == 3)
+    }
+
+    /// Main gave up after 10 polls, and its TCP trace ran.
+    @Test("a service that keeps failing is given up on after main's 10 polls", arguments: [503, 200])
+    func lastingPollFailureIsBounded(status: Int) async {
+        let stub = StubCheckHost(pollStatus: status) { _ in "<html><body>Service Unavailable</body></html>" }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(stub.polls == 10)
     }
 
     @Test("a node that is null, then ready, is waited for")

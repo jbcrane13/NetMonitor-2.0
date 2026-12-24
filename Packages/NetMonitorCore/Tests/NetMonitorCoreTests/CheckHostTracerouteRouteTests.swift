@@ -69,10 +69,10 @@ extension CheckHostTracerouteTests {
     /// target here. It is still shown as reached, as on main.
     @Test("a private, link-local, loopback or carrier-NAT target is never sent to check-host.net, on any path", arguments: [
         "10.20.0.10", "172.16.4.1", "192.168.2.40", "169.254.10.20", "127.0.0.1", "127.8.0.1", "100.64.0.9", "100.127.255.254"
-    ], ["no ICMP socket", "first echo", "retry echo", "TCP after routers"])
+    ], ["no ICMP socket", "first echo", "retry echo", "no ICMP socket, routers before the target"])
     func privateTargetIsNeverSent(target: String, path: String) async {
         let evidence = LinkEvidence(interfaces: [Link.wifi], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute])
-        let isBehindRouters = path == "TCP after routers"
+        let isBehindRouters = path == "no ICMP socket, routers before the target"
 
         let trace = await Self.trace(
             target, probe: Self.probe(path), evidence: evidence, tcpProbe: isBehindRouters ? Self.tcpReachedAtTwo : Self.tcpReached
@@ -151,5 +151,62 @@ extension CheckHostTracerouteTests {
         #expect(!trace.requests.isEmpty)
         #expect(trace.hops.map(\.hopNumber) == [1, 2, 3])
         #expect(trace.hops.map(\.ipAddress) == [nil, nil, "8.8.4.9"])
+    }
+
+    // MARK: A remote route that comes after main would have gone over to TCP
+
+    private static let routerOnly = #"{"ir1.node.check-host.net":[[[{"host":"8.8.4.1","query_times":["1.5"]}]]]}"#
+    private static func route(endingAt last: String) -> String {
+        #"{"ir1.node.check-host.net":[[[{"host":"8.8.4.1","query_times":["1.5"]}],[{"host":"\#(last)","query_times":["2.5"]}]]]}"#
+    }
+
+    /// `remote` is ready at the `readyAt`th poll, and TCP reaches the target at TTL 2.
+    private static func trace(
+        _ host: String = "8.8.4.9", probe: @escaping TracerouteService.Probe = noSocket, maxHops: Int = 3, remote: String, readyAt: Int
+    ) async -> (hops: [TracerouteHop], requests: [String]) {
+        let stub = StubCheckHost { poll in poll < readyAt ? pending : remote }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: probe, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: tcpReachedAtTwo, nameOf: { _ in nil },
+            resolve: { _ in "8.8.4.9" }
+        )
+        let hops = await collect(service.trace(host: host, maxHops: maxHops, timeout: 0.2)).value
+        return (hops, stub.requests)
+    }
+
+    /// Main asked for the result 10 times, then went over to TCP and showed the target.
+    @Test("a remote route that is ready after main's 10 polls and stops short of the target gives way to TCP", arguments: [11, 14, 24], [true, false])
+    func latePartialRouteGivesWayToTCP(readyAt: Int, hasICMPSocket: Bool) async {
+        let trace = await Self.trace(probe: hasICMPSocket ? Self.echo : Self.noSocket, remote: Self.routerOnly, readyAt: readyAt)
+
+        #expect(trace.hops.map(\.ipAddress) == [nil, "8.8.4.9"])
+        // The request for a trace and the polls for it: TCP asks check-host.net nothing.
+        #expect(trace.requests.count == 1 + readyAt)
+    }
+
+    /// Within main's 10 polls, main showed what came and tried no TCP.
+    @Test("a remote route that is ready within main's 10 polls is shown, though it stops short of the target", arguments: [1, 10])
+    func promptPartialRouteIsShown(readyAt: Int) async {
+        let trace = await Self.trace(remote: Self.routerOnly, readyAt: readyAt)
+
+        #expect(trace.hops.map(\.ipAddress) == ["8.8.4.1"])
+    }
+
+    @Test("a late remote route that reaches the target, by address or by the name typed, is shown", arguments: ["8.8.4.9", "Example.test"])
+    func lateFullRouteIsShown(last: String) async {
+        let trace = await Self.trace("example.test", remote: Self.route(endingAt: last), readyAt: 14)
+
+        #expect(trace.hops.map { $0.ipAddress ?? $0.hostname } == ["8.8.4.1", last])
+    }
+
+    /// The target is in the remote route, but past the limit, so it wouldn't be shown.
+    @Test("a late remote route that reaches the target only past the hop limit gives way to TCP")
+    func lateRouteCutBeforeTheTargetGivesWayToTCP() async {
+        let remote = #"{"ir1.node.check-host.net":[["#
+            + ["8.8.4.1", "8.8.4.2", "8.8.4.9"].map { #"[{"host":"\#($0)","query_times":["1.5"]}]"# }.joined(separator: ",") + "]]}"
+
+        let trace = await Self.trace(maxHops: 2, remote: remote, readyAt: 14)
+
+        #expect(trace.hops.map(\.ipAddress) == [nil, "8.8.4.9"])
     }
 }
