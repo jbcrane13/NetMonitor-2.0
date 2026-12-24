@@ -106,6 +106,20 @@ struct ConnectivityCardViewModelISPLoadTests {
     }
 }
 
+// MARK: - ConnectivityCardViewModel anchor ping tests
+
+struct ConnectivityCardViewModelAnchorPingTests {
+
+    @Test("the app's own anchor ping gives a round-trip time for a host that answers")
+    func shellAnchorPingMeasuresLoopback() async throws {
+        let latency = try #require(
+            await ConnectivityCardViewModel.shellAnchorPing("127.0.0.1"),
+            "/sbin/ping got no reply from 127.0.0.1; it may not be able to open its socket on this host"
+        )
+        #expect(latency > 0 && latency < 1000)
+    }
+}
+
 // MARK: - ConnectivityCardViewModel DNS loading tests
 
 @MainActor

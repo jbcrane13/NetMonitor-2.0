@@ -27,7 +27,7 @@ struct PortProbeTests {
 }
 
 /// A TCP socket bound to an ephemeral port on 127.0.0.1.
-private struct LoopbackSocket {
+struct LoopbackSocket {
     let descriptor: Int32
     let port: Int
 

@@ -142,6 +142,30 @@ struct TCPMonitorServiceConnectionTests {
         #expect(!result.isReachable || result.isReachable,
                 "Result should be returned without crashing (refused or open)")
     }
+
+    @Test("an open port is reachable with a latency; a refused one is not reachable")
+    func checkTellsOpenFromRefused() async throws {
+        func check(_ port: Int) async throws -> MeasurementResult {
+            try await TCPMonitorService().check(request: TargetCheckRequest(
+                id: UUID(), host: "127.0.0.1", port: port, targetProtocol: .tcp, timeout: 2.0
+            ))
+        }
+        let listener = try LoopbackSocket(listening: true)
+        defer { listener.close() }
+        // Bound and closed again: nothing listens there, so the connection is refused.
+        let closed = try LoopbackSocket(listening: false)
+        closed.close()
+
+        let open = try await check(listener.port)
+        #expect(open.isReachable)
+        #expect(open.latency != nil)
+        #expect(open.errorMessage == nil)
+
+        let refused = try await check(closed.port)
+        #expect(!refused.isReachable)
+        #expect(refused.latency == nil)
+        #expect(refused.errorMessage == "Connection refused")
+    }
 }
 
 // MARK: - TCPMonitorService Timeout Tests
