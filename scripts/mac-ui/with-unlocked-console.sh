@@ -7,9 +7,11 @@
 # NM_MAC_UI_APP: full path of the built .app the test launches. The wrapper opens it first, because a UI test closes its
 # app when it ends and the check needs the app's window to see what is on top of it.
 # Before the command starts, a window over the app gets 120 s to go away. Once it runs, only a notification
-# banner does; any other window stops the command. The check runs about every 2 s, or 10 s while it waits, so a
-# click can still land on a new window between two checks: this lowers that risk, it does not remove it. Without
-# Screen Recording access, as over SSH on mini-pro-2, a real banner is probably not recognised and ignored (#796).
+# banner does; any other window stops the command. The check runs about every 2 s, so a click can still land on a
+# new window between two checks: this lowers that risk, it does not remove it. Any Notification Center window over
+# the app counts as a banner: over SSH on mini-pro-2 its title cannot be read, and it is as big as the screen
+# wherever the notification is (#796). So a notification that stays until someone dismisses it blocks every run
+# after 120 s, and the log names Notification Center.
 # Exits with the command's status, or: 64 no app given, 73 low disk space, 74 screen locked, 75 authentication
 # prompt, 76 window list unavailable, 77 the app opened no window, 79 a window was in the way, 78 the command
 # ended by itself but the screen was not clear all the time, 129, 130 or 143 the wrapper itself was stopped. The
@@ -57,29 +59,28 @@ running() { [[ -n "$test_pid" ]] && kill -0 "$test_pid" 2>/dev/null; }
 may_wait() { (($1 == 78)) || { (($1 == 79)) && [[ -z "$test_pid" ]]; }; }
 # wait_for_clear_window [OPTION...]: the options go to the window check.
 wait_for_clear_window() {
-    local deadline now remaining status=0
+    local deadline windows status=0
     guard "$@" || status=$?
     may_wait "$status" || return "$status"
+    [[ -z "$test_pid" ]] || interrupted=1
+    printf 'PAUSE: overlapping window at %s; waiting up to 120 s\n' "$(date)"
     deadline=$((SECONDS + 120))
-    while :; do
-        now=$SECONDS
-        if ((now >= deadline)); then
-            printf 'BLOCKED: higher-layer overlap persisted for 120 s at %s\n' "$(date)"
-            return 79
-        fi
-        [[ -z "$test_pid" ]] || interrupted=1
-        remaining=$((deadline - now))
-        printf 'PAUSE: overlapping window at %s; %s s until overlap cutoff\n' "$(date)" "$remaining"
-        sleep "$((remaining < 10 ? remaining : 10))"
-        status=0
+    while ((SECONDS < deadline)); do
+        sleep 2
         [[ -z "$test_pid" ]] || running || return 0
-        guard "$@" || status=$?
-        if ((status == 0)); then
-            printf 'Overlap cleared at %s\n' "$(date)"
-            return 0
-        fi
-        may_wait "$status" || return "$status"
+        status=0
+        windows="$(guard "$@")" || status=$?
+        may_wait "$status" || break
     done
+    # Only the last list, not one every 2 s.
+    printf '%s\n' "$windows"
+    if ((status == 0)); then
+        printf 'Overlap cleared at %s\n' "$(date)"
+    elif may_wait "$status"; then
+        printf 'BLOCKED: higher-layer overlap persisted for 120 s at %s\n' "$(date)"
+        status=79
+    fi
+    return "$status"
 }
 
 # Opens the app under test unless it already has a window on screen.
