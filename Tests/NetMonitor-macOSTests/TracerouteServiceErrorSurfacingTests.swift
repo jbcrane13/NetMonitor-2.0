@@ -93,8 +93,8 @@ struct TracerouteServiceErrorSurfacingTests {
         #expect(!hops.isEmpty, "Even with maxHops=1, an unresolvable host should yield a timeout hop")
     }
 
-    // Live only: a TTL=1 probe to 127.0.0.1 gets an echo reply, so TracerouteService falls
-    // back to its HTTP traceroute at check-host.net.
+    // Live only since before #747, when this trace could go to check-host.net. A loopback target
+    // is never sent there now; #819 is to run this by default again.
     @Test("Trace to localhost resolves without hanging", .liveProvider)
     func traceToLocalhostCompletesWithoutHanging() async {
         let service = TracerouteService()
