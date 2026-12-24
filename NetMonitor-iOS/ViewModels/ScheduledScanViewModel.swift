@@ -74,6 +74,10 @@ final class ScheduledScanViewModel {
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
     private let discovery: any DeviceDiscoveryServiceProtocol
+    /// Runs a scan asked for here and says whether it ran to the end. The app passes
+    /// `DiscoveryRefresh.scan(_:)`, which waits for a running scan to end: the service would
+    /// ignore the request during one (#718). Without one (tests) the service is asked directly.
+    private let scan: @MainActor (NetworkProfile?) async -> Bool
     private let dispatcher: any DeviceEventDispatcherProtocol
     private var subscription: UUID?
 
@@ -84,10 +88,15 @@ final class ScheduledScanViewModel {
         discovery: any DeviceDiscoveryServiceProtocol = DeviceDiscoveryService.shared,
         currentNetwork: @escaping @MainActor () -> NetworkProfile? = { CurrentNetwork.detected() },
         dispatcher: any DeviceEventDispatcherProtocol,
-        latestScan: (@MainActor () -> Date?)? = nil
+        latestScan: (@MainActor () -> Date?)? = nil,
+        scan: (@MainActor (NetworkProfile?) async -> Bool)? = nil
     ) {
         self.scheduler = scheduler
         self.discovery = discovery
+        self.scan = scan ?? {
+            await discovery.scanNetwork(profile: $0)
+            return true
+        }
         self.currentNetwork = currentNetwork
         self.dispatcher = dispatcher
 
@@ -123,10 +132,11 @@ final class ScheduledScanViewModel {
         defer { isScanning = false }
 
         // The current network, so the devices are saved and listed under its ID (#582).
-        await discovery.scanNetwork(profile: currentNetwork())
+        let completed = await scan(currentNetwork())
         // The scan's diff arrives when its reconcile applies it, before or after this; a scan
-        // with no device events delivers nothing, so until then it shows as no changes.
-        if let scanDate = discovery.lastScanDate, lastDiff?.scannedAt != scanDate {
+        // with no device events delivers nothing, so until then it shows as no changes. A scan
+        // that was dropped or stopped shows nothing: the last scan date is another scan's (#718).
+        if completed, let scanDate = discovery.lastScanDate, lastDiff?.scannedAt != scanDate {
             lastDiff = ScanDiff(newDevices: [], removedDevices: [], changedDevices: [], scannedAt: scanDate)
         }
 

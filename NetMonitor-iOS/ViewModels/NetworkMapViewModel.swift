@@ -10,6 +10,7 @@ final class NetworkMapViewModel {
     private let pingService: any PingServiceProtocol
     private let userDefaults: UserDefaults
     private let reviewPrompt: ReviewPromptPolicy?
+    private let discoveryRefresh: DiscoveryRefresh
 
     let deviceDiscoveryService: any DeviceDiscoveryServiceProtocol
     let gatewayService: any GatewayServiceProtocol
@@ -39,9 +40,11 @@ final class NetworkMapViewModel {
         networkProfileManager: NetworkProfileManager = NetworkProfileManager(),
         pingService: any PingServiceProtocol = PingService(),
         userDefaults: UserDefaults = .standard,
-        reviewPrompt: ReviewPromptPolicy? = nil
+        reviewPrompt: ReviewPromptPolicy? = nil,
+        discoveryRefresh: DiscoveryRefresh? = nil
     ) {
         self.deviceDiscoveryService = deviceDiscoveryService
+        self.discoveryRefresh = discoveryRefresh ?? DiscoveryRefresh(discovery: deviceDiscoveryService)
         self.gatewayService = gatewayService
         self.bonjourService = bonjourService
         self.macConnectionService = macConnectionService
@@ -150,26 +153,40 @@ final class NetworkMapViewModel {
         bonjourService.discoveredServices
     }
 
-    func startScan(forceRefresh: Bool = false) async {
+    /// The Map came on screen (#718): its devices are scanned again when no scan has completed or
+    /// the last one is five minutes old, whatever list is showing. The rule, and sharing a scan
+    /// already running, are `DiscoveryRefresh`'s.
+    func enterMap() async {
+        refreshAvailableNetworks()
+        // The summary card shows the gateway.
+        if gatewayService.gateway == nil {
+            await gatewayService.detectGateway()
+        }
+        // Another network picked for the Map is not the one the automatic scan covers: it is
+        // scanned here when the Map has nothing of it to show.
+        if let selectedNetwork, !selectedNetwork.isLocal {
+            if discoveredDevices.isEmpty {
+                await startScan()
+            }
+            return
+        }
+        await discoveryRefresh.request(.mapEntry)
+    }
+
+    /// Scans the Map's network now: the scan button, and a network picked or added.
+    func startScan() async {
         // Re-detect first: after a move to another network the stored local profile still
         // describes the old one, and scanning it would only find (and keep) its devices.
         refreshAvailableNetworks()
-
-        // Always detect gateway so the summary card shows it; a forced scan re-detects it,
-        // because the gateway changes with the network.
-        if forceRefresh || gatewayService.gateway == nil {
-            await gatewayService.detectGateway()
-        }
-
-        // Skip device scan if we already have cached results and not forcing refresh
-        if !forceRefresh, !discoveredDevices.isEmpty {
-            return
-        }
+        // The network picked now: another may be picked while the gateway is detected.
         let profile = activeNetwork
-        let dropped = deviceDiscoveryService.droppedScanCount
-        await deviceDiscoveryService.scanNetwork(profile: profile)
-        // A scan dropped because its token went stale leaves no trace (#628).
-        guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
+
+        // Detected again, because the gateway changes with the network.
+        await gatewayService.detectGateway()
+
+        // A scan dropped because its token went stale leaves no trace (#628), nor does one that
+        // was stopped, nor a request cancelled while it waited for its turn.
+        guard await discoveryRefresh.scan(profile) else { return }
         updateScanMetadata(for: profile)
         reviewPrompt?.recordScanCompleted()
     }
@@ -190,9 +207,10 @@ final class NetworkMapViewModel {
         bonjourService.stopDiscovery()
     }
 
-    // periphery:ignore
+    /// The scan button: scans now. A tap during a scan does nothing, as the button shows that scan.
     func refresh() async {
-        await startScan(forceRefresh: true)
+        guard !isScanning else { return }
+        await startScan()
     }
 
     func refreshAvailableNetworks() {
@@ -227,7 +245,7 @@ final class NetworkMapViewModel {
             }
             clearSelectedNetwork()
         }
-        await startScan(forceRefresh: true)
+        await startScan()
         return true
     }
 
@@ -260,7 +278,7 @@ final class NetworkMapViewModel {
         selectedNetworkID = profile.id
         persistSelectedNetwork()
 
-        await startScan(forceRefresh: true)
+        await startScan()
         return nil
     }
 
@@ -301,7 +319,8 @@ final class NetworkMapViewModel {
 
     private func updateScanMetadata(for profile: NetworkProfile?) {
         guard let profile else { return }
-        let scoped = scopedDevices(from: deviceDiscoveryService.discoveredDevices)
+        // The devices the scan of `profile` left, whatever network is picked or being scanned by now.
+        let scoped = deviceDiscoveryService.cachedDevices(for: profile).filter { $0.networkProfileID == profile.id }
         networkProfileManager.updateProfileScanInfo(
             id: profile.id,
             lastScanned: Date(),

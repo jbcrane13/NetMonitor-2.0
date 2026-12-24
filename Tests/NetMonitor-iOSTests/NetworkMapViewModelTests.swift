@@ -224,34 +224,21 @@ struct NetworkMapViewModelTests {
         #expect(discovery.scanCallCount == 1)
     }
 
-    @Test func startScanSkipsDiscoveryWhenDevicesPresentAndNotForced() async {
-        let discovery = MockDeviceDiscoveryService()
-        // Device with networkProfileID: nil matches when activeNetwork is nil
-        discovery.discoveredDevices = [
-            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
-        ]
-        let vm = makeVM(deviceDiscovery: discovery)
-
-        await vm.startScan(forceRefresh: false)
-
-        #expect(discovery.scanCallCount == 0)
-    }
-
-    @Test func startScanForcesRefreshWhenRequested() async {
+    @Test func startScanScansAgainWithDevicesOnScreen() async {
         let discovery = MockDeviceDiscoveryService()
         discovery.discoveredDevices = [
             DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
         ]
         let vm = makeVM(deviceDiscovery: discovery)
 
-        await vm.startScan(forceRefresh: true)
+        await vm.startScan()
 
         #expect(discovery.scanCallCount == 1)
     }
 
-    @Test func startScanDetectsGatewayWhenNil() async {
+    @Test func startScanDetectsTheGatewayAgain() async {
         let gateway = MockGatewayService()
-        gateway.gateway = nil
+        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1")
         let vm = makeVM(gatewayService: gateway)
 
         await vm.startScan()
@@ -259,14 +246,97 @@ struct NetworkMapViewModelTests {
         #expect(gateway.detectCallCount == 1)
     }
 
-    @Test func startScanSkipsGatewayDetectionWhenAlreadySet() async {
-        let gateway = MockGatewayService()
-        gateway.gateway = GatewayInfo(ipAddress: "192.168.1.1")
-        let vm = makeVM(gatewayService: gateway)
+    // MARK: - Entering the Map (#718)
 
-        await vm.startScan()
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        #expect(gateway.detectCallCount == 0)
+    /// A Map whose automatic refresh reads a fixed clock and names no network.
+    private func makeEnteredVM(
+        deviceDiscovery: MockDeviceDiscoveryService, gatewayService: MockGatewayService = MockGatewayService()
+    ) -> NetworkMapViewModel {
+        let defaults = makeUserDefaults()
+        return NetworkMapViewModel(
+            deviceDiscoveryService: deviceDiscovery,
+            gatewayService: gatewayService,
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: DiscoveryRefresh(discovery: deviceDiscovery, network: { nil }, now: { Self.now })
+        )
+    }
+
+    @Test func enteringTheMapScansWhenNothingWasScannedThoughDevicesAreListed() async {
+        let discovery = MockDeviceDiscoveryService()
+        // The list saved by an earlier launch: on screen, but not a scan.
+        discovery.discoveredDevices = [
+            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
+        ]
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 1)
+    }
+
+    @Test func enteringTheMapJustUnderFiveMinutesAfterAScanDoesNotScan() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now.addingTimeInterval(-299.999)
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 0)
+    }
+
+    @Test func enteringTheMapFiveMinutesAfterAScanScans() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now.addingTimeInterval(-300)
+        let vm = makeEnteredVM(deviceDiscovery: discovery)
+
+        await vm.enterMap()
+
+        #expect(discovery.scanCallCount == 1)
+    }
+
+    @Test func enteringTheMapWithAnotherNetworkPickedScansThatNetworkWhenItsListIsEmpty() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        let discovery = MockDeviceDiscoveryService()
+        let vm = makeVM(deviceDiscovery: discovery, networkProfileManager: manager, userDefaults: defaults)
+        _ = await vm.selectNetwork(id: branch.id)
+        // The phone's own network was scanned a moment ago; that says nothing about the branch.
+        discovery.lastScanDate = Date()
+        discovery.lastScannedProfile = nil
+
+        await vm.enterMap()
+        #expect(discovery.scanCallCount == 2)
+        #expect(discovery.lastScannedProfile?.id == branch.id)
+
+        // With the branch's devices listed, entry leaves them: its scan button refreshes them.
+        discovery.discoveredDevices = [
+            DiscoveredDevice(ipAddress: "172.16.1.20", latency: 5.0, discoveredAt: Date(), networkProfileID: branch.id)
+        ]
+        await vm.enterMap()
+        #expect(discovery.scanCallCount == 2)
+    }
+
+    @Test func enteringTheMapDetectsTheGatewayOnlyWhenUnknown() async {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Self.now
+        let unknown = MockGatewayService()
+        await makeEnteredVM(deviceDiscovery: discovery, gatewayService: unknown).enterMap()
+        #expect(unknown.detectCallCount == 1)
+
+        let known = MockGatewayService()
+        known.gateway = GatewayInfo(ipAddress: "192.168.1.1")
+        await makeEnteredVM(deviceDiscovery: discovery, gatewayService: known).enterMap()
+        #expect(known.detectCallCount == 0)
     }
 
     @Test func refreshCallsGatewayDetectAndScan() async {
@@ -332,5 +402,168 @@ struct NetworkMapViewModelTests {
 
         discovery.isScanning = true
         #expect(vm.notCheckedRecentlyNote(PresenceSnapshot(lastScans: [network: scan], now: scan + 3600)) == nil)
+    }
+}
+
+// MARK: - A picked network during another scan (#718)
+
+extension NetworkMapViewModelTests {
+    @Test func theScanButtonDuringAScanDoesNotQueueAnother() async {
+        let defaults = makeUserDefaults()
+        let discovery = GatedDiscoveryService()
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: { nil })
+        )
+        let first = Task { await vm.refresh() }
+        await waitUntil { discovery.isScanning }
+        let tappedAgain = Task { await vm.refresh() }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
+        discovery.endScan()
+        await first.value
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(200))
+        #expect(discovery.scans.count == 1, "a tap during a scan is not a second scan after it")
+        // Ends a scan the tap queued, so a failing run ends too.
+        discovery.endScan()
+        await tappedAgain.value
+    }
+
+    @Test func enteringTheMapDuringTheLaunchScanStillScansAPickedNetworkWithNothingListed() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        defaults.set(branch.id.uuidString, forKey: AppSettings.Keys.selectedNetworkProfileID)
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        // The Map restores the branch picked in an earlier launch.
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: refresh
+        )
+        #expect(vm.selectedNetworkID == branch.id)
+
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let entered = Task { await vm.enterMap() }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
+        #expect(discovery.scans.count == 1, "the launch scan is of the phone's own network")
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned == nil)
+
+        discovery.endScan()
+        await launch.value
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned == nil, "the launch scan is not the branch's scan")
+        await waitUntil { discovery.scans.count == 2 && discovery.isScanning }
+        discovery.endScan()
+        await entered.value
+        #expect(discovery.scans.map { $0?.id } == [nil, branch.id])
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned != nil)
+    }
+
+    @Test func aPickedNetworkScannedAfterADroppedScanStillRecordsItsOwnScan() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let branch = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Branch") else {
+            Issue.record("no manual network")
+            return
+        }
+        defaults.set(branch.id.uuidString, forKey: AppSettings.Keys.selectedNetworkProfileID)
+        let discovery = GatedDiscoveryService()
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: refresh
+        )
+
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        let entered = Task { await vm.enterMap() }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(100))
+        // The scan ahead of the branch's is dropped while the branch waits (#628).
+        discovery.endScan(dropped: true)
+        await launch.value
+        await waitUntil { discovery.scans.count == 2 && discovery.isScanning }
+        discovery.endScan()
+        await entered.value
+        #expect(discovery.scans.map { $0?.id } == [nil, branch.id])
+        #expect(manager.profiles.first { $0.id == branch.id }?.lastScanned != nil, "the branch's own scan ran to the end")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func twoNetworksPickedDuringAScanEachRecordTheirOwnScan() async {
+        let defaults = makeUserDefaults()
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        guard let office = manager.addProfile(gateway: "172.16.1.1", subnet: "172.16.1.0/24", name: "Office"),
+              let lab = manager.addProfile(gateway: "172.16.2.1", subnet: "172.16.2.0/24", name: "Lab") else {
+            Issue.record("no manual networks")
+            return
+        }
+        let discovery = GatedDiscoveryService()
+        discovery.results = [
+            office.id: ["172.16.1.1", "172.16.1.20"].map {
+                DiscoveredDevice(ipAddress: $0, latency: 1, discoveredAt: Date(), networkProfileID: office.id)
+            },
+            // The gateway does not answer here.
+            lab.id: [DiscoveredDevice(ipAddress: "172.16.2.30", latency: 1, discoveredAt: Date(), networkProfileID: lab.id)]
+        ]
+        let refresh = DiscoveryRefresh(discovery: discovery, network: { nil })
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: manager,
+            pingService: MockPingService(),
+            userDefaults: defaults,
+            discoveryRefresh: refresh
+        )
+
+        let launch = Task { await refresh.request(.launch) }
+        await waitUntil { discovery.isScanning }
+        // Both are picked, one after the other, while the launch scan still runs.
+        let pickedOffice = Task { _ = await vm.selectNetwork(id: office.id) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(50))
+        let pickedLab = Task { _ = await vm.selectNetwork(id: lab.id) }
+        await waitUntil({ discovery.scans.count > 1 }, timeout: .milliseconds(50))
+        // Ends each scan in turn until both picks have returned, so a failing run ends too.
+        let ender = Task {
+            while !Task.isCancelled {
+                discovery.endScan()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await launch.value
+        await pickedOffice.value
+        await pickedLab.value
+        ender.cancel()
+
+        #expect(Set(discovery.scans.dropFirst().compactMap { $0?.id }) == [office.id, lab.id])
+        let savedOffice = manager.profiles.first { $0.id == office.id }
+        let savedLab = manager.profiles.first { $0.id == lab.id }
+        #expect(savedOffice?.lastScanned != nil)
+        #expect(savedOffice?.deviceCount == 2, "the Office scan's devices, though the Lab is the one picked now")
+        #expect(savedOffice?.gatewayReachable == true)
+        #expect(savedLab?.lastScanned != nil)
+        #expect(savedLab?.deviceCount == 1)
+        #expect(savedLab?.gatewayReachable == false)
     }
 }

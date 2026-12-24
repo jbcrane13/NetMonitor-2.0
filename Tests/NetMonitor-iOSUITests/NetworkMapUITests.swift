@@ -35,7 +35,7 @@ final class NetworkMapUITests: IOSUITestCase {
         }
         // FUNCTIONAL: summary should contain text content (network name, device count, etc.)
         XCTAssertTrue(
-            summary.staticTexts.count > 0,
+            !summary.staticTexts.hasNoMatches,
             "Network summary should contain visible text content, not be empty"
         )
     }
@@ -152,11 +152,11 @@ final class NetworkMapUITests: IOSUITestCase {
             "Network map should show devices, empty state, or activity indicator"
         )
         // FUNCTIONAL: if empty state is showing, it should contain instructional text
+        // The empty state goes away when the Map's entry scan starts, so its text is looked for with
+        // `exists` alone: reading the label of an element that has just gone fails the test.
         if emptyLabel.exists {
-            XCTAssertTrue(
-                emptyLabel.staticTexts.count > 0 || emptyLabel.label.count > 0,
-                "Empty state label should contain instructional text"
-            )
+            let text = app.staticTexts.matching(NSPredicate(format: "identifier == 'networkMap_label_empty' AND label != ''")).firstMatch
+            XCTAssertTrue(text.exists || !emptyLabel.exists, "Empty state label should contain instructional text")
         }
     }
 
