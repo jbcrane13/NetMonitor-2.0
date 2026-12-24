@@ -8,7 +8,7 @@ import XCTest
 final class MonitoringBadgeManualUITests: IOSUITestCase {
     /// The UI-test scan: a real one could still be running when the badge is read.
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_WIFI": "1"]
     }
 
     func testBadgeSaysManualOnceAutoRefreshIsSetToManual() {
@@ -37,7 +37,7 @@ final class MonitoringBadgeManualUITests: IOSUITestCase {
 @MainActor
 final class MonitoringBadgeScanningUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
     }
 
     func testBadgeSaysScanningWhileAScanRuns() {
@@ -64,7 +64,7 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
     }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_WIFI": "1", "UITEST_SCAN_HOLD_SECONDS": "12"]
     }
 
     func testBadgeIsNotClippedAtAnAccessibilityTextSize() {
@@ -122,7 +122,7 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
 @MainActor
 final class MonitoringBadgeOfflineUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_OFFLINE": "1"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_OFFLINE": "1"]
     }
 
     func testBadgeSaysOfflineWithNoNetworkPath() {

@@ -298,21 +298,41 @@ extension IOSUITestCase {
     }
 
     /// The user starts a scan on the Map and returns to the dashboard, which shows the same scan.
+    /// Callers set `UITEST_FAKE_DEVICES=1` and a long `UITEST_SCAN_HOLD_SECONDS`.
     ///
     /// Opening the Map starts a scan of its own, and a tap while one runs is ignored, so wait for
-    /// that one to start and end first: under UI tests the Map lists nothing, and says so only while
-    /// no scan runs. A scan first checks the gateway, which takes about 9 s when the router ignores
-    /// pings, hence `scanStartTimeout`. The tapped scan runs in its own task: leaving the Map
-    /// doesn't cut it short, as it does the scan the Map starts on opening.
+    /// the Map to settle first. The tapped scan runs in its own task: leaving the Map doesn't cut
+    /// it short, as it does the scan the Map starts on opening.
     func startScanFromMapAndReturnToDashboard(file: StaticString = #filePath, line: UInt = #line) {
         app.tabBars.buttons["Map"].tap()
         let scan = app.buttons["networkMap_button_scan"]
         XCTAssertTrue(scan.waitForExistence(timeout: 8), "The Map should offer a scan", file: file, line: line)
-        let empty = app.byID("networkMap_label_empty")
-        XCTAssertTrue(empty.waitForNonExistence(timeout: Self.scanStartTimeout), "The Map's own scan should start", file: file, line: line)
-        XCTAssertTrue(empty.waitForExistence(timeout: Self.scanStartTimeout), "The Map's own scan should end", file: file, line: line)
+        XCTAssertTrue(waitForMapToSettle(), "The Map's own scan should end", file: file, line: line)
         scan.tap()
         app.tabBars.buttons["Dashboard"].tap()
+    }
+
+    /// Waits until the Map has said its list is empty for `scanStartTimeout` without a break.
+    ///
+    /// With the fake-devices fixture on the detected network, the Map lists nothing and says so
+    /// whenever no scan runs. That includes the gateway check before its own scan (about 9 s when
+    /// the router ignores pings), which a single sighting can't tell from the end of that scan.
+    private func waitForMapToSettle() -> Bool {
+        let empty = app.byID("networkMap_label_empty")
+        // One gateway check, the scan's hold (12 s) and the settle time, with room to spare.
+        let deadline = Date().addingTimeInterval(Self.scanStartTimeout * 2 + 12)
+        var emptySince: Date?
+        while Date() < deadline {
+            if !empty.exists {
+                emptySince = nil
+            } else if let since = emptySince {
+                if Date().timeIntervalSince(since) > Self.scanStartTimeout { return true }
+            } else {
+                emptySince = Date()
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        return false
     }
 
     /// How long a tapped scan may take to show: the gateway check, with room to spare.
