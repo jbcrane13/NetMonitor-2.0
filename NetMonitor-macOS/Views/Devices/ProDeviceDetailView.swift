@@ -618,13 +618,15 @@ private extension ProDeviceDetailView {
 
         let pingService = ShellPingService()
         guard let result = try? await pingService.ping(host: currentMember.ipAddress, count: 5, timeout: 3),
-              result.isReachable, let row = rowToUpdate(memberID, startedWith: token) else { return }
+              result.isReachable, let average = result.avgLatency,
+              let row = rowToUpdate(memberID, startedWith: token) else { return }
 
-        let samples = [result.minLatency, result.avgLatency, result.maxLatency]
+        let samples = [result.minLatency, average, result.maxLatency]
+            .compactMap(\.self)
             .filter { $0 > 0 }
         latencyHistory = samples
 
-        row.updateLatency(result.avgLatency)
+        row.updateLatency(average)
         try? modelContext.save()
     }
 

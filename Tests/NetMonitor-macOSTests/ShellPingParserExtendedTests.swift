@@ -89,9 +89,9 @@ struct ShellPingParserExtendedTests {
         #expect(result.transmitted == 0)
         #expect(result.received == 0)
         #expect(result.packetLoss == 100.0)
-        // Stats line also absent → latency defaults to 0
-        #expect(result.minLatency == 0.0)
-        #expect(result.avgLatency == 0.0)
+        // Stats line also absent → no latency
+        #expect(result.minLatency == nil)
+        #expect(result.avgLatency == nil)
     }
 
     @Test func partialOutputWithOnlyOneResponseLine() throws {

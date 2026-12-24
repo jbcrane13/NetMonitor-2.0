@@ -155,8 +155,8 @@ struct ShellPingParseResultTests {
         #expect(result.transmitted == 0)
         #expect(result.received == 0)
         #expect(result.packetLoss == 100.0)
-        #expect(result.minLatency == 0.0)
-        #expect(result.avgLatency == 0.0)
+        #expect(result.minLatency == nil)
+        #expect(result.avgLatency == nil)
         #expect(!result.isReachable)
     }
 
@@ -175,6 +175,38 @@ struct ShellPingParseResultTests {
         #expect(result.minLatency == 15.000)
         #expect(result.avgLatency == 15.000)
         #expect(result.isReachable)
+    }
+
+    @Test("a single ping whose spread is \"nan\" keeps its times (#826)")
+    func nanSpreadKeepsTimes() throws {
+        // What /sbin/ping printed on macOS 27.2.1.
+        let output = """
+        PING 127.0.0.1 (127.0.0.1): 56 data bytes
+        64 bytes from 127.0.0.1: icmp_seq=0 ttl=64 time=0.064 ms
+
+        --- 127.0.0.1 ping statistics ---
+        1 packets transmitted, 1 packets received, 0.0% packet loss
+        round-trip min/avg/max/stddev = 0.064/0.064/0.064/nan ms
+        """
+        let result = try ShellPingOutputParser.parseResult(output)
+        #expect(result.isReachable)
+        #expect(result.minLatency == 0.064)
+        #expect(result.avgLatency == 0.064)
+        #expect(result.maxLatency == 0.064)
+        #expect(result.stddevLatency == nil)
+    }
+
+    @Test("a reply whose times can't be read has no times, not 0 ms (#826)")
+    func unreadableTimesAreNotZero() throws {
+        let output = """
+        1 packets transmitted, 1 packets received, 0.0% packet loss
+        round-trip min/avg/max/stddev = ?/?/?/? ms
+        """
+        let result = try ShellPingOutputParser.parseResult(output)
+        #expect(result.isReachable)
+        #expect(result.minLatency == nil)
+        #expect(result.avgLatency == nil)
+        #expect(result.maxLatency == nil)
     }
 }
 
@@ -317,8 +349,8 @@ struct ShellPingParserMalformedTests {
         #expect(result.transmitted == 3)
         #expect(result.received == 0)
         #expect(result.packetLoss == 100.0)
-        #expect(result.minLatency == 0.0)
-        #expect(result.avgLatency == 0.0)
+        #expect(result.minLatency == nil)
+        #expect(result.avgLatency == nil)
     }
 
     @Test("output with only stats line, no summary line")
