@@ -208,6 +208,19 @@ struct ShellPingParseResultTests {
         #expect(result.avgLatency == nil)
         #expect(result.maxLatency == nil)
     }
+
+    @Test("times that look like numbers but aren't are missing, not 0 ms (#826)")
+    func malformedTimesAreNotZero() throws {
+        let output = """
+        1 packets transmitted, 1 packets received, 0.0% packet loss
+        round-trip min/avg/max/stddev = 1.2.3/1.2.3/1.2.3/0.1 ms
+        """
+        let result = try ShellPingOutputParser.parseResult(output)
+        #expect(result.isReachable)
+        #expect(result.minLatency == nil)
+        #expect(result.avgLatency == nil)
+        #expect(result.maxLatency == nil)
+    }
 }
 
 // MARK: - ShellPingOutputParser - Malformed & Edge Case Tests

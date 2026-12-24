@@ -57,10 +57,10 @@ struct ConnectivityCardViewModelInitTests {
         #expect(vm.hasIPv6 == false)
     }
 
-    @Test("anchorLatencies is empty before load")
-    func anchorLatenciesEmptyBeforeLoad() {
+    @Test("anchorPings is empty before load")
+    func anchorPingsEmptyBeforeLoad() {
         let vm = ConnectivityCardViewModel(service: StubISPService())
-        #expect(vm.anchorLatencies.isEmpty)
+        #expect(vm.anchorPings.isEmpty)
     }
 }
 
@@ -103,6 +103,36 @@ struct ConnectivityCardViewModelISPLoadTests {
         let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.cannotFindHost)))
         await vm.load()
         #expect(vm.ispInfo == nil)
+    }
+}
+
+// MARK: - ConnectivityCardViewModel anchor pill tests
+
+struct ConnectivityCardViewModelAnchorPillTests {
+
+    @Test("an anchor that answered with an unreadable time isn't shown as failed or as 0 ms (#826)")
+    func answeredWithoutTimeShowsDash() throws {
+        let ping = try ShellPingOutputParser.parseResult("""
+        1 packets transmitted, 1 packets received, 0.0% packet loss
+        round-trip min/avg/max/stddev = ?/?/?/? ms
+        """)
+        #expect(ConnectivityCardViewModel.pillText(for: ping) == "—")
+    }
+
+    @Test("an anchor that answered shows its time")
+    func answeredShowsTime() throws {
+        let ping = try ShellPingOutputParser.parseResult("""
+        1 packets transmitted, 1 packets received, 0.0% packet loss
+        round-trip min/avg/max/stddev = 12.345/12.345/12.345/nan ms
+        """)
+        #expect(ConnectivityCardViewModel.pillText(for: ping) == "12ms")
+    }
+
+    @Test("an anchor that didn't answer, or a ping that couldn't run, shows a cross")
+    func noAnswerShowsCross() throws {
+        let ping = try ShellPingOutputParser.parseResult("1 packets transmitted, 0 packets received, 100.0% packet loss")
+        #expect(ConnectivityCardViewModel.pillText(for: ping) == "✕")
+        #expect(ConnectivityCardViewModel.pillText(for: nil) == "✕")
     }
 }
 

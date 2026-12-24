@@ -594,7 +594,7 @@ final class DeviceDiscoveryCoordinator {
     }
 
     /// Pings `host` (3 probes, 2s timeout each) via `/sbin/ping` and returns the minimum
-    /// observed latency, or `nil` if unreachable. `ShellPingLatencyPhase`'s default
+    /// observed latency, or `nil` if unreachable or the time couldn't be read. `ShellPingLatencyPhase`'s default
     /// `pinger` — the ADR-003 fallback for devices `ICMPLatencyPhase` didn't cover (E3).
     nonisolated static func shellPing(host: String) async -> Double? {
         let pingService = ShellPingService()

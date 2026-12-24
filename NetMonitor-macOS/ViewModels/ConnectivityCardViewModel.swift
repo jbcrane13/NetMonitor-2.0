@@ -16,8 +16,8 @@ final class ConnectivityCardViewModel {
     private(set) var dnsServers: String = "—"
     private(set) var hasIPv6: Bool = false
     /// key = anchor name ("Google", "Cloudflare", etc.)
-    /// value = Optional<Double>: nil means not yet measured, .some(nil) means unreachable, .some(latency) means live
-    private(set) var anchorLatencies: [String: Double?] = [:]
+    /// value: nil means not yet pinged, .some(nil) means the ping failed to run, otherwise what the ping found
+    private(set) var anchorPings: [String: ShellPingResult?] = [:]
 
     private let service: any ISPLookupServiceProtocol
     private var anchorRefreshTask: Task<Void, Never>?
@@ -115,20 +115,23 @@ final class ConnectivityCardViewModel {
 
     private func runAnchorPings() async {
         let pingService = ShellPingService()
-        await withTaskGroup(of: (String, Double?).self) { group in
+        await withTaskGroup(of: (String, ShellPingResult?).self) { group in
             for anchor in Self.anchors {
                 group.addTask {
-                    do {
-                        let result = try await pingService.ping(host: anchor.host, count: 1, timeout: 3)
-                        return (anchor.name, result.isReachable ? result.avgLatency : nil)
-                    } catch {
-                        return (anchor.name, nil)
-                    }
+                    await (anchor.name, try? pingService.ping(host: anchor.host, count: 1, timeout: 3))
                 }
             }
-            for await (name, latency) in group {
-                anchorLatencies[name] = .some(latency)
+            for await (name, result) in group {
+                anchorPings[name] = .some(result)
             }
         }
+    }
+
+    /// What an anchor's pill shows for a finished ping: its time, "—" when it answered but the time
+    /// couldn't be read, "✕" when it didn't answer (#826).
+    nonisolated static func pillText(for ping: ShellPingResult?) -> String {
+        guard let ping, ping.isReachable else { return "✕" }
+        guard let latency = ping.avgLatency else { return "—" }
+        return String(format: "%.0fms", latency)
     }
 }
