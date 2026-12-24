@@ -181,23 +181,14 @@ struct CheckHostTracerouteTests {
         return (hops, stub.requests)
     }
 
-    private static func expectOneHop(_ trace: (hops: [TracerouteHop], requests: [String]), at address: String) {
+    static func expectOneHop(_ trace: (hops: [TracerouteHop], requests: [String]), at address: String) {
         #expect(trace.hops.map(\.hopNumber) == [1])
         #expect(trace.hops.first?.ipAddress == address)
         #expect(trace.hops.first?.isTimeout == false)
         #expect(trace.requests.isEmpty)
     }
 
-    /// One unanswered hop: no route is claimed.
-    static func expectNoRoute(_ trace: (hops: [TracerouteHop], requests: [String])) {
-        #expect(trace.hops.map(\.hopNumber) == [1])
-        #expect(trace.hops.first?.isTimeout == true)
-        #expect(trace.hops.first?.ipAddress == nil)
-        #expect(trace.hops.first?.times.isEmpty == true)
-        #expect(trace.requests.isEmpty)
-    }
-
-    /// A target that may be local answered every TCP probe at TTL 1: it is shown with its
+    /// The target answered every TCP probe at TTL 1: it is shown with its
     /// times, as on main, and check-host.net is asked nothing. See ``tcpReached``.
     static func expectReachedOverTCP(_ trace: (hops: [TracerouteHop], requests: [String]), at target: String) {
         #expect(trace.hops.map(\.hopNumber) == [1])
@@ -222,25 +213,7 @@ struct CheckHostTracerouteTests {
         await Self.expectOneHop(Self.trace("127.0.0.1", probe: Self.echo, evidence: nothing), at: "127.0.0.1")
     }
 
-    /// The target answers the first probe only because this device ignored `IP_TTL`; it is
-    /// off every link, so no route is claimed and nothing is asked of check-host.net.
-    @Test("a private target beyond a router gets no route, and no remote request", arguments: [
-        "192.168.2.40", "10.20.0.10", "172.16.4.1", "100.64.0.9", "169.254.10.20"
-    ])
-    func routedPrivateTargetIsNotOneHop(address: String) async {
-        let evidence = LinkEvidence(interfaces: [Link.wifi], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute])
-
-        #expect(evidence.standing(of: address) == .elsewhere)
-        await Self.expectNoRoute(Self.trace(address, probe: Self.echo, evidence: evidence))
-    }
-
     // MARK: - Tunnels (#747 rounds 2-3)
-
-    /// A mesh VPN peer (100.102.2.70) is on none of this device's networks: no route.
-    @Test("a mesh VPN peer that answers the first probe gets no route")
-    func meshPeerIsNotOneHop() async {
-        await Self.expectNoRoute(Self.trace("100.102.2.70", probe: Self.echo, evidence: Link.evidence(from: Link.meshTunnel)))
-    }
 
     /// Inside the site VPN's own network, so they may be local: shown when TCP reaches them.
     @Test("a target in a site VPN's network is shown when TCP reaches it", arguments: ["10.20.0.10", "10.8.0.77"])
@@ -310,13 +283,6 @@ struct CheckHostTracerouteTests {
     }
 
     // MARK: - No ICMP socket (#747 round 2)
-
-    @Test("with no ICMP socket, a private target reached at TTL 1 over TCP gets no route")
-    func tcpReachAtFirstHopIsNotARoute() async {
-        let trace = await Self.trace("192.168.2.40", probe: Self.noSocket, evidence: Link.evidence(from: Link.wifi), tcpProbe: Self.tcpReached)
-
-        Self.expectNoRoute(trace)
-    }
 
     @Test("with no ICMP socket, a target in the Wi-Fi subnet reached at TTL 1 over TCP is one hop")
     func tcpReachOfAConnectedTargetIsOneHop() async {
@@ -487,7 +453,7 @@ struct CheckHostTracerouteTests {
 extension CheckHostTracerouteTests {
 
     /// A probe whose first answer is lost: a timeout, then the target's echo every time.
-    private static func lostThenEcho() -> TracerouteService.Probe {
+    static func lostThenEcho() -> TracerouteService.Probe {
         let calls = Mutex(0)
         return { target, _, _ in
             let call = calls.withLock { count in
@@ -496,13 +462,6 @@ extension CheckHostTracerouteTests {
             }
             return ICMPResponse(kind: call == 1 ? .timeout : .echoReply(sequence: 1), sourceIP: call == 1 ? nil : target, rtt: 4.2)
         }
-    }
-
-    /// On a device that ignores `IP_TTL`, the first probe is lost and the trace's own TTL-1
-    /// probe reaches the target. That answer is no more proof than the first would have been.
-    @Test("a routed private target that answers TTL 1 after a lost first probe gets no route")
-    func lostProbeThenEchoIsNotOneHop() async {
-        await Self.expectNoRoute(Self.trace("192.168.2.40", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi)))
     }
 
     @Test("an on-link target that answers TTL 1 after a lost first probe is one hop")
@@ -638,14 +597,19 @@ extension CheckHostTracerouteTests {
     }
 
     /// The target is in this device's own public-numbered network, but nothing proves it one
-    /// hop away. It is shown when TCP reaches it, and check-host.net is not told about it.
+    /// hop away. It is shown all the same, and check-host.net is not told about it.
     @Test("a public target in this device's own network is never sent to check-host.net without proof", arguments: [
         "no table", "empty table", "no source", "shared source", "unreadable table", "no interfaces"
     ], ["echo", "lost then echo", "no socket"])
     func possiblyLocalPublicTargetStaysHere(missing: String, path: String) async {
         let trace = await Self.trace("8.8.4.40", probe: Self.probe(path), evidence: Self.unproven(missing), tcpProbe: Self.tcpReached)
 
-        Self.expectReachedOverTCP(trace, at: "8.8.4.40")
+        if path == "lost then echo" {
+            // The retry's echo is shown, as on main; TCP is not needed.
+            Self.expectOneHop(trace, at: "8.8.4.40")
+        } else {
+            Self.expectReachedOverTCP(trace, at: "8.8.4.40")
+        }
     }
 
     /// A public target on none of this device's networks still goes to the remote node when
@@ -760,34 +724,6 @@ extension CheckHostTracerouteTests {
         #expect(await consumer.value.isEmpty)
         #expect(ContinuousClock.now - stopped < .milliseconds(2500))
         #expect(stub.polls == 1)
-    }
-
-    /// A TTL-1 probe that nothing answers is still sent from whatever network the device is on
-    /// then. Here the target is not on that network's link; the echo comes after the device is
-    /// back. It proves nothing, so the hop shown is TCP's.
-    @Test("an unanswered TTL-1 probe on a network where the target isn't on-link still counts against one hop")
-    func unansweredTTL1ProbeIsWeighed() async {
-        let stub = StubCheckHost { _ in Self.oneHop }
-        let calls = Mutex(0)
-        let standing = Mutex(NetworkUtilities.LinkStanding.onLink)
-        let service = TracerouteService(
-            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            probe: { target, _, _ in
-                // The peek and the trace's first TTL-1 probe are lost, the second is answered.
-                let call = calls.withLock { count in
-                    count += 1
-                    return count
-                }
-                standing.withLock { $0 = call == 2 ? .elsewhere : .onLink }
-                return ICMPResponse(kind: call < 3 ? .timeout : .echoReply(sequence: 1), sourceIP: call < 3 ? nil : target, rtt: 4.2)
-            },
-            linkStanding: { _ in standing.withLock { $0 } }, tcpProbe: Self.tcpReached, nameOf: { _ in nil }
-        )
-
-        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
-
-        #expect(stub.requests.isEmpty)
-        Self.expectReachedOverTCP((hops, stub.requests), at: "192.168.1.40")
     }
 
     @Test("a time that isn't a duration is not shown", arguments: [#""-1.5""#, "-2", #""nan""#, #""inf""#, "true", "false"])

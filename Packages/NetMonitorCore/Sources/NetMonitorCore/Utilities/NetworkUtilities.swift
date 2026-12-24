@@ -403,7 +403,8 @@ extension NetworkUtilities {
         /// Proven to be on a link this device is on: one hop away.
         case onLink
         /// Inside one of this device's networks, or nothing is known about them, with no proof
-        /// it is one hop away. Not claimed as a hop, and not shown to anyone else.
+        /// it is one hop away. A trace's first echo from it proves nothing, and it is not
+        /// shown to anyone else.
         case possiblyLocal
         /// On none of this device's networks.
         case elsewhere

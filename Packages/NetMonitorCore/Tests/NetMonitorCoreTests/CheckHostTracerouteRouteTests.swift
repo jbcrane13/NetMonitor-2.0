@@ -4,7 +4,7 @@ import Testing
 @testable import NetMonitorCore
 
 // MARK: - The route this device would use (#747): no router on the network, a VPN,
-// an echo that proves nothing, and a remote route longer than the limit
+// an echo that proves nothing, what is never sent, and a remote route longer than the limit
 
 extension CheckHostTracerouteTests {
 
@@ -55,34 +55,87 @@ extension CheckHostTracerouteTests {
         #expect(trace.requests.isEmpty)
     }
 
-    /// Once the ICMP trace has begun, whatever the first probe came to, the target stays here:
-    /// main never asked check-host.net from there either.
-    @Test("a public target that answers TTL 1 only on a retry is not sent to check-host.net", arguments: ["timeout", "error", "router"])
-    func echoOnARetryStaysHere(firstProbe: String) async {
+    // MARK: Never sent, on any path
+
+    private static func probe(_ path: String) -> TracerouteService.Probe {
+        switch path {
+        case "first echo": echo
+        case "retry echo": lostThenEcho()
+        default: noSocket
+        }
+    }
+
+    /// Wi-Fi is this device's only network, so nothing but the address itself keeps the
+    /// target here. It is still shown as reached, as on main.
+    @Test("a private, link-local, loopback or carrier-NAT target is never sent to check-host.net, on any path", arguments: [
+        "10.20.0.10", "172.16.4.1", "192.168.2.40", "169.254.10.20", "127.0.0.1", "127.8.0.1", "100.64.0.9", "100.127.255.254"
+    ], ["no ICMP socket", "first echo", "retry echo", "TCP after routers"])
+    func privateTargetIsNeverSent(target: String, path: String) async {
+        let evidence = LinkEvidence(interfaces: [Link.wifi], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute])
+        let isBehindRouters = path == "TCP after routers"
+
+        let trace = await Self.trace(
+            target, probe: Self.probe(path), evidence: evidence, tcpProbe: isBehindRouters ? Self.tcpReachedAtTwo : Self.tcpReached
+        )
+
+        #expect(trace.requests.isEmpty)
+        #expect(trace.hops.map(\.ipAddress) == (isBehindRouters ? [nil, target] : [target]))
+    }
+
+    // MARK: What answers once a local trace has begun is shown, as on main
+
+    /// The routing table is hidden, the first probe is lost, a TTL-1 retry is answered, and
+    /// the device filters TCP on port 443. The echo is all there is, and it is shown.
+    @Test("a neighbour that answers only a retry, and filters TCP, is shown")
+    func retryEchoOfANeighbourIsShown() async {
+        let evidence = Link.evidence(from: Link.wifi, gatewayRoutes: nil)
+
+        #expect(evidence.standing(of: "192.168.1.40") == .possiblyLocal)
+        let trace = await Self.trace("192.168.1.40", probe: Self.lostThenEcho(), evidence: evidence, tcpProbe: { _, _ in .timeout })
+
+        #expect(trace.hops.map(\.ipAddress) == ["192.168.1.40"])
+        #expect(trace.hops.map(\.times) == [[4.2]])
+        #expect(trace.requests.isEmpty)
+    }
+
+    /// A host route on Wi-Fi itself reaches a private device outside Wi-Fi's own network.
+    /// With no ICMP socket, TCP reaches it at TTL 1.
+    @Test("with no ICMP socket, a private device on a host route outside every network is shown when TCP reaches it")
+    func hostRoutedNeighbourIsShown() async {
+        let peer = "10.99.0.7"
+        let evidence = LinkEvidence(
+            interfaces: [Link.wifi], source: Link.wifi.address, gatewayRoutes: [Link.defaultRoute],
+            connectedRoutes: [NetworkUtilities.GatewayRoute(destination: Link.address(peer), netmask: .max)]
+        )
+
+        #expect(evidence.standing(of: peer) == .elsewhere)
+        let trace = await Self.trace(peer, probe: Self.noSocket, evidence: evidence, tcpProbe: Self.tcpReached)
+
+        Self.expectReachedOverTCP(trace, at: peer)
+    }
+
+    /// On a device that ignores `IP_TTL`, an echo to a retry shows a distant target as hop 1, as
+    /// on main. Once the ICMP trace has begun, whatever the first probe came to, the target
+    /// is not sent to check-host.net: main never asked from there either.
+    @Test("a public target that answers TTL 1 only on a retry is shown, and not sent to check-host.net", arguments: ["timeout", "error", "router"])
+    func retryEchoOfADistantTargetIsShown(firstProbe: String) async {
         let first = switch firstProbe {
         case "timeout": ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
         case "error": ICMPResponse(kind: .error, sourceIP: nil, rtt: 0)
         default: ICMPResponse(kind: .timeExceeded(routerIP: "192.168.1.1", originalSequence: 1), sourceIP: "192.168.1.1", rtt: 1)
         }
-        func probe() -> TracerouteService.Probe {
-            let isFirst = Mutex(true)
-            return { target, ttl, timeout in
-                let answersFirst = isFirst.withLock { isFirst in
-                    defer { isFirst = false }
-                    return isFirst
-                }
-                return answersFirst ? first : await Self.echo(target, ttl, timeout)
+        let isFirst = Mutex(true)
+        let probe: TracerouteService.Probe = { target, ttl, timeout in
+            let answersFirst = isFirst.withLock { isFirst in
+                defer { isFirst = false }
+                return isFirst
             }
+            return answersFirst ? first : await Self.echo(target, ttl, timeout)
         }
         let evidence = Link.evidence(from: Link.wifi)
 
         #expect(evidence.standing(of: "8.8.4.9") == .elsewhere)
-        await Self.expectNoRoute(Self.trace("8.8.4.9", probe: probe(), evidence: evidence, tcpProbe: Self.tcpReached))
-
-        // TCP keeps to the TTL, so the route it finds is shown.
-        let recovered = await Self.trace("8.8.4.9", probe: probe(), evidence: evidence, tcpProbe: Self.tcpReachedAtTwo)
-        #expect(recovered.hops.map(\.ipAddress) == [nil, "8.8.4.9"])
-        #expect(recovered.requests.isEmpty)
+        await Self.expectOneHop(Self.trace("8.8.4.9", probe: probe, evidence: evidence), at: "8.8.4.9")
     }
 
     /// Three silent hops, then one that answers. Under a limit of three the remote route has

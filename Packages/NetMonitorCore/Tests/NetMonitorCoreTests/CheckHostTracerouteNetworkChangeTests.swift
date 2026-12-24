@@ -92,26 +92,6 @@ extension CheckHostTracerouteTests {
         #expect(taken.withLock { $0 } >= 2)
     }
 
-    /// No ICMP socket, so TCP probes trace. The target was on-link at the first two readings
-    /// and is not at the third: it may be local, so a connect at TTL 1 is shown, as on main.
-    @Test("a target that stops being on-link before the TCP probes is shown when TCP reaches it", arguments: [
-        [Standing.onLink, .onLink, .elsewhere], [.onLink, .onLink, .possiblyLocal]
-    ])
-    func changedStandingBeforeTheTCPProbes(readings: [NetworkUtilities.LinkStanding]) async {
-        let stub = StubCheckHost(submitStatus: 503) { _ in Self.oneHop }
-        let taken = Mutex(0)
-        let service = Self.service(stub, probe: Self.noSocket, standing: { _ in
-            taken.withLock { index in
-                defer { index += 1 }
-                return readings[min(index, readings.count - 1)]
-            }
-        }, tcpProbe: Self.tcpReached)
-
-        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
-
-        Self.expectReachedOverTCP((hops, stub.requests), at: "192.168.1.40")
-    }
-
     /// The same, with the probe held while the device changes network, both ways.
     @Test("a network change while the first probe is out keeps the target here", arguments: [true, false])
     func networkChangeDuringTheProbe(startsLocal: Bool) async {
@@ -242,9 +222,7 @@ extension CheckHostTracerouteTests {
         )
     }
 
-    // MARK: Round 8: the network changes during resolution, or during a later TTL-1 probe
-
-    private static let lost = ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
+    // MARK: Round 8: the network changes during resolution
 
     /// The name is resolved while the device is on a LAN numbered from public space, and
     /// the answer comes back after it has left. Every later reading is of the new network,
@@ -293,92 +271,6 @@ extension CheckHostTracerouteTests {
         let hops = await Self.collect(service.trace(host: "example.test", maxHops: 3, timeout: 0.2)).value
 
         #expect(hops.map(\.ipAddress) == ["8.8.4.1"])
-    }
-
-    /// The first probe is lost while the target is on-link, so the trace probes TTL 1
-    /// again. The network changes while that probe is out, and then an echo arrives: the
-    /// evidence from before the change doesn't make it one hop. The change shows either in
-    /// the standing or, when the device is back where it was, only in the change counter.
-    @Test("an echo to a later TTL-1 probe, after the network changed, is not one hop: the hop shown is the one TCP reaches", arguments: [true, false])
-    func laterTTL1EchoAfterANetworkChange(standingChanges: Bool) async {
-        let stub = StubCheckHost { _ in Self.oneHop }
-        let gate = Gate()
-        let calls = Mutex(0)
-        let standing = Mutex(Standing.onLink)
-        let counter = JoinGeneration()
-        let service = TracerouteService(
-            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            probe: { target, ttl, timeout in
-                // The peek is lost; the trace's own TTL-1 probe is held, then answered.
-                guard calls.withLock({ count in count += 1
-                return count }) > 1 else { return Self.lost }
-                await gate.pass()
-                return await Self.echo(target, ttl, timeout)
-            },
-            linkStanding: { _ in standing.withLock { $0 } }, tcpProbe: Self.tcpReached, nameOf: { _ in nil }, generation: counter
-        )
-
-        let collected = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2))
-        await Self.waitUntil { gate.entered >= 1 }
-        if standingChanges {
-            standing.withLock { $0 = .elsewhere }
-        } else {
-            counter.advance()
-        }
-        gate.open()
-
-        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "192.168.1.40")
-    }
-
-    /// The same with no ICMP socket: the first TCP connect is out when the network changes.
-    @Test("a TCP connect at TTL 1 that returns after the network changed is shown, with no remote request", arguments: [true, false])
-    func tcpConnectAfterANetworkChange(standingChanges: Bool) async {
-        let stub = StubCheckHost { _ in Self.oneHop }
-        let release = DispatchSemaphore(value: 0)
-        let calls = Mutex(0)
-        let standing = Mutex(Standing.onLink)
-        let counter = JoinGeneration()
-        let service = TracerouteService(
-            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
-            probe: Self.noSocket, linkStanding: { _ in standing.withLock { $0 } },
-            tcpProbe: { _, _ in
-                // Only the first connect is held, until the network has changed (10 s at most).
-                if calls.withLock({ count in count += 1
-                return count }) == 1 {
-                    _ = release.wait(timeout: .now() + 10)
-                }
-                return .connected(3)
-            },
-            nameOf: { _ in nil }, generation: counter
-        )
-
-        let collected = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2))
-        await Self.waitUntil { calls.withLock { $0 } >= 1 }
-        if standingChanges {
-            standing.withLock { $0 = .elsewhere }
-        } else {
-            counter.advance()
-        }
-        release.signal()
-
-        await Self.expectReachedOverTCP((collected.value, stub.requests), at: "192.168.1.40")
-    }
-
-    /// With no change, a lost peek followed by an echo at TTL 1 is still one hop.
-    @Test("an echo to a later TTL-1 probe on a steady network is one hop")
-    func laterTTL1EchoOnASteadyNetwork() async {
-        let stub = StubCheckHost { _ in Self.oneHop }
-        let calls = Mutex(0)
-        let service = Self.service(stub, probe: { target, ttl, timeout in
-            guard calls.withLock({ count in count += 1
-            return count }) > 1 else { return Self.lost }
-            return await Self.echo(target, ttl, timeout)
-        }, standing: { _ in .onLink })
-
-        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
-
-        #expect(hops.map(\.ipAddress) == ["192.168.1.40"])
-        #expect(stub.requests.isEmpty)
     }
 
     /// An interface whose IPv4 netmask has a gap: nothing shows a target is elsewhere.
@@ -441,26 +333,6 @@ extension CheckHostTracerouteTests {
         #expect(await checkHost.hops(to: "8.8.4.9", maySend: { false }) { true } == nil)
         #expect(stub.requests.isEmpty)
         #expect(await checkHost.hops(to: "8.8.4.9", maySend: { true }) { true }?.map(\.ipAddress) == ["8.8.4.1"])
-    }
-
-    /// No ICMP socket. The first TCP connect at TTL 1 answers while the target reads as
-    /// elsewhere; it reads on-link again before the batch ends, and the change count
-    /// never moves. The readings disagree, so the target may be local, and it is shown.
-    @Test("a target that reads elsewhere for only part of the TTL-1 TCP batch is shown")
-    func tcpAnswerWhileElsewhere() async {
-        let stub = StubCheckHost { _ in Self.oneHop }
-        let probes = Mutex(0)
-        let service = Self.service(stub, probe: Self.noSocket, standing: { _ in
-            // Elsewhere only between the first connect returning and the second starting.
-            probes.withLock { $0 } == 1 ? .elsewhere : .onLink
-        }, tcpProbe: { _, _ in
-            probes.withLock { $0 += 1 }
-            return .connected(3)
-        })
-
-        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
-
-        Self.expectReachedOverTCP((hops, stub.requests), at: "192.168.1.40")
     }
 
     /// The name is being resolved when the trace is stopped. Once the answer is back,

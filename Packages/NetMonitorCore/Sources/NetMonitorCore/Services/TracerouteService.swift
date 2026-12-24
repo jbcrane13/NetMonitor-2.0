@@ -177,12 +177,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
             send = { targetIP, ttl, timeout in await socket.sendProbe(to: targetIP, ttl: ttl, timeout: timeout) }
         }
         // What this device knows of the target is read before anything is sent and again
-        // after each wait, because the network can change under a trace. The target is one
-        // hop only if every reading says on-link, and is named to a remote node only if
-        // every reading, up to the request, says elsewhere. A reading taken after the
-        // network has changed at all (by the change counter, so leaving and coming back
-        // counts) proves neither, and nor does "elsewhere" for an address that may have
-        // been on the networks the trace started on.
+        // after each wait, because the network can change under a trace. An echo to the
+        // first probe counts as one hop only if every reading says on-link, and the target
+        // is named to a remote node only if every reading, up to the request, says
+        // elsewhere. A reading taken after the network has changed at all (by the change
+        // counter, so leaving and coming back counts) proves neither, and nor does
+        // "elsewhere" for an address that may have been on the networks the trace started on.
         let vantage = Vantage { [linkStanding, generation] in
             let now = linkStanding(targetIP)
             guard generation.value == generationAtStart else { return .possiblyLocal }
@@ -195,7 +195,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         guard isActive else { return }
         let onLink = vantage.reading() == .onLink
 
-        var mayAskRemoteNode = remoteNodeCanReachTarget
+        let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
         if let send, let peekResponse {
             switch peekResponse.kind {
             case .echoReply where onLink:
@@ -215,29 +215,23 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 break
             case .timeExceeded, .timeout, .error:
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
-                // trace by ICMP. The trace holds its own TTL-1 answers to the same rule, and
-                // from here the target is named to no remote node, whatever the trace finds.
-                let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
-                guard await !performICMPTrace(request, send: send, vantage: vantage, continuation: continuation), isActive else { return }
-                mayAskRemoteNode = false
+                // trace by ICMP. What it finds is shown, and the trace ends there.
+                await performICMPTrace(request, send: send, continuation: continuation)
+                return
             }
         }
 
         // A remote node is asked only about a target that is on none of this device's
         // networks. One that is on-link, or that may be local though nothing proves it one
         // hop away, is traced from here whatever its address range (#726).
-        if mayAskRemoteNode, vantage.reading() == .elsewhere {
-            let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
+        if remoteNodeCanReachTarget, vantage.reading() == .elsewhere {
             guard await !performHTTPTracerouteFallback(request, vantage: vantage, continuation: continuation) else { return }
         }
-        // TCP may keep to the TTL that ICMP ignored. If it doesn't, the target is reached at
-        // TTL 1 again, and not claimed as hop 1 if it is on none of this device's networks.
         await performTCPFallback(
             host: host,
             targetIP: targetIP,
             maxHops: maxHops,
             timeout: timeout,
-            vantage: vantage,
             continuation: continuation
         )
     }
@@ -265,14 +259,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     yield TracerouteHop
     ///     if destination reached: break
     /// ```
-    /// - Returns: `false`, with no hop shown, when the target answered at TTL 1 without
-    ///   being on this device's link: the caller goes on over TCP.
     private func performICMPTrace(
         _ request: TraceRequest,
         send: Probe,
-        vantage: Vantage,
         continuation: AsyncStream<TracerouteHop>.Continuation
-    ) async -> Bool {
+    ) async {
         let (host, targetIP, timeout) = (request.host, request.targetIP, request.timeout)
         for ttl in 1...request.maxHops {
             guard isActive else { break }
@@ -285,16 +276,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
             for _ in 0..<probesPerHop {
                 guard isActive, let response = await send(targetIP, Int32(ttl), timeout) else { break }
                 // Stopped while the probe was out: its answer is not shown.
-                guard isActive else { return true }
-
-                // The evidence is read again after every TTL-1 probe, answered or not: the
-                // probe may have gone out, or been answered, on a different network.
-                let standingAtTTL1 = ttl == 1 ? vantage.reading() : nil
+                guard isActive else { return }
 
                 switch response.kind {
-                case .echoReply where ttl == 1 && standingAtTTL1 != .onLink:
-                    return false
-
                 case .echoReply:
                     probeTimes.append(response.rtt)
                     hopIP = response.sourceIP ?? targetIP
@@ -322,7 +306,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 guard !destinationReached else { break }
             }
 
-            guard isActive else { return true }
+            guard isActive else { return }
             let allTimeout = probeTimes.isEmpty
 
             // Reverse DNS lookup for the hop IP (non-blocking, best-effort)
@@ -330,7 +314,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             if let ip = hopIP {
                 hostname = await nameOf(ip)
                 // Stopped during the lookup: the hop is not shown.
-                guard isActive else { return true }
+                guard isActive else { return }
                 // Don't set hostname if it matches the original host (redundant)
                 if hostname == host {
                     hostname = nil
@@ -347,7 +331,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             guard !destinationReached else { break }
         }
-        return true
     }
 
     // MARK: - HTTP Traceroute Fallback (check-host.net)
@@ -395,7 +378,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
         targetIP: String,
         maxHops: Int,
         timeout: TimeInterval,
-        vantage: Vantage,
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async {
         // Try port 443 first; common ports most likely to elicit a reply at the destination
@@ -419,11 +401,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 case .connected(let rtt), .refused(let rtt):
                     probeTimes.append(rtt)
                     destinationReached = true
-                    // Each TTL-1 answer is weighed as it comes in: the readings combine,
-                    // so one taken while the target was elsewhere is not forgotten.
-                    if ttl == 1 {
-                        _ = vantage.reading()
-                    }
                 case .timeout, .error:
                     // Intermediate hop dropped packet (TTL expired) or no response — keep going
                     break
@@ -432,16 +409,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Stopped while the probes were out: what they found is not shown.
             guard isActive else { break }
-
-            // Reached at TTL 1 though it is on none of this device's networks: the probe
-            // wasn't held to one hop, or the target is one hop through a tunnel. A TCP probe
-            // can't tell which, so no route is claimed, and the trace can't say why (#750).
-            // A target that may be local is shown: it answered, and may well be one hop away.
-            // The evidence is read again now the answer is in.
-            if destinationReached, ttl == 1, vantage.reading() == .elsewhere {
-                continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
-                break
-            }
 
             let allTimeout = probeTimes.isEmpty
 
