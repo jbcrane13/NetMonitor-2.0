@@ -297,24 +297,21 @@ extension IOSUITestCase {
         app.byID("dashboard_label_connectionStatus")
     }
 
-    /// The user starts a scan on the Map; the dashboard shows the same scan.
+    /// The user starts a scan on the Map and returns to the dashboard, which shows the same scan.
+    ///
+    /// A scan first checks the gateway, which takes about 9 s when the router ignores pings, so
+    /// wait for the badge to say SCANNING with `scanStartTimeout`. The tapped scan runs in its own
+    /// task: leaving the Map doesn't cut it short, as it does the scan the Map starts on opening.
     func startScanFromMapAndReturnToDashboard(file: StaticString = #filePath, line: UInt = #line) {
         app.tabBars.buttons["Map"].tap()
         let scan = app.buttons["networkMap_button_scan"]
         XCTAssertTrue(scan.waitForExistence(timeout: 8), "The Map should offer a scan", file: file, line: line)
-        // Opening the Map starts a scan of its own, and a tap while it runs is ignored. Wait for that
-        // one to start and then end. (Under UI tests the Map lists nothing, so it scans on every entry.)
-        XCTAssertTrue(waitForValue("Scanning", of: scan, timeout: 15), "The Map's own scan should start", file: file, line: line)
-        XCTAssertTrue(waitForValue("Idle", of: scan, timeout: 30), "The Map's own scan should end", file: file, line: line)
         scan.tap()
-        XCTAssertTrue(waitForValue("Scanning", of: scan, timeout: 5), "The tapped scan should start", file: file, line: line)
         app.tabBars.buttons["Dashboard"].tap()
     }
 
-    private func waitForValue(_ value: String, of element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-        return XCTWaiter().wait(for: [matches], timeout: timeout) == .completed
-    }
+    /// How long a tapped scan may take to show: the gateway check, with room to spare.
+    static let scanStartTimeout: TimeInterval = 30
 
     /// The badge draws its word beside the 8 pt dot, whole: it is wide enough for the word's
     /// letters, inside the navigation bar and clear of the title. (The label alone would pass on a

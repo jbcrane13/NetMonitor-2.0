@@ -247,7 +247,6 @@ struct NetworkMapView: View {
                     .foregroundStyle(Theme.Colors.accent)
             }
         }
-        .accessibilityValue(viewModel.isScanning ? "Scanning" : "Idle")
         .accessibilityIdentifier("networkMap_button_scan")
     }
 }

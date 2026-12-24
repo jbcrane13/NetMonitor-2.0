@@ -45,11 +45,11 @@ final class MonitoringBadgeScanningUITests: IOSUITestCase {
 
         startScanFromMapAndReturnToDashboard()
 
-        XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: 8), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
+        XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: Self.scanStartTimeout), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord()
         captureScreenshot(named: "MonitoringBadge_Scanning")
 
-        XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 25), "After the scan the badge should say LIVE again, got '\(monitoringBadge.label)'")
+        XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 40), "After the scan the badge should say LIVE again, got '\(monitoringBadge.label)'")
         captureScreenshot(named: "MonitoringBadge_AfterScan")
     }
 }
@@ -77,7 +77,7 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_Live")
 
         startScanFromMapAndReturnToDashboard()
-        XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: 8), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
+        XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: Self.scanStartTimeout), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_Scanning")
     }
