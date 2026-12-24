@@ -31,12 +31,19 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         }
     }
 
+    /// The first device row's text.
+    private var firstRowText: XCUIElement {
+        app.staticTexts.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
+        ).firstMatch
+    }
+
     /// First device row in the devices panel. Starts a scan if the panel is empty;
     /// skips when the node's network yields no devices.
     private func firstDeviceRow() throws -> XCUIElement {
-        let deviceRow = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
-        ).firstMatch
+        // The row's id is stamped onto each of its children, and the first is the 7 pt presence
+        // dot, which can't be clicked. The row's text carries the same id and takes the click.
+        let deviceRow = firstRowText
 
         if !deviceRow.waitForExistence(timeout: 5) {
             let scanButton = app.buttons["networkDevicesPanel_button_scan"]
@@ -78,25 +85,29 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         captureScreenshot(named: "NetworkDetail_DeviceSelected")
     }
 
-    // MARK: - 2. Click Scan Button -> Verify Scan Starts
+    // MARK: - 2. Click Scan Button -> Scan Results Appear
 
-    func testRescanButtonTriggersScan() {
+    /// The UI-test scan returns fixed devices in well under a second, so the disabled button and
+    /// progress bar can come and go between two polls: wait for what the scan leaves behind.
+    func testScanButtonRunsFirstScan() {
         ensureLocalNetworkDetailVisible()
 
         let scanButton = app.buttons["networkDevicesPanel_button_scan"]
         requireExists(scanButton, timeout: 5, message: "Devices panel scan button should exist")
         XCTAssertTrue(scanButton.isEnabled, "Scan button should be enabled before a scan")
+        let emptyState = ui("networkDevicesPanel_label_empty").firstMatch
+        requireExists(emptyState, timeout: 5, message: "Devices panel should be empty before the scan")
         scanButton.click()
 
-        // While scanning, the button is disabled and a progress overlay is shown.
-        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"),
-                                                 object: scanButton)
-        XCTAssertEqual(XCTWaiter().wait(for: [disabled], timeout: 5), .completed,
-                       "Scan button should disable while the scan runs")
-        XCTAssertTrue(app.progressIndicators.firstMatch.exists,
-                      "Devices panel should show scan progress")
+        let scanned = firstRowText
+        requireExists(scanned, timeout: 45, message: "The scan should list the devices it found")
+        XCTAssertTrue(waitForDisappearance(emptyState), "The empty state should give way to the results")
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
+                                                object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 10), .completed,
+                       "Scan button should be enabled again once the scan finishes")
 
-        captureScreenshot(named: "NetworkDetail_ScanTriggered")
+        captureScreenshot(named: "NetworkDetail_ScanFinished")
     }
 
     // MARK: - 3. Click Device Action (Ping) -> Verify Ping Sheet Opens
