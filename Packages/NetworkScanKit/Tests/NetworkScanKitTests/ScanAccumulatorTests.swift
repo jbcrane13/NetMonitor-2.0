@@ -293,4 +293,21 @@ struct ScanAccumulatorLowerLatencyTests {
         #expect(devices.first { $0.ipAddress == "10.0.0.1" }?.latency == 9)
         #expect(devices.first { $0.ipAddress == "10.0.0.2" }?.latency == nil)
     }
+
+    @Test("a reading that arrives from a cancelled scan changes nothing")
+    func ignoresACancelledScan() async {
+        let accumulator = ScanAccumulator()
+        await accumulator.upsert(Self.device("10.0.0.1"))
+        await accumulator.setLatency(ip: "10.0.0.1", value: 9, source: .tcpHandshake)
+
+        let scan = Task {
+            // Ends at once when the task is cancelled.
+            try? await Task.sleep(for: .seconds(600))
+            await accumulator.lowerLatency(ip: "10.0.0.1", to: 5, source: .tcpHandshake)
+        }
+        scan.cancel()
+        await scan.value
+
+        #expect(await accumulator.snapshot().first?.latency == 9)
+    }
 }

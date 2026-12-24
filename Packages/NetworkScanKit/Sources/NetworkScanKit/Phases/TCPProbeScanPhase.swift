@@ -38,6 +38,9 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     /// Readings taken per device in the latency pass; the lowest is kept.
     private static let latencySampleCount = 3
 
+    /// Share of the phase's progress that discovery fills; the latency pass fills the rest.
+    private static let discoveryProgressShare = 0.9
+
     /// One timed TCP connect to a port; `nil` when the port didn't answer in time.
     typealias TimedConnect = @Sendable (
         _ ip: String,
@@ -46,7 +49,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         _ interface: NWInterface.InterfaceType?
     ) async -> Double?
 
-    /// How long after its start the latency pass may begin a new reading.
+    /// How long the latency pass may run.
     private let latencyPassBudget: Duration
     private let budget: ConnectionBudget
     private let timedConnect: TimedConnect
@@ -119,7 +122,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             of: answered,
             tracker: tracker,
             accumulator: accumulator,
-            requiredInterfaceType: context.requiredInterfaceType
+            requiredInterfaceType: context.requiredInterfaceType,
+            onProgress: onProgress
         )
 
         await onProgress(1.0)
@@ -158,7 +162,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             }
 
             let progress = Double(scannedCount) / Double(max(total, 1))
-            await onProgress(progress)
+            await onProgress(progress * Self.discoveryProgressShare)
         })
 
         // Counts only, no addresses: how much this step adds over ARP and Bonjour (#380).
@@ -367,34 +371,85 @@ extension TCPProbeScanPhase {
     ///
     /// It can only lower a figure: a device it doesn't reach before ``latencyPassBudget`` runs
     /// out or the scan ends, or whose port stops answering, keeps the one it was found with.
+    /// At the cutoff no more devices are started, and those waiting for a connection slot or
+    /// an answer stop waiting, so the next phase isn't held up.
     private func lowerLatencies(
         of hosts: [AnsweredHost],
         tracker: RTTTracker,
         accumulator: ScanAccumulator,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        requiredInterfaceType: NWInterface.InterfaceType?,
+        onProgress: @Sendable (Double) async -> Void
     ) async {
+        guard !hosts.isEmpty else { return }
         let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: min(Self.latencyPassConcurrency, maxConcurrentHosts))
         let timeout = await Duration.milliseconds(tracker.adaptiveTimeout(base: 500))
-        let deadline = ContinuousClock.now + latencyPassBudget
+        let started = ContinuousClock.now
+        let deadline = started + latencyPassBudget
+        let hostsInTime = hosts.lazy.prefix { _ in ContinuousClock.now < deadline }
+        var finishedCount = 0
+        var readCount = 0
 
-        await forEachBounded(hosts, limit: concurrencyLimit, operation: { host -> (String, Double?) in
-            let lowest = await withConnectionSlot(budget: budget) { () async -> Double? in
-                var lowest: Double?
-                for _ in 0..<Self.latencySampleCount {
-                    // A port that misses one reading isn't asked again.
-                    guard !Task.isCancelled, ContinuousClock.now < deadline,
-                          let reading = await timedConnect(host.ip, host.port, timeout, requiredInterfaceType)
-                    else { break }
-                    lowest = min(lowest ?? reading, reading)
-                }
-                return lowest
-            }
-            return (host.ip, lowest.flatMap(\.self))
+        await forEachBounded(hostsInTime, limit: concurrencyLimit, operation: { host -> (String, Double?) in
+            let latency = await lowestReading(
+                of: host,
+                timeout: timeout,
+                deadline: deadline,
+                requiredInterfaceType: requiredInterfaceType
+            )
+            return (host.ip, latency)
         }, onResult: { ip, latency in
+            finishedCount += 1
             if let latency {
+                readCount += 1
                 await accumulator.lowerLatency(ip: ip, to: latency, source: .tcpHandshake)
             }
+            // The phase reports 1.0 itself when it ends.
+            if finishedCount < hosts.count {
+                let share = Double(finishedCount) / Double(hosts.count)
+                await onProgress(Self.discoveryProgressShare + (1 - Self.discoveryProgressShare) * share)
+            }
         })
+
+        let elapsedMs = Int((ContinuousClock.now - started) / .milliseconds(1))
+        logger.notice(
+            "TCP latency pass: read \(readCount, privacy: .public) of \(hosts.count, privacy: .public) devices in \(elapsedMs, privacy: .public) ms"
+        )
+    }
+
+    /// The lowest of up to ``latencySampleCount`` readings on one connection slot; `nil` when
+    /// there was none. At `deadline` it stops waiting and returns what it has.
+    private func lowestReading(
+        of host: AnsweredHost,
+        timeout: Duration,
+        deadline: ContinuousClock.Instant,
+        requiredInterfaceType: NWInterface.InterfaceType?
+    ) async -> Double? {
+        await withTaskGroup(of: Double?.self, returning: Double?.self) { group in
+            group.addTask {
+                let lowest = await withConnectionSlot(budget: budget) { () async -> Double? in
+                    var lowest: Double?
+                    for _ in 0..<Self.latencySampleCount {
+                        // A port that misses one reading isn't asked again.
+                        guard !Task.isCancelled, ContinuousClock.now < deadline,
+                              let reading = await timedConnect(host.ip, host.port, timeout, requiredInterfaceType)
+                        else { break }
+                        lowest = min(lowest ?? reading, reading)
+                    }
+                    return lowest
+                }
+                return lowest.flatMap(\.self)
+            }
+            group.addTask {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                return nil
+            }
+
+            // Whichever ends first, the readings or the time, stops the other.
+            let first = await group.next().flatMap(\.self)
+            group.cancelAll()
+            let second = await group.next().flatMap(\.self)
+            return first ?? second
+        }
     }
 
     /// Ports to try for latency enrichment — ordered by likelihood of being open on LAN devices.

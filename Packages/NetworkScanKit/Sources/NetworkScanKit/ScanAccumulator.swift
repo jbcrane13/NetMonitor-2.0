@@ -96,9 +96,11 @@ public actor ScanAccumulator {
     ///
     /// ``setLatency(ip:value:source:)`` never replaces a value of equal rank, so a phase that
     /// publishes a figure and then reads it again uses this to keep the lowest. Writes only
-    /// when the current value came from `source` and `value` is lower.
+    /// when the current value came from `source` and `value` is lower. A cancelled caller
+    /// writes nothing: its scan may have moved on while the call waited for this actor.
     public func lowerLatency(ip: String, to value: Double, source: LatencySource) {
-        guard let idx = indexByIP[ip],
+        guard !Task.isCancelled,
+              let idx = indexByIP[ip],
               let current = devices[idx].latency,
               (latencySourceByIP[ip] ?? .tcpHandshake) == source,
               value < current
