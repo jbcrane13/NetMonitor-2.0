@@ -299,13 +299,18 @@ extension IOSUITestCase {
 
     /// The user starts a scan on the Map and returns to the dashboard, which shows the same scan.
     ///
-    /// A scan first checks the gateway, which takes about 9 s when the router ignores pings, so
-    /// wait for the badge to say SCANNING with `scanStartTimeout`. The tapped scan runs in its own
-    /// task: leaving the Map doesn't cut it short, as it does the scan the Map starts on opening.
+    /// Opening the Map starts a scan of its own, and a tap while one runs is ignored, so wait for
+    /// that one to start and end first: under UI tests the Map lists nothing, and says so only while
+    /// no scan runs. A scan first checks the gateway, which takes about 9 s when the router ignores
+    /// pings, hence `scanStartTimeout`. The tapped scan runs in its own task: leaving the Map
+    /// doesn't cut it short, as it does the scan the Map starts on opening.
     func startScanFromMapAndReturnToDashboard(file: StaticString = #filePath, line: UInt = #line) {
         app.tabBars.buttons["Map"].tap()
         let scan = app.buttons["networkMap_button_scan"]
         XCTAssertTrue(scan.waitForExistence(timeout: 8), "The Map should offer a scan", file: file, line: line)
+        let empty = app.byID("networkMap_label_empty")
+        XCTAssertTrue(empty.waitForNonExistence(timeout: Self.scanStartTimeout), "The Map's own scan should start", file: file, line: line)
+        XCTAssertTrue(empty.waitForExistence(timeout: Self.scanStartTimeout), "The Map's own scan should end", file: file, line: line)
         scan.tap()
         app.tabBars.buttons["Dashboard"].tap()
     }
