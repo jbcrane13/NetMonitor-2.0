@@ -14,8 +14,8 @@ struct CheckHostTraceroute: Sendable {
     /// result took 27 s to be ready (#726).
     var pollAttempts = 24
     var pollSpacing: Duration = .seconds(2)
-    /// The longest the whole wait for a result may take, however slowly the service
-    /// answers each poll; no single request is given longer than ``requestLimit``.
+    /// The longest the whole exchange may take, from the request for a trace to its result,
+    /// however slowly the service answers; no single request is given longer than ``requestLimit``.
     var pollLimit: Duration = .seconds(60)
     var requestLimit: Duration = .seconds(15)
 
@@ -53,8 +53,10 @@ struct CheckHostTraceroute: Sendable {
         submitRequest.setValue("NetMonitor/2.0", forHTTPHeaderField: "User-Agent")
         submitRequest.timeoutInterval = 15
 
+        let clock = ContinuousClock()
+        let deadline = clock.now + pollLimit
         guard await isRunning(),
-              let (submitData, submitResponse) = await data(for: submitRequest, within: requestLimit, maySend: maySend),
+              let (submitData, submitResponse) = await data(for: submitRequest, within: min(requestLimit, pollLimit), maySend: maySend),
               Self.isSuccess(submitResponse),
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
@@ -71,11 +73,9 @@ struct CheckHostTraceroute: Sendable {
         pollRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         pollRequest.timeoutInterval = 15
 
-        let clock = ContinuousClock()
-        let deadline = clock.now + pollLimit
         for attempt in 0..<pollAttempts {
             if attempt > 0 {
-                try? await Task.sleep(for: pollSpacing)
+                try? await Task.sleep(for: min(pollSpacing, deadline - clock.now))
             }
             let remaining = deadline - clock.now
             guard await isRunning(), remaining > .zero else { return nil }

@@ -16,8 +16,11 @@ struct CheckHostTracerouteTests {
         private let pollStatus: Int
         private let submitStatus: Int
         private let submitBody: String?
+        private let submitDelay: TimeInterval
         private let pollDelay: TimeInterval
         private let requestIDIsHost: Bool
+        private let held = NSCondition()
+        private var isReleased = false
         /// With `requestIDIsHost`, the body for a poll about that host; set before the first request.
         nonisolated(unsafe) var resultFor: (@Sendable (_ host: String) -> String)?
 
@@ -25,15 +28,17 @@ struct CheckHostTracerouteTests {
         /// - Parameter pollStatus: the HTTP status every poll answers with.
         /// - Parameter submitStatus: the HTTP status the request for a trace answers with.
         /// - Parameter submitBody: what the request for a trace answers with, in place of an accepted one.
+        /// - Parameter submitDelay: how long the request for a trace is held before it answers.
         /// - Parameter pollDelay: how long every poll is held before it answers.
         /// - Parameter requestIDIsHost: the request id is the host asked about, so polls can be told apart.
         init(
-            pollStatus: Int = 200, submitStatus: Int = 200, submitBody: String? = nil, pollDelay: TimeInterval = 0, requestIDIsHost: Bool = false,
-            result: @escaping @Sendable (_ poll: Int) -> String
+            pollStatus: Int = 200, submitStatus: Int = 200, submitBody: String? = nil, submitDelay: TimeInterval = 0,
+            pollDelay: TimeInterval = 0, requestIDIsHost: Bool = false, result: @escaping @Sendable (_ poll: Int) -> String
         ) {
             self.pollStatus = pollStatus
             self.submitStatus = submitStatus
             self.submitBody = submitBody
+            self.submitDelay = submitDelay
             self.pollDelay = pollDelay
             self.requestIDIsHost = requestIDIsHost
             self.result = result
@@ -47,6 +52,23 @@ struct CheckHostTracerouteTests {
             requests.filter { $0.contains("/check-result/") }.count
         }
 
+        /// Holds a request for `delay`, or until ``release()``.
+        private func hold(for delay: TimeInterval) {
+            let end = Date(timeIntervalSinceNow: delay)
+            held.withLock {
+                while !isReleased, held.wait(until: end) {}
+            }
+        }
+
+        /// Lets every held request go. Every session's stub answers on one shared thread, so
+        /// a request still held when its test ends would hold up the next test's requests.
+        func release() {
+            held.withLock {
+                isReleased = true
+                held.broadcast()
+            }
+        }
+
         func session() -> URLSession {
             MockURLProtocol.makeSession { request in
                 let url = request.url?.absoluteString ?? ""
@@ -57,8 +79,9 @@ struct CheckHostTracerouteTests {
                 let isSubmit = url.contains("/check-traceroute")
                 let asked = URLComponents(string: url)?.queryItems?.first { $0.name == "host" }?.value ?? ""
                 let requestID = self.requestIDIsHost ? asked : "probe726"
-                if !isSubmit, self.pollDelay > 0 {
-                    Thread.sleep(forTimeInterval: self.pollDelay)
+                let delay = isSubmit ? self.submitDelay : self.pollDelay
+                if delay > 0 {
+                    self.hold(for: delay)
                 }
                 let body: String
                 if isSubmit {
@@ -435,36 +458,6 @@ struct CheckHostTracerouteTests {
             return
         }
     }
-
-    // MARK: - Poll window
-
-    @Test("the result is asked for over at least 45 seconds")
-    func pollWindowCoversASlowResult() {
-        let checkHost = CheckHostTraceroute()
-        #expect(checkHost.pollSpacing * (checkHost.pollAttempts - 1) >= .seconds(45))
-    }
-
-    @Test("a result that is ready on the 14th poll (27 s at the real spacing) is returned")
-    func slowResultIsReturned() async {
-        let stub = StubCheckHost { poll in poll < 14 ? Self.pending : Self.oneHop }
-        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
-
-        let hops = await checkHost.hops(to: "8.8.4.9") { true }
-
-        #expect(hops?.map(\.ipAddress) == ["8.8.4.1"])
-        #expect(stub.polls == 14)
-    }
-
-    @Test("stopping the trace ends the wait at the next poll")
-    func stoppingEndsTheWait() async {
-        let stub = StubCheckHost { _ in Self.pending }
-        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
-
-        let hops = await checkHost.hops(to: "8.8.4.9") { stub.polls < 2 }
-
-        #expect(hops == nil)
-        #expect(stub.polls == 2)
-    }
 }
 
 // MARK: - Round 4 (#747)
@@ -488,14 +481,6 @@ extension CheckHostTracerouteTests {
     @Test("a routed private target that answers TTL 1 after a lost first probe gets no route")
     func lostProbeThenEchoIsNotOneHop() async {
         await Self.expectNoRoute(Self.trace("10.20.0.10", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi)))
-    }
-
-    @Test("a public target that answers TTL 1 after a lost first probe is handed to check-host.net")
-    func lostProbeThenEchoOfAPublicTargetGoesRemote() async {
-        let trace = await Self.trace("8.8.4.9", probe: Self.lostThenEcho(), evidence: Link.evidence(from: Link.wifi))
-
-        #expect(trace.hops.map(\.ipAddress) == ["8.8.4.1"])
-        #expect(trace.requests.isEmpty == false)
     }
 
     @Test("an on-link target that answers TTL 1 after a lost first probe is one hop")
@@ -731,6 +716,7 @@ extension CheckHostTracerouteTests {
     @Test("stop() ends the remote wait promptly", arguments: [true, false])
     func stopEndsTheRemoteWait(pollIsHeldOpen: Bool) async {
         let stub = StubCheckHost(pollDelay: pollIsHeldOpen ? 4 : 0) { _ in Self.pending }
+        defer { stub.release() }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 3, pollSpacing: .seconds(30)),
             probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
@@ -753,12 +739,12 @@ extension CheckHostTracerouteTests {
     }
 
     /// A TTL-1 probe that nothing answers is still sent from whatever network the device is on
-    /// then. Here that network has the target as local; the echo comes after the device is back.
-    @Test("an unanswered TTL-1 probe on a network where the target may be local keeps it from check-host.net")
+    /// then. Here the target is not on that network's link; the echo comes after the device is back.
+    @Test("an unanswered TTL-1 probe on a network where the target isn't on-link keeps it from being one hop")
     func unansweredTTL1ProbeIsWeighed() async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let calls = Mutex(0)
-        let standing = Mutex(NetworkUtilities.LinkStanding.elsewhere)
+        let standing = Mutex(NetworkUtilities.LinkStanding.onLink)
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: { target, _, _ in
@@ -767,13 +753,13 @@ extension CheckHostTracerouteTests {
                     count += 1
                     return count
                 }
-                standing.withLock { $0 = call == 2 ? .possiblyLocal : .elsewhere }
+                standing.withLock { $0 = call == 2 ? .elsewhere : .onLink }
                 return ICMPResponse(kind: call < 3 ? .timeout : .echoReply(sequence: 1), sourceIP: call < 3 ? nil : target, rtt: 4.2)
             },
             linkStanding: { _ in standing.withLock { $0 } }, tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil }
         )
 
-        let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
+        let hops = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2)).value
 
         #expect(stub.requests.isEmpty)
         #expect(hops.map(\.ipAddress) == [nil])

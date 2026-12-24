@@ -120,6 +120,14 @@ struct LocalNetworksTests {
         NetworkFixtures.Record(family: AF_INET, address: NetworkFixtures.ipv4("8.8.4.20"), netmask: netmask)
     }
 
+    @Test("a tunnel's record gives a tunnel's address", arguments: [true, false])
+    func tunnelIsKept(isTunnel: Bool) {
+        var record = Fixtures.wifi
+        record.isTunnel = isTunnel
+
+        #expect(Networks(records: [record]).ipv4.map(\.isTunnel) == [isTunnel])
+    }
+
     @Test("an IPv4 netmask of ones then zeros is read", arguments: [
         0x0000_0000, 0x8000_0000, 0xFFFF_FF00, 0xFFFF_FF80, 0xFFFF_FFFE, 0xFFFF_FFFF
     ] as [UInt32])
@@ -294,21 +302,23 @@ struct LocalNetworksTests {
         #expect(Networks.peerBytes([], family: AF_INET6) == nil)
         #expect(Networks.peerBytes([], family: AF_INET) == nil)
         #expect(Networks.peerBytes(Self.wholeIPv4, family: AF_INET) == [192, 168, 1, 20])
-        #expect(Networks.peerBytes(Self.wholeIPv4, family: AF_INET6) == [])
-        #expect(Networks.peerBytes([2, 0], family: AF_INET6) == [])
+        #expect(Networks.peerBytes(Self.wholeIPv4, family: AF_INET6)?.isEmpty == true)
+        #expect(Networks.peerBytes([2, 0], family: AF_INET6)?.isEmpty == true)
     }
 
     /// Darwin can cut an interface netmask short after its last set byte: IPv4 netmasks
     /// of 6, 7 and 8 bytes were read on a Mac. The family byte isn't relied on.
     @Test("a netmask is read whole or cut short, the missing bytes as zero")
     func compactNetmaskIsRead() {
-        #expect(Networks.netmaskBytes([16, UInt8(AF_INET), 0, 0, 255, 255, 255, 0] + [UInt8](repeating: 0, count: 8), family: AF_INET) == [255, 255, 255, 0])
+        let whole = [16, UInt8(AF_INET), 0, 0, 255, 255, 255, 0] + [UInt8](repeating: 0, count: 8)
+        let whole6 = [28, 30, 0, 0, 0, 0, 0, 0] + NetworkFixtures.mask(64) + [0, 0, 0, 0]
+        #expect(Networks.netmaskBytes(whole, family: AF_INET) == [255, 255, 255, 0])
         #expect(Networks.netmaskBytes([7, 0, 0, 0, 255, 255, 255], family: AF_INET) == [255, 255, 255, 0])
         #expect(Networks.netmaskBytes([6, 0xFF, 0, 0, 255, 255], family: AF_INET) == [255, 255, 0, 0])
         #expect(Networks.netmaskBytes([5, 0, 0, 0, 255], family: AF_INET) == [255, 0, 0, 0])
         #expect(Networks.netmaskBytes([], family: AF_INET) == [0, 0, 0, 0])
         #expect(Networks.netmaskBytes([16, 0, 0, 0, 0, 0, 0, 0] + [UInt8](repeating: 255, count: 8), family: AF_INET6) == NetworkFixtures.mask(64))
-        #expect(Networks.netmaskBytes([28, 30, 0, 0, 0, 0, 0, 0] + NetworkFixtures.mask(64) + [0, 0, 0, 0], family: AF_INET6) == NetworkFixtures.mask(64))
+        #expect(Networks.netmaskBytes(whole6, family: AF_INET6) == NetworkFixtures.mask(64))
     }
 
     @Test("a netmask longer than a socket address of its family, or with a wrong length byte, is not read")

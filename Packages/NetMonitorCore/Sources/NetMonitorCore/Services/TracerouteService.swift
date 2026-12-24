@@ -215,16 +215,19 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 firstHopIsUnproven = true
             case .timeExceeded, .timeout, .error:
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
-                // trace by ICMP. The trace holds its own TTL-1 answers to the same rule.
+                // trace by ICMP. The trace holds its own TTL-1 answers to the same rule, and
+                // from here the target is named to no remote node, whatever the trace finds.
                 let request = TraceRequest(host: host, targetIP: targetIP, maxHops: maxHops, timeout: timeout)
                 guard await !performICMPTrace(request, send: send, vantage: vantage, continuation: continuation), isActive else { return }
-                firstHopIsUnproven = true
+                Self.showNoRoute(to: host, continuation: continuation)
+                return
             }
         }
 
         // A remote node is asked only about a target that is on none of this device's
-        // networks. One that is on-link, or that may be local though nothing proves it one
-        // hop away, is traced from here whatever its address range (#726).
+        // networks and isn't sent into a tunnel. One that is on-link, or that may be local
+        // though nothing proves it one hop away, is traced from here whatever its address
+        // range (#726).
         if remoteNodeCanReachTarget, vantage.reading() == .elsewhere {
             // The node is given the address that passed those checks, never the name that
             // was typed: a name can be private, and can mean another address out there.
@@ -233,8 +236,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
         } else if firstHopIsUnproven {
             // No remote node can reach a private target, and the TCP fallback relies on
             // IP_TTL like the peek, so it would only repeat "reached at hop 1". The trace
-            // ends with one unanswered hop: it claims no route, and can't say why (#750).
-            continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
+            // ends here.
+            Self.showNoRoute(to: host, continuation: continuation)
             return
         }
         await performTCPFallback(
@@ -245,6 +248,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
             vantage: vantage,
             continuation: continuation
         )
+    }
+
+    /// Ends a trace with one unanswered hop: it claims no route, and can't say why (#750).
+    private static func showNoRoute(to host: String, continuation: AsyncStream<TracerouteHop>.Continuation) {
+        continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
     }
 
     private struct TraceRequest {
@@ -271,7 +279,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     if destination reached: break
     /// ```
     /// - Returns: `false`, with no hop shown, when the target answered at TTL 1 without
-    ///   being on this device's link: the caller falls back as it does for the peek.
+    ///   being on this device's link.
     private func performICMPTrace(
         _ request: TraceRequest,
         send: Probe,
@@ -358,8 +366,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
     // MARK: - HTTP Traceroute Fallback (check-host.net)
 
     /// Traces through check-host.net (see ``CheckHostTraceroute``).
-    /// - Returns: `true` if at least one hop was yielded, `false` if the API failed
-    ///   so the caller can fall back to a TCP probe.
+    /// - Returns: `false`, with no hop shown, when the API failed or no hop within the
+    ///   request's limit answered, so the caller can fall back to a TCP probe.
     private func performHTTPTracerouteFallback(
         _ request: TraceRequest,
         vantage: Vantage,
@@ -371,8 +379,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
         guard let hops = await checkHost.hops(to: request.targetIP, maySend: maySend, isRunning: { !Task.isCancelled }) else {
             return false
         }
+        let shown = hops.filter { $0.hopNumber <= request.maxHops }
+        guard shown.contains(where: { !$0.isTimeout }) else { return false }
         // The trace may have been stopped while the result was on its way.
-        for hop in hops where hop.hopNumber <= request.maxHops {
+        for hop in shown {
             guard isActive else { return false }
             continuation.yield(hop)
         }
@@ -439,7 +449,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             // which, so no route is claimed.
             // The evidence is read again now the answer is in.
             if destinationReached, ttl == 1, vantage.reading() != .onLink {
-                continuation.yield(TracerouteHop(hopNumber: 1, ipAddress: nil, hostname: host, times: [], isTimeout: true))
+                Self.showNoRoute(to: host, continuation: continuation)
                 break
             }
 

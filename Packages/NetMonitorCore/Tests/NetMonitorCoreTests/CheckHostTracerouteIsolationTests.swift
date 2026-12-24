@@ -47,6 +47,7 @@ extension CheckHostTracerouteTests {
     @Test("a result endpoint that stops answering is given up on at the time limit")
     func stalledTransportIsBounded() async {
         let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        defer { stub.release() }
         var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .milliseconds(10))
         checkHost.pollLimit = .milliseconds(300)
         let started = ContinuousClock.now
@@ -58,9 +59,37 @@ extension CheckHostTracerouteTests {
         #expect(stub.polls <= 2)
     }
 
+    /// The next poll would be 5 s away, past the limit.
+    @Test("the pause between polls doesn't run past the time limit")
+    func pollSpacingIsBounded() async {
+        let stub = StubCheckHost { _ in Self.pending }
+        var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .seconds(5))
+        checkHost.pollLimit = .milliseconds(300)
+        let started = ContinuousClock.now
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(ContinuousClock.now - started < .milliseconds(2500))
+        #expect(stub.polls == 1)
+    }
+
+    /// The request for a trace takes longer than the whole wait may: no result is asked for.
+    @Test("the request for a trace counts towards the time limit")
+    func submitCountsTowardsTheLimit() async {
+        let stub = StubCheckHost(submitDelay: 4) { _ in Self.oneHop }
+        defer { stub.release() }
+        var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .milliseconds(10))
+        checkHost.pollLimit = .milliseconds(300)
+        let started = ContinuousClock.now
+
+        #expect(await checkHost.hops(to: "8.8.4.9") { true } == nil)
+        #expect(ContinuousClock.now - started < .milliseconds(2500))
+        #expect(stub.polls == 0)
+    }
+
     @Test("a single stalled request doesn't use more than its own limit")
     func stalledRequestIsGivenUpOn() async {
         let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        defer { stub.release() }
         var checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 1, pollSpacing: .milliseconds(10))
         checkHost.requestLimit = .milliseconds(200)
         let started = ContinuousClock.now
@@ -73,6 +102,7 @@ extension CheckHostTracerouteTests {
     @Test("cancelling during a stalled request ends the wait at once")
     func cancellingAStalledRequestEndsTheWait() async {
         let stub = StubCheckHost(pollDelay: 4) { _ in Self.oneHop }
+        defer { stub.release() }
         let checkHost = CheckHostTraceroute(session: stub.session(), pollAttempts: 24, pollSpacing: .milliseconds(10))
         let wait = Task { await checkHost.hops(to: "8.8.4.9") { !Task.isCancelled } }
         await Self.waitUntil { stub.polls >= 1 }
@@ -117,6 +147,36 @@ extension CheckHostTracerouteTests {
 
         #expect(await checkHost.hops(to: "8.8.4.9") { true }?.map(\.ipAddress) == ["8.8.4.1"])
         #expect(stub.polls == 3)
+    }
+
+    // MARK: - Poll window
+
+    @Test("the result is asked for over at least 45 seconds")
+    func pollWindowCoversASlowResult() {
+        let checkHost = CheckHostTraceroute()
+        #expect(checkHost.pollSpacing * (checkHost.pollAttempts - 1) >= .seconds(45))
+    }
+
+    @Test("a result that is ready on the 14th poll (27 s at the real spacing) is returned")
+    func slowResultIsReturned() async {
+        let stub = StubCheckHost { poll in poll < 14 ? Self.pending : Self.oneHop }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        let hops = await checkHost.hops(to: "8.8.4.9") { true }
+
+        #expect(hops?.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(stub.polls == 14)
+    }
+
+    @Test("stopping the trace ends the wait at the next poll")
+    func stoppingEndsTheWait() async {
+        let stub = StubCheckHost { _ in Self.pending }
+        let checkHost = CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1))
+
+        let hops = await checkHost.hops(to: "8.8.4.9") { stub.polls < 2 }
+
+        #expect(hops == nil)
+        #expect(stub.polls == 2)
     }
 
     // MARK: Each trace is its own (#751)

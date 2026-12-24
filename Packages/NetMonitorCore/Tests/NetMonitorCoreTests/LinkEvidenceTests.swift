@@ -57,14 +57,26 @@ enum LinkFixtures {
     static let wifi = InterfaceAddress(address: address("192.168.1.20"), netmask: 0xFFFF_FF00)
     /// A mesh VPN's tunnel: a /32 whose far end is itself. Peers are reached by routes.
     static let meshTunnel = InterfaceAddress(
-        address: address("100.101.1.10"), netmask: .max, peer: address("100.101.1.10"), isPointToPoint: true
+        address: address("100.101.1.10"), netmask: .max, peer: address("100.101.1.10"), isPointToPoint: true, isTunnel: true
     )
     /// A site VPN's tunnel: 10.8.0.2/8, far end 10.8.0.1. Most of 10.0.0.0/8 is behind its server.
     static let siteTunnel = InterfaceAddress(
-        address: address("10.8.0.2"), netmask: 0xFF00_0000, peer: address("10.8.0.1"), isPointToPoint: true
+        address: address("10.8.0.2"), netmask: 0xFF00_0000, peer: address("10.8.0.1"), isPointToPoint: true, isTunnel: true
     )
     /// The default route, through the Wi-Fi router.
     static let defaultRoute = NetworkUtilities.GatewayRoute(destination: 0, netmask: 0)
+
+    /// Wi-Fi's own route, as a routing table lists it: 192.168.1.0/24, through no gateway.
+    static let wifiRoute = NetworkUtilities.GatewayRoute(destination: address("192.168.1.0"), netmask: 0xFFFF_FF00)
+
+    /// The message of a route through no gateway: its gateway field is the link itself.
+    static func connectedMessage(_ destination: String, netmask: [UInt8]) -> [UInt8] {
+        var message = routeMessage(flags: up, destination: destination, netmask: netmask)
+        let gateway = NetworkUtilities.routeMessageHeaderSize + 16
+        message.replaceSubrange(gateway ..< gateway + 16, with: [20, UInt8(AF_LINK), 14, 0, 6] + [UInt8](repeating: 0, count: 15))
+        withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        return message
+    }
 
     static func hostRoute(_ ipv4: String) -> NetworkUtilities.GatewayRoute {
         NetworkUtilities.GatewayRoute(destination: address(ipv4), netmask: .max)
@@ -242,8 +254,9 @@ struct LinkEvidenceTests {
     @Test("a target's standing: proven on-link, possibly local, or elsewhere", arguments: [
         ("192.168.1.40", "wifi", "onLink"), ("192.168.1.40", "site", "possiblyLocal"), ("192.168.1.40", "none", "possiblyLocal"),
         ("10.8.0.1", "site", "onLink"), ("10.8.0.77", "site", "possiblyLocal"), ("10.8.0.1", "wifi", "possiblyLocal"),
-        ("127.0.0.1", "none", "onLink"), ("8.8.4.9", "wifi", "elsewhere"), ("8.8.4.9", "none", "elsewhere"),
-        ("100.102.2.70", "mesh", "elsewhere"), ("not an address", "wifi", "possiblyLocal")
+        ("127.0.0.1", "none", "onLink"), ("8.8.4.9", "wifi", "elsewhere"),
+        ("8.8.4.9", "site", "possiblyLocal"), ("8.8.4.9", "mesh", "possiblyLocal"), ("8.8.4.9", "none", "possiblyLocal"),
+        ("100.102.2.70", "mesh", "possiblyLocal"), ("not an address", "wifi", "possiblyLocal")
     ])
     func standing(address: String, sentFrom: String, expected: String) {
         let sources = ["wifi": LinkFixtures.wifi, "site": LinkFixtures.siteTunnel, "mesh": LinkFixtures.meshTunnel]
@@ -272,6 +285,52 @@ struct LinkEvidenceTests {
     @Test("with no gateway route known, a subnet address is not on-link")
     func emptyTableIsUnknown() {
         #expect(!LinkFixtures.evidence(from: LinkFixtures.wifi, gatewayRoutes: []).isOnLink("192.168.1.40"))
+    }
+
+    // MARK: - A network with no router
+
+    /// The table lists the link's own route and no gateway route, so it was read, and there is
+    /// no router. Any other list (nothing, or another network's route) may be a table this
+    /// app isn't shown.
+    @Test("with no gateway route, a subnet address is on-link only when the table lists the link's own route", arguments: [
+        ("own route", true), ("nothing", false), ("another network", false), ("a wider route", false)
+    ])
+    func routerlessNetwork(listed: String, expected: Bool) {
+        let routes: [NetworkUtilities.GatewayRoute] = switch listed {
+        case "own route": [LinkFixtures.wifiRoute]
+        case "another network": [NetworkUtilities.GatewayRoute(destination: 0x7F00_0000, netmask: 0xFF00_0000)]
+        case "a wider route": [NetworkUtilities.GatewayRoute(destination: LinkFixtures.address("192.168.0.0"), netmask: 0xFFFF_0000)]
+        default: []
+        }
+        var evidence = LinkFixtures.evidence(from: LinkFixtures.wifi, gatewayRoutes: [])
+        evidence.connectedRoutes = routes
+
+        #expect(evidence.isOnLink("192.168.1.40") == expected)
+        #expect(!evidence.isOnLink("192.168.2.40"))
+        // Without the gateway routes being known, the link's own route proves nothing.
+        evidence.gatewayRoutes = nil
+        #expect(!evidence.isOnLink("192.168.1.40"))
+    }
+
+    @Test("connected routes are read from a dump with no gateway route in it")
+    func connectedRoutesParse() {
+        let wifi = LinkFixtures.connectedMessage("192.168.1.0", netmask: [7, 0, 0, 0, 255, 255, 255])
+        let down = LinkFixtures.routeMessage(flags: 0, destination: "10.1.0.0", netmask: [6, 0, 0, 0, 255, 255])
+
+        #expect(NetworkUtilities.parseConnectedRoutes(wifi + down) == [LinkFixtures.wifiRoute])
+        // A gateway route in the dump: the list of gateway routes that came back without it was wrong.
+        #expect(NetworkUtilities.parseConnectedRoutes(wifi + LinkFixtures.defaultMessage) == nil)
+        #expect(NetworkUtilities.parseConnectedRoutes([]) == nil)
+        #expect(NetworkUtilities.parseConnectedRoutes(Array(wifi.dropLast(6))) == nil)
+    }
+
+    // MARK: - Tunnels are told by name
+
+    @Test("a tunnel's interface is told by its name", arguments: [
+        ("utun3", true), ("ipsec0", true), ("ppp0", true), ("en0", false), ("pdp_ip0", false), ("bridge100", false), ("awdl0", false)
+    ])
+    func tunnelNames(name: String, expected: Bool) {
+        #expect(NetworkUtilities.isTunnel(interface: name) == expected)
     }
 
     /// The real lookups on this host, which has a default route: the routing table is readable,

@@ -390,9 +390,17 @@ extension NetworkUtilities {
         /// The far end of a point-to-point link.
         var peer: UInt32?
         var isPointToPoint = false
+        /// A VPN's or another tunnel's interface (see ``isTunnel(interface:)``).
+        var isTunnel = false
     }
 
-    /// An IPv4 route that goes through a gateway.
+    /// Whether `name` is a tunnel's interface. Told by its name: the point-to-point flag is
+    /// also set on an iPhone's cellular interface (`pdp_ip0`), which is no tunnel.
+    static func isTunnel(interface name: String) -> Bool {
+        ["utun", "ipsec", "ppp"].contains { name.hasPrefix($0) }
+    }
+
+    /// An IPv4 route, through a gateway unless it is one of ``LinkEvidence/connectedRoutes``.
     struct GatewayRoute: Sendable, Equatable {
         var destination: UInt32
         var netmask: UInt32
@@ -402,10 +410,11 @@ extension NetworkUtilities {
     enum LinkStanding: Sendable, Equatable {
         /// Proven to be on a link this device is on: one hop away.
         case onLink
-        /// Inside one of this device's networks, or nothing is known about them, with no proof
-        /// it is one hop away. Not claimed as a hop, and not shown to anyone else.
+        /// Inside one of this device's networks, sent into a tunnel, or nothing is known about
+        /// either, with no proof it is one hop away. Not claimed as a hop, and not shown to
+        /// anyone else.
         case possiblyLocal
-        /// On none of this device's networks.
+        /// On none of this device's networks, and not sent into a tunnel.
         case elsewhere
     }
 
@@ -418,18 +427,25 @@ extension NetworkUtilities {
     /// - the target is in that interface's subnet or, for a point-to-point interface, is one
     ///   of the link's two ends. A tunnel's netmask and routes say what is sent into it, not
     ///   what is at its far end;
-    /// - the routing table can be read and lists at least one route through a gateway, and
-    ///   none that is at least as specific as the link's own route covers the target. An
-    ///   empty table is not taken as proof of a network with no router: a sandbox can hide it.
+    /// - the routing table can be read, and no route through a gateway that is at least as
+    ///   specific as the link's own route covers the target. A table with no such route at
+    ///   all proves a network with no router only when it lists the link's own route: a
+    ///   sandbox can hide the table, which then looks empty.
     ///
     /// Loopback needs none of it. Without that proof a target inside any interface's network
-    /// (or any target, when no interface can be listed) may still be local.
+    /// (or any target, when no interface can be listed) may still be local. So may one the
+    /// kernel sends into a tunnel: a VPN can route addresses that no interface's network
+    /// holds, and only its far side knows whose they are.
     struct LinkEvidence: Sendable {
         var interfaces: [InterfaceAddress]
         /// The address the kernel sends from to reach the target; nil when it couldn't be learned.
         var source: UInt32?
         /// The routes that go through a gateway; nil when the routing table couldn't be read.
+        /// None at all counts only beside the link's own route in ``connectedRoutes``.
         var gatewayRoutes: [GatewayRoute]?
+        /// The routes to networks and hosts on this device's own links, which go through no
+        /// gateway. Read only when no gateway route is listed.
+        var connectedRoutes: [GatewayRoute] = []
         /// An interface's network couldn't be read, so `interfaces` doesn't show what is
         /// outside them: nothing is proven on-link, and nothing is elsewhere.
         var isInventoryIncomplete = false
@@ -448,11 +464,18 @@ extension NetworkUtilities {
                 return .onLink
             }
             let isHeld = ownAddresses.contains(target) || LocalNetworks(ipv4: interfaces).holds(target)
-            return interfaces.isEmpty || isInventoryIncomplete || isHeld ? .possiblyLocal : .elsewhere
+            return interfaces.isEmpty || isInventoryIncomplete || isHeld || mayEnterTunnel ? .possiblyLocal : .elsewhere
+        }
+
+        /// Whether the kernel sends to the target through a tunnel, or could: the interface it
+        /// sends from isn't known and there is a tunnel among those that are up.
+        private var mayEnterTunnel: Bool {
+            let sending = interfaces.filter { $0.address == source }
+            return (sending.isEmpty ? interfaces : sending).contains(where: \.isTunnel)
         }
 
         private func isProvenOnLink(_ target: UInt32) -> Bool {
-            guard !isInventoryIncomplete, let source, let gatewayRoutes, !gatewayRoutes.isEmpty else { return false }
+            guard !isInventoryIncomplete, let source, let gatewayRoutes else { return false }
             let sending = interfaces.filter { $0.address == source }
             guard let interface = sending.first, sending.count == 1 else { return false }
             let linkMask: UInt32
@@ -463,6 +486,8 @@ extension NetworkUtilities {
                 guard isAddress(target, inNetwork: interface.address, netmask: interface.netmask) else { return false }
                 linkMask = interface.netmask
             }
+            let linkRoute = GatewayRoute(destination: interface.address & linkMask, netmask: linkMask)
+            guard !gatewayRoutes.isEmpty || connectedRoutes.contains(linkRoute) else { return false }
             return !gatewayRoutes.contains { route in
                 route.netmask.nonzeroBitCount >= linkMask.nonzeroBitCount
                     && isAddress(target, inNetwork: route.destination, netmask: route.netmask)
@@ -472,8 +497,11 @@ extension NetworkUtilities {
         /// The standing this device can show now for `ipv4`.
         static func standing(of ipv4: String) -> LinkStanding {
             let networks = LocalNetworks.current()
+            let gateways = NetworkUtilities.gatewayRoutes()
+            let connected = gateways == nil ? NetworkUtilities.connectedRoutes() : nil
             return LinkEvidence(
-                interfaces: networks.ipv4, source: selectedSource(for: ipv4), gatewayRoutes: NetworkUtilities.gatewayRoutes(),
+                interfaces: networks.ipv4, source: selectedSource(for: ipv4),
+                gatewayRoutes: gateways ?? connected.map { _ in [] }, connectedRoutes: connected ?? [],
                 isInventoryIncomplete: networks.isIPv4Incomplete, ownAddresses: networks.ownIPv4
             ).standing(of: ipv4)
         }
@@ -512,7 +540,19 @@ extension NetworkUtilities {
     /// can't be read, is empty, or holds an entry that can't be read in full: a missing
     /// route must not pass for a route that isn't there.
     static func gatewayRoutes() -> [GatewayRoute]? {
-        var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
+        routingTable(NET_RT_FLAGS, flags: kRTF_GATEWAY).flatMap(parseGatewayRoutes)
+    }
+
+    /// Every active IPv4 route that goes through no gateway, read from the whole table. Nil
+    /// when that can't be read, is empty, or does list a route through a gateway.
+    static func connectedRoutes() -> [GatewayRoute]? {
+        routingTable(NET_RT_DUMP, flags: 0).flatMap(parseConnectedRoutes)
+    }
+
+    /// A dump of the IPv4 routing table: a run of route messages. Nil when it can't be read
+    /// or is empty.
+    private static func routingTable(_ operation: Int32, flags: Int32) -> [UInt8]? {
+        var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, operation, flags]
         // The table can grow between asking its size and reading it, so leave room and try again.
         for _ in 0 ..< 3 {
             var needed = 0
@@ -520,7 +560,7 @@ extension NetworkUtilities {
             var length = needed + 16 * routeMessageHeaderSize
             var buffer = [UInt8](repeating: 0, count: length)
             if sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 {
-                return parseGatewayRoutes(Array(buffer.prefix(length)))
+                return Array(buffer.prefix(length))
             }
             guard errno == ENOMEM else { return nil }
         }
@@ -530,19 +570,37 @@ extension NetworkUtilities {
     /// Reads the active gateway routes out of a routing-table dump; nil when it has none or
     /// any of it is malformed.
     static func parseGatewayRoutes(_ buffer: [UInt8]) -> [GatewayRoute]? {
+        guard let active = activeRoutes(buffer) else { return nil }
+        let entries = active.filter { $0.header.rtm_flags & kRTF_GATEWAY != 0 }
+        let routes = entries.compactMap { gatewayRoute(header: $0.header, addresses: $0.addresses) }
+        return routes.isEmpty || routes.count < entries.count ? nil : routes
+    }
+
+    /// The active routes in a routing-table dump, each its header and the socket addresses
+    /// that follow it; nil when a message is cut off.
+    private static func activeRoutes(_ buffer: [UInt8]) -> [(header: RouteMsgHdr, addresses: ArraySlice<UInt8>)]? {
         let headerSize = MemoryLayout<RouteMsgHdr>.size
-        var routes: [GatewayRoute] = []
+        var routes: [(header: RouteMsgHdr, addresses: ArraySlice<UInt8>)] = []
         var offset = 0
         while offset < buffer.count {
             guard offset + headerSize <= buffer.count else { return nil }
             let header = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: RouteMsgHdr.self) }
             let end = offset + Int(header.rtm_msglen)
             guard Int(header.rtm_msglen) >= headerSize, end <= buffer.count else { return nil }
-            defer { offset = end }
-            guard header.rtm_flags & kRTF_UP != 0, header.rtm_flags & kRTF_GATEWAY != 0 else { continue }
-            guard let route = gatewayRoute(header: header, addresses: buffer[(offset + headerSize) ..< end]) else { return nil }
-            routes.append(route)
+            if header.rtm_flags & kRTF_UP != 0 {
+                routes.append((header, buffer[(offset + headerSize) ..< end]))
+            }
+            offset = end
         }
+        return routes
+    }
+
+    /// Reads the active routes that go through no gateway out of a whole routing-table dump;
+    /// nil when it has none, is cut off, or has a route through a gateway. An entry that can't
+    /// be read is left out: a route that is missing here only leaves a link unproven.
+    static func parseConnectedRoutes(_ buffer: [UInt8]) -> [GatewayRoute]? {
+        guard let active = activeRoutes(buffer), active.allSatisfy({ $0.header.rtm_flags & kRTF_GATEWAY == 0 }) else { return nil }
+        let routes = active.compactMap { gatewayRoute(header: $0.header, addresses: $0.addresses) }
         return routes.isEmpty ? nil : routes
     }
 
@@ -580,7 +638,7 @@ extension NetworkUtilities {
         }
     }
 
-    /// One gateway route from the socket addresses that follow its header: one for each bit
+    /// One route from the socket addresses that follow its header: one for each bit
     /// of `rtm_addrs`, in bit order (destination, gateway, netmask, then the rest), each
     /// padded to four bytes. Nil when one is missing, has a shape its kind can't have or
     /// runs past the message; when the netmask has a gap; or when the addresses the header
