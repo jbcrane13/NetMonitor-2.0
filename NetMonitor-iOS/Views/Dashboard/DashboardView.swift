@@ -202,15 +202,31 @@ struct DashboardView: View {
 
 // MARK: - HUD & Header
 
+/// The Home badge (#722): a dot and one word for what the app is doing.
 struct ConnectionStatusHeader: View {
     let viewModel: DashboardViewModel
 
     var body: some View {
+        let badge = viewModel.monitoringBadge
         HStack(spacing: 6) {
-            StatusDot(status: viewModel.isConnected ? .online : .offline, size: 8, animated: viewModel.isConnected)
-            Text(viewModel.isConnected ? "MONITORING" : "OFFLINE")
+            // Keyed by the state: `StatusDot` starts its pulse only when it appears.
+            StatusDot(status: badge.status, size: 8, animated: badge.isPulsing)
+                .id(badge)
+            Text(badge.word)
                 .font(.system(.caption2, design: .monospaced, weight: .bold))
                 .foregroundStyle(Theme.Colors.textSecondary)
+                .lineLimit(1)
+        }
+        // The word is never cut short: it takes the width it needs, and its size stops growing
+        // where the longest word still fits beside the title. Past that the large content viewer
+        // (touch and hold) shows it, as for the bar's own items.
+        .fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(badge.word)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityShowsLargeContentViewer {
+            Text(badge.word)
         }
         .accessibilityIdentifier("dashboard_label_connectionStatus")
     }

@@ -78,14 +78,11 @@ final class FunctionalSmokeTests: IOSUITestCase {
 
         captureScreenshot(named: "01_Dashboard_NetworkStatus")
 
-        // Functional check: connection status header shows MONITORING or OFFLINE
+        // Functional check: the connection status header shows one of the Home badge's words (#722)
         let header = ui("dashboard_label_connectionStatus")
         if header.exists {
-            let headerLabel = header.label
-            let hasStatus = headerLabel.localizedCaseInsensitiveContains("monitoring")
-                || headerLabel.localizedCaseInsensitiveContains("offline")
-                || headerLabel.localizedCaseInsensitiveContains("online")
-            XCTAssertTrue(hasStatus, "Dashboard header should show a connection status, got: \(headerLabel)")
+            XCTAssertTrue(Self.monitoringBadgeWords.contains(header.label),
+                          "Dashboard header should show a connection status, got: \(header.label)")
         }
     }
 
@@ -465,6 +462,10 @@ final class FunctionalSmokeTests: IOSUITestCase {
         goBackToTools()
     }
 
+}
+
+// An extension keeps the class body within the type length limit.
+extension FunctionalSmokeTests {
     // MARK: - Tools: Monitoring
 
     func test17_SpeedTestRunsPhases() {

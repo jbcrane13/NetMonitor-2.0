@@ -25,7 +25,7 @@ ssh mac-mini "cd ~/Projects/NetMonitor-2.0 && xcodebuild test \
 
 | Test | Screen/Tool | Verifies |
 |------|------------|----------|
-| `test01` | Dashboard | Health score card, WAN info, anchor latency render; connection status shows MONITORING/OFFLINE |
+| `test01` | Dashboard | Health score card, WAN info, anchor latency render; connection status shows a Home badge word (LIVE, SCANNING, MANUAL, CELLULAR or OFFLINE) |
 | `test02` | Dashboard | Local devices card shows device IPs or SEARCHING state |
 | `test03` | Dashboard | Settings gear navigates to Settings screen |
 | `test04` | Network Map | Summary header shows gateway info; device grid or empty state |

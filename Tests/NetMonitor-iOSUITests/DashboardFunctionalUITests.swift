@@ -192,14 +192,9 @@ final class DashboardFunctionalUITests: IOSUITestCase {
         let header = ui("dashboard_label_connectionStatus")
         requireExists(header, timeout: 10, message: "Connection status header should be visible")
 
-        let headerLabel = header.label
-        let hasValidStatus = headerLabel.localizedCaseInsensitiveContains("monitoring")
-            || headerLabel.localizedCaseInsensitiveContains("offline")
-            || headerLabel.localizedCaseInsensitiveContains("online")
-            || headerLabel.localizedCaseInsensitiveContains("connecting")
-
-        XCTAssertTrue(hasValidStatus,
-                      "Connection status header should show a valid status (monitoring/offline/online), got: '\(headerLabel)'")
+        // The badge's label is its word (#722), whether or not the word is drawn.
+        XCTAssertTrue(Self.monitoringBadgeWords.contains(header.label),
+                      "Connection status header should show one of \(Self.monitoringBadgeWords), got: '\(header.label)'")
 
         captureScreenshot(named: "Dashboard_ConnectionStatus")
     }
