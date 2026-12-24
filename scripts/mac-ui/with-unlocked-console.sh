@@ -6,10 +6,16 @@
 # NM_MAC_WINDOW_GUARD: the built window check. Without it only the screen lock and login prompts are checked.
 # NM_MAC_UI_APP: full path of the built .app the test launches. The wrapper opens it first, because a UI test closes its
 # app when it ends and the check needs the app's window to see what is on top of it.
-# Exits with the command's status, or, when it blocked the command: 64 no app given, 73 low disk space,
-# 74 screen locked, 75 authentication prompt, 76 window list unavailable, 77 the app opened no window,
-# 79 a window overlapped the app for 120 s. The last line then says NOT RUN or STOPPED: report that as
-# blocked, not as a test failure.
+# Before the command starts, a window over the app gets 120 s to go away. Once it runs, only a notification
+# banner does; any other window stops the command. The check runs about every 2 s, or 10 s while it waits, so a
+# click can still land on a new window between two checks: this lowers that risk, it does not remove it. Without
+# Screen Recording access, as over SSH on mini-pro-2, a real banner is probably not recognised and ignored (#796).
+# Exits with the command's status, or: 64 no app given, 73 low disk space, 74 screen locked, 75 authentication
+# prompt, 76 window list unavailable, 77 the app opened no window, 79 a window was in the way, 78 the command
+# ended by itself but the screen was not clear all the time, 129, 130 or 143 the wrapper itself was stopped. The
+# last line then says NOT RUN, STOPPED or NOT COUNTED: report the test as blocked, not as passed or failed. Run a
+# NOT COUNTED test again once.
+# `timeout -k` can kill this wrapper before it has stopped the command, which then runs on unguarded.
 set -euo pipefail
 
 not_run() {
@@ -45,12 +51,15 @@ guard() {
 }
 
 test_pid=
+interrupted=
 running() { [[ -n "$test_pid" ]] && kill -0 "$test_pid" 2>/dev/null; }
+# may_wait STATUS: before the command starts any window may go away by itself, after that only a banner.
+may_wait() { (($1 == 78)) || { (($1 == 79)) && [[ -z "$test_pid" ]]; }; }
 # wait_for_clear_window [OPTION...]: the options go to the window check.
 wait_for_clear_window() {
     local deadline now remaining status=0
     guard "$@" || status=$?
-    ((status == 79)) || return "$status"
+    may_wait "$status" || return "$status"
     deadline=$((SECONDS + 120))
     while :; do
         now=$SECONDS
@@ -58,18 +67,18 @@ wait_for_clear_window() {
             printf 'BLOCKED: higher-layer overlap persisted for 120 s at %s\n' "$(date)"
             return 79
         fi
+        [[ -z "$test_pid" ]] || interrupted=1
         remaining=$((deadline - now))
         printf 'PAUSE: overlapping window at %s; %s s until overlap cutoff\n' "$(date)" "$remaining"
         sleep "$((remaining < 10 ? remaining : 10))"
         status=0
-        # A test that ended during the wait keeps its own result.
         [[ -z "$test_pid" ]] || running || return 0
         guard "$@" || status=$?
         if ((status == 0)); then
             printf 'Overlap cleared at %s\n' "$(date)"
             return 0
         fi
-        ((status == 79)) || return "$status"
+        may_wait "$status" || return "$status"
     done
 }
 
@@ -100,59 +109,29 @@ else
 fi
 wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
-# The command gets its own session. Everything it starts stays in that session, even in another process
-# group or after its parent has exited, so stopping it can find them all.
-python3 -c '
-import os, signal, sys
-for name in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
-    signal.signal(name, signal.SIG_DFL)
-os.setsid()
-os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
+# Its own process group, so that stopping it also stops its children, even those that outlive it. A closing
+# terminal then signals only the wrapper, so HUP is trapped below, and reading from the terminal would suspend
+# the command, so it reads /dev/null.
+set -m
+"$@" < /dev/null &
 test_pid=$!
-# Kills everything in the session, looking again until three looks in a row find nothing, for up to 10 s.
-# One empty look isn't enough: a process can start a child and exit while the list is being read.
-kill_session() {
-    python3 -c '
-import ctypes, os, signal, sys, time
-session = int(sys.argv[1])
-system = ctypes.CDLL(None)
-def in_session(pid):
-    try:
-        return pid > 0 and os.getsid(pid) == session
-    except OSError:
-        return False
-deadline = time.monotonic() + 10
-empty = 0
-while empty < 3 and time.monotonic() < deadline:
-    pids = (ctypes.c_int * (system.proc_listallpids(None, 0) + 1000))()
-    count = system.proc_listallpids(pids, ctypes.sizeof(pids))
-    found = [pid for pid in pids[:max(count, 0)] if in_session(pid)]
-    for pid in found:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-    empty = 0 if found or count <= 0 else empty + 1
-    time.sleep(0.05)
-sys.exit(empty < 3)' "$1"
-}
-# Asks the command to stop, 8 s for each signal, then kills whatever is left of it and what it started.
+set +m
+# Asks the command's process group to stop, 8 s for each signal, then kills whatever is left of it.
 stop_test() {
-    local signal deadline
+    local signal
     for signal in INT TERM; do
-        kill "-$signal" "$test_pid" 2>/dev/null || true
-        deadline=$((SECONDS + 8))
-        while ((SECONDS < deadline)); do
-            kill -0 "$test_pid" 2>/dev/null || break 2
+        kill "-$signal" -- "-$test_pid" 2>/dev/null || true
+        for _ in {1..8}; do
+            kill -0 -- "-$test_pid" 2>/dev/null || break 2
             sleep 1
         done
     done
-    if ! kill_session "$test_pid"; then
-        echo 'WARNING: could not confirm that everything the command started has stopped'
-        kill -KILL "$test_pid" 2>/dev/null || true
-    fi
+    kill -KILL -- "-$test_pid" 2>/dev/null || true
     wait "$test_pid" 2>/dev/null || true
+    # A closed terminal can no longer show this.
+    echo 'STOPPED: the command was running' || true
 }
+trap 'stop_test; exit 129' HUP
 trap 'stop_test; exit 130' INT
 trap 'stop_test; exit 143' TERM
 while running; do
@@ -160,9 +139,15 @@ while running; do
     wait_for_clear_window --prelaunch --xcodebuild-active || code=$?
     if ((code)) && running; then
         stop_test
-        echo 'STOPPED: the command was running'
         exit "$code"
     fi
+    ((code == 0)) || interrupted=1
     sleep 2
 done
-wait "$test_pid"
+code=0
+wait "$test_pid" || code=$?
+if [[ -n "$interrupted" ]]; then
+    printf 'NOT COUNTED: the screen was not clear during the command, which exited with %s\n' "$code"
+    exit 78
+fi
+exit "$code"

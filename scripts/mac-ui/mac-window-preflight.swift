@@ -10,7 +10,8 @@ import Foundation
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
 // NM_MAC_UI_APP: full path of the .app under test. Overlaps are judged against that copy's windows.
 // Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable,
-// 77 no window of the app under test, 79 a higher-layer window overlaps the app under test.
+// 77 no window of the app under test, 78 only a notification banner overlaps the app under test, 79 another
+// higher-layer window does.
 let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
 let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
@@ -63,6 +64,7 @@ else {
 }
 
 var blocked = false
+var bannerOverlaps = false
 var automationOverlays = 0
 var notificationShelves = 0
 for window in windows {
@@ -98,10 +100,12 @@ for window in windows {
         print("Allowed small system menu-bar window: \(detail)")
     } else if layer > 0, testAppBounds.contains(where: { $0.intersects(bounds) }) {
         print("Overlapping higher-layer window: \(detail)")
-        blocked = true
+        // UserNotificationCenter, despite its name, shows system alerts.
+        if owner == "Notification Center" { bannerOverlaps = true } else { blocked = true }
     } else {
         print("Nonblocking window: \(detail)")
     }
 }
 
 if blocked { exit(79) }
+if bannerOverlaps { exit(78) }

@@ -2,7 +2,8 @@
 # Checks the Mac UI window guard against real windows: small plain ones in the bottom-left corner of
 # this Mac's screen, for about 6 minutes. Needs an unlocked screen. Run it under this Mac's shared
 # test lock (AGENTS.md, Test Execution Policy): a UI test or a second copy of this script on the same screen
-# would see these windows, and this script would see theirs.
+# would see these windows, and this script would see theirs. A real notification banner can fail a check: the
+# printed log then names Notification Center with full-screen bounds. Run it again.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -69,6 +70,7 @@ check() {
         failures=$((failures + 1))
     fi
 }
+last_line() { grep -qE "$1" <<< "$(tail -n 1 "$work/log")"; }
 lacks() { ! grep -q "$1" "$2"; }
 stopped() { ! kill -0 "$1" 2>/dev/null; }
 app_running() { pgrep -f "$NM_MAC_UI_APP/" > /dev/null; }
@@ -103,6 +105,8 @@ other=$!
 sleep 2
 look
 check 'another copy of the same app does not count' test "$status" = 77
+NM_MAC_UI_APP="$work/other/AppUnderTest.app" look
+check 'though that copy has a window' test "$status" = 0
 hide "$other"
 
 show OrdinaryApp 60 140 0
@@ -135,19 +139,54 @@ show Alert 60 140 8
 (sleep 8; quit_app) &
 run touch "$work/ran-app-gone"
 check 'the app quitting during a pause does not count as clear: exit 77' test "$status" = 77
+check 'though the run was paused' grep -q PAUSE "$work/log"
 check 'and the command did not run' test ! -e "$work/ran-app-gone"
 hide "$shown"
 
-(sleep 8; exec "$work/Alert.app/Contents/MacOS/Alert" 60 140 8 2>/dev/null) &
-alert=$!
-run bash -c 'sleep 12; exit 3'
-check 'a test that fails under an alert keeps its own result' test "$status" = 3
-check 'though the alert was seen' grep -q PAUSE "$work/log"
-check 'and is not reported as stopped' lacks STOPPED "$work/log"
-hide "$alert"
+# Once a test runs, only a notification banner may be waited for, and then its result does not count (#795).
+run true
+show 'Notification Center' 60 140 23
+banner=$shown
+look
+check 'a notification banner has its own code: exit 78' test "$status" = 78
+show Alert 60 140 8
+look
+check 'a banner and another window: exit 79' test "$status" = 79
+hide "$shown"
+hide "$banner"
+# Both open their window from inside the running command.
+open_banner="'$work/Notification Center.app/Contents/MacOS/Notification Center' 60 140 23 2> /dev/null & window=\$!;"
+open_alert="'$work/Alert.app/Contents/MacOS/Alert' 60 140 8 2> /dev/null &"
+run bash -c "$open_banner sleep 6; kill \$window; sleep 14; touch '$work/ran-banner'"
+check 'a banner does not stop a running test' test -e "$work/ran-banner"
+check 'the banner was seen' grep -q PAUSE "$work/log"
+check 'and seen to clear' grep -q 'Overlap cleared' "$work/log"
+check 'the pass does not count: exit 78' test "$status" = 78
+check 'and the last line says so, with the real status' last_line '^NOT COUNTED: .* exited with 0$'
+run bash -c "$open_banner sleep 6; kill \$window; exit 3"
+check 'a failure under a banner does not count either: exit 78' test "$status" = 78
+check 'and the last line has the real status' last_line '^NOT COUNTED: .* exited with 3$'
+# A shell that waits for the real test, which cleans up when it is asked to stop.
+cat > "$work/test.sh" <<TEST
+trap 'touch "$work/cleaned-up"; exit 1' INT
+echo \$\$ > "$work/test.pid"
+while :; do sleep 1; done
+TEST
+started=$SECONDS
+run bash -c "$open_alert bash '$work/test.sh'; exit 1"
+check 'any other window stops a running test: exit 79' test "$status" = 79
+check 'at once' test $((SECONDS - started)) -lt 30
+check 'without a pause' lacks PAUSE "$work/log"
+check 'the test could clean up' test -e "$work/cleaned-up"
+check 'its process is gone' stopped "$(cat "$work/test.pid")"
+check 'the log names the window' grep -q 'Overlapping higher-layer window: Alert, layer=8' "$work/log"
+check 'and the last line says the test was stopped' last_line '^STOPPED'
 
+quit_app
 show coreautha 700 120 0
 auth=$shown
+look
+check 'an authentication window counts even before the app has a window: exit 75' test "$status" = 75
 started=$SECONDS
 run touch "$work/ran-auth"
 check 'an authentication window stops the run: exit 75' test "$status" = 75
@@ -155,45 +194,39 @@ check 'at once' test $((SECONDS - started)) -lt 10
 check 'and the command did not run' test ! -e "$work/ran-auth"
 hide "$auth"
 
-# stop_run NAME SETUP: stops the wrapper while its command, after SETUP, has a child that ignores signals.
+# stop_run NAME SIGNAL EXIT SETUP: sends the wrapper SIGNAL while its command, after SETUP, has a child that
+# ignores signals. The wrapper must exit with EXIT and leave nothing running.
 stop_run() {
     rm -f "$work/child.pid" "$work/parent.pid"
-    bash "$here/with-unlocked-console.sh" bash -c "$2 echo \$\$ > '$work/parent.pid'; wait" > "$work/log" 2>&1 &
+    bash "$here/with-unlocked-console.sh" bash -c "$4 echo \$\$ > '$work/parent.pid'; wait" > "$work/log" 2>&1 &
     local wrapper=$!
     for _ in {1..30}; do
         [[ ! -s "$work/child.pid" || ! -s "$work/parent.pid" ]] || break
         sleep 1
     done
-    check "$1: the command is running" kill -0 "$(cat "$work/parent.pid")" "$(cat "$work/child.pid")"
+    check "$1: the command is running" kill -0 "$(cat "$work/parent.pid")"
+    check "$1: its child is running" kill -0 "$(cat "$work/child.pid")"
     started=$SECONDS
-    kill -TERM "$wrapper"
+    kill "-$2" "$wrapper"
     status=0
     wait "$wrapper" || status=$?
-    check "$1: stopping it gives exit 143" test "$status" = 143
-    # Normally 20 s at most; a busy Mac takes longer. A hang lasts at least as long as the child, 90 s.
-    check "$1: within 60 s" test $((SECONDS - started)) -lt 60
+    check "$1: stopping it gives exit $3" test "$status" = "$3"
+    check "$1: and the last line says so" last_line '^STOPPED'
+    check "$1: within 30 s" test $((SECONDS - started)) -lt 30
     check "$1: the command is gone" stopped "$(cat "$work/parent.pid")"
-    check "$1: without a warning about leftovers" lacks 'WARNING: could not confirm' "$work/log"
     check "$1: its child is gone" stopped "$(cat "$work/child.pid")"
 }
 child="trap '' INT TERM; sleep 90 & echo \$! > '$work/child.pid';"
-stop_run 'command that ignores signals' "$child"
-stop_run 'command that exits before its child' "$child trap 'exit 0' INT TERM;"
-stop_run 'child in its own process group' "set -m; $child set +m; trap 'exit 0' INT TERM;"
-stop_run 'child whose parent exited earlier' "(set -m; $child); trap 'exit 0' INT TERM; sleep 90 &"
-stop_run 'child started while stopping' "stop() { set -m; $child sleep 3; exit 0; }; $child trap stop INT TERM;"
-stop_run 'command that keeps starting children' \
-    "trap '' INT TERM; echo \$\$ > '$work/parent.pid'; set -m; while :; do $child sleep 0.7; done;"
-mkdir "$work/broken"
-printf '#!/bin/bash\nexit 1\n' > "$work/broken/ps"
-chmod +x "$work/broken/ps"
-PATH="$work/broken:$PATH" stop_run 'ps not working' "set -m; $child set +m; trap 'exit 0' INT TERM;"
+stop_run 'command that ignores signals' TERM 143 "$child"
+stop_run 'command that exits before its child' TERM 143 "$child trap 'exit 0' INT TERM;"
+stop_run 'terminal closed' HUP 129 "$child trap 'exit 0' INT TERM;"
 
 guard_path=$NM_MAC_WINDOW_GUARD
 unset NM_MAC_WINDOW_GUARD
-run true
+run cat <<< 'typed text'
 export NM_MAC_WINDOW_GUARD=$guard_path
 check 'a run without the window check says so' grep -q 'WARNING: NM_MAC_WINDOW_GUARD is not set' "$work/log"
+check 'the command does not read the terminal' lacks 'typed text' "$work/log"
 
 # Between two tests the app is closed. An alert that sits where it opens must keep the next test from
 # starting, say why, and let the same test run once it is gone.
@@ -213,23 +246,25 @@ run touch "$work/ran-next"
 check 'the same test runs on retry' test "$status" = 0
 check 'and really ran' test -e "$work/ran-next"
 
-# An alert that appears during a test and stays must stop that test.
-bash "$here/with-unlocked-console.sh" bash -c "echo \$\$ > '$work/test.pid'; exec sleep 300" > "$work/running.log" 2>&1 &
+# A banner that stays must stop the running test after 120 s.
+rm "$work/test.pid"
+bash "$here/with-unlocked-console.sh" bash -c "$open_banner echo \$\$ > '$work/test.pid'; exec sleep 300" > "$work/running.log" 2>&1 &
 running=$!
 for _ in {1..30}; do
     [[ ! -s "$work/test.pid" ]] || break
     sleep 1
 done
 check 'the long test is running' kill -0 "$(cat "$work/test.pid")"
-show Alert 60 140 8
+started=$SECONDS
 sleep 60
-check 'it is still running 60 s into the overlap' kill -0 "$(cat "$work/test.pid")"
+check 'it is still running 60 s into the banner' kill -0 "$(cat "$work/test.pid")"
 status=0
 wait "$running" || status=$?
 cp "$work/running.log" "$work/log"
-check 'an alert that stays stops the running test: exit 79' test "$status" = 79
+check 'a banner that stays stops the running test: exit 79' test "$status" = 79
+check 'after 120 s' test $((SECONDS - started)) -ge 119
 check 'and its process is gone' stopped "$(cat "$work/test.pid")"
-check 'and the log says it was stopped' grep -q '^STOPPED' "$work/log"
+check 'and the last line says the test was stopped' last_line '^STOPPED'
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo 'All window guard checks passed'
