@@ -66,7 +66,6 @@ else {
 var blocked = false
 var bannerOverlaps = false
 var automationOverlays = 0
-var notificationShelves = 0
 for window in windows {
     let owner = window[kCGWindowOwnerName as String] as? String ?? "(unknown owner)"
     let layer = window[kCGWindowLayer as String] as? Int ?? -1
@@ -91,16 +90,15 @@ for window in windows {
               bounds == display, title.isEmpty, automationOverlays == 0 {
         automationOverlays += 1
         print("Allowed XCTest-time AutomationModeUI overlay: \(detail)")
-    } else if owner == "Notification Center", layer == 23, bounds == display,
-              title.isEmpty, notificationShelves == 0 {
-        notificationShelves += 1
-        print("Allowed permanent Notification Center host window: \(detail)")
     } else if menuOwners.contains(owner), menuBand.contains(bounds),
               bounds.width < 500, bounds.height < 400 {
         print("Allowed small system menu-bar window: \(detail)")
     } else if layer > 0, testAppBounds.contains(where: { $0.intersects(bounds) }) {
         print("Overlapping higher-layer window: \(detail)")
-        // UserNotificationCenter, despite its name, shows system alerts.
+        // Notification Center has a window at layer 23, as big as the screen, only while its panel is open or a
+        // notification shows: about 5 s for a banner, until someone dismisses it for an alert-style one. Its title
+        // cannot be read without Screen Recording access (#796). UserNotificationCenter, despite its name, shows
+        // system alerts.
         if owner == "Notification Center" { bannerOverlaps = true } else { blocked = true }
     } else {
         print("Nonblocking window: \(detail)")

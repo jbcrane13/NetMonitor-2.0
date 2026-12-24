@@ -1,9 +1,9 @@
 #!/bin/bash
-# Checks the Mac UI window guard against real windows: small plain ones in the bottom-left corner of
-# this Mac's screen, for about 6 minutes. Needs an unlocked screen. Run it under this Mac's shared
-# test lock (AGENTS.md, Test Execution Policy): a UI test or a second copy of this script on the same screen
-# would see these windows, and this script would see theirs. A real notification banner can fail a check: the
-# printed log then names Notification Center with full-screen bounds. Run it again.
+# Checks the Mac UI window guard against real windows, for about 7 minutes: small plain ones in the bottom-left
+# corner of this Mac's screen, and a see-through one as big as the screen. Needs an unlocked screen. Run it under
+# this Mac's shared test lock (AGENTS.md, Test Execution Policy): a UI test or a second copy of this script on the
+# same screen would see these windows, and this script would see theirs. A real notification banner can fail a
+# check: the printed log then names Notification Center where the script had no such window open. Run it again.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -12,23 +12,33 @@ quit_app() {
     pkill -f "$NM_MAC_UI_APP/" || true
     sleep 1
 }
-trap 'kill $(jobs -p) 2>/dev/null || true; quit_app; rm -rf "$work"' EXIT
+# Every window comes from a program in $work. After a failed check one can outlive its command, and the see-through
+# one would block later runs on this Mac without anyone seeing why.
+trap 'kill $(jobs -p) 2>/dev/null || true; pkill -f "$work/" || true; rm -rf "$work"' EXIT
 app_id=com.netmonitor.window-guard-test
 export NM_MAC_UI_APP="$work/AppUnderTest.app"
 export NM_MAC_WINDOW_GUARD="$work/check-windows"
 
 cat > "$work/window.swift" <<'SWIFT'
 import AppKit
-// x, y and layer. The wrapper opens the app under test without them, so it gets its usual place.
+// x, y and layer, then "full" for a see-through window as big as the screen. The wrapper opens the app under
+// test without them, so it gets its usual place.
 var numbers = CommandLine.arguments.dropFirst().compactMap { Double($0) }
 if numbers.isEmpty { numbers = [40, 120, 0] }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let frame = NSRect(x: numbers[0], y: numbers[1], width: 200, height: 120)
+let full = CommandLine.arguments.contains("full")
+let frame = full ? NSScreen.screens[0].frame : NSRect(x: numbers[0], y: numbers[1], width: 200, height: 120)
 let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 window.level = NSWindow.Level(rawValue: Int(numbers[2]))
 window.ignoresMouseEvents = true
+if full {
+    window.isOpaque = false
+    window.backgroundColor = .clear
+}
 window.orderFrontRegardless()
+// If this script is killed, nothing else closes the window, and nobody can see the see-through one.
+DispatchQueue.main.asyncAfter(deadline: .now() + 900) { exit(0) }
 app.run()
 SWIFT
 swiftc "$here/mac-window-preflight.swift" -o "$NM_MAC_WINDOW_GUARD"
@@ -44,10 +54,10 @@ bundle() {
     plutil -insert CFBundleExecutable -string "$1" "$contents/Info.plist"
     plutil -insert CFBundleName -string "$1" "$contents/Info.plist"
 }
-# show NAME X Y LAYER: opens a window owned by an app called NAME; its pid is in $shown.
+# show NAME X Y LAYER [full]: opens a window owned by an app called NAME; its pid is in $shown.
 show() {
     bundle "$1" "$app_id.$1"
-    "$work/$1.app/Contents/MacOS/$1" "$2" "$3" "$4" 2>/dev/null &
+    "$work/$1.app/Contents/MacOS/$1" "${@:2}" 2>/dev/null &
     shown=$!
     sleep 2
 }
@@ -144,18 +154,23 @@ check 'and the command did not run' test ! -e "$work/ran-app-gone"
 hide "$shown"
 
 # Once a test runs, only a notification banner may be waited for, and then its result does not count (#795).
+# The stand-in is what the check sees of a real banner on mini-pro-2 over SSH: Notification Center, layer 23, as big
+# as the screen, title not readable (#796).
 run true
-show 'Notification Center' 60 140 23
+show 'Notification Center' 0 0 23 full
 banner=$shown
 look
 check 'a notification banner has its own code: exit 78' test "$status" = 78
+screen="$(sed -n 's/^Allowed: Dock, layer=20, bounds=\(([^)]*)\).*/\1/p' "$work/log")"
+check 'the stand-in banner looks like a real one' \
+    grep -qF "Overlapping higher-layer window: Notification Center, layer=23, bounds=$screen, title=unreadable" "$work/log"
 show Alert 60 140 8
 look
 check 'a banner and another window: exit 79' test "$status" = 79
 hide "$shown"
 hide "$banner"
 # Both open their window from inside the running command.
-open_banner="'$work/Notification Center.app/Contents/MacOS/Notification Center' 60 140 23 2> /dev/null & window=\$!;"
+open_banner="'$work/Notification Center.app/Contents/MacOS/Notification Center' 0 0 23 full 2> /dev/null & window=\$!;"
 open_alert="'$work/Alert.app/Contents/MacOS/Alert' 60 140 8 2> /dev/null &"
 run bash -c "$open_banner sleep 6; kill \$window; sleep 14; touch '$work/ran-banner'"
 check 'a banner does not stop a running test' test -e "$work/ran-banner"
@@ -166,11 +181,12 @@ check 'and the last line says so, with the real status' last_line '^NOT COUNTED:
 run bash -c "$open_banner sleep 6; kill \$window; exit 3"
 check 'a failure under a banner does not count either: exit 78' test "$status" = 78
 check 'and the last line has the real status' last_line '^NOT COUNTED: .* exited with 3$'
-# A shell that waits for the real test, which cleans up when it is asked to stop.
+# A shell that waits for the real test, which cleans up when it is asked to stop. It ends by itself after 60 s, so
+# that a window the guard misses fails a check and does not hang this script.
 cat > "$work/test.sh" <<TEST
-trap 'touch "$work/cleaned-up"; exit 1' INT
+trap 'date +%s > "$work/cleaned-up"; exit 1' INT
 echo \$\$ > "$work/test.pid"
-while :; do sleep 1; done
+for _ in {1..60}; do sleep 1; done
 TEST
 started=$SECONDS
 run bash -c "$open_alert bash '$work/test.sh'; exit 1"
@@ -181,6 +197,23 @@ check 'the test could clean up' test -e "$work/cleaned-up"
 check 'its process is gone' stopped "$(cat "$work/test.pid")"
 check 'the log names the window' grep -q 'Overlapping higher-layer window: Alert, layer=8' "$work/log"
 check 'and the last line says the test was stopped' last_line '^STOPPED'
+# told_to_stop_within SECONDS: from the moment under_banner's window opened. Fails if the test was never told.
+told_to_stop_within() {
+    local stopped_at
+    stopped_at="$(cat "$work/cleaned-up")" && ((stopped_at - $(cat "$work/opened") < $1))
+}
+# under_banner NAME LAYER EXIT: a window of NAME that opens during a banner must still stop the test at once.
+under_banner() {
+    bundle "$1" "$app_id.$1"
+    rm -f "$work/cleaned-up"
+    run bash -c "$open_banner sleep 4; date +%s > '$work/opened'
+        '$work/$1.app/Contents/MacOS/$1' 60 140 $2 2> /dev/null & bash '$work/test.sh'; exit 1"
+    check "$1 during a banner: the banner was seen first" grep -q PAUSE "$work/log"
+    check "$1 during a banner: stops the test, exit $3" test "$status" = "$3"
+    check "$1 during a banner: the test was told to stop within 6 s" told_to_stop_within 6
+}
+under_banner Alert 8 79
+under_banner coreautha 0 75
 
 quit_app
 show coreautha 700 120 0
