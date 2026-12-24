@@ -120,6 +120,7 @@ On either host:
 
 - Use a private DerivedData directory **outside** the source tree. Shared DerivedData fails with "database is locked", and inside the tree the SwiftLint build phase lints the SPM checkouts and fails.
 - Disable parallel testing (`-parallel-testing-enabled NO`, `swift test --no-parallel`): Swift 6 strict concurrency and `@MainActor` suites need it.
+- Mac UI tests on mini-pro-2 go through `scripts/mac-ui/with-unlocked-console.sh`; the window rules are in the wiki runbook `~/Vault/wiki/runbooks/mac-ui-test-windows.md`.
 - Pick the iOS simulator by `id=` from `xcrun simctl list devices available`; mini-pro-1 has an "iPhone 17" but no "iPhone 17 Pro".
 - Before trusting a log, grep it for `Test run with`, `Restarting after unexpected` and `Fatal error`. xcodebuild hides crashing suites, so a green summary alone is not evidence.
 
