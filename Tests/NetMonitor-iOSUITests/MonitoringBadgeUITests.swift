@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 // #722: the Home badge says what the app is doing, and fits at large text sizes.
@@ -70,12 +71,50 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
         XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
         XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 20), "With Auto-Refresh on the badge should say LIVE, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
+        // What VoiceOver reads: one static-text element whose label is the word.
+        XCTAssertEqual(monitoringBadge.elementType, .staticText)
+        XCTAssertEqual(monitoringBadge.label, "LIVE")
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_Live")
 
         startScanFromMapAndReturnToDashboard()
         XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: 8), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
         captureScreenshot(named: "MonitoringBadge_AccessibilityL_Scanning")
+    }
+
+    /// Past the badge's size cap, touch and hold shows the word large in the middle of the screen
+    /// (the large content viewer). The viewer is not in the element tree, so the screen is read.
+    func testTouchAndHoldShowsTheWordLarge() throws {
+        XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 20), "With Auto-Refresh on the badge should say LIVE, got '\(monitoringBadge.label)'")
+        XCTAssertFalse(try screenShowsLarge("LIVE", in: XCUIScreen.main.screenshot()), "No large LIVE before the hold")
+
+        // `press(forDuration:)` returns only after the finger lifts; the main run loop keeps
+        // turning meanwhile, so this block reads the screen during the hold.
+        var held: XCUIScreenshot?
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { held = XCUIScreen.main.screenshot() }
+        monitoringBadge.press(forDuration: 5)
+
+        let screenshot = try XCTUnwrap(held, "The screen should have been read during the hold")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "MonitoringBadge_AccessibilityL_Held"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(try screenShowsLarge("LIVE", in: screenshot), "Touch and hold should show LIVE large")
+    }
+
+    /// Whether `word` is drawn in the middle of the screen at least 30 points high: far larger than
+    /// the badge or any chip on the dashboard.
+    private func screenShowsLarge(_ word: String, in screenshot: XCUIScreenshot) throws -> Bool {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let screenHeight = app.frame.height
+        return (request.results ?? []).contains { found in
+            found.topCandidates(1).first?.string == word
+                && (0.3 ... 0.7).contains(found.boundingBox.midY)
+                && found.boundingBox.height * screenHeight >= 30
+        }
     }
 }
 
