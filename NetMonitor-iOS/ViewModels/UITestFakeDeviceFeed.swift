@@ -125,7 +125,18 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     /// The one fake discovery the app uses under `UITEST_FAKE_DEVICES`: the dashboard and device
     /// detail see the same list and token (#628).
-    static let shared = UITestFakeDiscoveryService()
+    static let shared = UITestFakeDiscoveryService(hold: uiTestHold)
+
+    /// `UITEST_SCAN_HOLD_SECONDS=n` keeps each scan running for n seconds, so a test can see what
+    /// the app shows while one runs (#722).
+    private static var uiTestHold: Duration {
+        #if DEBUG
+        if UITestBootstrap.isUITesting, let seconds = ProcessInfo.processInfo.environment["UITEST_SCAN_HOLD_SECONDS"].flatMap(Double.init) {
+            return .seconds(seconds)
+        }
+        #endif
+        return .milliseconds(300)
+    }
 
     func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] {
         discoveredDevices
@@ -178,3 +189,32 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
         isScanning = false
     }
 }
+
+#if DEBUG
+/// A fixed network path, so a test doesn't read the test host's (#722). `UITEST_OFFLINE=1` gives the
+/// app no path, which the simulator can't otherwise show; `UITEST_WIFI=1` a connected Wi-Fi one.
+@MainActor
+final class UITestNetworkMonitor: NetworkMonitorServiceProtocol {
+    /// The monitor the launch environment asks for, or nil for the real one. Offline wins.
+    static var requested: UITestNetworkMonitor? {
+        guard UITestBootstrap.isUITesting else { return nil }
+        let environment = ProcessInfo.processInfo.environment
+        if environment["UITEST_OFFLINE"] == "1" { return UITestNetworkMonitor(connectionType: .none) }
+        if environment["UITEST_WIFI"] == "1" { return UITestNetworkMonitor(connectionType: .wifi) }
+        return nil
+    }
+
+    let connectionType: ConnectionType
+    let isExpensive = false
+    let isConstrained = false
+    var isConnected: Bool { connectionType != .none }
+    var statusText: String { isConnected ? connectionType.displayName : "No Connection" }
+
+    private init(connectionType: ConnectionType) {
+        self.connectionType = connectionType
+    }
+
+    func startMonitoring() {}
+    func stopMonitoring() {}
+}
+#endif
