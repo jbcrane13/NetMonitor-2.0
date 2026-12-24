@@ -5,8 +5,8 @@ import UIKit
 /// points: `DeviceDiscoveryService` (a finished scan, or a published one retracted before it was
 /// saved) and the UI-test discovery's path-change seam. One coalesced replacement once the path is
 /// quiet, in the foreground only, at most `ReplacementScans.maxAttempts` per chain; an attempt the
-/// app couldn't start (it left the foreground) isn't spent. A chain starts again only after rows are
-/// reconciled (`scanSaved()`).
+/// app couldn't start (it left the foreground, or its network for cellular) isn't spent. A chain starts again only after rows are
+/// reconciled (`scanSaved(_:)`).
 @MainActor
 final class ScanRecovery {
     static let shared = ScanRecovery(
@@ -15,10 +15,12 @@ final class ScanRecovery {
     )
 
     private let replacements: ReplacementScans
-    private let isActive: @MainActor () -> Bool
+    let isActive: @MainActor () -> Bool
     /// Scans a network: the manual network a dropped scan scanned, or, with nil, the network the
-    /// phone is on now. Set by the app at launch.
-    var rescan: (@MainActor (NetworkProfile?) -> Void)?
+    /// phone is on now; false when there is none to scan. Set by the app at launch.
+    var rescan: (@MainActor (NetworkProfile?) -> Bool)?
+    /// The manual network the waiting replacement is of; nil for the network the phone is on.
+    private var waitingFor: UUID?
     /// Set while a replacement is being started, for the UI-test discovery's path-change seam.
     private var startingReplacement = false
 
@@ -56,16 +58,20 @@ final class ScanRecovery {
     func scanDropped(_ profile: NetworkProfile?) {
         guard isActive(), rescan != nil else { return }
         let target = profile.flatMap { $0.isLocal && $0.discoveryMethod == .auto ? nil : $0 }
+        if !replacements.isWaiting {
+            waitingFor = target?.id
+        }
         replacements.scanDropped { [weak self] in
-            guard let self, isActive(), let rescan else { return false }
+            guard let self, isActive(), let rescan, rescan(target) else { return false }
             startingReplacement = true
-            rescan(target)
             return true
         }
     }
 
-    /// A scan's rows were reconciled: a new chain.
-    func scanSaved() {
+    /// A scan's rows were reconciled, those of `networks`: a new chain, unless a manual network it
+    /// didn't cover still waits for its replacement.
+    func scanSaved(_ networks: Set<UUID>) {
+        if replacements.isWaiting, let waitingFor, !networks.contains(waitingFor) { return }
         replacements.reset()
     }
 }

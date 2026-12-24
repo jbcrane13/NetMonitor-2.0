@@ -47,6 +47,9 @@ final class AppEnvironment {
     /// The network health samples belong to (#491 S5): the local network only while it is
     /// connected, never the active profile. Under `UITEST_FAKE_DEVICES`, the UI-test network.
     let connectedNetworkProfileID: @MainActor () -> UUID?
+    /// The automatic device scans (#718), shared by the app's launch and foreground return and the
+    /// Map so their overlapping requests are one scan.
+    let discoveryRefresh: DiscoveryRefresh
 
     // MARK: - Init
 
@@ -62,7 +65,8 @@ final class AppEnvironment {
         scanScheduler: any ScanSchedulerServiceProtocol,
         insight: RoutedInsightService = PhoneInsight.routed,
         currentNetworkProfileID: @escaping @MainActor () -> UUID? = { nil },
-        connectedNetworkProfileID: @escaping @MainActor () -> UUID? = { nil }
+        connectedNetworkProfileID: @escaping @MainActor () -> UUID? = { nil },
+        discoveryRefresh: DiscoveryRefresh? = nil
     ) {
         self.networkMonitor = networkMonitor
         self.deviceDiscovery = deviceDiscovery
@@ -76,6 +80,7 @@ final class AppEnvironment {
         self.insight = insight
         self.currentNetworkProfileID = currentNetworkProfileID
         self.connectedNetworkProfileID = connectedNetworkProfileID
+        self.discoveryRefresh = discoveryRefresh ?? DiscoveryRefresh(discovery: deviceDiscovery)
     }
 
     // MARK: - Factories
@@ -101,9 +106,10 @@ final class AppEnvironment {
                 NetworkProfileManager.detectActiveProfiles().isEmpty ? nil : NetworkProfileManager.savedLocalProfile()?.id
             }
         }
+        let discovery: any DeviceDiscoveryServiceProtocol = fake ? UITestFakeDiscoveryService.shared : DeviceDiscoveryService.shared
         return AppEnvironment(
             networkMonitor: NetworkMonitorService.shared,
-            deviceDiscovery: fake ? UITestFakeDiscoveryService.shared : DeviceDiscoveryService.shared,
+            deviceDiscovery: discovery,
             macConnection: MacConnectionService.shared,
             publicIP: publicIPService(),
             wifiInfo: WiFiInfoService(),
@@ -112,7 +118,16 @@ final class AppEnvironment {
             eventService: NetworkEventService.shared,
             scanScheduler: ScanSchedulerService.shared,
             currentNetworkProfileID: networkID,
-            connectedNetworkProfileID: connectedNetworkID
+            connectedNetworkProfileID: connectedNetworkID,
+            // The UI-test discovery names no network in its scans and never touches the host's.
+            discoveryRefresh: DiscoveryRefresh(
+                discovery: discovery,
+                network: { fake ? nil : CurrentNetwork.detected() },
+                detectsSubnet: { fake || NetworkUtilities.detectLocalIPv4Network() != nil },
+                now: { Date().addingTimeInterval(UITestBootstrap.addedScanAge) },
+                // Drops the old network's devices and lets its scan wind down first (#359).
+                rescan: { await DeviceDiscoveryService.shared.rescanAfterNetworkChange(profile: $0, scans: $1) }
+            )
         )
     }
 

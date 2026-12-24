@@ -48,7 +48,23 @@ final class ShortcutsWiFiProvider {
 
     // MARK: - Init
 
-    init() {}
+    private let bridge: WiFiReadingBridge
+    private let foregroundReturn: ForegroundReturn
+    /// Opens the shortcut's URL; false when it can't be opened.
+    private let openShortcut: @MainActor (URL) async -> Bool
+
+    init(
+        bridge: WiFiReadingBridge = .shared,
+        foregroundReturn: ForegroundReturn = .shared,
+        openShortcut: @escaping @MainActor (URL) async -> Bool = { url in
+            guard UIApplication.shared.canOpenURL(url) else { return false }
+            return await UIApplication.shared.open(url)
+        }
+    ) {
+        self.bridge = bridge
+        self.foregroundReturn = foregroundReturn
+        self.openShortcut = openShortcut
+    }
 
     // MARK: - Public API
 
@@ -58,7 +74,17 @@ final class ShortcutsWiFiProvider {
     /// Timeout defaults to 10 seconds — the 9-action shortcut plus app-switch
     /// overhead can take 2–5 s on a fresh run, so 10 s gives a safety margin.
     /// Success path resolves immediately when the bridge publishes.
+    ///
+    /// Coming back from the trip is neither a network join nor a reason to scan when it brought a
+    /// reading, so ``ForegroundReturn`` hears of the trip before the app leaves and when it is over.
     func fetchWiFiSignal(timeout: TimeInterval = ShortcutsWiFiProvider.defaultTimeout) async throws -> ShortcutsWiFiReading? {
+        foregroundReturn.shortcutsTripBegan()
+        let reading = await runShortcut(timeout: timeout)
+        foregroundReturn.shortcutsTripEnded(withReading: reading != nil)
+        return reading
+    }
+
+    private func runShortcut(timeout: TimeInterval) async -> ShortcutsWiFiReading? {
         // Clear any stale reading from the shared container
         clearSharedReading()
 
@@ -68,22 +94,15 @@ final class ShortcutsWiFiProvider {
             return nil
         }
 
-        // Check if Shortcuts URL scheme can be opened
-        guard UIApplication.shared.canOpenURL(shortcutURL) else {
-            isAvailable = false
-            return nil
-        }
-
         // Open the Shortcut
-        let opened = await UIApplication.shared.open(shortcutURL)
-        guard opened else {
+        guard await openShortcut(shortcutURL) else {
             isAvailable = false
             return nil
         }
 
         // Await the in-process bridge. The AppIntent's perform() will call
         // WiFiReadingBridge.shared.publish(_:) which resolves this immediately.
-        let reading = await WiFiReadingBridge.shared.waitForReading(timeout: timeout)
+        let reading = await bridge.waitForReading(timeout: timeout)
 
         if let reading {
             isAvailable = true

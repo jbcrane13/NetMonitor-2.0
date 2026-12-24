@@ -160,28 +160,9 @@ struct ReviewPromptHookTests {
 
     @Test func networkMapForcedScansPromptOnTheThirdScan() async {
         let harness = Harness()
-        let vm = NetworkMapViewModel(
-            deviceDiscoveryService: MockDeviceDiscoveryService(),
-            gatewayService: MockGatewayService(),
-            bonjourService: MockBonjourDiscoveryService(),
-            macConnectionService: MockMacConnectionService(),
-            networkProfileManager: profileManager(harness),
-            pingService: MockPingService(),
-            userDefaults: harness.defaults,
-            reviewPrompt: harness.policy
-        )
-
-        for _ in 0..<3 { await vm.startScan(forceRefresh: true) }
-
-        #expect(harness.prompts == 1)
-    }
-
-    @Test func networkMapCachedResultsDoNotCountAsAScan() async {
-        let harness = Harness()
+        // A scan counts once it has run to the end.
         let discovery = MockDeviceDiscoveryService()
-        discovery.discoveredDevices = [
-            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
-        ]
+        discovery.stampsCompletedScans = true
         let vm = NetworkMapViewModel(
             deviceDiscoveryService: discovery,
             gatewayService: MockGatewayService(),
@@ -193,9 +174,56 @@ struct ReviewPromptHookTests {
             reviewPrompt: harness.policy
         )
 
-        for _ in 0..<3 { await vm.startScan(forceRefresh: false) }
+        for _ in 0..<3 { await vm.startScan() }
+
+        #expect(harness.prompts == 1)
+    }
+
+    /// As `networkMapCachedResultsDoNotCountAsAScan` did before #718 replaced the cached-results
+    /// rule: opening the Map onto a fresh scan starts none, and counts none.
+    @Test func networkMapEntriesOntoAFreshScanDoNotCountAsAScan() async {
+        let harness = Harness()
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanDate = Date()
+        discovery.discoveredDevices = [
+            DiscoveredDevice(ipAddress: "192.168.1.50", latency: 5.0, discoveredAt: Date())
+        ]
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: profileManager(harness),
+            pingService: MockPingService(),
+            userDefaults: harness.defaults,
+            reviewPrompt: harness.policy,
+            discoveryRefresh: DiscoveryRefresh(discovery: discovery, network: { nil })
+        )
+
+        for _ in 0..<3 { await vm.enterMap() }
 
         #expect(discovery.scanCallCount == 0)
+        #expect(harness.prompts == 0)
+    }
+
+    /// A Map scan that does not run to the end (stopped, or never started) counts none either.
+    @Test func networkMapScansThatDoNotCompleteDoNotCountAsAScan() async {
+        let harness = Harness()
+        let discovery = MockDeviceDiscoveryService()
+        let vm = NetworkMapViewModel(
+            deviceDiscoveryService: discovery,
+            gatewayService: MockGatewayService(),
+            bonjourService: MockBonjourDiscoveryService(),
+            macConnectionService: MockMacConnectionService(),
+            networkProfileManager: profileManager(harness),
+            pingService: MockPingService(),
+            userDefaults: harness.defaults,
+            reviewPrompt: harness.policy
+        )
+
+        for _ in 0..<3 { await vm.startScan() }
+
+        #expect(discovery.scanCallCount == 3)
         #expect(harness.prompts == 0)
     }
 

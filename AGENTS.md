@@ -265,6 +265,7 @@ Cross-platform patterns:
 
 - **iPad sidebar:** `iPadSidebar` has NETWORK (name, ACTIVE badge, device count, gateway latency) and NAVIGATE sections, reading from the shared `DashboardViewModel` (`connectionTypeIcon`, `networkName`, `gatewayLatency`).
 - **Tool navigation:** tool views are pushed via `NavigationLink(value:)` inside `ToolsView`'s `NavigationStack`. Destination views apply toolbar modifiers directly to their body; a second `NavigationStack` inside one silently swallows the push on iOS 18+.
+- **Automatic device scans (#718, #709):** `DiscoveryRefresh` (one per `AppEnvironment`) starts these automatic scans: a cold launch in the foreground, each return from the background, a network change, the replacement for a dropped scan, and Map entry when the last completed scan is at least five minutes old or was of another network. It never scans the phone's own network when there is no local one or only cellular. Route any new automatic scan through it, and a scan someone asks for in the app through its `scanned(_:)`: the discovery service ignores a scan asked for while one runs. `ForegroundReturn` decides what a return is. **Exception (#569, open):** a return that brings back a Shortcuts Wi-Fi reading the app asked for is neither a join nor a scan, unless the phone is now on another network. UI tests opt in with `UITEST_FAKE_DEVICES=1` plus `UITEST_LAUNCH_SCAN=1` or `UITEST_RETURN_SCAN=1`; `UITEST_SCAN_AGE=<seconds>` ages the last scan.
 
 ## View-directory docs
 
