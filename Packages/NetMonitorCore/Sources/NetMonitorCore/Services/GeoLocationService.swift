@@ -17,6 +17,11 @@ public actor GeoLocationService: GeoLocationServiceProtocol {
     public func lookup(ip: String) async throws -> GeoLocation {
         let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // Only a global address is ever sent to the provider. A traced hop on this device's own
+        // network (the router, a LAN device, a carrier-NAT hop, loopback) has no place on a map,
+        // and its address is nobody else's business.
+        guard NetworkUtilities.isGlobalAddress(cleanIP) == true else { throw GeoLocationError.notPublic }
+
         if let cached = cache[cleanIP] {
             return cached
         }
@@ -89,11 +94,14 @@ private struct IPAPIResponse: Decodable {
 public enum GeoLocationError: Error, LocalizedError {
     case lookupFailed(String)
     case httpError
+    /// The address isn't on the public internet, so nothing was asked.
+    case notPublic
 
     public var errorDescription: String? {
         switch self {
         case .lookupFailed(let msg): return "Geolocation lookup failed: \(msg)"
         case .httpError: return "HTTP error from geolocation service"
+        case .notPublic: return "This address isn't on the public internet, so it has no location"
         }
     }
 }
