@@ -89,14 +89,35 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         guard !Task.isCancelled else { return }
         // Includes browsing, leaving headroom to publish before the engine cancels the phase.
         let cutoff = timing.now() + timing.workBudget
-        await onProgress(0.0)
+        let updates = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Deliver progress in order, but let DNS work and publication proceed while a callback is suspended.
+        async let delivery: Void = Self.deliverProgress(updates.stream, to: onProgress)
+        await discover(context: context, accumulator: accumulator, cutoff: cutoff, progress: updates.continuation)
+        updates.continuation.finish()
+        await delivery
+    }
 
+    private static func deliverProgress(_ updates: AsyncStream<Double>, to onProgress: @Sendable (Double) async -> Void) async {
+        guard !Task.isCancelled else { return }
+        await onProgress(0.0)
+        for await progress in updates {
+            guard !Task.isCancelled else { return }
+            await onProgress(progress)
+        }
+    }
+
+    private func discover(
+        context: ScanContext,
+        accumulator: ScanAccumulator,
+        cutoff: ContinuousClock.Instant,
+        progress: AsyncStream<Double>.Continuation
+    ) async {
         guard await waitForServices() else {
             await stopProvider?()
             return
         }
 
-        await onProgress(0.3)
+        progress.yield(0.3)
 
         // Get discovered services
         let allServices = await serviceProvider()
@@ -107,7 +128,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         let capped = Array(unique.filter { !Self.isTXTOnly($0) }.prefix(maxResolves))
         guard !capped.isEmpty else {
             await stopProvider?()
-            await onProgress(1.0)
+            progress.yield(1.0)
             return
         }
 
@@ -130,7 +151,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             ) { found in
                 resolved += 1
                 devices += found
-                await onProgress(0.3 + 0.6 * Double(resolved) / Double(max(total, 1)))
+                progress.yield(0.3 + 0.6 * Double(resolved) / Double(total))
             }
         } onCancel: {
             addressCache.cancelAll()
@@ -172,7 +193,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         await accumulator.upsertAnsweredDevices(completed)
         await stopProvider?()
         if !Task.isCancelled {
-            await onProgress(1.0)
+            progress.yield(1.0)
         }
     }
 
@@ -227,8 +248,13 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
                     resolver: resolver,
                     addressResolver: addressResolver
                 )
-            } ?? []
-        }, onResult: onResult)
+            }
+        }, onResult: { found in
+            // An expired lookup did not complete. A completed lookup may still return no devices.
+            if let found {
+                await onResult(found)
+            }
+        })
     }
 
     // MARK: - Resolution helpers

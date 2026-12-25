@@ -76,8 +76,8 @@ struct BonjourScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = BonjourProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         #expect(await accumulator.isEmpty)
@@ -123,8 +123,8 @@ struct BonjourScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = BonjourProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         // Both services resolved to an address, and the filter rejected it. (Services resolve
@@ -183,8 +183,8 @@ struct BonjourScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = BonjourProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         #expect(await calls.resolves == ["Device|_http._tcp."], "three copies of one service resolve once")
@@ -234,8 +234,8 @@ struct BonjourScanPhaseTests {
         let accumulator = ScanAccumulator()
         let collector = BonjourProgressCollector()
 
-        await phase.execute(context: context, accumulator: accumulator) { p in
-            await collector.append(p)
+        await phase.execute(context: context, accumulator: accumulator) { progress in
+            await collector.append(progress)
         }
 
         #expect(await calls.resolves.count == 1)
@@ -305,40 +305,47 @@ struct BonjourScanPhaseTests {
         #expect(await accumulator.isEmpty)
     }
 
-    // MARK: - Helpers
+}
 
-    /// A phase with recorded stubs for every DNS-SD step. Each service resolves to the host
-    /// `<name>.local.`, and every host looks up to the TEST-NET-2 address 198.51.100.7, which the
-    /// tests' filters reject or admit as they need. No call reaches mDNSResponder or DNS.
-    private func makeOfflinePhase(
-        services: [BonjourServiceInfo],
-        stopProvider: (@Sendable () async -> Void)? = nil,
-        calls: BonjourCallLog
-    ) -> BonjourScanPhase {
-        BonjourScanPhase(
-            serviceProvider: { services },
-            stopProvider: stopProvider,
-            resolver: { service in
-                await calls.resolved(service.name + "|" + service.type)
-                return BonjourResolution(hostTarget: service.name.lowercased() + ".local.", port: 80)
-            },
-            addressResolver: { host in
-                await calls.lookedUp(host)
-                return ["198.51.100.7"]
-            },
-            deviceInfoQuery: { name in
-                await calls.queried(name)
-                return nil
-            }
-        )
+/// Stubs all DNS-SD stages. A test can replace any one of them to hold or reject a reply.
+func makeOfflinePhase(
+    services: [BonjourServiceInfo],
+    stopProvider: (@Sendable () async -> Void)? = nil,
+    calls: BonjourCallLog = BonjourCallLog(),
+    resolver: BonjourScanPhase.Resolver? = nil,
+    addressResolver: (@Sendable (String) async -> [String])? = nil,
+    deviceInfoQuery: (@Sendable (String) async -> String?)? = nil,
+    timing: BonjourScanPhase.Timing = .init()
+) -> BonjourScanPhase {
+    let resolve: BonjourScanPhase.Resolver = resolver ?? { service in
+        BonjourResolution(hostTarget: service.name.lowercased() + ".local.", port: 80)
     }
+    let lookup: @Sendable (String) async -> [String] = addressResolver ?? { _ in ["198.51.100.7"] }
+    let query: @Sendable (String) async -> String? = deviceInfoQuery ?? { _ in nil }
+    return BonjourScanPhase(
+        serviceProvider: { services },
+        stopProvider: stopProvider,
+        resolver: { service in
+            await calls.resolved(service.name + "|" + service.type)
+            return await resolve(service)
+        },
+        addressResolver: { host in
+            await calls.lookedUp(host)
+            return await lookup(host)
+        },
+        deviceInfoQuery: { name in
+            await calls.queried(name)
+            return await query(name)
+        },
+        timing: timing
+    )
 }
 
 // MARK: - Test helpers
 
 private actor BonjourProgressCollector {
     private var _values: [Double] = []
-    func append(_ v: Double) { _values.append(v) }
+    func append(_ progress: Double) { _values.append(progress) }
     var values: [Double] { _values }
 }
 
@@ -349,7 +356,7 @@ private actor BonjourStopFlag {
 }
 
 /// What the stubbed DNS-SD steps were asked, in call order.
-private actor BonjourCallLog {
+actor BonjourCallLog {
     private(set) var resolves: [String] = []
     private(set) var lookups: [String] = []
     private(set) var queries: [String] = []
