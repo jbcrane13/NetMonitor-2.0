@@ -32,8 +32,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         "_raop._tcp",
     ]
 
-    /// Tier 2: remaining types — browsed after a short delay to reduce
-    /// initial resource pressure during the critical scan window.
+    /// Tier 2: the remaining types start after 0.5 s so quiet scans can see them (ADR-006).
     private static let tier2ServiceTypes = [
         "_afpovertcp._tcp",
         "_printer._tcp",
@@ -115,10 +114,8 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 addBrowser(for: type, generation: gen)
             }
 
-            // Tier 2: browse remaining types after 3-second delay
-            tier2Task = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, let self, self.generation == gen else { return }
+            tier2Task = Self.scheduleLaterTypes { [weak self] in
+                guard let self, self.generation == gen else { return }
                 for type in Self.tier2ServiceTypes {
                     self.addBrowser(for: type, generation: gen)
                 }
@@ -130,6 +127,17 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 guard !Task.isCancelled, let self, self.generation == gen else { return }
                 self.finishStream()
             }
+        }
+    }
+
+    static func scheduleLaterTypes(
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        start: @escaping @MainActor @Sendable () -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            try? await sleep(.milliseconds(500))
+            guard !Task.isCancelled else { return }
+            start()
         }
     }
 
