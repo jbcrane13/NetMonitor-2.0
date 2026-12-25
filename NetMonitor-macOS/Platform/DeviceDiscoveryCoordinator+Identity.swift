@@ -110,7 +110,6 @@ extension DeviceDiscoveryCoordinator {
     private func endProbeRun(_ run: Int) {
         guard run == probeRun else { return }
         isProbing = false
-        bonjourScanner.stopDiscovery()
         Task { @MainActor [weak self] in self?.runQueuedScanIfFree() }
     }
 
@@ -135,10 +134,11 @@ extension DeviceDiscoveryCoordinator {
         // Names come from Bonjour as in a scan: on macOS 27 there are no MACs, so the gateway's name is
         // the only anchor.
         bonjourScanner.startDiscovery()
-        // Only the latest probe's engine may stop the shared browser. A controller's inventory may be
-        // another site's (a reachable UniFi controller of the old one): the probe matches only what
-        // this network answers.
-        let full = makePipeline { [weak self] in self?.probeRun == run }
+        let browse = bonjourScanner.generation
+        defer { bonjourScanner.stopDiscovery(generation: browse) }
+        // A controller's inventory may be another site's (a reachable UniFi controller of the old
+        // one): the probe matches only what this network answers.
+        let full = makePipeline(stopping: browse)
         let pipeline = ScanPipeline(steps: full.steps.compactMap { step in
             let phases = step.phases.filter { $0.id != .unifiInventory }
             return phases.isEmpty ? nil : ScanPipeline.Step(phases: phases, concurrent: step.concurrent)

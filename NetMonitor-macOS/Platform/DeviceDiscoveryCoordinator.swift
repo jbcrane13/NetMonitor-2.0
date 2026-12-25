@@ -91,6 +91,8 @@ final class DeviceDiscoveryCoordinator {
     let reconcilerFetch: @MainActor (ModelContext) throws -> [LocalDevice]
 
     private(set) var scanTask: Task<Void, Never>?
+    /// The Bonjour browse the latest scan started: scans stop only their own (#842).
+    private var scanBrowse: UInt64?
 
     /// Set once per scan the first time the engine reports progress from one of the four
     /// enrichment phases — gates the single sparse merge at the discovery→enrichment
@@ -114,7 +116,7 @@ final class DeviceDiscoveryCoordinator {
 
     /// The identification probe is running: it shares the Bonjour browser, so no scan starts meanwhile.
     var isProbing = false
-    /// The latest identification probe's run: only it ends the run (the Bonjour browser, `isProbing`).
+    /// The latest identification probe's run: only it ends the run (`isProbing`).
     var probeRun = 0
     /// A manual network's scan asked for while the probe ran: it runs, for that network, when the probe ends (#645).
     var queuedManual: NetworkProfile?
@@ -219,7 +221,6 @@ final class DeviceDiscoveryCoordinator {
 
         let context = makeScanContext()
         let bonjourScannerRef = bonjourScanner
-        let pipeline = makePipeline()
 
         scanTask = Task {
             defer {
@@ -231,7 +232,10 @@ final class DeviceDiscoveryCoordinator {
                 try Task.checkCancellation()
 
                 bonjourScannerRef.startDiscovery()
-                defer { bonjourScannerRef.stopDiscovery() }
+                let browse = bonjourScannerRef.generation
+                scanBrowse = browse
+                defer { bonjourScannerRef.stopDiscovery(generation: browse) }
+                let pipeline = makePipeline(stopping: browse)
 
                 let engine = ScanEngine()
                 let accumulatorRef = engine.accumulator
@@ -390,7 +394,9 @@ final class DeviceDiscoveryCoordinator {
         cancelSuggestions()
         scanTask?.cancel()
         scanTask = nil
-        bonjourScanner.stopDiscovery()
+        if let scanBrowse {
+            bonjourScanner.stopDiscovery(generation: scanBrowse)
+        }
         isScanning = false
     }
 
@@ -658,9 +664,9 @@ final class DeviceDiscoveryCoordinator {
     /// do — both platforms share `NetworkProfile` and `NetworkUtilities` in NetMonitorCore.
     /// `requiredInterfaceType` is `nil` (any interface): unlike iOS, a wired Mac must still
     /// be able to discover devices (D15).
-    /// The scan's pipeline, fed by this coordinator's Bonjour browser and services. `stopsBonjour`
-    /// says whether its Bonjour phase may still stop the shared browser: an obsolete probe's may not.
-    func makePipeline(stopsBonjour: @escaping @MainActor @Sendable () -> Bool = { true }) -> ScanPipeline {
+    /// The scan's pipeline, fed by this coordinator's Bonjour browser and services. Its Bonjour phase
+    /// stops only `browse`, the one its scan or probe started: a late phase must not stop a newer one.
+    func makePipeline(stopping browse: UInt64) -> ScanPipeline {
         let bonjourScannerRef = bonjourScanner
         let bonjourProvider: @Sendable () async -> [BonjourServiceInfo] = {
             await MainActor.run {
@@ -670,11 +676,7 @@ final class DeviceDiscoveryCoordinator {
             }
         }
         let bonjourStop: @Sendable () async -> Void = {
-            await MainActor.run {
-                if stopsBonjour() {
-                    bonjourScannerRef.stopDiscovery()
-                }
-            }
+            await MainActor.run { bonjourScannerRef.stopDiscovery(generation: browse) }
         }
         let nameResolverRef = nameResolver
         return pipelineFactory(ScanPipelineInputs(
