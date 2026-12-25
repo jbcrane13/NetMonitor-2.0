@@ -228,20 +228,19 @@ struct DiscoveryDeadlineTests {
         let weight = 1.0
         let started: StartedScans
         let initialStore: HeldStore
+        let interveningStore: HeldStore
         let interveningScan: HeldCallback
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
             guard let address = context.hosts.first else { return }
             started.append(address)
             if address == "192.0.2.1" {
-                // A task that starts on the hold's own thread. An executor preference alone isn't
-                // enough: a call to an idle actor stays on the thread it is made from.
-                await Task(executorPreference: initialStore.executor) {
-                    await accumulator.hold(until: initialStore)
-                }.value
+                await initialStore.hold(accumulator).value
             }
             if address == "192.0.2.17" {
+                let hold = interveningStore.hold(accumulator)
                 await interveningScan.wait()
+                await hold.value
             }
             await accumulator.upsert(FixturePhase.device(address))
             await onProgress(1)
@@ -264,7 +263,8 @@ struct DiscoveryDeadlineTests {
     /// starts another. The newest change must cancel that one too, or its own scan is refused.
     ///
     /// The first scan is held open so that the other scan's phase really starts: a scan started as
-    /// the first one ends is cancelled before its phase runs.
+    /// the first one ends is cancelled before its phase runs. The other scan is held open too, once
+    /// cancelled, until the older change has given up: it must neither wait for that scan nor start one.
     @Test(.timeLimit(.minutes(1)))
     func latestNetworkChangeScansLastWhenAnotherScanStartsDuringCancellation() async throws {
         let suite = "discovery-latest-network-\(UUID())"
@@ -277,6 +277,8 @@ struct DiscoveryDeadlineTests {
         let started = StartedScans()
         let initialStore = HeldStore()
         defer { initialStore.release() }
+        let interveningStore = HeldStore()
+        defer { interveningStore.release() }
         let interveningHold = HeldCallback()
         let fallback = releaseEventually([interveningHold])
         defer { fallback.cancel() }
@@ -285,7 +287,9 @@ struct DiscoveryDeadlineTests {
         let service = DeviceDiscoveryService(
             userDefaults: defaults, joinClock: joinClock, postScanDeadline: .seconds(1), enrich: { _, _, _ in }
         ) { _, _ in
-            let phase = NetworkChangePhase(started: started, initialStore: initialStore, interveningScan: interveningHold)
+            let phase = NetworkChangePhase(
+                started: started, initialStore: initialStore, interveningStore: interveningStore, interveningScan: interveningHold
+            )
             return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
         }
 
@@ -311,20 +315,25 @@ struct DiscoveryDeadlineTests {
         service.stopScan()
         let interveningScan = Task { await service.scanNetwork(profile: intervening) }
         try #require(await becomesTrue { await interveningHold.started })
+        try #require(await becomesTrue { interveningStore.isHeld })
+        try #require(interveningStore.heldOnOwnThread, "The hold must not block one of Swift's shared threads")
         #expect(service.isScanning)
         #expect(await !interveningHold.cancelled)
         #expect(started.all == ["192.0.2.1", "192.0.2.17"])
 
         initialStore.release()
         #expect(await becomesTrue { await interveningHold.cancelled }, "The newest change cancels the scan in between")
+        #expect(await ends(olderChange), "The older change doesn't wait for the scan in between")
+        #expect(service.isScanning, "The older change must not reset the service or start its own scan")
+        interveningStore.release()
         #expect(await ends(newerChange))
         #expect(await !interveningHold.released)
         await interveningHold.release()
         #expect(await ends(interveningScan))
-        #expect(await ends(olderChange))
         #expect(await ends(initialScan))
 
         #expect(!initialStore.timedOut)
+        #expect(!interveningStore.timedOut)
         #expect(started.all == ["192.0.2.1", "192.0.2.17", "203.0.113.1"])
         #expect(service.completedScanToken?.networkID == newer.id)
         #expect(service.completedScanDevices.map(\.ipAddress) == ["203.0.113.1"])
@@ -374,6 +383,14 @@ private final class HeldStore: Sendable {
     var isHeld: Bool { state.withLock { $0.isHeld } }
     var timedOut: Bool { state.withLock { $0.timedOut } }
     var heldOnOwnThread: Bool { state.withLock { $0.onOwnThread } }
+
+    /// Starts holding `store`, on a task that starts on the hold's own thread. An executor preference
+    /// alone isn't enough: a call to an idle actor stays on the thread it is made from.
+    func hold(_ store: ScanAccumulator) -> Task<Void, Never> {
+        Task(executorPreference: executor) {
+            await store.hold(until: self)
+        }
+    }
 
     func release() {
         semaphore.signal()

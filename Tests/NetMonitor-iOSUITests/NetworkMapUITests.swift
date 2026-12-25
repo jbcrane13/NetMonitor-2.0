@@ -312,12 +312,15 @@ final class ScanDeadlineUITests: IOSUITestCase {
         // Each fixture scan finds one new address, so its row shows which scan the Map lists.
         scan.tap()
         requireAppears(scanning, timeout: 10, after: "starting a scan", "The scan should start")
-        let interruptedRow = try XCTUnwrap(newRow(since: rowsBeforeScan), "The running scan should show its device")
+        let interruptedRow = try requireNewRow(since: rowsBeforeScan, after: "the scan starting", "The running scan should show its device")
         XCTAssertTrue(scanning.exists, "The scan should still be running when the user leaves")
         XCUIDevice.shared.press(.home)
         requireNoAlert(after: "going to the Home Screen")
         app.activate()
-        requireAppears(scan, timeout: 20, after: "returning to the app", "Scan should become available after returning")
+        // Seen running on both sides of the trip, so the user really came back to it. The fixture's
+        // deadline ends each scan 8 s after it finds its device: a slower trip fails here.
+        requireAppears(scanning, timeout: 2, after: "returning to the app", "The scan should still be running when the user returns")
+        requireAppears(scan, timeout: 20, after: "the interrupted scan", "Scan should become available after returning")
         attachScreenshot("interrupted-scan-ended")
         let rowsAfterReturn = fixtureRows
         XCTAssertTrue(rowsAfterReturn.isSubset(of: [interruptedRow]), "Only the interrupted scan's device may be listed: \(rowsAfterReturn)")
@@ -334,13 +337,15 @@ final class ScanDeadlineUITests: IOSUITestCase {
             app.tabBars.buttons["Map"].tap()
         }
 
-        requireExists(scan, message: "The Map should offer another scan").tap()
+        requireAppears(scan, timeout: 5, after: "opening the Map", "The Map should offer another scan")
+        scan.tap()
         requireAppears(scanning, timeout: 10, after: "starting another scan", "Another scan should start")
-        let nextRow = try XCTUnwrap(newRow(since: rowsBeforeScan.union([interruptedRow])), "The next scan should show its own device")
+        let nextRow = try requireNewRow(
+            since: rowsBeforeScan.union([interruptedRow]), after: "the second scan starting", "The next scan should show its own device"
+        )
         requireAppears(scan, timeout: 20, after: "the second scan", "The second scan should finish")
         attachScreenshot("scan-completed-after-return")
         requireSaved(nextRow, "The next scan should finish")
-        requireNoAlert(after: "opening the device list")
     }
 
     /// The check the scan test relies on, shown on an alert of the app's own. A system prompt isn't
@@ -391,31 +396,39 @@ final class ScanDeadlineUITests: IOSUITestCase {
         if !list.waitForExistence(timeout: 2) {
             let card = app.buttons["dashboard_link_devices"]
             scrollToElement(card)
-            requireExists(card, timeout: 10, message: "The devices card should exist").tap()
+            requireAppears(card, timeout: 10, after: "opening the Dashboard", "The devices card should exist")
+            card.tap()
             if !list.waitForExistence(timeout: 5) {
-                // Seen once in a run: the tap opened nothing. Keep what was on screen, then try again.
-                attachScreenshot("device-list-did-not-open")
+                requireNoAlert(after: "tapping the devices card")
+                // Seen once in a run: the tap opened nothing. Say so in the log, then try again.
+                XCTContext.runActivity(named: "RETRY: the first tap on the devices card opened nothing") { _ in
+                    attachScreenshot("device-list-did-not-open")
+                }
                 card.tap()
             }
-            requireExists(list, timeout: 10, message: "The device list should open")
+            requireAppears(list, timeout: 10, after: "tapping the devices card", "The device list should open")
         }
         let address = mapRow.replacingOccurrences(of: "networkMap_row_", with: "").replacingOccurrences(of: ".", with: "_")
         let device = app.byID("deviceList_row_device_\(address)")
-        requireExists(device, timeout: 10, message: "\(message): the device list should show \(address)")
+        requireAppears(device, timeout: 10, after: "opening the device list", "\(message): the device list should show \(address)")
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "Online, last seen"), object: device)
         let result = XCTWaiter().wait(for: [saved], timeout: 10)
+        requireNoAlert(after: "waiting for a saved device")
         XCTAssertEqual(result, .completed, "\(message) and save its device: \(device.value as? String ?? "")")
         attachScreenshot("saved-\(address)")
     }
 
-    /// The first fixture row that isn't in `rows`, once there is one.
-    private func newRow(since rows: Set<String>) -> String? {
+    /// The first fixture row that isn't in `rows`, once there is one. Like ``requireAppears``, it looks
+    /// for a system alert before it reports a missing row.
+    private func requireNewRow(since rows: Set<String>, after step: String, _ message: String) throws -> String {
         let deadline = Date().addingTimeInterval(5)
-        repeat {
-            if let row = fixtureRows.subtracting(rows).first { return row }
+        var row = fixtureRows.subtracting(rows).first
+        while row == nil, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        } while Date() < deadline
-        return nil
+            row = fixtureRows.subtracting(rows).first
+        }
+        requireNoAlert(after: step)
+        return try XCTUnwrap(row, message)
     }
 
     private func attachScreenshot(_ name: String) {
