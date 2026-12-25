@@ -33,14 +33,11 @@ private final class MockNetworkHealthScoreService: NetworkHealthScoreServiceProt
 /// Holds every calculation until `release()`.
 private final class HeldNetworkHealthScoreService: NetworkHealthScoreServiceProtocol, Sendable {
     private struct State {
-        var calculateCallCount = 0
         var isReleased = false
         var waiting: [CheckedContinuation<Void, Never>] = []
     }
 
     private let state = Mutex(State())
-
-    var calculateCallCount: Int { state.withLock { $0.calculateCallCount } }
 
     func update(
         latencyMs: Double?,
@@ -54,7 +51,6 @@ private final class HeldNetworkHealthScoreService: NetworkHealthScoreServiceProt
     func calculateScore() async -> NetworkHealthScore {
         await withCheckedContinuation { continuation in
             let isReleased = state.withLock { state in
-                state.calculateCallCount += 1
                 if !state.isReleased {
                     state.waiting.append(continuation)
                 }
@@ -204,23 +200,29 @@ struct NetworkHealthScoreViewModelRefreshTests {
         // Held, so the first refresh is still running when the second is asked for.
         let service = HeldNetworkHealthScoreService()
         defer { service.release() }
+        // Every refresh reads the current network once, in its first main-actor turn.
+        var started = 0
         let vm = NetworkHealthScoreViewModel(
             service: service,
             pingService: MockPingServiceForHealth(),
-            networkMonitor: MockNetworkMonitor()
+            networkMonitor: MockNetworkMonitor(),
+            currentNetworkProfileID: {
+                started += 1
+                return nil
+            }
         )
         vm.refresh()
-        await waitUntil({ service.calculateCallCount == 1 }, timeout: stallTolerance)
+        await waitUntil({ started == 1 }, timeout: stallTolerance)
         try #require(vm.isCalculating)
         vm.refresh()
-        // An absence check: a second calculation would start within a few milliseconds.
-        await waitUntil({ service.calculateCallCount == 2 }, timeout: .milliseconds(200))
-        #expect(service.calculateCallCount == 1)
+        // The main actor runs its work in order, so a second refresh would start before this does.
+        await Task { @MainActor in }.value
+        #expect(started == 1)
 
         service.release()
         await waitUntil({ vm.lastUpdated != nil }, timeout: stallTolerance)
         #expect(vm.lastUpdated != nil)
-        #expect(service.calculateCallCount == 1)
+        #expect(started == 1)
     }
 
     @Test func gradeTextAfterRefresh() async throws {
