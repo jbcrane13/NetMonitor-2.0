@@ -375,6 +375,10 @@ final class BonjourTestClock: Sendable {
         .init(workBudget: .seconds(8), now: { self.state.withLock { $0.now } }, sleep: sleep)
     }
 
+    func isCheckpointDeadline(_ instant: ContinuousClock.Instant) -> Bool {
+        instant == start + .seconds(8)
+    }
+
     func expireBudget() {
         advance(by: .seconds(8))
     }
@@ -407,7 +411,7 @@ final class BonjourTestClock: Sendable {
             state.withLock { $0.sleepers.removeValue(forKey: id) }?.1.resume()
         }
         try Task.checkCancellation()
-        if instant == start + .seconds(8), let checkpointGate {
+        if isCheckpointDeadline(instant), let checkpointGate {
             await checkpointGate.wait()
             try Task.checkCancellation()
         }
