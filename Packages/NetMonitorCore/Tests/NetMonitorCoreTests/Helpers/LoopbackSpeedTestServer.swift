@@ -10,7 +10,8 @@ import Testing
 /// Pointing `selectedServer` at this stub keeps a whole run on 127.0.0.1: every request gets the
 /// same status with an empty body, and the stub records each request line it answers.
 /// Seam note: it catches a run that leaves loopback (the request never arrives here) and drives
-/// the download phase's refusal path (429); it doesn't measure real throughput.
+/// the download phase's refusal path (429). Only with `downloadBytes` does it move real data, for a
+/// test that checks the measured speeds.
 final class LoopbackSpeedTestServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "LoopbackSpeedTestServer")
@@ -18,8 +19,11 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
     let status: Int
     /// False: requests are recorded but never answered (see `init`).
     let isAnswering: Bool
+    /// The size of each download's body; 0 answers everything with an empty body (see `init`).
+    let downloadBytes: Int
     private let lock = NSLock()
     private var requestLines: [String] = [] // guarded by `lock`
+    private var finishedUploads = 0 // guarded by `lock`
 
     /// Starts listening on 127.0.0.1 at a free port, answering every request with `status`.
     ///
@@ -27,9 +31,14 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
     /// answers it, so each download or upload stream makes one request per phase rather than a new
     /// one each time the last completes. A test that only checks that requests arrived can then use
     /// a long transfer window without opening thousands of loopback connections.
-    init(status: Int = 200, isAnswering: Bool = true) async throws {
+    ///
+    /// With `downloadBytes` the stub moves real data: a download gets a body of that size, and an
+    /// upload is answered only once its whole body has been read. Each connection carries one
+    /// transfer; the stub leaves the next request on it unanswered, so a long window adds no load.
+    init(status: Int = 200, isAnswering: Bool = true, downloadBytes: Int = 0) async throws {
         self.status = status
         self.isAnswering = isAnswering
+        self.downloadBytes = downloadBytes
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         parameters.allowLocalEndpointReuse = true
@@ -89,13 +98,19 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
         lock.withLock { requestLines }
     }
 
+    /// Uploads whose whole body was read. Counted only with `downloadBytes`.
+    var completedUploads: Int {
+        lock.withLock { finishedUploads }
+    }
+
     private func serve(_ connection: NWConnection) {
         connection.start(queue: queue)
         receiveHead(connection, buffer: Data())
     }
 
     /// Reads until the end of the request head, answers, then closes: an upload body is not read.
-    /// A stub that doesn't answer reads on until the client closes instead.
+    /// A stub that doesn't answer reads on until the client closes instead, and one with
+    /// `downloadBytes` carries out the transfer.
     private func receiveHead(_ connection: NWConnection, buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self else {
@@ -112,6 +127,10 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
                     Self.discardUntilClosed(connection)
                     return
                 }
+                guard downloadBytes == 0 else {
+                    transfer(connection, head: text, bodyRead: head.distance(from: end.upperBound, to: head.endIndex))
+                    return
+                }
                 let response = "HTTP/1.1 \(status) Stub\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
                     connection.cancel()
@@ -122,6 +141,43 @@ final class LoopbackSpeedTestServer: @unchecked Sendable {
                 receiveHead(connection, buffer: head)
             }
         }
+    }
+
+    /// Sends a download's body, or reads the rest of an upload's.
+    private func transfer(_ connection: NWConnection, head: String, bodyRead: Int) {
+        if head.hasPrefix("GET ") {
+            finish(connection, body: Data(count: downloadBytes))
+            return
+        }
+        let lengthHeader = head.lowercased().components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }
+        guard let length = lengthHeader?.split(separator: ":").last.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) else {
+            connection.cancel()
+            return
+        }
+        readUpload(connection, remaining: length - bodyRead)
+    }
+
+    private func readUpload(_ connection: NWConnection, remaining: Int) {
+        guard remaining > 0 else {
+            lock.withLock { finishedUploads += 1 }
+            finish(connection, body: Data())
+            return
+        }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, _, _ in
+            guard let self, let data else {
+                connection.cancel()
+                return
+            }
+            readUpload(connection, remaining: remaining - data.count)
+        }
+    }
+
+    /// Answers a transfer and keeps the connection open, so the client has no reason to open another.
+    private func finish(_ connection: NWConnection, body: Data) {
+        let head = "HTTP/1.1 \(status) Stub\r\nContent-Length: \(body.count)\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in
+            Self.discardUntilClosed(connection)
+        })
     }
 
     /// Reads and drops whatever arrives (an upload body) until the client closes the connection.

@@ -419,14 +419,13 @@ extension GlobalMockURLProtocolSuites {
 
         /// Verify that the service transitions to .latency phase at the start of a test,
         /// confirming that reset() → isRunning=true → phase=.latency is the correct sequence.
+        /// The first probe is held in flight, so the run can't have moved on when the test looks.
         @Test("Phase transitions to .latency at start of test (not .idle or .download)")
         func phaseTransitionsToLatencyAtStart() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
-            // Use a handler that returns quickly so the latency phase can start.
-            MockURLProtocol.requestHandler = { request in
-                // Called during the latency phase — returns quickly so the test
-                // can observe the service is no longer in .idle.
+            let gate = ProbeGate()
+            defer { gate.open() }
+            let session = MockURLProtocol.makeSession { @Sendable request in
+                gate.enterAndWait()
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -438,36 +437,19 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
-            let testTask = Task<Void, Never> {
-                do {
-                    _ = try await service.startTest()
-                } catch {
-                    #expect(error is CancellationError, "Only the stop below ends this run, got \(error)")
-                }
-            }
-
-            // Yield to let startTest begin executing
-            await Task.yield()
-            await Task.yield()
-
-            // At some point between startTest() and the first network response completing,
-            // the service should be in .latency phase.
-            // We check isRunning is true OR phase is .latency (timing-dependent).
-            let currentPhase = service.phase
-            let currentRunning = service.isRunning
+            let run = Task { try await service.startTest() }
+            await gate.waitForEntry(timeout: .seconds(5))
+            #expect(gate.hasEntered, "a latency probe should be in flight")
+            #expect(service.phase == .latency)
+            #expect(service.isRunning)
 
             service.stopTest()
-            await testTask.value
-
-            // Either the service is running (and thus entered .latency) or it already
-            // completed the latency phase and moved on. Either way it must not be .idle
-            // unless it completed the full run (duration=0.1s, possible but unlikely).
-            let testPassed = currentRunning == true || currentPhase != .idle || service.phase == .complete
-            #expect(testPassed,
-                    "Service should have transitioned out of .idle when startTest() was called")
+            gate.open()
+            let outcome = await run.result
+            #expect(throws: CancellationError.self) { try outcome.get() }
         }
     }
 }
@@ -481,8 +463,8 @@ extension GlobalMockURLProtocolSuites {
 // Fix: guard now uses `(200...299).contains(http.statusCode)`.
 //
 // The download/upload phases create ephemeral URLSessions internally and cannot be
-// mocked; these runs send them to a loopback stub. Coverage of real transfers is provided
-// by SpeedTestServiceIntegrationTests, which run against real endpoints (live only).
+// mocked; these runs send them to a loopback stub. SpeedTestTransferTests covers real transfers
+// on this host, and SpeedTestServiceIntegrationTests against real endpoints (live only).
 // The tests below guard the latency phase (which *does* use the injected session) and
 // are intentionally light — their primary value is to document the regression and confirm
 // the latency path does not reject non-200 codes.
