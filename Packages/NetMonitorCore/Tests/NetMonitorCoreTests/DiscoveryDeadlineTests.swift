@@ -1,6 +1,6 @@
 import Foundation
 import NetworkScanKit
-import Observation
+import Synchronization
 import Testing
 @testable import NetMonitorCore
 
@@ -25,16 +25,25 @@ struct DiscoveryDeadlineTests {
         }
     }
 
-    /// Models a callback that does not respond to task cancellation.
+    /// Models a callback that does not respond to task cancellation. It only records it.
     private actor HeldCallback {
         private var waiter: CheckedContinuation<Void, Never>?
         private(set) var started = false
+        private(set) var cancelled = false
         private(set) var released = false
 
         func wait() async {
             started = true
-            guard !released else { return }
-            await withCheckedContinuation { waiter = $0 }
+            await withTaskCancellationHandler {
+                guard !released else { return }
+                await withCheckedContinuation { waiter = $0 }
+            } onCancel: {
+                Task { await self.recordCancellation() }
+            }
+        }
+
+        private func recordCancellation() {
+            cancelled = true
         }
 
         func release() {
@@ -87,10 +96,13 @@ struct DiscoveryDeadlineTests {
         )
     }
 
-    /// A broken deadline fails promptly instead of stranding the suite.
+    /// A broken deadline fails promptly instead of stranding the suite: a callback still held
+    /// after seven seconds is released, and that fails the test. Cancelling only releases.
     private func releaseEventually(_ callbacks: [HeldCallback]) -> Task<Void, Never> {
         Task {
-            try? await Task.sleep(for: .seconds(7))
+            if await (try? Task.sleep(for: .seconds(7))) != nil {
+                Issue.record("The cleanup had to release a held callback")
+            }
             for callback in callbacks {
                 await callback.release()
             }
@@ -185,20 +197,50 @@ struct DiscoveryDeadlineTests {
         #expect(service.scanProgress == 1)
     }
 
+    /// Waits for `condition`, and says whether it held within five seconds.
+    private func becomesTrue(_ condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    /// Whether `task` ends within five seconds.
+    private func ends(_ task: Task<Void, Never>) async -> Bool {
+        await AsyncDeadline.run(for: .seconds(5)) {
+            await task.value
+            return true
+        } == true
+    }
+
+    /// The address each scan's phase started on, in order.
+    private final class StartedScans: Sendable {
+        private let addresses = Mutex<[String]>([])
+        var all: [String] { addresses.withLock { $0 } }
+        func append(_ address: String) { addresses.withLock { $0.append(address) } }
+    }
+
     private struct NetworkChangePhase: ScanPhase {
         let id: ScanPhaseID = .arp
         let displayName = "Network change fixture"
         let weight = 1.0
-        let initialScan: HeldCallback
+        let started: StartedScans
+        let initialStore: HeldStore
+        let interveningStore: HeldStore
         let interveningScan: HeldCallback
 
         func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
             guard let address = context.hosts.first else { return }
+            started.append(address)
             if address == "192.0.2.1" {
-                await initialScan.wait()
+                await initialStore.hold(accumulator).value
             }
             if address == "192.0.2.17" {
+                let hold = interveningStore.hold(accumulator)
                 await interveningScan.wait()
+                await hold.value
             }
             await accumulator.upsert(FixturePhase.device(address))
             await onProgress(1)
@@ -217,7 +259,14 @@ struct DiscoveryDeadlineTests {
         )
     }
 
-    @Test func latestNetworkChangeScansLastWhenAnotherScanStartsDuringCancellation() async throws {
+    /// Two network changes wait for a cancelled scan to end. Before it does, the user stops it and
+    /// starts another. The newest change must cancel that one too, or its own scan is refused.
+    ///
+    /// The first scan is held open so that the other scan's phase really starts: a scan started as
+    /// the first one ends is cancelled before its phase runs. The other scan is held open too, once
+    /// cancelled, until the older change has given up: it must neither wait for that scan nor start one.
+    @Test(.timeLimit(.minutes(1)))
+    func latestNetworkChangeScansLastWhenAnotherScanStartsDuringCancellation() async throws {
         let suite = "discovery-latest-network-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -225,57 +274,73 @@ struct DiscoveryDeadlineTests {
         let intervening = try profile("192.0.2.16")
         let older = try profile("198.51.100.0")
         let newer = try profile("203.0.113.0")
-        let initialHold = HeldCallback()
+        let started = StartedScans()
+        let initialStore = HeldStore()
+        defer { initialStore.release() }
+        let interveningStore = HeldStore()
+        defer { interveningStore.release() }
         let interveningHold = HeldCallback()
-        let fallback = releaseEventually([initialHold, interveningHold])
+        let fallback = releaseEventually([interveningHold])
         defer { fallback.cancel() }
         let joinClock = NetworkJoinClock(changes: AsyncStream<String> { $0.finish() })
         joinClock.networkIsCurrent = { _ in true }
         let service = DeviceDiscoveryService(
             userDefaults: defaults, joinClock: joinClock, postScanDeadline: .seconds(1), enrich: { _, _, _ in }
         ) { _, _ in
-            let phase = NetworkChangePhase(initialScan: initialHold, interveningScan: interveningHold)
+            let phase = NetworkChangePhase(
+                started: started, initialStore: initialStore, interveningStore: interveningStore, interveningScan: interveningHold
+            )
             return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
         }
 
-        let running = Task { await service.scanNetwork(profile: initial) }
-        let startDeadline = ContinuousClock.now + .seconds(2)
-        while await !initialHold.started, ContinuousClock.now < startDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(await initialHold.started)
+        let initialScan = Task { await service.scanNetwork(profile: initial) }
+        try #require(await becomesTrue { initialStore.isHeld })
+        try #require(initialStore.heldOnOwnThread, "The hold must not block one of Swift's shared threads")
 
-        let (finishes, finish) = AsyncStream<Void>.makeStream()
-        withObservationTracking {
-            _ = service.isScanning
-        } onChange: {
-            // A scan begins as the old one clears isScanning, before the waiting
-            // network-change requests get their next main-actor turn.
-            Task(priority: .high) { @MainActor in
-                await service.scanNetwork(profile: intervening)
-                finish.yield(())
-                finish.finish()
-            }
-        }
-
-        let firstChange = Task { @MainActor in
-            let secondChange = Task { @MainActor in
-                await service.rescanAfterNetworkChange(profile: newer)
-            }
+        // Once a flag is set, its change is already waiting for the first scan: both run on the
+        // main actor, with no suspension between the flag and that wait.
+        var olderIsWaiting = false
+        let olderChange = Task { @MainActor in
+            olderIsWaiting = true
             await service.rescanAfterNetworkChange(profile: older)
-            return secondChange
         }
-        await running.value
-        let secondChange = await firstChange.value
-        await secondChange.value
-        await initialHold.release()
+        try #require(await becomesTrue { olderIsWaiting })
+        var newerIsWaiting = false
+        let newerChange = Task { @MainActor in
+            newerIsWaiting = true
+            await service.rescanAfterNetworkChange(profile: newer)
+        }
+        try #require(await becomesTrue { newerIsWaiting })
+
+        service.stopScan()
+        let interveningScan = Task { await service.scanNetwork(profile: intervening) }
+        try #require(await becomesTrue { await interveningHold.started })
+        try #require(await becomesTrue { interveningStore.isHeld })
+        try #require(interveningStore.heldOnOwnThread, "The hold must not block one of Swift's shared threads")
+        #expect(service.isScanning)
+        #expect(await !interveningHold.cancelled)
+        #expect(started.all == ["192.0.2.1", "192.0.2.17"])
+
+        initialStore.release()
+        #expect(await becomesTrue { await interveningHold.cancelled }, "The newest change cancels the scan in between")
+        #expect(await ends(olderChange), "The older change doesn't wait for the scan in between")
+        #expect(service.isScanning, "The older change must not reset the service or start its own scan")
+        interveningStore.release()
+        #expect(await ends(newerChange))
+        #expect(await !interveningHold.released)
         await interveningHold.release()
-        #expect(await AsyncDeadline.run(for: .seconds(2)) {
-            var finished = finishes.makeAsyncIterator()
-            return await finished.next() != nil
-        } == true)
+        #expect(await ends(interveningScan))
+        #expect(await ends(initialScan))
+
+        #expect(!initialStore.timedOut)
+        #expect(!interveningStore.timedOut)
+        #expect(started.all == ["192.0.2.1", "192.0.2.17", "203.0.113.1"])
         #expect(service.completedScanToken?.networkID == newer.id)
         #expect(service.completedScanDevices.map(\.ipAddress) == ["203.0.113.1"])
+        for unpublished in [initial, intervening, older] {
+            #expect(service.cachedDevices(for: unpublished).isEmpty)
+        }
+        #expect(!service.isScanning)
     }
 
     @Test(arguments: [CommandAction.scanDevices, .refreshDevices])
@@ -302,5 +367,67 @@ struct DiscoveryDeadlineTests {
         #expect(service.lastScanDate != nil)
         #expect(service.droppedScanCount == 0)
         await callback.release()
+    }
+}
+
+/// Holds one scan's device store. The scan engine reads the store before it returns, so a
+/// cancelled scan can't end until ``release()``. A hold ends after five seconds at most.
+///
+/// The hold has to block: an actor that only suspends lets the engine's read in. It blocks
+/// ``executor``'s own thread, because Swift's shared threads may be needed to release it.
+private final class HeldStore: Sendable {
+    let executor = HoldExecutor()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let state = Mutex((isHeld: false, timedOut: false, onOwnThread: false))
+
+    var isHeld: Bool { state.withLock { $0.isHeld } }
+    var timedOut: Bool { state.withLock { $0.timedOut } }
+    var heldOnOwnThread: Bool { state.withLock { $0.onOwnThread } }
+
+    /// Starts holding `store`, on a task that starts on the hold's own thread. An executor preference
+    /// alone isn't enough: a call to an idle actor stays on the thread it is made from.
+    func hold(_ store: ScanAccumulator) -> Task<Void, Never> {
+        Task(executorPreference: executor) {
+            await store.hold(until: self)
+        }
+    }
+
+    func release() {
+        semaphore.signal()
+    }
+
+    fileprivate func block() {
+        let onOwnThread = executor.isCurrent
+        state.withLock {
+            $0.isHeld = true
+            $0.onOwnThread = onOwnThread
+        }
+        if semaphore.wait(timeout: .now() + 5) == .timedOut {
+            state.withLock { $0.timedOut = true }
+        }
+    }
+}
+
+/// Runs its jobs on a dispatch queue of its own, not on Swift's shared threads.
+private final class HoldExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "DiscoveryDeadlineTests.hold")
+    private let key = DispatchSpecificKey<Bool>()
+
+    init() {
+        queue.setSpecific(key: key, value: true)
+    }
+
+    /// Whether the caller is running on this executor's queue.
+    var isCurrent: Bool { DispatchQueue.getSpecific(key: key) == true }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
+private extension ScanAccumulator {
+    func hold(until store: HeldStore) {
+        store.block()
     }
 }
