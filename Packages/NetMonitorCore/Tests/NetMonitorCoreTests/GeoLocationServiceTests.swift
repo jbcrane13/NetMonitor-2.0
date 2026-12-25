@@ -62,18 +62,22 @@ extension GlobalMockURLProtocolSuites {
 
         // MARK: - Caching (observable via injected URLSession)
 
-        // Uses the real ip-api.com service. Since #747 it rejects this input before any request;
-        // #819 is to run this by default again.
-        @Test("GeoLocationService returns error for malformed IP via URLError", .enabled(if: LiveTestGate.allowsProviderCalls))
+        @Test("A malformed address is rejected as not public, and nothing is sent", .timeLimit(.minutes(1)))
         func lookupBadURLThrows() async {
-            let service = GeoLocationService()
-            // Spaces in IP will produce a bad URL
-            do {
+            let requests = RequestLog()
+            let session = MockURLProtocol.makeSession { @Sendable request in
+                requests.record(request)
+                throw URLError(.badServerResponse)
+            }
+            let service = GeoLocationService(session: session)
+
+            let error = await #expect(throws: GeoLocationError.self) {
                 _ = try await service.lookup(ip: "not a valid ip with spaces and !@#")
-                Issue.record("Expected an error to be thrown")
-            } catch {
-                // Any error is acceptable — the key assertion is that no result is returned
-                #expect(true)
+            }
+            #expect(requests.all.isEmpty)
+            guard case .notPublic? = error else {
+                Issue.record("expected GeoLocationError.notPublic, got \(String(describing: error))")
+                return
             }
         }
 
