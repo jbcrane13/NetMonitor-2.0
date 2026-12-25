@@ -7,20 +7,34 @@ public enum AsyncDeadline {
         for duration: Duration,
         operation: @escaping @Sendable () async -> Value
     ) async -> Value? {
-        guard !Task.isCancelled else { return nil }
-        let deadline = ContinuousClock.now + duration
+        await run(
+            until: ContinuousClock.now + duration,
+            now: { ContinuousClock.now },
+            sleep: { try await ContinuousClock().sleep(until: $0) },
+            operation: operation
+        )
+    }
+
+    /// Shares one deadline across work that starts at different times.
+    static func run<Value: Sendable>(
+        until deadline: ContinuousClock.Instant,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        sleep: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void,
+        operation: @escaping @Sendable () async -> Value
+    ) async -> Value? {
+        guard !Task.isCancelled, now() < deadline else { return nil }
         let (results, result) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let worker = Task {
             defer { result.finish() }
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard !Task.isCancelled, now() < deadline else { return }
             let value = await operation()
-            if ContinuousClock.now < deadline {
+            if now() < deadline {
                 result.yield(value)
             }
         }
         let timer = Task {
             do {
-                try await ContinuousClock().sleep(until: deadline)
+                try await sleep(deadline)
                 result.finish()
             } catch {
                 // The operation already completed or the caller cancelled.

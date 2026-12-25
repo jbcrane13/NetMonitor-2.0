@@ -58,6 +58,14 @@ public actor ScanAccumulator {
         }
     }
 
+    /// Keep this free of awaits so readers see the whole admitted batch, even if cancellation arrives mid-turn.
+    func upsertAnsweredDevices(_ snapshot: @Sendable () -> [DiscoveredDevice]) {
+        guard !Task.isCancelled else { return }
+        for device in snapshot() {
+            upsert(device)
+        }
+    }
+
     /// Records that these devices answered during this scan.
     public func confirmPresence(ips: Set<String>) {
         unconfirmedIPs.subtract(ips)
