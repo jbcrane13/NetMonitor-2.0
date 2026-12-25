@@ -58,6 +58,14 @@ public actor ScanAccumulator {
         }
     }
 
+    /// Commits buffered answers in a single actor turn if the phase is still active.
+    func upsertAnsweredDevices(_ batch: [DiscoveredDevice]) {
+        guard !Task.isCancelled else { return }
+        for device in batch {
+            upsert(device)
+        }
+    }
+
     /// Records that these devices answered during this scan.
     public func confirmPresence(ips: Set<String>) {
         unconfirmedIPs.subtract(ips)

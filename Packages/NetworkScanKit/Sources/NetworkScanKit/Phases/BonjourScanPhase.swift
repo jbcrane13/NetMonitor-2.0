@@ -37,6 +37,15 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
     private let maxResolveConcurrency: Int = 8
     private let maxDeviceInfoConcurrency: Int = 32
 
+    struct Timing: Sendable {
+        var workBudget: Duration = .seconds(25)
+        var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+        var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = { instant in
+            try await ContinuousClock().sleep(until: instant)
+        }
+    }
+
+    private let timing: Timing
     let resolver: Resolver
     let addressResolver: @Sendable (String) async -> [String]
     let deviceInfoQuery: @Sendable (String) async -> String?
@@ -61,13 +70,15 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         stopProvider: (@Sendable () async -> Void)?,
         resolver: @escaping Resolver,
         addressResolver: @escaping @Sendable (String) async -> [String],
-        deviceInfoQuery: @escaping @Sendable (String) async -> String?
+        deviceInfoQuery: @escaping @Sendable (String) async -> String?,
+        timing: Timing = Timing()
     ) {
         self.serviceProvider = serviceProvider
         self.stopProvider = stopProvider
         self.resolver = resolver
         self.addressResolver = addressResolver
         self.deviceInfoQuery = deviceInfoQuery
+        self.timing = timing
     }
 
     public func execute(
@@ -76,6 +87,8 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         onProgress: @Sendable (Double) async -> Void
     ) async {
         guard !Task.isCancelled else { return }
+        // Includes browsing, leaving headroom to publish before the engine cancels the phase.
+        let cutoff = timing.now() + timing.workBudget
         await onProgress(0.0)
 
         guard await waitForServices() else {
@@ -103,18 +116,16 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         var resolved = 0
         var devices: [DiscoveredDevice] = []
 
-        let resolver = self.resolver
         // Several services usually share one host name, so look each host up once. The
         // cache's lookups belong to this scan: cancelled when it is, and when it ends.
         let addressCache = HostAddressCache(lookup: self.addressResolver)
-        defer { addressCache.cancelAll() }
         let addressResolver: @Sendable (String) async -> [String] = { await addressCache.addresses(for: $0) }
         await withTaskCancellationHandler {
             await resolveAll(
                 capped,
                 modelsByName: modelsByName,
                 subnetFilter: context.subnetFilter,
-                resolver: resolver,
+                cutoff: cutoff,
                 addressResolver: addressResolver
             ) { found in
                 resolved += 1
@@ -124,6 +135,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         } onCancel: {
             addressCache.cancelAll()
         }
+        addressCache.cancelAll()
 
         // Nothing is published after cancellation or a phase timeout: the engine may have
         // moved on. The browser is still stopped.
@@ -136,49 +148,48 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         // TXT record by name, once per name, all at once (DNS-SD queries, no connections).
         let namesNeedingModel = Set(devices.filter { $0.modelName == nil }.compactMap(\.hostname))
         var queriedModels: [String: String] = [:]
-        let deviceInfoQuery = self.deviceInfoQuery
-        await forEachBounded(namesNeedingModel, limit: maxDeviceInfoConcurrency, operation: { name in
-            await (name, deviceInfoQuery(name))
+        let pendingModels = namesNeedingModel.lazy.prefix { _ in timing.now() < cutoff }
+        await forEachBounded(pendingModels, limit: maxDeviceInfoConcurrency, operation: { name in
+            let model = await AsyncDeadline.run(until: cutoff, now: timing.now, sleep: timing.sleep) {
+                await deviceInfoQuery(name)
+            }
+            return (name, model.flatMap { $0 })
         }, onResult: { name, model in
             if let model {
                 queriedModels[name] = model
             }
         })
 
-        for device in devices {
-            guard !Task.isCancelled else {
-                await stopProvider?()
-                return
-            }
+        let completed = devices.map { device in
             guard device.modelName == nil, let name = device.hostname, let model = queriedModels[name] else {
-                await accumulator.upsert(device)
-                continue
+                return device
             }
             var identity = device.identity
             identity.model = IdentityValue(model, source: .bonjour)
             identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
-            await accumulator.upsert(device.withIdentity(identity))
+            return device.withIdentity(identity)
         }
-
+        await accumulator.upsertAnsweredDevices(completed)
         await stopProvider?()
-        await onProgress(1.0)
+        if !Task.isCancelled {
+            await onProgress(1.0)
+        }
     }
 
     /// Adaptive Bonjour collection: polls for services and returns once no new ones arrived for
     /// `stableExitThreshold` (after at least 2 s) or `discoveryWaitDuration` passed. False when
     /// cancelled.
     private func waitForServices() async -> Bool {
-        let clock = ContinuousClock()
-        let startInstant = clock.now
-        var lastNewServiceInstant = clock.now
+        let startInstant = timing.now()
+        var lastNewServiceInstant = startInstant
         var lastServiceCount = 0
         let pollInterval: Duration = .milliseconds(500)
 
         while true {
-            try? await Task.sleep(for: pollInterval)
+            try? await timing.sleep(timing.now() + pollInterval)
             guard !Task.isCancelled else { return false }
 
-            let elapsed = clock.now - startInstant
+            let elapsed = timing.now() - startInstant
             if elapsed >= discoveryWaitDuration {
                 break
             }
@@ -187,9 +198,9 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             let currentCount = services.count
             if currentCount > lastServiceCount {
                 lastServiceCount = currentCount
-                lastNewServiceInstant = clock.now
+                lastNewServiceInstant = timing.now()
             } else if elapsed >= .seconds(2),
-                      clock.now - lastNewServiceInstant >= stableExitThreshold {
+                      timing.now() - lastNewServiceInstant >= stableExitThreshold {
                 // No new services for stableExitThreshold after at least 2s total
                 break
             }
@@ -201,18 +212,22 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         _ services: [BonjourServiceInfo],
         modelsByName: [String: String],
         subnetFilter: @escaping @Sendable (String) -> Bool,
-        resolver: @escaping Resolver,
+        cutoff: ContinuousClock.Instant,
         addressResolver: @escaping @Sendable (String) async -> [String],
         onResult: ([DiscoveredDevice]) async -> Void
     ) async {
-        await forEachBounded(services, limit: maxResolveConcurrency, operation: { service in
-            await Self.makeBonjourDevices(
-                from: service,
-                modelsByName: modelsByName,
-                subnetFilter: subnetFilter,
-                resolver: resolver,
-                addressResolver: addressResolver
-            )
+        let pending = services.lazy.prefix { _ in timing.now() < cutoff }
+        await forEachBounded(pending, limit: maxResolveConcurrency, operation: { service in
+            // A timed-out callback cannot touch the phase's buffered results.
+            await AsyncDeadline.run(until: cutoff, now: timing.now, sleep: timing.sleep) {
+                await Self.makeBonjourDevices(
+                    from: service,
+                    modelsByName: modelsByName,
+                    subnetFilter: subnetFilter,
+                    resolver: resolver,
+                    addressResolver: addressResolver
+                )
+            } ?? []
         }, onResult: onResult)
     }
 
@@ -227,7 +242,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         resolver: Resolver,
         addressResolver: @Sendable (String) async -> [String]
     ) async -> [DiscoveredDevice] {
-        guard !Task.isCancelled, let resolution = await resolver(service) else { return [] }
+        guard !Task.isCancelled, let resolution = await resolver(service), !Task.isCancelled else { return [] }
 
         let host = resolution.hostTarget
         let normalizedHost = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
