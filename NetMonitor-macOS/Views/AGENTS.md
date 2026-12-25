@@ -22,7 +22,6 @@ SwiftUI views for the macOS app. The main window uses `NavigationSplitView` with
 | `ToolsView.swift` | Network tool launcher grid |
 | `SettingsView.swift` | Settings entry point |
 | `ConnectionInfoCard.swift` | Reusable card showing connection type and quality |
-| `GatewayInfoCard.swift` | Gateway IP, latency, and status card |
 | `ISPInfoCard.swift` | Public IP and ISP info card |
 | `QuickStatsBar.swift` | Horizontal bar with key metrics |
 | `LiveDurationView.swift` | Formatted live duration display (e.g., "2h 14m") |

@@ -8,10 +8,9 @@ NetMonitor-macOS/MenuBar/MenuBarCommands.swift::UNIDENTIFIED::body::Button(isMon
 NetMonitor-macOS/MenuBar/MenuBarPopoverView.swift::UNIDENTIFIED::popoverQuickAction::Button(action: action) { VStack(spacing: 3) { Image(systemNa#1
 NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::actionButton::Button(action: action) { VStack(spacing: 4) { Image(systemNa#1
 NetMonitor-macOS/Views/DeviceDetailView.swift::UNIDENTIFIED::quickActionIcon::Button(action: action) { VStack(spacing: 4) { Image(systemNa#1
-# View not instantiated anywhere (only a #Preview), so it isn't worth editing. #641 tracks deleting InternetActivityCard; ConnectionInfoCard, GatewayInfoCard, ISPInfoCard, VPNInfoView and NetworkHealthScoreView are untracked.
+# View not instantiated anywhere (only a #Preview), so it isn't worth editing. #641 tracks deleting InternetActivityCard; ConnectionInfoCard, ISPInfoCard, VPNInfoView and NetworkHealthScoreView are untracked.
 NetMonitor-macOS/Views/ConnectionInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Image(sy#1
 NetMonitor-macOS/Views/Dashboard/InternetActivityCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 8) { HStack { Circle()#1
-NetMonitor-macOS/Views/GatewayInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Image(sy#1
 NetMonitor-macOS/Views/ISPInfoCard.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("P#1
 NetMonitor-macOS/Views/NetworkHealthScoreView.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("N#1
 NetMonitor-macOS/Views/VPNInfoView.swift::CONTAINER::body::VStack(alignment: .leading, spacing: 12) { HStack { Label("V#1
