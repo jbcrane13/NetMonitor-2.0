@@ -16,6 +16,12 @@ import os
     private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "com.netmonitor.macbrowser", qos: .userInitiated)
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "MacBrowser")
+    /// Starts the Bonjour browser. Unit tests replace it, so they don't browse the real network.
+    private let startBrowser: @MainActor (NWBrowser, DispatchQueue) -> Void
+
+    init(startBrowser: @escaping @MainActor (NWBrowser, DispatchQueue) -> Void = { $0.start(queue: $1) }) {
+        self.startBrowser = startBrowser
+    }
 
     func start() {
         stop()
@@ -59,7 +65,7 @@ import os
                 self?.handle(results)
             }
         }
-        newBrowser.start(queue: queue)
+        startBrowser(newBrowser, queue)
         browser = newBrowser
     }
 
