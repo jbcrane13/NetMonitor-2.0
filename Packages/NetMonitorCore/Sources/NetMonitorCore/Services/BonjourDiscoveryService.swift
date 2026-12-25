@@ -36,16 +36,6 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     /// browse, it names that browse for ``stopDiscovery(generation:)``.
     public private(set) var generation: UInt64 = 0
 
-    /// Tier 1: highest-yield service types — browsed immediately.
-    private static let tier1ServiceTypes = [
-        "_http._tcp",
-        "_https._tcp",
-        "_smb._tcp",
-        "_ssh._tcp",
-        "_airplay._tcp",
-        "_raop._tcp",
-    ]
-
     /// Tier 2: the remaining types start after 0.5 s so quiet scans can see them (ADR-006).
     private static let tier2ServiceTypes = [
         "_afpovertcp._tcp",
@@ -124,7 +114,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
             addBrowser(for: type, generation: gen)
         } else {
             // Tier 1: browse highest-yield types immediately
-            for type in Self.tier1ServiceTypes {
+            for type in BonjourTXT.tier1ServiceTypes {
                 addBrowser(for: type, generation: gen)
             }
 

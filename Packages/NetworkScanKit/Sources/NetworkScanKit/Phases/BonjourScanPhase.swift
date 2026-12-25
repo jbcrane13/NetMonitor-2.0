@@ -125,15 +125,16 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         let modelsByName = Self.modelsByServiceName(unique)
         // `_device-info._tcp` is TXT-only (no SRV record), so there is nothing to resolve;
         // its model reaches the device through `modelsByName`.
-        let capped = Array(unique.filter { !Self.isTXTOnly($0) }.prefix(maxResolves))
+        let capped = Array(Self.resolutionOrder(unique).prefix(maxResolves))
         guard !capped.isEmpty else { return }
 
         // Resolve services to IPs and merge
         let total = capped.count
         var resolved = 0
-        let devices = Mutex<[DiscoveredDevice]>([])
+        let devices = Mutex((items: [DiscoveredDevice](), firstCount: 0))
         let deadline = cutoff + .seconds(5)
-        let snapshot: @Sendable () -> [DiscoveredDevice] = { devices.withLock { $0 } }
+        // Repeat tier 1: the accumulator keeps the first name and the last equal-ranked model and maker.
+        let snapshot: @Sendable () -> [DiscoveredDevice] = { devices.withLock { $0.items + $0.items.prefix($0.firstCount) } }
         async let _: Void = publishCheckpoint(cutoff, from: snapshot, to: accumulator)
 
         // Several services usually share one host name, so look each host up once. The
@@ -147,9 +148,13 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
                 subnetFilter: context.subnetFilter,
                 cutoff: deadline,
                 addressResolver: addressResolver
-            ) { found in
+            ) { found, firstTier in
                 resolved += 1
-                devices.withLock { $0 += found }
+                devices.withLock {
+                    let index = firstTier ? $0.firstCount : $0.items.count
+                    $0.items.insert(contentsOf: found, at: index)
+                    if firstTier { $0.firstCount += found.count }
+                }
                 if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }
                 progress.yield(0.3 + 0.6 * Double(resolved) / Double(total))
             }
@@ -162,7 +167,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
 
         // Devices with no model from a browsed TXT record: ask for the `_device-info._tcp`
         // TXT record by name, once per name, all at once (DNS-SD queries, no connections).
-        let namesNeedingModel = devices.withLock { Set($0.filter { $0.modelName == nil }.compactMap(\.hostname)) }
+        let namesNeedingModel = devices.withLock { Set($0.items.filter { $0.modelName == nil }.compactMap(\.hostname)) }
         let pendingModels = namesNeedingModel.lazy.prefix { _ in timing.now() < deadline }
         await forEachBounded(pendingModels, limit: maxDeviceInfoConcurrency, operation: { name in
             let model = await AsyncDeadline.run(until: deadline, now: timing.now, sleep: timing.sleep) {
@@ -171,13 +176,13 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             return (name, model.flatMap { $0 })
         }, onResult: { name, model in
             guard let model else { return }
-            devices.withLock { found in
-                for index in found.indices where found[index].hostname == name && found[index].modelName == nil {
-                    let device = found[index]
+            devices.withLock { buffer in
+                for index in buffer.items.indices where buffer.items[index].hostname == name && buffer.items[index].modelName == nil {
+                    let device = buffer.items[index]
                     var identity = device.identity
                     identity.model = IdentityValue(model, source: .bonjour)
                     identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
-                    found[index] = device.withIdentity(identity)
+                    buffer.items[index] = device.withIdentity(identity)
                 }
             }
             if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }
@@ -225,18 +230,23 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         return true
     }
 
+    static func resolutionOrder(_ services: [BonjourServiceInfo]) -> [BonjourServiceInfo] {
+        let eligible = services.filter { !isTXTOnly($0) }
+        return eligible.filter { BonjourTXT.isTier1($0.type) } + eligible.filter { !BonjourTXT.isTier1($0.type) }
+    }
+
     private func resolveAll(
         _ services: [BonjourServiceInfo],
         modelsByName: [String: String],
         subnetFilter: @escaping @Sendable (String) -> Bool,
         cutoff: ContinuousClock.Instant,
         addressResolver: @escaping @Sendable (String) async -> [String],
-        onResult: ([DiscoveredDevice]) async -> Void
+        onResult: ([DiscoveredDevice], Bool) async -> Void
     ) async {
         let pending = services.lazy.prefix { _ in timing.now() < cutoff }
         await forEachBounded(pending, limit: maxResolveConcurrency, operation: { service in
             // A timed-out callback cannot touch the phase's buffered results.
-            await AsyncDeadline.run(until: cutoff, now: timing.now, sleep: timing.sleep) {
+            let found = await AsyncDeadline.run(until: cutoff, now: timing.now, sleep: timing.sleep) {
                 await Self.makeBonjourDevices(
                     from: service,
                     modelsByName: modelsByName,
@@ -245,10 +255,11 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
                     addressResolver: addressResolver
                 )
             }
-        }, onResult: { found in
+            return (found, BonjourTXT.isTier1(service.type))
+        }, onResult: { found, firstTier in
             // An expired lookup did not complete. A completed lookup may still return no devices.
             if let found {
-                await onResult(found)
+                await onResult(found, firstTier)
             }
         })
     }

@@ -70,14 +70,28 @@ A running log of significant architecture and design decisions. Both Daneel (Ope
 ---
 
 ## ADR-006: Tiered Bonjour browsing
-**Date:** 2026-02-14\
-**Updated:** 2026-12-25 (#776, part 2)\
-**Status:** Active\
-**Decision:** Browse the six high-yield Bonjour service types immediately. Schedule the 12 remaining types after 0.5 s, previously 3 s.\
-**Context:** The scan can leave an empty Bonjour browse at 2 s. A 3 s delay kept the later types out of quiet scans. Starting them at 0.5 s gives them up to about 1.5 s to deliver results before the earliest quiet exit. A busy app can delay browser startup or result delivery, so that window is not guaranteed. The empty-browse exit and the 30 s discovery timeout stay the same.\
+**Date:** 2026-02-14  
+**Status:** Active  
+**Decision:** Browse high-yield Bonjour service types (HTTP, SMB, SSH, AirPlay) immediately; defer low-yield types by 3-5 seconds.  
+**Context:** Browsing 18 service types simultaneously creates resource pressure during the scan's critical window. Most useful results come from ~6 types.  
 **Consequences:**
+- Tier 1 (6 types): immediate
+- Tier 2 (12 types): delayed 3s
+- 30s timeout auto-finishes discovery to prevent hung streams
+
+### Update 2026-12-25 (#776, part 2)
+
+**Decision:** Browse the six high-yield Bonjour service types immediately. Schedule the 12 remaining types after 0.5 s, previously 3 s.
+
+**Context:** The scan can leave an empty Bonjour browse at 2 s. A 3 s delay kept the later types out of quiet scans. Starting them at 0.5 s gives them up to about 1.5 s to deliver results before the earliest quiet exit. A busy app can delay browser startup or result delivery, so that window is not guaranteed. The empty-browse exit and the 30 s discovery timeout stay the same.
+
+**Consequences:**
+- Admit the first six service types before the later types, keeping arrival order inside each group. Use that order at every list size and keep the 100-service cap.
+- Publish first-tier results, then later results, then repeat the first tier. This gives first-tier names priority and lets first-tier models and makers win when present.
 - The original resource-pressure rationale had no measurements. In 20 alternating Mac loopback trials with local fixtures (10 per schedule), changing the delay from 3 s to 0.5 s moved the first six types' median first result from 286.58 ms to 277.02 ms and the median longest main-thread stall from 13.80 ms to 13.91 ms. All 180 browsers reached ready in each arm. Median process CPU over 4.6 s moved from 139.64 ms to 147.43 ms, and median peak resident memory was 11.09 MiB in both arms. The check used loopback with peer-to-peer disabled. Peer-to-peer radio cost on iPhone remains unmeasured and is tracked in [#850](https://github.com/jbcrane13/NetMonitor-2.0/issues/850).
 - A quiet scan that finds nothing has no reply that could become a device: TXT-only replies still enrich models, and replies from any of the other 11 later types restart the quiet timer even if they later fail to resolve or belong to another subnet.
+- Above the 100-service cap, giving the first six types priority can displace a later-type reply that the old arrival-order cap included.
+- On busy networks, earlier later-tier replies can leave a shorter browse. A device that answers very late may be missed. The busy-network iPhone check is tracked in [#850](https://github.com/jbcrane13/NetMonitor-2.0/issues/850).
 
 ---
 

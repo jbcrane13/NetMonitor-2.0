@@ -3,6 +3,8 @@ import Foundation
 /// Reads Bonjour TXT records: the raw DNS-SD wire format, and the model keys that
 /// device services publish (#386).
 public enum BonjourTXT {
+    public static let tier1ServiceTypes = ["_http._tcp", "_https._tcp", "_smb._tcp", "_ssh._tcp", "_airplay._tcp", "_raop._tcp"]
+    static func isTier1(_ type: String) -> Bool { tier1ServiceTypes.contains(normalizedType(type)) }
 
     /// TXT keys that carry a hardware model, by service type.
     /// - `_device-info._tcp` `model=MacBookPro18,1` (Apple devices)
