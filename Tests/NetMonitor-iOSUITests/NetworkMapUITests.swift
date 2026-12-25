@@ -278,9 +278,9 @@ final class NetworkMapUITests: IOSUITestCase {
 final class ScanDeadlineUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
+    /// Without `UITEST_FAKE_DEVICES`, which would fill the device list with its own devices, not the scan's.
     override var additionalLaunchEnvironment: [String: String] {
         [
-            "UITEST_FAKE_DEVICES": "1",
             "UITEST_SCAN_DEADLINE": "1",
             "UITEST_FAKE_ISP": "1",
             "UITEST_WIFI": "1"
@@ -298,6 +298,7 @@ final class ScanDeadlineUITests: IOSUITestCase {
 
         // Each fixture scan finds one new address, so its row shows which scan the Map lists.
         scan.tap()
+        requireNoAlert(after: "starting a scan")
         XCTAssertTrue(scanning.waitForExistence(timeout: 10))
         let interruptedRow = try XCTUnwrap(newRow(since: rowsBeforeScan), "The running scan should show its device")
         XCTAssertTrue(scanning.exists, "The scan should still be running when the user leaves")
@@ -306,19 +307,30 @@ final class ScanDeadlineUITests: IOSUITestCase {
         app.activate()
         XCTAssertTrue(scan.waitForExistence(timeout: 20), "Scan should become available after returning")
         requireNoAlert(after: "returning to the app")
-        XCTAssertEqual(fixtureRows, [interruptedRow], "The interrupted scan should finish with its own result")
-        let interruptedValue = app.byID(interruptedRow).value as? String ?? ""
-        XCTAssertFalse(interruptedValue.contains("Cached"), "The interrupted scan's device should be current: \(interruptedValue)")
-        attachScreenshot("interrupted-scan-finished")
+        attachScreenshot("interrupted-scan-ended")
+        let rowsAfterReturn = fixtureRows
+        XCTAssertTrue(rowsAfterReturn.isSubset(of: [interruptedRow]), "Only the interrupted scan's device may be listed: \(rowsAfterReturn)")
+        // A return makes a running scan stale, so its result should be dropped (#628). It isn't yet:
+        // the app never counts the return (https://github.com/jbcrane13/NetMonitor-2.0/issues/709).
+        // With the fix (https://github.com/jbcrane13/NetMonitor-2.0/pull/779) this expected failure
+        // stops happening and fails the test: keep only its assertion then, and drop the `if` below.
+        expectFailure("#709: the return isn't counted, so the scan's result is kept", containing: "should be dropped") {
+            XCTAssertFalse(rowsAfterReturn.contains(interruptedRow), "The result of a scan the user returned to should be dropped")
+        }
+        // Until then the kept result must be a finished scan's, not what a stopped one left on the Map.
+        if rowsAfterReturn.contains(interruptedRow) {
+            requireSaved(interruptedRow, "The interrupted scan should finish")
+            app.tabBars.buttons["Map"].tap()
+        }
 
-        scan.tap()
+        requireExists(scan, message: "The Map should offer another scan").tap()
         XCTAssertTrue(scanning.waitForExistence(timeout: 10), "Another scan should start")
+        let nextRow = try XCTUnwrap(newRow(since: rowsBeforeScan.union([interruptedRow])), "The next scan should show its own device")
         XCTAssertTrue(scan.waitForExistence(timeout: 20))
         requireNoAlert(after: "the second scan")
-        XCTAssertFalse(
-            fixtureRows.subtracting(rowsBeforeScan.union([interruptedRow])).isEmpty, "The replacement scan should publish a new result"
-        )
         attachScreenshot("scan-completed-after-return")
+        requireSaved(nextRow, "The next scan should finish")
+        requireNoAlert(after: "opening the device list")
     }
 
     /// The check the scan test relies on, shown on an alert of the app's own. A system prompt isn't
@@ -334,13 +346,40 @@ final class ScanDeadlineUITests: IOSUITestCase {
         let alert = app.alerts["Clear History"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
 
-        let options = XCTExpectedFailure.Options()
-        options.issueMatcher = { $0.compactDescription.contains("An alert appeared after tapping Clear History: Clear History") }
-        XCTExpectFailure("The check should report the open alert", options: options) {
+        expectFailure("The check should report the open alert", containing: "An alert appeared after tapping Clear History: Clear History") {
             requireNoAlert(in: app, after: "tapping Clear History")
         }
         XCTAssertTrue(alert.exists, "The check should not answer the alert")
         alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitForDisappearance(alert), "Cancel should close the alert")
+    }
+
+    /// Requires `check` to fail with `text`, then carries on: with `continueAfterFailure` off, even an
+    /// expected failure ends the test there.
+    private func expectFailure(_ reason: String, containing text: String, _ check: () -> Void) {
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { $0.compactDescription.contains(text) }
+        continueAfterFailure = true
+        XCTExpectFailure(reason, options: options, failingBlock: check)
+        continueAfterFailure = false
+    }
+
+    /// Requires the device list to show a Map row's device as saved. Only a scan that ran to its end
+    /// saves its devices; a running or stopped one leaves them "Found in this scan".
+    private func requireSaved(_ mapRow: String, _ message: String) {
+        app.tabBars.buttons["Dashboard"].tap()
+        if !app.byID("screen_deviceList").exists {
+            let card = app.byID("dashboard_card_localDevices")
+            scrollToElement(card)
+            requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
+        }
+        let address = mapRow.replacingOccurrences(of: "networkMap_row_", with: "").replacingOccurrences(of: ".", with: "_")
+        let device = app.byID("deviceList_row_device_\(address)")
+        requireExists(device, timeout: 10, message: "\(message): the device list should show \(address)")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "Online, last seen"), object: device)
+        let result = XCTWaiter().wait(for: [saved], timeout: 10)
+        XCTAssertEqual(result, .completed, "\(message) and save its device: \(device.value as? String ?? "")")
+        attachScreenshot("saved-\(address)")
     }
 
     /// The first fixture row that isn't in `rows`, once there is one.
