@@ -65,6 +65,25 @@ class IOSUITestCase: XCTestCase {
         app = nil
     }
 
+    /// Fails with its text and a screenshot if `source` shows an alert, and never answers it. For a
+    /// run with `handlesSystemAlerts` off: SpringBoard shows the system's alerts, such as a
+    /// permission prompt.
+    func requireNoAlert(
+        in source: XCUIApplication = XCUIApplication(bundleIdentifier: "com.apple.springboard"),
+        after step: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let alert = source.alerts.firstMatch
+        guard alert.exists else { return }
+        let text = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "unexpected-alert"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTFail("An alert appeared after \(step): \(text)", file: file, line: line)
+    }
+
     @discardableResult
     func requireExists(
         _ element: XCUIElement,

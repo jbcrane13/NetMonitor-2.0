@@ -287,27 +287,75 @@ final class ScanDeadlineUITests: IOSUITestCase {
         ]
     }
 
-    func testScanFinishesAfterReturningAndCanStartAgain() {
+    func testScanFinishesAfterReturningAndCanStartAgain() throws {
         let scan = app.buttons["networkMap_button_scan"]
         let scanning = app.buttons["networkMap_button_scanInProgress"]
+        requireNoAlert(after: "launch")
         XCTAssertTrue(fixtureRowQuery.firstMatch.waitForExistence(timeout: 25), "Wait for the Map's automatic scan to publish")
         XCTAssertTrue(scan.waitForExistence(timeout: 20))
-        var previousRows = fixtureRows
+        requireNoAlert(after: "the automatic scan")
+        let rowsBeforeScan = fixtureRows
 
+        // Each fixture scan finds one new address, so its row shows which scan the Map lists.
         scan.tap()
         XCTAssertTrue(scanning.waitForExistence(timeout: 10))
-        previousRows.formUnion(fixtureRows)
+        let interruptedRow = try XCTUnwrap(newRow(since: rowsBeforeScan), "The running scan should show its device")
+        XCTAssertTrue(scanning.exists, "The scan should still be running when the user leaves")
         XCUIDevice.shared.press(.home)
+        requireNoAlert(after: "going to the Home Screen")
         app.activate()
         XCTAssertTrue(scan.waitForExistence(timeout: 20), "Scan should become available after returning")
-        previousRows.formUnion(fixtureRows)
+        requireNoAlert(after: "returning to the app")
+        XCTAssertEqual(fixtureRows, [interruptedRow], "The interrupted scan should finish with its own result")
+        let interruptedValue = app.byID(interruptedRow).value as? String ?? ""
+        XCTAssertFalse(interruptedValue.contains("Cached"), "The interrupted scan's device should be current: \(interruptedValue)")
+        attachScreenshot("interrupted-scan-finished")
 
         scan.tap()
         XCTAssertTrue(scanning.waitForExistence(timeout: 10), "Another scan should start")
         XCTAssertTrue(scan.waitForExistence(timeout: 20))
-        XCTAssertFalse(fixtureRows.subtracting(previousRows).isEmpty, "The replacement scan should publish a new result")
+        requireNoAlert(after: "the second scan")
+        XCTAssertFalse(
+            fixtureRows.subtracting(rowsBeforeScan.union([interruptedRow])).isEmpty, "The replacement scan should publish a new result"
+        )
+        attachScreenshot("scan-completed-after-return")
+    }
+
+    /// The check the scan test relies on, shown on an alert of the app's own. A system prompt isn't
+    /// raised on purpose, so that path isn't covered.
+    func testAlertCheckReportsAnAlertAndLeavesItOpen() {
+        app.tabBars.buttons["Dashboard"].tap()
+        requireExists(app.buttons["dashboard_button_settings"], message: "The dashboard should offer Settings").tap()
+        requireExists(app.byID("screen_settings"), timeout: 8, message: "Settings should open")
+        let clearHistory = app.buttons["settings_button_clearHistory"]
+        app.scrollSettings(to: clearHistory)
+        requireNoAlert(in: app, after: "opening Settings")
+        clearHistory.tap()
+        let alert = app.alerts["Clear History"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { $0.compactDescription.contains("An alert appeared after tapping Clear History: Clear History") }
+        XCTExpectFailure("The check should report the open alert", options: options) {
+            requireNoAlert(in: app, after: "tapping Clear History")
+        }
+        XCTAssertTrue(alert.exists, "The check should not answer the alert")
+        alert.buttons["Cancel"].tap()
+    }
+
+    /// The first fixture row that isn't in `rows`, once there is one.
+    private func newRow(since rows: Set<String>) -> String? {
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            if let row = fixtureRows.subtracting(rows).first { return row }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return nil
+    }
+
+    private func attachScreenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "scan-completed-after-return"
+        attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
