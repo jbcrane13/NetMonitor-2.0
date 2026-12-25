@@ -273,3 +273,48 @@ final class NetworkMapUITests: IOSUITestCase {
         ).firstMatch
     }
 }
+
+@MainActor
+final class ScanDeadlineUITests: XCTestCase {
+    func testScanFinishesAfterReturningAndCanStartAgain() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--uitesting", "--uitesting-reset"]
+        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
+        app.launchEnvironment["UITEST_SCAN_DEADLINE"] = "1"
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_WIFI"] = "1"
+        app.launch()
+
+        let scan = app.buttons["networkMap_button_scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 15))
+
+        // Let the Map's first automatic scan finish before exercising the button.
+        let row = app.descendants(matching: .any)["networkMap_row_192.0.2.20"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        waitForScan(scan, running: false)
+
+        scan.tap()
+        waitForScan(scan, running: true)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        waitForScan(scan, running: false)
+        XCTAssertTrue(row.exists, "The discovered device should survive the name lookup timeout")
+
+        scan.tap()
+        waitForScan(scan, running: true)
+        waitForScan(scan, running: false)
+        XCTAssertTrue(row.exists)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "scan-completed-after-return"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func waitForScan(_ button: XCUIElement, running: Bool) {
+        let format = running ? "exists == true AND value == %@" : "exists == true AND (value == nil OR value != %@)"
+        let predicate = NSPredicate(format: format, "Scanning")
+        let condition = XCTNSPredicateExpectation(predicate: predicate, object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 18), .completed, "Expected scan running: \(running)")
+    }
+}

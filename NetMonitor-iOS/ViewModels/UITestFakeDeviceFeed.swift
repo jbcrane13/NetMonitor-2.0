@@ -218,3 +218,64 @@ final class UITestNetworkMonitor: NetworkMonitorServiceProtocol {
     func stopMonitoring() {}
 }
 #endif
+
+// MARK: - Scan deadline fixture (#825)
+
+@MainActor
+extension UITestBootstrap {
+    static var usesScanDeadlineFixture: Bool {
+        #if DEBUG
+        isUITesting && ProcessInfo.processInfo.environment["UITEST_SCAN_DEADLINE"] == "1"
+        #else
+        false
+        #endif
+    }
+
+    /// Keep the real discovery service and its deadlines. Replace network traffic and hold
+    /// the PTR callback longer than the scan deadline, even if its task was cancelled.
+    static var scanDeadlineDiscovery: (any DeviceDiscoveryServiceProtocol)? {
+        #if DEBUG
+        guard usesScanDeadlineFixture else { return nil }
+        guard let defaults = UserDefaults(suiteName: "uitest-scan-deadline-\(UUID())") else {
+            preconditionFailure("Could not create scan test defaults")
+        }
+        let clock = NetworkJoinClock(changes: AsyncStream<String> { $0.finish() })
+        clock.networkIsCurrent = { _ in true }
+        return DeviceDiscoveryService(
+            userDefaults: defaults,
+            joinClock: clock,
+            postScanDeadline: .seconds(8),
+            enrich: { context, accumulator, _ in
+                await HostnameIdentityPhase { _ in
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 40) {
+                            continuation.resume(returning: nil)
+                        }
+                    }
+                }.execute(context: context, accumulator: accumulator) { _ in }
+            },
+            pipelineFactory: { _, _ in
+                ScanPipeline(steps: [.init(phases: [ScanDeadlineFixturePhase()], concurrent: false)])
+            }
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    #if DEBUG
+    private struct ScanDeadlineFixturePhase: ScanPhase {
+        let id: ScanPhaseID = .arp
+        let displayName = "Fixture scan"
+        let weight = 1.0
+
+        func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+            await accumulator.upsert(DiscoveredDevice(
+                ipAddress: "192.0.2.20", hostname: nil, vendor: nil, macAddress: nil,
+                latency: nil, discoveredAt: Date(), source: .local
+            ))
+            await onProgress(1)
+        }
+    }
+    #endif
+}

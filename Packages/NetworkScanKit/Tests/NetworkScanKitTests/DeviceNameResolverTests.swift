@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Synchronization
 @testable import NetworkScanKit
 
 /// DeviceNameResolver tests.
@@ -85,6 +86,32 @@ struct DeviceNameResolverTests {
         let elapsed = ContinuousClock.now - start
         // Should complete within ~4 seconds (3s timeout + overhead)
         #expect(elapsed < .seconds(5), "Resolver should respect 3-second timeout")
+    }
+
+    @Test("A blocked PTR worker cannot hold the resolver past its deadline")
+    func returnsWhileWorkerIsBlocked() async {
+        let started = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        let resolver = DeviceNameResolver(timeout: .milliseconds(150)) { _ in
+            started.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + 2)
+            return "late.example"
+        }
+        defer { release.signal() }
+
+        let start = ContinuousClock.now
+        #expect(await resolver.resolve(ipAddress: "192.0.2.20") == nil)
+        #expect(started.withLock { $0 })
+        #expect(ContinuousClock.now - start < .seconds(1))
+    }
+
+    @Test("A PTR response within the deadline is retained")
+    func acceptsResponseWithinDeadline() async {
+        let resolver = DeviceNameResolver(timeout: .seconds(1)) { _ in
+            Thread.sleep(forTimeInterval: 0.05)
+            return "printer.example"
+        }
+        #expect(await resolver.resolve(ipAddress: "192.0.2.20") == "printer.example")
     }
 
     // MARK: - Concurrent resolution

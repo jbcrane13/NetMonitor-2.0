@@ -24,8 +24,6 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     public private(set) var completedScanDevices: [DiscoveredDevice] = []
     /// The Mac's answers for the last completed scan, kept apart from its devices (#585).
     public private(set) var completedScanMacSightings: [DiscoveredDevice] = []
-    /// The Mac's answers gathered by the running scan, published with it.
-    private var pendingMacSightings: [DiscoveredDevice] = []
     /// The token the last completed scan started with (#628).
     public private(set) var completedScanToken: JoinToken?
     /// Called on the main actor when a scan is dropped because its token went stale (#628), with the
@@ -58,7 +56,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private static let logger = Logger(subsystem: "com.netmonitor", category: "discovery")
     private let joinClock: NetworkJoinClock
     /// The scan's phases; tests pass a fixture (#628).
-    private let pipelineFactory: @MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline
+    private let pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)?
+    private let companionSendDeadline: Duration
+    private let postScanDeadline: Duration
+    private let enrich: @Sendable (ScanContext, ScanAccumulator, GatewayNameResolver) async -> Void
 
     // MARK: - Private scan filter / target types
 
@@ -83,24 +84,50 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     // MARK: - Private state
 
-    private let engine = ScanEngine()
+    @MainActor
+    private final class ScanAttempt {
+        // A stopped or timed-out phase may still write into this accumulator.
+        // Each new scan starts with its own engine and progress owner.
+        let engine = ScanEngine()
+        var macSightings: [DiscoveredDevice] = []
+        var progressCoalescer = ScanProgressCoalescer()
+    }
+
+    private var scanAttempt: ScanAttempt?
     private let macConnectionService: (any MacConnectionServiceProtocol)?
     private let userDefaults: UserDefaults
 
     private var scanTask: Task<Void, Never>?
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
-    private var progressCoalescer = ScanProgressCoalescer()
 
     private static let deviceCacheStorageKey = "netmonitor.deviceCacheByProfileID"
 
-    public init(
+    public convenience init(
         macConnectionService: (any MacConnectionServiceProtocol)? = nil,
         userDefaults: UserDefaults = .standard,
         joinClock: NetworkJoinClock = .shared,
         pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
+        self.init(
+            macConnectionService: macConnectionService, userDefaults: userDefaults, joinClock: joinClock,
+            postScanDeadline: .seconds(45), pipelineFactory: pipelineFactory
+        )
+    }
+
+    public init(
+        macConnectionService: (any MacConnectionServiceProtocol)? = nil,
+        userDefaults: UserDefaults = .standard,
+        joinClock: NetworkJoinClock = .shared,
+        companionSendDeadline: Duration = .seconds(2),
+        postScanDeadline: Duration,
+        enrich: (@Sendable (ScanContext, ScanAccumulator, GatewayNameResolver) async -> Void)? = nil,
+        pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
+    ) {
         self.joinClock = joinClock
-        self.pipelineFactory = pipelineFactory ?? { Self.makePipeline(bonjourService: $0, nameResolver: $1) }
+        self.pipelineFactory = pipelineFactory
+        self.companionSendDeadline = companionSendDeadline
+        self.postScanDeadline = postScanDeadline
+        self.enrich = enrich ?? Self.identifyDevices
         self.macConnectionService = macConnectionService
         self.userDefaults = userDefaults
         loadCachedDevices()
@@ -162,48 +189,42 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         guard let data = try? JSONEncoder().encode(cachedDevicesByProfileID) else { return }
         userDefaults.set(data, forKey: Self.deviceCacheStorageKey)
     }
+}
 
-    // MARK: - Batched UI update helpers
+// MARK: - Scan lifecycle
 
-    /// Flush accumulated devices and progress to UI.
-    private func flushToMainActor(
-        token: JoinToken,
-        progress: Double? = nil,
-        phase: ScanDisplayPhase? = nil,
-        profileID: UUID? = nil
-    ) async {
-        let devices = await engine.accumulator.snapshot().map { Self.withProfile($0, profileID: profileID) }
-        self.discoveredDevices = devices
-        self.discoveredDevicesToken = token
-        if let progress {
-            self.scanProgress = progress
-        }
-        if let phase {
-            self.scanPhase = phase
-        }
-    }
-
-    // MARK: - Public API
-
+extension DeviceDiscoveryService {
     public func scanNetwork(subnet: String? = nil) async {
-        guard !isScanning else { return }
-        let task = Task {
-            await self.performScan(subnet: subnet, profile: nil)
-        }
-        scanTask = task
-        await task.value
+        await startScan(subnet: subnet, profile: nil)
     }
 
     public func scanNetwork(profile: NetworkProfile?) async {
-        guard !isScanning else { return }
+        await startScan(subnet: nil, profile: profile)
+    }
+
+    private func startScan(subnet: String?, profile: NetworkProfile?) async {
+        guard scanAttempt == nil else { return }
+        let attempt = ScanAttempt()
+        scanAttempt = attempt
+        isScanning = true
         let task = Task {
-            await self.performScan(subnet: nil, profile: profile)
+            await self.performScan(subnet: subnet, profile: profile, attempt: attempt)
         }
         scanTask = task
         await task.value
     }
 
-    private func performScan(subnet: String? = nil, profile: NetworkProfile? = nil) async {
+    private func performScan(subnet: String?, profile: NetworkProfile?, attempt: ScanAttempt) async {
+        defer {
+            if scanAttempt === attempt {
+                scanAttempt = nil
+                scanTask = nil
+                isScanning = false
+                scanPhase = .idle
+            }
+        }
+
+        guard !Task.isCancelled else { return }
         // The path the scan's device observations start on (#628).
         let token = joinClock.token(for: profile?.id)
         let scanTarget: ScanTarget
@@ -220,28 +241,24 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         }
         let profileID = profile?.id
 
-        await engine.reset()
-        isScanning = true
         scanProgress = 0
         scanPhase = .arpScan
         discoveredDevices = staleDevices
         discoveredDevicesToken = cachedTokensByKey[cacheKey] ?? .unverified
-        progressCoalescer = ScanProgressCoalescer()
 
-        defer {
-            isScanning = false
-            scanPhase = .idle
+        // Let the Mac start early, but an unresponsive link must not hold up the phone's scan.
+        if macConnectionService?.connectionState.isConnected == true {
+            _ = await AsyncDeadline.run(for: companionSendDeadline) { @MainActor in
+                guard !Task.isCancelled else { return }
+                await self.macConnectionService?.send(command: CommandPayload(action: .scanDevices))
+            }
         }
+        guard !Task.isCancelled else { return }
 
-        // If paired with Mac, kick off its scan early (it runs in parallel)
-        let macConnected = macConnectionService?.connectionState.isConnected ?? false
-        if macConnected {
-            await macConnectionService?.send(command: CommandPayload(action: .scanDevices))
-        }
-
-        // Start Bonjour discovery early — runs during ARP + TCP phases
         let bonjourService = BonjourDiscoveryService()
-        bonjourService.startDiscovery()
+        if pipelineFactory == nil {
+            bonjourService.startDiscovery()
+        }
         defer { bonjourService.stopDiscovery() }
 
         // Build ScanContext — use the profile's interface for local IP detection
@@ -257,28 +274,15 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         // Names through the gateway's DNS too: a VPN's DNS (Tailscale) knows no LAN names.
         let nameResolver = GatewayNameResolver(interface: interfaceName)
 
-        let pipeline = pipelineFactory(bonjourService, nameResolver)
+        let pipeline = pipelineFactory?(bonjourService, nameResolver)
+            ?? Self.makePipeline(bonjourService: bonjourService, nameResolver: nameResolver)
 
         // Run the scan engine
-        let engineRef = engine
+        let engine = attempt.engine
         // The closure runs on the main actor itself: Swift 6.1 rejects sending the weak `self`
         // into `MainActor.run` from a nonisolated closure (#535).
-        _ = await engineRef.scan(pipeline: pipeline, context: context) { @MainActor [weak self] progress, phaseID in
-            let shouldPublish = self?.progressCoalescer.shouldPublish(
-                progress: progress,
-                phase: phaseID.rawValue,
-                timestamp: ProcessInfo.processInfo.systemUptime
-            ) ?? false
-            guard shouldPublish else { return }
-
-            let snapshot = await engineRef.accumulator.snapshot()
-            guard let self else { return }
-            self.scanProgress = progress
-            self.discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
-            self.discoveredDevicesToken = token
-            if let phase = ScanDisplayPhase(phaseID: phaseID) {
-                self.scanPhase = phase
-            }
+        _ = await engine.scan(pipeline: pipeline, context: context) { @MainActor [weak self] progress, phaseID in
+            await self?.publishProgress(progress, phaseID: phaseID, attempt: attempt, token: token, profileID: profileID)
         }
 
         guard !Task.isCancelled else { return }
@@ -287,24 +291,51 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         scanPhase = .companion
         scanProgress = 0.90
 
-        let macStillConnected = macConnectionService?.connectionState.isConnected ?? false
-        // An inventory Mac sends its list after each of its own scans (#585): no request, no wait.
-        if macStillConnected, macConnectionService?.macOffersInventory != true {
-            await macConnectionService?.send(command: CommandPayload(action: .refreshDevices))
-            try? await Task.sleep(for: .seconds(1))
-        }
-        guard !Task.isCancelled else { return }
-        await mergeCompanionDevices(filter: scanTarget.filter, profile: profile, macConnected: macStillConnected)
-        await identifyDevices(context: context, nameResolver: nameResolver)
-        await flushToMainActor(token: token, progress: 0.95, profileID: profileID)
+        await finishDiscovery(context: context, nameResolver: nameResolver, filter: filter, profile: profile, attempt: attempt)
 
-        // Final sort and flush
+        guard scanAttempt === attempt, !Task.isCancelled else { return }
+        scanProgress = 0.95
         let sorted = await engine.accumulator.sortedSnapshot().map { Self.withProfile($0, profileID: profileID) }
-        // Stopped during the companion merge or identity steps: not a finished scan, and its
-        // engine may already hold a newer scan's devices (#582).
-        guard !Task.isCancelled else { return }
+        guard scanAttempt === attempt, !Task.isCancelled else { return }
         let result = Self.finalDevices(scanned: sorted, previous: staleDevices)
-        finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile)
+        finishScan(result, restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile, macSightings: attempt.macSightings)
+    }
+
+    private func publishProgress(_ progress: Double, phaseID: ScanPhaseID, attempt: ScanAttempt, token: JoinToken, profileID: UUID?) async {
+        guard scanAttempt === attempt, !Task.isCancelled else { return }
+        let shouldPublish = attempt.progressCoalescer.shouldPublish(
+            progress: progress, phase: phaseID.rawValue, timestamp: ProcessInfo.processInfo.systemUptime
+        )
+        guard shouldPublish else { return }
+
+        let snapshot = await attempt.engine.accumulator.snapshot()
+        guard scanAttempt === attempt, !Task.isCancelled else { return }
+        scanProgress = progress
+        discoveredDevices = snapshot.map { Self.withProfile($0, profileID: profileID, keepCached: false) }
+        discoveredDevicesToken = token
+        if let phase = ScanDisplayPhase(phaseID: phaseID) {
+            scanPhase = phase
+        }
+    }
+
+    /// A slow or suspended companion send or enrichment can outlive this wait.
+    /// All of its writes belong to this scan's attempt.
+    private func finishDiscovery(
+        context: ScanContext, nameResolver: GatewayNameResolver, filter: ScanFilter, profile: NetworkProfile?, attempt: ScanAttempt
+    ) async {
+        _ = await AsyncDeadline.run(for: postScanDeadline) { @MainActor in
+            guard !Task.isCancelled else { return }
+            let macStillConnected = self.macConnectionService?.connectionState.isConnected ?? false
+            // An inventory Mac sends its list after each of its own scans (#585).
+            if macStillConnected, self.macConnectionService?.macOffersInventory != true {
+                await self.macConnectionService?.send(command: CommandPayload(action: .refreshDevices))
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard !Task.isCancelled else { return }
+            await self.mergeCompanionDevices(filter: filter, profile: profile, macConnected: macStillConnected, attempt: attempt)
+            guard !Task.isCancelled else { return }
+            await self.enrich(context, attempt.engine.accumulator, nameResolver)
+        }
     }
 
     /// Publishes a finished scan, unless a path update or resume happened since it started (#628):
@@ -312,7 +343,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// list goes back to `previous`, with the token it was published under. The check and the
     /// publish run in one main-actor block.
     private func finishScan(
-        _ result: [DiscoveredDevice], restoring previous: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?
+        _ result: [DiscoveredDevice], restoring previous: [DiscoveredDevice], cacheKey: String, token: JoinToken,
+        profile: NetworkProfile?, macSightings: [DiscoveredDevice]
     ) {
         guard joinClock.isCurrent(token) else {
             Self.logger.notice("Scan dropped: the network path changed while it ran")
@@ -322,7 +354,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
             onScanDropped?(profile)
             return
         }
-        publishCompletedScan(result, cacheKey: cacheKey, token: token, profile: profile)
+        publishCompletedScan(result, cacheKey: cacheKey, token: token, profile: profile, macSightings: macSightings)
     }
 
     /// Whether the last completed scan's token is still current (#628): a caller stamps "last
@@ -358,7 +390,9 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     /// Publishes a scan that ran to the end. Only such a scan moves `lastScanDate` and
     /// `completedScanDevices`: a stopped one leaves a partial list (#582, #589).
-    private func publishCompletedScan(_ result: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?) {
+    private func publishCompletedScan(
+        _ result: [DiscoveredDevice], cacheKey: String, token: JoinToken, profile: NetworkProfile?, macSightings: [DiscoveredDevice]
+    ) {
         beforeLastPublish = Published(
             lastScanDate: lastScanDate, devices: completedScanDevices, macSightings: completedScanMacSightings, token: completedScanToken,
             profile: completedScanProfile, cacheKey: cacheKey, cached: cachedDevicesByProfileID[cacheKey], cachedToken: cachedTokensByKey[cacheKey]
@@ -370,7 +404,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         scanProgress = 1.0
         scanPhase = .done
         completedScanDevices = result
-        completedScanMacSightings = pendingMacSightings
+        completedScanMacSightings = macSightings
         completedScanToken = token
         discoveredDevicesToken = token
         cachedTokensByKey[cacheKey] = token
@@ -381,10 +415,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     /// list, then guesses from names, asking DNS for devices whose names don't identify them.
     /// iOS runs the hostname step here instead of in the pipeline, so a guess sees the
     /// companion's makers and names, and companion-only devices get a lookup (ADR-022).
-    private func identifyDevices(context: ScanContext, nameResolver: GatewayNameResolver) async {
-        await UniFiInventoryPhase().execute(context: context, accumulator: engine.accumulator) { _ in }
+    nonisolated private static func identifyDevices(
+        context: ScanContext, accumulator: ScanAccumulator, nameResolver: GatewayNameResolver
+    ) async {
+        await UniFiInventoryPhase().execute(context: context, accumulator: accumulator) { _ in }
         await HostnameIdentityPhase(lookUpName: { await nameResolver.resolve(ipAddress: $0) })
-            .execute(context: context, accumulator: engine.accumulator) { _ in }
+            .execute(context: context, accumulator: accumulator) { _ in }
     }
 
     /// The standard pipeline, fed by this scan's Bonjour browser.
@@ -407,17 +443,21 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 
     public func stopScan() {
-        isScanning = false
+        scanAttempt = nil
         scanTask?.cancel()
+        scanTask = nil
+        isScanning = false
+        scanPhase = .idle
     }
 
     /// Called when the device has joined a different network: drops the old network's
-    /// devices from the list, lets a scan of the old network wind down (it shares `engine`),
+    /// devices from the list, lets a scan of the old network wind down,
     /// then scans the new one. The old network's devices stay in its cache for next time.
     public func rescanAfterNetworkChange(profile: NetworkProfile?) async {
         let running = scanTask
         running?.cancel()
         await running?.value
+        guard scanAttempt == nil else { return }
         isScanning = false
         discoveredDevices = []
         scanProgress = 0
@@ -547,13 +587,14 @@ extension DeviceDiscoveryService {
     /// The paired Mac's devices for this scan: an older Mac's list merged into the scan when fresh
     /// (`companionSightings`); an inventory Mac's answers kept apart for the reconciler, only while
     /// its inventory is live for the scanned network (#585).
-    private func mergeCompanionDevices(filter: ScanFilter, profile: NetworkProfile?, macConnected: Bool) async {
+    private func mergeCompanionDevices(
+        filter: ScanFilter, profile: NetworkProfile?, macConnected: Bool, attempt: ScanAttempt
+    ) async {
         let list = macConnectionService?.lastDeviceList, receivedAt = macConnectionService?.lastDeviceListReceivedAt
         let ownLastScan = ScanHistory().lastScanTime(for: profile?.id)
-        pendingMacSightings = []
         if let list, list.network != nil {
             // The phone's current network, not the scanned or selected profile (#624).
-            pendingMacSightings = profile.map { scanned in
+            attempt.macSightings = profile.map { scanned in
                 Self.inventoryMacSightings(
                     list: list, receivedAt: receivedAt, link: macConnected ? macConnectionService?.linkPath : nil,
                     current: NetworkProfileManager.currentProfile(), scanned: scanned, gateway: NetworkUtilities.detectRoutedGateway(),
@@ -567,7 +608,7 @@ extension DeviceDiscoveryService {
                 list: list, receivedAt: receivedAt, macConnected: macConnected, now: Date(), includes: { filter.contains(ipAddress: $0) },
                 profileID: profile?.id, ownLastScan: ownLastScan
             ),
-            into: engine.accumulator
+            into: attempt.engine.accumulator
         )
     }
 
