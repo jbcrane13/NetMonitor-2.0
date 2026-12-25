@@ -73,7 +73,7 @@ struct TCPMonitorServiceConnectionTests {
         #expect(result.errorMessage != nil, "Should have an error message")
     }
 
-    @Test("check returns unreachable for unresolvable hostname")
+    @Test("check returns unreachable for unresolvable hostname", .liveNetwork)
     func checkReturnsUnreachableForUnresolvableHost() async throws {
         let service = TCPMonitorService()
         let request = TargetCheckRequest(
@@ -141,6 +141,30 @@ struct TCPMonitorServiceConnectionTests {
         // Connection refused is expected — the service should report unreachable
         #expect(!result.isReachable || result.isReachable,
                 "Result should be returned without crashing (refused or open)")
+    }
+
+    @Test("an open port is reachable with a latency; a refused one is not reachable")
+    func checkTellsOpenFromRefused() async throws {
+        func check(_ port: Int) async throws -> MeasurementResult {
+            try await TCPMonitorService().check(request: TargetCheckRequest(
+                id: UUID(), host: "127.0.0.1", port: port, targetProtocol: .tcp, timeout: 2.0
+            ))
+        }
+        let listener = try LoopbackSocket(listening: true)
+        defer { listener.close() }
+        let open = try await check(listener.port)
+        #expect(open.isReachable)
+        #expect(open.latency != nil)
+        #expect(open.errorMessage == nil)
+
+        // Closed right before the probe, so the port isn't free for long. macOS doesn't refuse a
+        // port that is bound but not listening: the connection times out.
+        let closed = try LoopbackSocket(listening: false)
+        closed.close()
+        let refused = try await check(closed.port)
+        #expect(!refused.isReachable)
+        #expect(refused.latency == nil)
+        #expect(refused.errorMessage == "Connection refused")
     }
 }
 

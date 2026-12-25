@@ -35,31 +35,31 @@ struct ConnectivityCardViewModelInitTests {
 
     @Test("ispInfo is nil before load")
     func ispInfoNilBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         #expect(vm.ispInfo == nil)
     }
 
     @Test("loadError is nil before load")
     func loadErrorNilBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         #expect(vm.loadError == nil)
     }
 
     @Test("dnsServers has em-dash placeholder before load")
     func dnsServersDefaultPlaceholder() {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         #expect(vm.dnsServers == "\u{2014}")
     }
 
     @Test("hasIPv6 is false before load")
     func hasIPv6FalseBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         #expect(vm.hasIPv6 == false)
     }
 
     @Test("anchorLatencies is empty before load")
     func anchorLatenciesEmptyBeforeLoad() {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         #expect(vm.anchorLatencies.isEmpty)
     }
 }
@@ -71,21 +71,21 @@ struct ConnectivityCardViewModelISPLoadTests {
 
     @Test("successful load populates ispInfo with public IP")
     func loadPopulatesPublicIP() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.publicIP == "93.184.216.34")
     }
 
     @Test("successful load populates ispInfo ISP name")
     func loadPopulatesISPName() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo?.isp == "Example ISP")
     }
 
     @Test("successful load leaves loadError nil")
     func loadLeavesLoadErrorNil() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == nil)
     }
@@ -93,16 +93,30 @@ struct ConnectivityCardViewModelISPLoadTests {
     @Test("failed load sets loadError with localized description")
     func failedLoadSetsLoadError() async {
         let err = URLError(.timedOut)
-        let vm = ConnectivityCardViewModel(service: StubISPService(error: err))
+        let vm = ConnectivityCardViewModel(service: StubISPService(error: err), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.loadError == err.localizedDescription)
     }
 
     @Test("failed load leaves ispInfo nil")
     func failedLoadLeavesISPInfoNil() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.cannotFindHost)))
+        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.cannotFindHost)), anchorPing: { _ in nil })
         await vm.load()
         #expect(vm.ispInfo == nil)
+    }
+}
+
+// MARK: - ConnectivityCardViewModel anchor ping tests
+
+struct ConnectivityCardViewModelAnchorPingTests {
+
+    @Test("the app's own anchor ping gives a round-trip time for a host that answers")
+    func shellAnchorPingMeasuresLoopback() async throws {
+        let latency = try #require(
+            await ConnectivityCardViewModel.shellAnchorPing("127.0.0.1"),
+            "/sbin/ping got no reply from 127.0.0.1; it may not be able to open its socket on this host"
+        )
+        #expect(latency > 0 && latency < 1000)
     }
 }
 
@@ -113,14 +127,14 @@ struct ConnectivityCardViewModelDNSTests {
 
     @Test("dnsServers is non-empty after load (reads system DNS or falls back)")
     func dnsServersNonEmptyAfterLoad() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         #expect(!vm.dnsServers.isEmpty)
     }
 
     @Test("dnsServers is not the initial placeholder after load")
     func dnsServersChangesAfterLoad() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         // After load, dnsServers should be either real DNS addresses or "System DNS"
         // but NOT the initial em-dash placeholder
@@ -129,7 +143,7 @@ struct ConnectivityCardViewModelDNSTests {
 
     @Test("dnsServers loads independently of ISP lookup failure")
     func dnsServersLoadsDespiteISPFailure() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.notConnectedToInternet)))
+        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.notConnectedToInternet)), anchorPing: { _ in nil })
         await vm.load()
         // DNS loading is synchronous and local; should succeed even when ISP lookup fails
         #expect(!vm.dnsServers.isEmpty)
@@ -144,7 +158,7 @@ struct ConnectivityCardViewModelIPv6Tests {
 
     @Test("hasIPv6 is a Bool after load (system-dependent)")
     func hasIPv6IsBoolAfterLoad() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService())
+        let vm = ConnectivityCardViewModel(service: StubISPService(), anchorPing: { _ in nil })
         await vm.load()
         // We can't assert true/false since it depends on the test machine,
         // but we verify it runs without crashing and produces a valid result
@@ -153,7 +167,7 @@ struct ConnectivityCardViewModelIPv6Tests {
 
     @Test("hasIPv6 loads independently of ISP lookup failure")
     func hasIPv6LoadsDespiteISPFailure() async {
-        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.notConnectedToInternet)))
+        let vm = ConnectivityCardViewModel(service: StubISPService(error: URLError(.notConnectedToInternet)), anchorPing: { _ in nil })
         await vm.load()
         // IPv6 detection is local; should not be affected by ISP failure
         _ = vm.hasIPv6

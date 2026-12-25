@@ -10,7 +10,8 @@ import Synchronization
 /// timeout/graceful-failure behavior.
 ///
 /// Note: Tests tagged .integration depend on the host's DNS resolver and may
-/// produce different results in different environments.
+/// produce different results in different environments. Tests that send a PTR query
+/// for a non-loopback address are `.liveNetwork` (skipped unless NETMONITOR_LIVE_TESTS=1).
 
 struct DeviceNameResolverTests {
 
@@ -37,7 +38,7 @@ struct DeviceNameResolverTests {
 
     // MARK: - Unknown/invalid IP graceful handling
 
-    @Test("Returns nil for unresolvable RFC 5737 documentation IP")
+    @Test("Returns nil for unresolvable RFC 5737 documentation IP", .liveNetwork)
     func unresolvedIPReturnsNil() async {
         let resolver = DeviceNameResolver()
         // 192.0.2.1 is TEST-NET-1 (RFC 5737) — unlikely to have PTR records
@@ -75,7 +76,7 @@ struct DeviceNameResolverTests {
 
     // MARK: - Timeout behavior
 
-    @Test("Resolver completes within reasonable time for unreachable IP")
+    @Test("Resolver completes within reasonable time for unreachable IP", .liveNetwork)
     func completesWithinTimeout() async {
         let resolver = DeviceNameResolver()
         let start = ContinuousClock.now
@@ -216,7 +217,7 @@ struct DeviceNameResolverTests {
 
     // MARK: - Concurrent resolution
 
-    @Test("Concurrent resolutions do not interfere with each other")
+    @Test("Concurrent resolutions do not interfere with each other", .liveNetwork)
     func concurrentResolutions() async {
         let resolver = DeviceNameResolver()
 
@@ -244,7 +245,7 @@ struct DeviceNameResolverTests {
 
     // MARK: - Result filtering
 
-    @Test("Resolver does not return IP as its own hostname")
+    @Test("Resolver does not return IP as its own hostname", .liveNetwork)
     func doesNotReturnIPAsHostname() async {
         let resolver = DeviceNameResolver()
         // Use an IP unlikely to have reverse DNS
@@ -267,7 +268,7 @@ struct DeviceNameResolverTests {
 
     // MARK: - Sendable conformance
 
-    @Test("DeviceNameResolver is Sendable and can be shared across tasks")
+    @Test("DeviceNameResolver is Sendable and can be shared across tasks", .liveNetwork)
     func sendableConformance() async {
         let resolver = DeviceNameResolver()
 

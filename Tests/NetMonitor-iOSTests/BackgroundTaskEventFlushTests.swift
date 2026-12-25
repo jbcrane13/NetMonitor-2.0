@@ -54,11 +54,11 @@ struct BackgroundTaskEventFlushTests {
         }
     }
 
-    func makeService(_ steps: Steps) -> BackgroundTaskService {
+    func makeService(_ steps: Steps, gateway: MockGatewayService = MockGatewayService()) -> BackgroundTaskService {
         // Never registered, so nothing reaches BGTaskScheduler (#309).
         BackgroundTaskService(
             registerTask: { _, _, _ in false }, submitTask: { _ in }, cancelTask: { _ in },
-            flushEvents: { steps.append("flush") }
+            flushEvents: { steps.append("flush") }, makeGatewayService: { gateway }
         )
     }
 
@@ -105,5 +105,30 @@ struct BackgroundTaskEventFlushTests {
 
         let steps = await expire { service, task in await service.handleScheduledNetworkScanTask(task) }
         #expect(steps == ["flush", "complete(true)"])
+    }
+}
+
+/// #753 (F1): a refresh or sync task that iOS expires before gateway detection stops there, without
+/// detecting the gateway. The public-IP fetch and the probes come after it.
+@MainActor
+struct BackgroundTaskExpiryBeforeGatewayTests {
+    /// Runs `handle` with a task that expires at once and checks it ended without detecting the gateway.
+    func expectNoGatewayDetection(_ handle: @MainActor (BackgroundTaskService, BackgroundTaskEventFlushTests.ExpiringTask) async -> Void) async {
+        let steps = BackgroundTaskEventFlushTests.Steps()
+        let gateway = MockGatewayService()
+        let service = BackgroundTaskEventFlushTests().makeService(steps, gateway: gateway)
+        await handle(service, BackgroundTaskEventFlushTests.ExpiringTask(steps: steps))
+        #expect(gateway.detectCallCount == 0, "the handler went on to gateway detection after expiry")
+        #expect(steps.all == ["flush", "complete(false)"], "\(steps.all)")
+    }
+
+    @Test("A refresh task expired before gateway detection completes without detecting the gateway")
+    func refreshTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        await expectNoGatewayDetection { service, task in await service.handleRefreshTask(task) }
+    }
+
+    @Test("A sync task expired before gateway detection completes without detecting the gateway")
+    func syncTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        await expectNoGatewayDetection { service, task in await service.handleSyncTask(task) }
     }
 }

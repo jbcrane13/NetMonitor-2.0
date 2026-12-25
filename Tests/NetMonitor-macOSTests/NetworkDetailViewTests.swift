@@ -335,6 +335,9 @@ struct NetworkDetailViewLifecycleTests {
 
     // MARK: - onAppear: auto-start monitoring
 
+    // The targets are loopback: these start the real ICMP monitor, so a check that ran before
+    // stopMonitoring() must not leave the host.
+
     @Test("onAppear auto-start: startMonitoring() is called when session is not yet monitoring")
     func onAppearStartsMonitoringWhenNotMonitoring() throws {
         let (container, context) = try makeStore()
@@ -342,8 +345,8 @@ struct NetworkDetailViewLifecycleTests {
 
         // Insert an enabled target so startMonitoring() succeeds past the guard.
         let target = NetworkTarget(
-            name: "Router",
-            host: "192.168.1.1",
+            name: "Loopback",
+            host: "127.0.0.1",
             targetProtocol: .icmp,
             isEnabled: true
         )
@@ -371,8 +374,8 @@ struct NetworkDetailViewLifecycleTests {
         _ = container
 
         context.insert(NetworkTarget(
-            name: "DNS",
-            host: "8.8.8.8",
+            name: "Loopback",
+            host: "127.0.0.1",
             targetProtocol: .icmp,
             isEnabled: true
         ))

@@ -3,13 +3,14 @@ import Testing
 @testable import NetMonitorCore
 
 /// Integration tests for SSLCertificateService.
-/// These tests make real TLS connections — tag .integration for offline CI filtering.
+/// Tests that open TLS to public sites (apple.com, github.com, google.com) carry
+/// `.liveProvider` and run only with `NETMONITOR_LIVE_TESTS=1`.
 ///
 /// The DER parsing contract (parseDERValidityDates) is exercised through the
 /// integration path since the method is private.
 struct SSLCertificateServiceIntegrationTests {
 
-    // MARK: - Error tests (no network required)
+    // MARK: - Error tests (no external provider; malformedDomainThrows still asks the resolver)
 
     @Test("checkCertificate with empty domain attempts TLS to 'https://' and throws noCertificateFound")
     func emptyDomainThrows() async {
@@ -24,7 +25,7 @@ struct SSLCertificateServiceIntegrationTests {
         }
     }
 
-    @Test("checkCertificate with characters that prevent URL construction throws")
+    @Test("checkCertificate with characters that prevent URL construction throws", .liveNetwork)
     func malformedDomainThrows() async {
         let service = SSLCertificateService()
         // After sanitizing "   " → "", URL(string: "https://") succeeds but TLS will fail
@@ -40,7 +41,7 @@ struct SSLCertificateServiceIntegrationTests {
 
     // MARK: - Integration tests (require network)
 
-    @Test("checkCertificate for apple.com returns valid, non-expired cert", .tags(.integration))
+    @Test("checkCertificate for apple.com returns valid, non-expired cert", .tags(.integration), .liveProvider)
     func appleDotComCertIsValid() async throws {
         let service = SSLCertificateService()
         let info = try await service.checkCertificate(domain: "apple.com")
@@ -52,14 +53,14 @@ struct SSLCertificateServiceIntegrationTests {
         #expect(info.validFrom < Date(), "apple.com cert validFrom must be in the past")
     }
 
-    @Test("checkCertificate for apple.com has non-nil subject", .tags(.integration))
+    @Test("checkCertificate for apple.com has non-nil subject", .tags(.integration), .liveProvider)
     func appleDotComCertHasSubject() async throws {
         let service = SSLCertificateService()
         let info = try await service.checkCertificate(domain: "apple.com")
         #expect(!info.subject.isEmpty, "Subject/common name must not be empty")
     }
 
-    @Test("checkCertificate strips https:// prefix from domain", .tags(.integration))
+    @Test("checkCertificate strips https:// prefix from domain", .tags(.integration), .liveProvider)
     func stripsHTTPSPrefix() async throws {
         let service = SSLCertificateService()
         let info = try await service.checkCertificate(domain: "https://apple.com")
@@ -67,7 +68,7 @@ struct SSLCertificateServiceIntegrationTests {
         #expect(info.domain == "apple.com")
     }
 
-    @Test("checkCertificate for unreachable host surfaces error, not silent nil", .tags(.integration))
+    @Test("checkCertificate for unreachable host surfaces error, not silent nil", .tags(.integration), .liveNetwork)
     func unreachableHostSurfacesError() async {
         let service = SSLCertificateService()
         do {
@@ -79,7 +80,7 @@ struct SSLCertificateServiceIntegrationTests {
         }
     }
 
-    @Test("checkCertificate for github.com returns cert with daysUntilExpiry >= 0", .tags(.integration))
+    @Test("checkCertificate for github.com returns cert with daysUntilExpiry >= 0", .tags(.integration), .liveProvider)
     func githubCertHasValidExpiry() async throws {
         let service = SSLCertificateService()
         let info = try await service.checkCertificate(domain: "github.com")
@@ -88,7 +89,7 @@ struct SSLCertificateServiceIntegrationTests {
 
     // MARK: - Issuer
 
-    @Test("issuer is the issuing CA's name, not 'Unknown'", .tags(.integration))
+    @Test("issuer is the issuing CA's name, not 'Unknown'", .tags(.integration), .liveProvider)
     func issuerIsExtracted() async throws {
         // The DER walker reads the issuer Name (CN, falling back to O); #468.
         // The live CA name can change, so only assert that one was parsed;
@@ -101,7 +102,7 @@ struct SSLCertificateServiceIntegrationTests {
 
     // MARK: - Concurrent requests
 
-    @Test("Concurrent cert checks for different domains do not crash", .tags(.integration))
+    @Test("Concurrent cert checks for different domains do not crash", .tags(.integration), .liveProvider)
     func concurrentCertChecksNoCrash() async throws {
         let service = SSLCertificateService()
         let domains = ["apple.com", "github.com", "google.com"]
@@ -126,7 +127,7 @@ struct SSLCertificateServiceIntegrationTests {
 
     // MARK: - DER date parsing validation
 
-    @Test("validFrom and validTo are not sentinel values for a real cert", .tags(.integration))
+    @Test("validFrom and validTo are not sentinel values for a real cert", .tags(.integration), .liveProvider)
     func derDatesAreNotSentinels() async throws {
         let service = SSLCertificateService()
         let info = try await service.checkCertificate(domain: "apple.com")

@@ -84,7 +84,7 @@ struct ServiceUtilitiesTests {
         }
     }
 
-    @Test("resolveHostnameSync returns nil for unresolvable hostname")
+    @Test("resolveHostnameSync returns nil for unresolvable hostname", .liveNetwork)
     func resolveHostnameSyncInvalidHostname() {
         let result = ServiceUtilities.resolveHostnameSync("this.is.not.a.valid.hostname.xyzabc123invalid")
         #expect(result == nil)

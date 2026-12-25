@@ -129,7 +129,8 @@ struct ReverseDNSScanPhaseTests {
 
     @Test("execute attempts resolution for devices without hostnames")
     func executeResolvesDevicesWithoutHostnames() async {
-        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2)
+        let resolver = MockReverseDNSResolver()
+        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2, resolve: resolver.resolve)
         let accumulator = ScanAccumulator()
 
         // Pre-populate with devices that lack hostnames
@@ -159,15 +160,17 @@ struct ReverseDNSScanPhaseTests {
         #expect(values.first == 0.0)
         #expect(values.last == 1.0)
 
-        // The device may or may not get a hostname depending on DNS,
-        // but the phase should complete without crash
+        // The stub resolver knows no name, so the device keeps a nil hostname
         let devices = await accumulator.snapshot()
         #expect(devices.count == 1)
+        #expect(devices.first?.hostname == nil)
+        #expect(await resolver.asked == ["192.168.1.1"])
     }
 
     @Test("execute with multiple devices needing resolution completes")
     func executeWithMultipleDevicesNeedingResolution() async {
-        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2)
+        let resolver = MockReverseDNSResolver()
+        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2, resolve: resolver.resolve)
         let accumulator = ScanAccumulator()
 
         // Pre-populate with multiple devices without hostnames
@@ -201,13 +204,15 @@ struct ReverseDNSScanPhaseTests {
 
         let count = await accumulator.count
         #expect(count == 3)
+        #expect(await resolver.asked.sorted() == ["192.168.1.1", "192.168.1.2", "192.168.1.3"])
     }
 
     // MARK: - Execute with mix of resolved and unresolved devices
 
     @Test("execute only resolves devices without hostnames")
     func executeOnlyResolvesUnresolvedDevices() async {
-        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2)
+        let resolver = MockReverseDNSResolver()
+        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 2, resolve: resolver.resolve)
         let accumulator = ScanAccumulator()
 
         // Device with hostname already set
@@ -252,6 +257,7 @@ struct ReverseDNSScanPhaseTests {
         let devices = await accumulator.snapshot()
         let namedDevice = devices.first { $0.ipAddress == "192.168.1.1" }
         #expect(namedDevice?.hostname == "named-device.local")
+        #expect(await resolver.asked == ["192.168.1.2"])
     }
 
     // MARK: - Progress reporting
@@ -293,7 +299,8 @@ struct ReverseDNSScanPhaseTests {
 
     @Test("resolved hostname device is upserted with source .local")
     func resolvedDeviceHasLocalSource() async {
-        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 1)
+        let resolver = MockReverseDNSResolver(names: ["192.168.1.1": "router.lan"])
+        let phase = ReverseDNSScanPhase(maxConcurrentResolves: 1, resolve: resolver.resolve)
         let accumulator = ScanAccumulator()
 
         await accumulator.upsert(DiscoveredDevice(
@@ -315,10 +322,11 @@ struct ReverseDNSScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
-        // After resolution, the device should still be present
+        // After resolution, the device should still be present, with the resolved name
         let devices = await accumulator.snapshot()
         #expect(devices.count == 1)
         #expect(devices[0].source == .local)
+        #expect(devices[0].hostname == "router.lan")
     }
 
     // MARK: - Multiple instances
@@ -333,7 +341,7 @@ struct ReverseDNSScanPhaseTests {
 
     // MARK: - DeviceNameResolver
 
-    @Test("DeviceNameResolver resolves without crashing")
+    @Test("DeviceNameResolver resolves without crashing", .liveNetwork)
     func deviceNameResolverResolvesWithoutCrash() async {
         let resolver = DeviceNameResolver()
         // 192.0.2.1 is a TEST-NET address (RFC 5737) — likely no PTR record
@@ -363,4 +371,23 @@ private actor RDNSProgressCollector {
     private var _values: [Double] = []
     func append(_ v: Double) { _values.append(v) }
     var values: [Double] { _values }
+}
+
+/// Stands in for the system PTR lookup so the default run sends no DNS query; records each IP asked.
+private actor MockReverseDNSResolver {
+    private let names: [String: String]
+    private(set) var asked: [String] = []
+
+    init(names: [String: String] = [:]) {
+        self.names = names
+    }
+
+    nonisolated var resolve: @Sendable (String) async -> String? {
+        { ip in await self.lookUp(ip) }
+    }
+
+    private func lookUp(_ ip: String) -> String? {
+        asked.append(ip)
+        return names[ip]
+    }
 }

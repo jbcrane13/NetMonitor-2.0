@@ -19,11 +19,20 @@ final class ConnectivityCardViewModel {
     /// value = Optional<Double>: nil means not yet measured, .some(nil) means unreachable, .some(latency) means live
     private(set) var anchorLatencies: [String: Double?] = [:]
 
+    /// One anchor's round-trip time in ms, or nil when it doesn't answer.
+    typealias AnchorPing = @Sendable (_ host: String) async -> Double?
+
     private let service: any ISPLookupServiceProtocol
+    /// Pings the public anchors; tests pass a stand-in so `load()` sends nothing.
+    private let anchorPing: AnchorPing
     private var anchorRefreshTask: Task<Void, Never>?
 
-    init(service: any ISPLookupServiceProtocol = ISPLookupService()) {
+    init(
+        service: any ISPLookupServiceProtocol = ISPLookupService(),
+        anchorPing: @escaping AnchorPing = ConnectivityCardViewModel.shellAnchorPing
+    ) {
         self.service = service
+        self.anchorPing = anchorPing
     }
 
     func load() async {
@@ -113,17 +122,22 @@ final class ConnectivityCardViewModel {
         }
     }
 
+    /// The app's anchor ping: one `/sbin/ping` through `ShellPingService`.
+    nonisolated static let shellAnchorPing: AnchorPing = { host in
+        do {
+            let result = try await ShellPingService().ping(host: host, count: 1, timeout: 3)
+            return result.isReachable ? result.avgLatency : nil
+        } catch {
+            return nil
+        }
+    }
+
     private func runAnchorPings() async {
-        let pingService = ShellPingService()
+        let anchorPing = self.anchorPing
         await withTaskGroup(of: (String, Double?).self) { group in
             for anchor in Self.anchors {
                 group.addTask {
-                    do {
-                        let result = try await pingService.ping(host: anchor.host, count: 1, timeout: 3)
-                        return (anchor.name, result.isReachable ? result.avgLatency : nil)
-                    } catch {
-                        return (anchor.name, nil)
-                    }
+                    await (anchor.name, anchorPing(anchor.host))
                 }
             }
             for await (name, latency) in group {

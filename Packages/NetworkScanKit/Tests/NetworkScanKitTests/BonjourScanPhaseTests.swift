@@ -2,6 +2,11 @@ import Testing
 import Foundation
 @testable import NetworkScanKit
 
+/// Every test that runs `execute` builds its phase with `makeOfflinePhase`, whose resolver,
+/// host-name lookup and `_device-info` query are recorded stubs. The public initializer's real
+/// DNS-SD resolver would send these synthetic names to mDNSResponder, and a LAN responder that
+/// answered one with a host outside `.local` would send that host's address lookup to ordinary
+/// DNS before the subnet filter runs.
 @Suite("BonjourScanPhase")
 struct BonjourScanPhaseTests {
 
@@ -60,7 +65,8 @@ struct BonjourScanPhaseTests {
 
     @Test("execute with empty serviceProvider completes and reports progress")
     func executeWithEmptyServices() async {
-        let phase = BonjourScanPhase(serviceProvider: { [] })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: [], calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -75,6 +81,7 @@ struct BonjourScanPhaseTests {
         }
 
         #expect(await accumulator.isEmpty)
+        #expect(await calls.resolves.isEmpty, "nothing to resolve")
         let values = await collector.values
         #expect(values.first == 0.0)
         #expect(values.last == 1.0)
@@ -83,10 +90,7 @@ struct BonjourScanPhaseTests {
     @Test("execute with empty services calls stopProvider")
     func executeWithEmptyServicesCallsStopProvider() async {
         let stopCalled = BonjourStopFlag()
-        let phase = BonjourScanPhase(
-            serviceProvider: { [] },
-            stopProvider: { await stopCalled.mark() }
-        )
+        let phase = makeOfflinePhase(services: [], stopProvider: { await stopCalled.mark() }, calls: BonjourCallLog())
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -108,7 +112,8 @@ struct BonjourScanPhaseTests {
             BonjourServiceInfo(name: "Device1", type: "_http._tcp.", domain: "local."),
             BonjourServiceInfo(name: "Device2", type: "_http._tcp.", domain: "local.")
         ]
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },  // reject all IPs
@@ -122,8 +127,13 @@ struct BonjourScanPhaseTests {
             await collector.append(p)
         }
 
+        // Both services resolved to an address, and the filter rejected it. (Services resolve
+        // concurrently, so the order is not fixed.)
+        #expect(await calls.resolves.sorted() == ["Device1|_http._tcp.", "Device2|_http._tcp."])
+        #expect(await calls.lookups.sorted() == ["device1.local.", "device2.local."])
         // No devices should be added when subnetFilter rejects all
         #expect(await accumulator.isEmpty)
+        #expect(await calls.queries.isEmpty, "a filtered-out service never gets a model query")
 
         let values = await collector.values
         #expect(values.first == 0.0)
@@ -137,7 +147,8 @@ struct BonjourScanPhaseTests {
         let services = [
             BonjourServiceInfo(name: "Printer", type: "_ipp._tcp.", domain: "local.")
         ]
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -148,6 +159,7 @@ struct BonjourScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
+        #expect(await calls.resolves == ["Printer|_ipp._tcp."])
         #expect(await accumulator.isEmpty)
     }
 
@@ -160,7 +172,8 @@ struct BonjourScanPhaseTests {
             BonjourServiceInfo(name: "Device", type: "_http._tcp.", domain: "local."),
             BonjourServiceInfo(name: "Device", type: "_http._tcp.", domain: "local.")
         ]
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -174,7 +187,7 @@ struct BonjourScanPhaseTests {
             await collector.append(p)
         }
 
-        // Even with duplicate services, should complete without error
+        #expect(await calls.resolves == ["Device|_http._tcp."], "three copies of one service resolve once")
         #expect(await accumulator.isEmpty)
         let values = await collector.values
         #expect(values.first == 0.0)
@@ -187,7 +200,8 @@ struct BonjourScanPhaseTests {
             BonjourServiceInfo(name: "Device", type: "_http._tcp.", domain: "local."),
             BonjourServiceInfo(name: "Device", type: "_ipp._tcp.", domain: "local.")
         ]
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -198,9 +212,8 @@ struct BonjourScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
-        // Should complete without error — deduplication keeps both unique services
-        let values = await accumulator.isEmpty
-        #expect(values == true)  // no IPs match the filter
+        #expect(await calls.resolves.sorted() == ["Device|_http._tcp.", "Device|_ipp._tcp."], "each type resolves")
+        #expect(await accumulator.isEmpty, "no IPs match the filter")
     }
 
     // MARK: - Progress reporting
@@ -210,7 +223,8 @@ struct BonjourScanPhaseTests {
         let services = [
             BonjourServiceInfo(name: "Device", type: "_http._tcp.", domain: "local.")
         ]
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -224,6 +238,7 @@ struct BonjourScanPhaseTests {
             await collector.append(p)
         }
 
+        #expect(await calls.resolves.count == 1)
         let values = await collector.values
         #expect(values.first == 0.0)
         #expect(values.last == 1.0)
@@ -235,10 +250,7 @@ struct BonjourScanPhaseTests {
     @Test("stopProvider is called when phase completes")
     func stopProviderCalledOnCompletion() async {
         let stopCalled = BonjourStopFlag()
-        let phase = BonjourScanPhase(
-            serviceProvider: { [] },
-            stopProvider: { await stopCalled.mark() }
-        )
+        let phase = makeOfflinePhase(services: [], stopProvider: { await stopCalled.mark() }, calls: BonjourCallLog())
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -254,7 +266,7 @@ struct BonjourScanPhaseTests {
 
     @Test("stopProvider is nil by default and does not crash")
     func nilStopProviderDoesNotCrash() async {
-        let phase = BonjourScanPhase(serviceProvider: { [] })
+        let phase = makeOfflinePhase(services: [], calls: BonjourCallLog())
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in true },
@@ -277,7 +289,8 @@ struct BonjourScanPhaseTests {
         let services = (0..<150).map { i in
             BonjourServiceInfo(name: "Device-\(i)", type: "_http._tcp.", domain: "local.")
         }
-        let phase = BonjourScanPhase(serviceProvider: { services })
+        let calls = BonjourCallLog()
+        let phase = makeOfflinePhase(services: services, calls: calls)
         let context = ScanContext(
             hosts: [],
             subnetFilter: { _ in false },
@@ -288,8 +301,36 @@ struct BonjourScanPhaseTests {
 
         await phase.execute(context: context, accumulator: accumulator) { _ in }
 
-        // Should complete — cap of 100 resolves is internal
+        #expect(await calls.resolves.count == 100, "resolves are capped at maxResolves")
         #expect(await accumulator.isEmpty)
+    }
+
+    // MARK: - Helpers
+
+    /// A phase with recorded stubs for every DNS-SD step. Each service resolves to the host
+    /// `<name>.local.`, and every host looks up to the TEST-NET-2 address 198.51.100.7, which the
+    /// tests' filters reject or admit as they need. No call reaches mDNSResponder or DNS.
+    private func makeOfflinePhase(
+        services: [BonjourServiceInfo],
+        stopProvider: (@Sendable () async -> Void)? = nil,
+        calls: BonjourCallLog
+    ) -> BonjourScanPhase {
+        BonjourScanPhase(
+            serviceProvider: { services },
+            stopProvider: stopProvider,
+            resolver: { service in
+                await calls.resolved(service.name + "|" + service.type)
+                return BonjourResolution(hostTarget: service.name.lowercased() + ".local.", port: 80)
+            },
+            addressResolver: { host in
+                await calls.lookedUp(host)
+                return ["198.51.100.7"]
+            },
+            deviceInfoQuery: { name in
+                await calls.queried(name)
+                return nil
+            }
+        )
     }
 }
 
@@ -305,4 +346,14 @@ private actor BonjourStopFlag {
     private var _called = false
     func mark() { _called = true }
     var wasCalled: Bool { _called }
+}
+
+/// What the stubbed DNS-SD steps were asked, in call order.
+private actor BonjourCallLog {
+    private(set) var resolves: [String] = []
+    private(set) var lookups: [String] = []
+    private(set) var queries: [String] = []
+    func resolved(_ key: String) { resolves.append(key) }
+    func lookedUp(_ host: String) { lookups.append(host) }
+    func queried(_ name: String) { queries.append(name) }
 }

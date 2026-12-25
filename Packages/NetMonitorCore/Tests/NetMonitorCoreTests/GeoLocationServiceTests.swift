@@ -62,7 +62,9 @@ extension GlobalMockURLProtocolSuites {
 
         // MARK: - Caching (observable via injected URLSession)
 
-        @Test("GeoLocationService returns error for malformed IP via URLError")
+        // Uses the real ip-api.com service. Since #747 it rejects this input before any request;
+        // #819 is to run this by default again.
+        @Test("GeoLocationService returns error for malformed IP via URLError", .enabled(if: LiveTestGate.allowsProviderCalls))
         func lookupBadURLThrows() async {
             let service = GeoLocationService()
             // Spaces in IP will produce a bad URL
