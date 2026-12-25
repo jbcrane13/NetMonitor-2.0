@@ -45,6 +45,8 @@ final class BackgroundTaskService {
     private var deviceEventNotifier: DeviceEventNotifier?
     /// Saves the Timeline's events still waiting for the write debounce (#517).
     private let flushEvents: @MainActor () -> Void
+    /// Makes the gateway detector for each refresh or sync task.
+    private let makeGatewayService: @MainActor () -> any GatewayServiceProtocol
 
     init(
         registerTask: @escaping TaskRegistration = { identifier, queue, launchHandler in
@@ -60,10 +62,12 @@ final class BackgroundTaskService {
         insightService: any InsightServiceProtocol = PhoneInsight.shared,
         isScanning: @escaping @MainActor () -> Bool = { DeviceDiscoveryService.shared.isScanning },
         probe: MonitoringTargetProbe = BackgroundTaskService.liveProbe,
-        flushEvents: @escaping @MainActor () -> Void = { NetworkEventService.shared.flush() }
+        flushEvents: @escaping @MainActor () -> Void = { NetworkEventService.shared.flush() },
+        makeGatewayService: @escaping @MainActor () -> any GatewayServiceProtocol = { GatewayService() }
     ) {
         self.probe = probe
         self.flushEvents = flushEvents
+        self.makeGatewayService = makeGatewayService
         self.registerTask = registerTask
         self.submitTask = submitTask
         self.cancelTask = cancelTask
@@ -221,7 +225,7 @@ final class BackgroundTaskService {
         }
 
         let networkMonitor = NetworkMonitorService.shared
-        let gatewayService = GatewayService()
+        let gatewayService = makeGatewayService()
 
         guard !taskCancelled else {
             Self.logger.info("Task expired before gateway detection")
@@ -313,7 +317,7 @@ final class BackgroundTaskService {
         }
 
         let networkMonitor = NetworkMonitorService.shared
-        let gatewayService = GatewayService()
+        let gatewayService = makeGatewayService()
         let publicIPService = PublicIPService()
 
         // Full network check

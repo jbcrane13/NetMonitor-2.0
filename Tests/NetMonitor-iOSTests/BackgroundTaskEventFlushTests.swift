@@ -54,11 +54,11 @@ struct BackgroundTaskEventFlushTests {
         }
     }
 
-    func makeService(_ steps: Steps) -> BackgroundTaskService {
+    func makeService(_ steps: Steps, gateway: MockGatewayService = MockGatewayService()) -> BackgroundTaskService {
         // Never registered, so nothing reaches BGTaskScheduler (#309).
         BackgroundTaskService(
             registerTask: { _, _, _ in false }, submitTask: { _ in }, cancelTask: { _ in },
-            flushEvents: { steps.append("flush") }
+            flushEvents: { steps.append("flush") }, makeGatewayService: { gateway }
         )
     }
 
@@ -109,61 +109,26 @@ struct BackgroundTaskEventFlushTests {
 }
 
 /// #753 (F1): a refresh or sync task that iOS expires before gateway detection stops there, without
-/// detecting the gateway, fetching the public IP or probing anything.
-///
-/// Every network call these handlers make is awaited work that runs off the main actor: the
-/// gateway's ICMP ping, the ipify/ipapi.co public-IP fetch, the monitoring-target probes and the
-/// health sample. A handler that reaches any of them suspends, and main-actor work queued at the
-/// expiry then runs before the handler returns. So a handler that returns with that work still
-/// queued made none of those calls. Before the expiry flag was set synchronously, the flag was
-/// set only by that queued work, so the handler always went on to gateway detection.
+/// detecting the gateway. The public-IP fetch and the probes come after it.
 @MainActor
 struct BackgroundTaskExpiryBeforeGatewayTests {
-    typealias Steps = BackgroundTaskEventFlushTests.Steps
-
-    /// A system task stand-in that expires as soon as the handler sets its expiration handler, and
-    /// then queues a main-actor marker: the marker runs only if the handler suspends.
-    final class ExpiringTask: BackgroundTaskHandle, @unchecked Sendable {
-        let steps: Steps
-        var expirationHandler: (() -> Void)? {
-            didSet {
-                guard let expirationHandler else { return }
-                expirationHandler()
-                Task { @MainActor [steps] in steps.append("main actor ran") }
-            }
-        }
-
-        init(steps: Steps) {
-            self.steps = steps
-        }
-
-        func setTaskCompleted(success: Bool) {
-            steps.append("complete(\(success))")
-        }
+    /// Runs `handle` with a task that expires at once and checks it ended without detecting the gateway.
+    func expectNoGatewayDetection(_ handle: @MainActor (BackgroundTaskService, BackgroundTaskEventFlushTests.ExpiringTask) async -> Void) async {
+        let steps = BackgroundTaskEventFlushTests.Steps()
+        let gateway = MockGatewayService()
+        let service = BackgroundTaskEventFlushTests().makeService(steps, gateway: gateway)
+        await handle(service, BackgroundTaskEventFlushTests.ExpiringTask(steps: steps))
+        #expect(gateway.detectCallCount == 0, "the handler went on to gateway detection after expiry")
+        #expect(steps.all == ["flush", "complete(false)"], "\(steps.all)")
     }
 
-    /// Runs `handle` with a task that expires at once and returns the steps recorded by the time
-    /// the handler returns, before anything else on the main actor can run.
-    func expire(_ handle: @MainActor (BackgroundTaskService, ExpiringTask) async -> Void) async -> [String] {
-        let steps = Steps()
-        // Never registered, so nothing reaches BGTaskScheduler (#309).
-        let service = BackgroundTaskService(
-            registerTask: { _, _, _ in false }, submitTask: { _ in }, cancelTask: { _ in },
-            flushEvents: { steps.append("flush") }
-        )
-        await handle(service, ExpiringTask(steps: steps))
-        return steps.all
+    @Test("A refresh task expired before gateway detection completes without detecting the gateway")
+    func refreshTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        await expectNoGatewayDetection { service, task in await service.handleRefreshTask(task) }
     }
 
-    @Test("A refresh task expired before gateway detection completes without suspending for a network call")
-    func refreshTaskExpiredBeforeGatewayDetectionMakesNoNetworkCall() async {
-        let steps = await expire { service, task in await service.handleRefreshTask(task) }
-        #expect(steps == ["flush", "complete(false)"], "the handler suspended after expiry: \(steps)")
-    }
-
-    @Test("A sync task expired before gateway detection completes without suspending for a network call")
-    func syncTaskExpiredBeforeGatewayDetectionMakesNoNetworkCall() async {
-        let steps = await expire { service, task in await service.handleSyncTask(task) }
-        #expect(steps == ["flush", "complete(false)"], "the handler suspended after expiry: \(steps)")
+    @Test("A sync task expired before gateway detection completes without detecting the gateway")
+    func syncTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        await expectNoGatewayDetection { service, task in await service.handleSyncTask(task) }
     }
 }
