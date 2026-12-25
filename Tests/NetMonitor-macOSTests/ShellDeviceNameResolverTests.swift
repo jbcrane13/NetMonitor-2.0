@@ -80,6 +80,10 @@ struct ShellDeviceNameResolverStepTests {
     private static let smbutil = "/usr/bin/smbutil"
     private static let allSteps = [host, dig, smbutil]
 
+    // The lines `smbutil status` prints, from Apple's smbutil/status.c.
+    private static let statusHeader = "Using IP address of 192.0.2.10: 192.0.2.10\n"
+    private static let officePC = statusHeader + "Workgroup: WORKGROUP\nServer: OFFICE-PC\n\n"
+
     private func pointer(_ name: String) -> CommandOutput {
         MockCommandRunner.output("10.2.0.192.in-addr.arpa domain name pointer \(name)\n")
     }
@@ -113,12 +117,12 @@ struct ShellDeviceNameResolverStepTests {
         let result = await resolve([
             Self.host: MockCommandRunner.output(""),
             Self.dig: MockCommandRunner.output(""),
-            Self.smbutil: MockCommandRunner.output("OFFICE-PC\n")
+            Self.smbutil: MockCommandRunner.output(Self.officePC)
         ])
 
         #expect(result.name == "OFFICE-PC")
         #expect(result.calls.map(\.executable) == Self.allSteps)
-        // The arguments are left unpinned: `smbutil lookup` expects a name, not an address (#849).
+        #expect(result.calls.last == MockCommandRunner.Call(executable: Self.smbutil, arguments: ["status", Self.ip], timeout: 3))
     }
 
     @Test func noNameWhenNoStepHasOne() async {
@@ -134,8 +138,8 @@ struct ShellDeviceNameResolverStepTests {
         ("/usr/bin/host", "x domain name pointer 192.0.2.10.\n"),
         ("/usr/bin/dig", ".\n"),
         ("/usr/bin/dig", "192.0.2.10\n"),
-        ("/usr/bin/smbutil", "\n"),
-        ("/usr/bin/smbutil", "192.0.2.10\n")
+        ("/usr/bin/smbutil", "Server: \n"),
+        ("/usr/bin/smbutil", "Server: 192.0.2.10\n")
     ])
     func unusableAnswerIsRejected(executable: String, stdout: String) async {
         let result = await resolve([executable: MockCommandRunner.output(stdout)])
@@ -144,11 +148,23 @@ struct ShellDeviceNameResolverStepTests {
         #expect(result.calls.map(\.executable) == Self.allSteps)
     }
 
+    @Test("smbutil output with no Server line gives no name", arguments: [
+        // Unanswered, and smbutil still exits 0.
+        "Operation timed out: unable to get status from 192.0.2.10 using address 192.0.2.10\n",
+        "Using IP address of 192.0.2.10: 192.0.2.10\nWorkgroup: WORKGROUP\n\n",
+        "Using IP address of 192.0.2.10: 192.0.2.10\n\n"
+    ])
+    func statusWithoutAServerNameGivesNone(stdout: String) async {
+        let result = await resolve([Self.smbutil: MockCommandRunner.output(stdout)])
+
+        #expect(result.name == nil)
+    }
+
     @Test func failedCommandsMoveOnToTheNextStep() async {
         // host can't be run (no answer); dig prints a name but exits with an error.
         let result = await resolve([
             Self.dig: MockCommandRunner.output("wrong.local.\n", exitCode: 9),
-            Self.smbutil: MockCommandRunner.output("OFFICE-PC\n")
+            Self.smbutil: MockCommandRunner.output(Self.officePC)
         ])
 
         #expect(result.name == "OFFICE-PC")

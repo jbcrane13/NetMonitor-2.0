@@ -5,7 +5,7 @@
 //  Enhanced device name resolution using multiple strategies:
 //  1. Reverse DNS (PTR records via host command)
 //  2. mDNS lookup (via dig for .local domains)
-//  3. NetBIOS lookup (via smbutil for Windows devices)
+//  3. NetBIOS node status (via smbutil for Windows devices)
 //
 
 import Foundation
@@ -92,20 +92,28 @@ actor ShellDeviceNameResolver {
         return nil
     }
 
-    /// Perform NetBIOS name lookup using smbutil (for Windows devices)
+    /// Ask the address for its NetBIOS names using smbutil (for Windows devices).
+    /// `status` takes an address; `lookup` takes a name and returns an address (#849).
     private func netbiosLookup(_ ip: String) async -> String? {
         do {
-            let result = try await runner.run("/usr/bin/smbutil", arguments: ["lookup", ip], timeout: 3)
-            if result.exitCode == 0, !result.stdout.isEmpty {
-                // Parse smbutil output for hostname
-                let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !output.isEmpty && output != ip {
-                    return output
-                }
+            let result = try await runner.run("/usr/bin/smbutil", arguments: ["status", ip], timeout: 3)
+            if result.exitCode == 0 {
+                return Self.netbiosServerName(in: result.stdout, for: ip)
             }
         } catch {
             // Silent failure - smbutil may not be available or device isn't Windows
         }
         return nil
+    }
+
+    /// The name on the `Server:` line. Nothing else in the output is a name: an unanswered
+    /// request also exits 0, with an error sentence.
+    private static func netbiosServerName(in output: String, for ip: String) -> String? {
+        let prefix = "Server: "
+        guard let line = output.components(separatedBy: .newlines).first(where: { $0.hasPrefix(prefix) }) else {
+            return nil
+        }
+        let name = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty || name == ip ? nil : name
     }
 }
