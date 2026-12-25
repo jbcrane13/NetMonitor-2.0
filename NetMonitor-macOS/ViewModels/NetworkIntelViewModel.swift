@@ -1,0 +1,166 @@
+//
+//  NetworkIntelViewModel.swift
+//  NetMonitor
+//
+
+import Foundation
+import NetMonitorCore
+import Observation
+
+/// Loads what the Network Intel card shows: TCP connection counts, the DNS resolver
+/// with its lookup time, and the events drawn from them.
+@MainActor
+@Observable
+final class NetworkIntelViewModel {
+    struct ConnectionCounts: Equatable {
+        var active = 0
+        var established = 0
+        var listening = 0
+        var timeWait = 0
+    }
+
+    struct NetEvent: Identifiable {
+        enum Severity: Equatable {
+            case warning, neutral, success
+        }
+
+        let id = UUID()
+        let icon: String
+        let text: String
+        let time: String
+        let severity: Severity
+    }
+
+    /// How the DNS lookup time reads.
+    enum DNSHealth: Equatable {
+        case unknown, good, fair, slow, bad
+
+        init(latencyMs: Double?) {
+            guard let ms = latencyMs else {
+                self = .unknown
+                return
+            }
+            if ms < 20 {
+                self = .good
+            } else if ms < 50 {
+                self = .fair
+            } else if ms < 100 {
+                self = .slow
+            } else {
+                self = .bad
+            }
+        }
+    }
+
+    private(set) var counts = ConnectionCounts()
+    private(set) var dnsLatencyMs: Double?
+    private(set) var dnsResolver = "—"
+    private(set) var recentEvents: [NetEvent] = []
+    private(set) var isLoading = true
+
+    var dnsHealth: DNSHealth {
+        DNSHealth(latencyMs: dnsLatencyMs)
+    }
+
+    /// Makes the runner for one command. Each command gets its own: cancelling a
+    /// `ShellCommandRunner` call terminates whatever that runner started last.
+    private let makeRunner: () -> any CommandRunning
+    /// The text of the system's resolver configuration, or nil when it can't be read.
+    private let resolverConfiguration: () -> String?
+
+    init(
+        makeRunner: @escaping () -> any CommandRunning = { ShellCommandRunner() },
+        resolverConfiguration: @escaping () -> String? = {
+            try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)
+        }
+    ) {
+        self.makeRunner = makeRunner
+        self.resolverConfiguration = resolverConfiguration
+    }
+
+    func update() async {
+        await updateConnections()
+        await measureDNS()
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        recentEvents = Self.events(counts: counts, dnsLatencyMs: dnsLatencyMs, time: formatter.string(from: Date()))
+        isLoading = false
+    }
+
+    // MARK: - Connections
+
+    private func updateConnections() async {
+        // A failed netstat leaves the last counts on the card.
+        guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-n", "-p", "tcp"], timeout: 5) else {
+            return
+        }
+        counts = Self.connectionCounts(netstat: result.stdout)
+    }
+
+    static func connectionCounts(netstat output: String) -> ConnectionCounts {
+        var counts = ConnectionCounts()
+        for line in output.components(separatedBy: .newlines) {
+            if line.contains("ESTABLISHED") {
+                counts.established += 1
+                counts.active += 1
+            } else if line.contains("LISTEN") {
+                counts.listening += 1
+                counts.active += 1
+            } else if line.contains("TIME_WAIT") {
+                counts.timeWait += 1
+                counts.active += 1
+            } else if line.contains("CLOSE_WAIT") || line.contains("SYN_SENT") ||
+                line.contains("SYN_RECEIVED") || line.contains("FIN_WAIT") {
+                counts.active += 1
+            }
+        }
+        return counts
+    }
+
+    // MARK: - DNS
+
+    private func measureDNS() async {
+        if let line = resolverConfiguration()?.components(separatedBy: .newlines)
+            .first(where: { $0.hasPrefix("nameserver") }) {
+            dnsResolver = line.replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
+        }
+
+        // Timed through dig: CFHostStartInfoResolution is synchronous and can hang indefinitely.
+        let start = ContinuousClock.now
+        guard await (try? makeRunner().run(
+            "/usr/bin/dig",
+            arguments: ["+time=2", "+tries=1", "+short", "apple.com"],
+            timeout: 3
+        )) != nil else {
+            dnsLatencyMs = nil
+            return
+        }
+        let elapsed = ContinuousClock.now - start
+        dnsLatencyMs = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+    }
+
+    // MARK: - Events
+
+    static func events(counts: ConnectionCounts, dnsLatencyMs: Double?, time: String) -> [NetEvent] {
+        var events: [NetEvent] = []
+
+        if counts.established > 50 {
+            events.append(NetEvent(icon: "exclamationmark.triangle", text: "\(counts.established) active connections — high load", time: time, severity: .warning))
+        }
+
+        if counts.timeWait > 20 {
+            events.append(NetEvent(icon: "clock.arrow.circlepath", text: "\(counts.timeWait) connections in TIME_WAIT", time: time, severity: .neutral))
+        }
+
+        if let ms = dnsLatencyMs, ms > 50 {
+            events.append(NetEvent(icon: "exclamationmark.circle", text: "DNS latency elevated: \(Int(ms))ms", time: time, severity: .warning))
+        }
+
+        if events.isEmpty {
+            events.append(NetEvent(icon: "checkmark.shield", text: "All systems nominal", time: time, severity: .success))
+        }
+
+        return events
+    }
+}
