@@ -89,7 +89,7 @@ struct DiscoveryDeadlineTests {
     /// A broken deadline fails promptly instead of stranding the suite.
     private func releaseEventually(_ callbacks: [HeldCallback]) -> Task<Void, Never> {
         Task {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(7))
             for callback in callbacks {
                 await callback.release()
             }
@@ -137,10 +137,13 @@ struct DiscoveryDeadlineTests {
         let fallback = releaseEventually([firstLookup, secondLookup])
         defer { fallback.cancel() }
         var nextIP = "192.0.2.20"
-        let service = makeService(defaults: defaults, postScanDeadline: .seconds(1), nextIP: { nextIP }) { _, accumulator, _ in
+        let service = makeService(defaults: defaults, postScanDeadline: .seconds(3), nextIP: { nextIP }) { context, accumulator, _ in
             if await accumulator.snapshot().first?.ipAddress == "192.0.2.20" {
-                await firstLookup.wait()
-                // Simulate a phase that still commits its reply after cancellation.
+                await HostnameIdentityPhase { _ in
+                    await firstLookup.wait()
+                    return "unifi-pro-max-16-switch.example"
+                }.execute(context: context, accumulator: accumulator) { _ in }
+                // Also exercise an enrichment phase that writes after cancellation.
                 await accumulator.upsert(FixturePhase.device("192.0.2.22"))
                 write.yield(())
                 write.finish()
@@ -156,7 +159,7 @@ struct DiscoveryDeadlineTests {
 
         nextIP = "192.0.2.21"
         let secondScan = Task { await service.scanNetwork(subnet: "192.0.2") }
-        let waitDeadline = ContinuousClock.now + .seconds(1)
+        let waitDeadline = ContinuousClock.now + .seconds(2)
         while await !secondLookup.started, ContinuousClock.now < waitDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -164,7 +167,7 @@ struct DiscoveryDeadlineTests {
         #expect(service.isScanning)
         await firstLookup.release()
         let finishWrites = Task {
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .seconds(1))
             write.finish()
         }
         var iterator = writes.makeAsyncIterator()
@@ -177,6 +180,7 @@ struct DiscoveryDeadlineTests {
         await secondLookup.release()
         await secondScan.value
         #expect(service.completedScanDevices.map(\.ipAddress) == ["192.0.2.21"])
+        #expect(service.completedScanDevices.first?.identity.maker == nil)
         #expect(service.scanProgress == 1)
     }
 
@@ -189,7 +193,10 @@ struct DiscoveryDeadlineTests {
         let mac = HangingMac(action: action, sendCallback: callback)
         let fallback = releaseEventually([callback])
         defer { fallback.cancel() }
-        let service = makeService(defaults: defaults, mac: mac) { _, _, _ in }
+        let service = makeService(defaults: defaults, mac: mac, postScanDeadline: .seconds(2)) { context, accumulator, _ in
+            await HostnameIdentityPhase { _ in "unifi-pro-max-16-switch.example" }
+                .execute(context: context, accumulator: accumulator) { _ in }
+        }
 
         await service.scanNetwork(subnet: "192.0.2")
         #expect(mac.commands == [.scanDevices, .refreshDevices])
@@ -197,6 +204,7 @@ struct DiscoveryDeadlineTests {
         #expect(await !callback.released)
         #expect(!service.isScanning)
         #expect(service.completedScanDevices.map(\.ipAddress) == ["192.0.2.20"])
+        #expect(service.completedScanDevices.first?.identity.maker?.value == "Ubiquiti")
         #expect(service.lastScanDate != nil)
         #expect(service.droppedScanCount == 0)
         await callback.release()

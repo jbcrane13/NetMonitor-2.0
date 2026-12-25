@@ -3,9 +3,11 @@ import Synchronization
 
 /// Resolves device hostnames using DNS PTR lookup off the main actor.
 public final class DeviceNameResolver: Sendable {
-    // Eight lookups per scan phase. Allow a second batch, but do not enqueue
-    // more work if the system resolver is stuck. Only a returning worker frees a slot.
-    private static let lookupSlots = Mutex(16)
+    // Two normal batches of eight. After a worker misses its deadline, allow four
+    // recovery workers. Every started lookup counts until getnameinfo actually returns.
+    private static let normalWorkerLimit = 16
+    private static let totalWorkerLimit = 20
+    private static let workers = Mutex<[UUID: ContinuousClock.Instant]>([:])
     private let timeout: Duration
     private let lookup: @Sendable (String) -> String?
 
@@ -20,26 +22,41 @@ public final class DeviceNameResolver: Sendable {
 
     /// Returns a PTR name if it arrives within the deadline.
     public func resolve(ipAddress: String) async -> String? {
-        await AsyncDeadline.run(for: timeout) {
-            await self.performLookup(ipAddress: ipAddress)
+        let deadline = ContinuousClock.now + timeout
+        return await AsyncDeadline.run(for: timeout) {
+            await self.performLookup(ipAddress: ipAddress, deadline: deadline)
         }.flatMap { $0 }
     }
 
-    private func performLookup(ipAddress: String) async -> String? {
-        guard !Task.isCancelled else { return nil }
-        let hasSlot = Self.lookupSlots.withLock { slots in
-            guard slots > 0 else { return false }
-            slots -= 1
-            return true
-        }
-        guard hasSlot else { return nil }
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let name = self.lookup(ipAddress)
-                Self.lookupSlots.withLock { $0 += 1 }
-                continuation.resume(returning: name)
+    private func performLookup(ipAddress: String, deadline: ContinuousClock.Instant) async -> String? {
+        let id = UUID()
+        let clock = ContinuousClock()
+        while !Task.isCancelled, clock.now < deadline {
+            let hasSlot = Self.workers.withLock { workers in
+                let hasOverdueWorker = workers.values.contains { $0 <= clock.now }
+                guard workers.count < Self.normalWorkerLimit
+                    || (hasOverdueWorker && workers.count < Self.totalWorkerLimit) else { return false }
+                workers[id] = deadline
+                return true
+            }
+            if hasSlot {
+                return await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let name = self.lookup(ipAddress)
+                        Self.workers.withLock { _ = $0.removeValue(forKey: id) }
+                        continuation.resume(returning: name)
+                    }
+                }
+            }
+            // Wait without tying up an OS thread. Recheck old workers' age as well
+            // as slot releases, since a worker that outlives its deadline won't signal.
+            do {
+                try await clock.sleep(until: min(deadline, clock.now + .milliseconds(25)))
+            } catch {
+                return nil
             }
         }
+        return nil
     }
 
     private static func systemLookup(_ ipAddress: String) -> String? {
@@ -69,7 +86,9 @@ public final class DeviceNameResolver: Sendable {
         guard result == 0 else { return nil }
         let length = strnlen(hostname, hostname.count)
         let bytes = hostname.prefix(length).map { UInt8(bitPattern: $0) }
-        guard let name = String(bytes: bytes, encoding: .utf8) else { return nil }
+        // Preserve the name even if the server supplied malformed UTF-8.
+        // swiftlint:disable:next optional_data_string_conversion
+        let name = String(decoding: bytes, as: UTF8.self)
         // getnameinfo returns the IP itself if no reverse DNS exists.
         return name.isEmpty || name == ipAddress ? nil : name
     }

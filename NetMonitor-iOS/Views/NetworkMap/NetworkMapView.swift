@@ -248,8 +248,9 @@ struct NetworkMapView: View {
                     .foregroundStyle(Theme.Colors.accent)
             }
         }
-        .accessibilityValue(viewModel.isScanning ? "Scanning" : "")
-        .accessibilityIdentifier("networkMap_button_scan")
+        .accessibilityIdentifier(
+            UITestBootstrap.usesScanDeadlineFixture && viewModel.isScanning ? "networkMap_button_scanInProgress" : "networkMap_button_scan"
+        )
     }
 }
 

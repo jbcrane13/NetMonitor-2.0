@@ -248,10 +248,7 @@ extension DeviceDiscoveryService {
 
         // Let the Mac start early, but an unresponsive link must not hold up the phone's scan.
         if macConnectionService?.connectionState.isConnected == true {
-            _ = await AsyncDeadline.run(for: companionSendDeadline) { @MainActor in
-                guard !Task.isCancelled else { return }
-                await self.macConnectionService?.send(command: CommandPayload(action: .scanDevices))
-            }
+            _ = await sendScanCommand(.scanDevices)
         }
         guard !Task.isCancelled else { return }
 
@@ -318,6 +315,14 @@ extension DeviceDiscoveryService {
         }
     }
 
+    private func sendScanCommand(_ action: CommandAction) async -> Bool {
+        await AsyncDeadline.run(for: companionSendDeadline) { @MainActor in
+            guard !Task.isCancelled, let mac = self.macConnectionService else { return false }
+            await mac.send(command: CommandPayload(action: action))
+            return true
+        } ?? false
+    }
+
     /// A slow or suspended companion send or enrichment can outlive this wait.
     /// All of its writes belong to this scan's attempt.
     private func finishDiscovery(
@@ -325,14 +330,15 @@ extension DeviceDiscoveryService {
     ) async {
         _ = await AsyncDeadline.run(for: postScanDeadline) { @MainActor in
             guard !Task.isCancelled else { return }
-            let macStillConnected = self.macConnectionService?.connectionState.isConnected ?? false
             // An inventory Mac sends its list after each of its own scans (#585).
-            if macStillConnected, self.macConnectionService?.macOffersInventory != true {
-                await self.macConnectionService?.send(command: CommandPayload(action: .refreshDevices))
+            if self.macConnectionService?.connectionState.isConnected == true,
+               self.macConnectionService?.macOffersInventory != true,
+               await self.sendScanCommand(.refreshDevices) {
                 try? await Task.sleep(for: .seconds(1))
             }
             guard !Task.isCancelled else { return }
-            await self.mergeCompanionDevices(filter: filter, profile: profile, macConnected: macStillConnected, attempt: attempt)
+            let macConnected = self.macConnectionService?.connectionState.isConnected ?? false
+            await self.mergeCompanionDevices(filter: filter, profile: profile, macConnected: macConnected, attempt: attempt)
             guard !Task.isCancelled else { return }
             await self.enrich(context, attempt.engine.accumulator, nameResolver)
         }

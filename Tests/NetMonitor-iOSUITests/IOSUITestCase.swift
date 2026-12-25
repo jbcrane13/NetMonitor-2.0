@@ -13,28 +13,33 @@ class IOSUITestCase: XCTestCase {
     /// Extra launch arguments, after `--uitesting --uitesting-reset`.
     var additionalLaunchArguments: [String] { [] }
 
+    /// Leave permission prompts untouched in a run that needs to inspect them.
+    var handlesSystemAlerts: Bool { true }
+
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        addUIInterruptionMonitor(withDescription: "System Alerts") { alert in
-            let preferredButtons = [
-                "Don't Allow", "Don't Allow", "Not Now", "Cancel", "OK", "Allow While Using App", "Allow"
-            ]
+        if handlesSystemAlerts {
+            addUIInterruptionMonitor(withDescription: "System Alerts") { alert in
+                let preferredButtons = [
+                    "Don't Allow", "Don't Allow", "Not Now", "Cancel", "OK", "Allow While Using App", "Allow"
+                ]
 
-            for title in preferredButtons {
-                let button = alert.buttons[title]
-                if button.exists {
-                    button.tap()
+                for title in preferredButtons {
+                    let button = alert.buttons[title]
+                    if button.exists {
+                        button.tap()
+                        return true
+                    }
+                }
+
+                let firstButton = alert.buttons.firstMatch
+                if firstButton.exists {
+                    firstButton.tap()
                     return true
                 }
+                return false
             }
-
-            let firstButton = alert.buttons.firstMatch
-            if firstButton.exists {
-                firstButton.tap()
-                return true
-            }
-            return false
         }
         app.launchArguments += ["--uitesting", "--uitesting-reset"] + additionalLaunchArguments
         app.launchEnvironment["UITEST_MODE"] = "1"

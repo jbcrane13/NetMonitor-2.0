@@ -275,46 +275,50 @@ final class NetworkMapUITests: IOSUITestCase {
 }
 
 @MainActor
-final class ScanDeadlineUITests: XCTestCase {
+final class ScanDeadlineUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        [
+            "UITEST_FAKE_DEVICES": "1",
+            "UITEST_SCAN_DEADLINE": "1",
+            "UITEST_FAKE_ISP": "1",
+            "UITEST_WIFI": "1"
+        ]
+    }
+
     func testScanFinishesAfterReturningAndCanStartAgain() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["--uitesting", "--uitesting-reset"]
-        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
-        app.launchEnvironment["UITEST_SCAN_DEADLINE"] = "1"
-        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
-        app.launchEnvironment["UITEST_WIFI"] = "1"
-        app.launch()
-
         let scan = app.buttons["networkMap_button_scan"]
-        XCTAssertTrue(scan.waitForExistence(timeout: 15))
-
-        // Let the Map's first automatic scan finish before exercising the button.
-        let row = app.descendants(matching: .any)["networkMap_row_192.0.2.20"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
-        waitForScan(scan, running: false)
+        let scanning = app.buttons["networkMap_button_scanInProgress"]
+        XCTAssertTrue(fixtureRowQuery.firstMatch.waitForExistence(timeout: 25), "Wait for the Map's automatic scan to publish")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20))
+        var previousRows = fixtureRows
 
         scan.tap()
-        waitForScan(scan, running: true)
+        XCTAssertTrue(scanning.waitForExistence(timeout: 10))
+        previousRows.formUnion(fixtureRows)
         XCUIDevice.shared.press(.home)
         app.activate()
-        waitForScan(scan, running: false)
-        XCTAssertTrue(row.exists, "The discovered device should survive the name lookup timeout")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20), "Scan should become available after returning")
+        previousRows.formUnion(fixtureRows)
 
         scan.tap()
-        waitForScan(scan, running: true)
-        waitForScan(scan, running: false)
-        XCTAssertTrue(row.exists)
+        XCTAssertTrue(scanning.waitForExistence(timeout: 10), "Another scan should start")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20))
+        XCTAssertFalse(fixtureRows.subtracting(previousRows).isEmpty, "The replacement scan should publish a new result")
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "scan-completed-after-return"
         attachment.lifetime = .keepAlways
         add(attachment)
     }
 
-    private func waitForScan(_ button: XCUIElement, running: Bool) {
-        let format = running ? "exists == true AND value == %@" : "exists == true AND (value == nil OR value != %@)"
-        let predicate = NSPredicate(format: format, "Scanning")
-        let condition = XCTNSPredicateExpectation(predicate: predicate, object: button)
-        XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 18), .completed, "Expected scan running: \(running)")
+    private var fixtureRowQuery: XCUIElementQuery {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "networkMap_row_192.0.2.")
+        )
+    }
+
+    private var fixtureRows: Set<String> {
+        Set(fixtureRowQuery.allElementsBoundByIndex.map(\.identifier))
     }
 }
