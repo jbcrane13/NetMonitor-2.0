@@ -88,9 +88,10 @@ final class FakeCompanionMac: Sendable {
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
     }
 
-    enum FakeMacError: Error { case noIdentity, notReady }
+    enum FakeMacError: Error { case noIdentity, notReady(String) }
 
-    /// Starts listening; returns the bound port.
+    /// Starts listening; returns the bound port. It returns as soon as the listener is ready, and
+    /// waits 30 s at most because a stalled machine took longer than 5 s (#860).
     func start() async throws -> UInt16 {
         let ready = Mutex(false)
         listener.stateUpdateHandler = { state in
@@ -99,13 +100,14 @@ final class FakeCompanionMac: Sendable {
             }
         }
         listener.start(queue: queue)
-        for _ in 0..<250 {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             if ready.withLock({ $0 }), let port = listener.port?.rawValue {
                 return port
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        throw FakeMacError.notReady
+        throw FakeMacError.notReady("The fake Mac's listener didn't start: \(listener.state)")
     }
 
     func stop() {

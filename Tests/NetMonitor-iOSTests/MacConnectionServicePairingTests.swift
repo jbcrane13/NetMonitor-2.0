@@ -186,7 +186,8 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        _ = try await waitForComparing(service)
+        // The Mac can say no before the phone has answered, or before this sees the code (#860).
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
         service.confirmComparison(true)
         await waitUntil({ isFailed(service) || service.pairingState == .paired(macName: "Test Mac") }, timeout: stallTolerance)
         #expect(service.pairingState == .failed("Cancelled on the Mac."))
