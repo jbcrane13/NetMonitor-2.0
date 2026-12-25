@@ -287,26 +287,37 @@ final class ScanDeadlineUITests: IOSUITestCase {
         ]
     }
 
+    /// A saved, selected network, so that the scans' devices are saved whatever network the simulator
+    /// is on, or with none. Launch arguments override saved settings. Its range must not hold the
+    /// fixture's 192.0.2.x devices, or the Map would also list earlier scans' devices as cached.
+    override var additionalLaunchArguments: [String] {
+        let id = "00000832-0000-4000-8000-000000000001"
+        let profiles = """
+        [{"id":"\(id)","interfaceName":"manual-198.51.100.1","ipAddress":"198.51.100.1","connectionType":"wifi",
+        "network":{"networkAddress":3325256704,"broadcastAddress":3325256959,"interfaceAddress":3325256705,"netmask":4294967040},
+        "name":"UI Test Network","gatewayIP":"198.51.100.1","subnet":"198.51.100.0/24","isLocal":false,"discoveryMethod":"manual"}]
+        """
+        let hex = profiles.utf8.map { String(format: "%02x", $0) }.joined()
+        return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
+    }
+
     func testScanFinishesAfterReturningAndCanStartAgain() throws {
         let scan = app.buttons["networkMap_button_scan"]
         let scanning = app.buttons["networkMap_button_scanInProgress"]
-        requireNoAlert(after: "launch")
-        XCTAssertTrue(fixtureRowQuery.firstMatch.waitForExistence(timeout: 25), "Wait for the Map's automatic scan to publish")
-        XCTAssertTrue(scan.waitForExistence(timeout: 20))
-        requireNoAlert(after: "the automatic scan")
+        requireAppears(fixtureRowQuery.firstMatch, timeout: 25, after: "launch", "The Map's automatic scan should publish")
+        requireAppears(scan, timeout: 20, after: "the automatic scan", "The automatic scan should finish")
+        XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The Map should be on the test's network")
         let rowsBeforeScan = fixtureRows
 
         // Each fixture scan finds one new address, so its row shows which scan the Map lists.
         scan.tap()
-        requireNoAlert(after: "starting a scan")
-        XCTAssertTrue(scanning.waitForExistence(timeout: 10))
+        requireAppears(scanning, timeout: 10, after: "starting a scan", "The scan should start")
         let interruptedRow = try XCTUnwrap(newRow(since: rowsBeforeScan), "The running scan should show its device")
         XCTAssertTrue(scanning.exists, "The scan should still be running when the user leaves")
         XCUIDevice.shared.press(.home)
         requireNoAlert(after: "going to the Home Screen")
         app.activate()
-        XCTAssertTrue(scan.waitForExistence(timeout: 20), "Scan should become available after returning")
-        requireNoAlert(after: "returning to the app")
+        requireAppears(scan, timeout: 20, after: "returning to the app", "Scan should become available after returning")
         attachScreenshot("interrupted-scan-ended")
         let rowsAfterReturn = fixtureRows
         XCTAssertTrue(rowsAfterReturn.isSubset(of: [interruptedRow]), "Only the interrupted scan's device may be listed: \(rowsAfterReturn)")
@@ -324,10 +335,9 @@ final class ScanDeadlineUITests: IOSUITestCase {
         }
 
         requireExists(scan, message: "The Map should offer another scan").tap()
-        XCTAssertTrue(scanning.waitForExistence(timeout: 10), "Another scan should start")
+        requireAppears(scanning, timeout: 10, after: "starting another scan", "Another scan should start")
         let nextRow = try XCTUnwrap(newRow(since: rowsBeforeScan.union([interruptedRow])), "The next scan should show its own device")
-        XCTAssertTrue(scan.waitForExistence(timeout: 20))
-        requireNoAlert(after: "the second scan")
+        requireAppears(scan, timeout: 20, after: "the second scan", "The second scan should finish")
         attachScreenshot("scan-completed-after-return")
         requireSaved(nextRow, "The next scan should finish")
         requireNoAlert(after: "opening the device list")
@@ -354,6 +364,14 @@ final class ScanDeadlineUITests: IOSUITestCase {
         XCTAssertTrue(waitForDisappearance(alert), "Cancel should close the alert")
     }
 
+    /// Waits for `element`, then looks for a system alert before requiring it: an alert that kept it
+    /// from appearing is what gets reported.
+    private func requireAppears(_ element: XCUIElement, timeout: TimeInterval, after step: String, _ message: String) {
+        let appeared = element.waitForExistence(timeout: timeout)
+        requireNoAlert(after: step)
+        XCTAssertTrue(appeared, message)
+    }
+
     /// Requires `check` to fail with `text`, then carries on: with `continueAfterFailure` off, even an
     /// expected failure ends the test there.
     private func expectFailure(_ reason: String, containing text: String, _ check: () -> Void) {
@@ -368,10 +386,18 @@ final class ScanDeadlineUITests: IOSUITestCase {
     /// saves its devices; a running or stopped one leaves them "Found in this scan".
     private func requireSaved(_ mapRow: String, _ message: String) {
         app.tabBars.buttons["Dashboard"].tap()
-        if !app.byID("screen_deviceList").exists {
-            let card = app.byID("dashboard_card_localDevices")
+        // The Dashboard tab keeps the list open after the first visit.
+        let list = app.byID("screen_deviceList")
+        if !list.waitForExistence(timeout: 2) {
+            let card = app.buttons["dashboard_link_devices"]
             scrollToElement(card)
-            requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
+            requireExists(card, timeout: 10, message: "The devices card should exist").tap()
+            if !list.waitForExistence(timeout: 5) {
+                // Seen once in a run: the tap opened nothing. Keep what was on screen, then try again.
+                attachScreenshot("device-list-did-not-open")
+                card.tap()
+            }
+            requireExists(list, timeout: 10, message: "The device list should open")
         }
         let address = mapRow.replacingOccurrences(of: "networkMap_row_", with: "").replacingOccurrences(of: ".", with: "_")
         let device = app.byID("deviceList_row_device_\(address)")

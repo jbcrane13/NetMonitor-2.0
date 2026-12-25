@@ -234,7 +234,11 @@ struct DiscoveryDeadlineTests {
             guard let address = context.hosts.first else { return }
             started.append(address)
             if address == "192.0.2.1" {
-                await accumulator.hold(until: initialStore)
+                // A task that starts on the hold's own thread. An executor preference alone isn't
+                // enough: a call to an idle actor stays on the thread it is made from.
+                await Task(executorPreference: initialStore.executor) {
+                    await accumulator.hold(until: initialStore)
+                }.value
             }
             if address == "192.0.2.17" {
                 await interveningScan.wait()
@@ -287,6 +291,7 @@ struct DiscoveryDeadlineTests {
 
         let initialScan = Task { await service.scanNetwork(profile: initial) }
         try #require(await becomesTrue { initialStore.isHeld })
+        try #require(initialStore.heldOnOwnThread, "The hold must not block one of Swift's shared threads")
 
         // Once a flag is set, its change is already waiting for the first scan: both run on the
         // main actor, with no suspension between the flag and that wait.
@@ -358,22 +363,49 @@ struct DiscoveryDeadlineTests {
 
 /// Holds one scan's device store. The scan engine reads the store before it returns, so a
 /// cancelled scan can't end until ``release()``. A hold ends after five seconds at most.
+///
+/// The hold has to block: an actor that only suspends lets the engine's read in. It blocks
+/// ``executor``'s own thread, because Swift's shared threads may be needed to release it.
 private final class HeldStore: Sendable {
+    let executor = HoldExecutor()
     private let semaphore = DispatchSemaphore(value: 0)
-    private let state = Mutex((isHeld: false, timedOut: false))
+    private let state = Mutex((isHeld: false, timedOut: false, onOwnThread: false))
 
     var isHeld: Bool { state.withLock { $0.isHeld } }
     var timedOut: Bool { state.withLock { $0.timedOut } }
+    var heldOnOwnThread: Bool { state.withLock { $0.onOwnThread } }
 
     func release() {
         semaphore.signal()
     }
 
     fileprivate func block() {
-        state.withLock { $0.isHeld = true }
+        let onOwnThread = executor.isCurrent
+        state.withLock {
+            $0.isHeld = true
+            $0.onOwnThread = onOwnThread
+        }
         if semaphore.wait(timeout: .now() + 5) == .timedOut {
             state.withLock { $0.timedOut = true }
         }
+    }
+}
+
+/// Runs its jobs on a dispatch queue of its own, not on Swift's shared threads.
+private final class HoldExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "DiscoveryDeadlineTests.hold")
+    private let key = DispatchSpecificKey<Bool>()
+
+    init() {
+        queue.setSpecific(key: key, value: true)
+    }
+
+    /// Whether the caller is running on this executor's queue.
+    var isCurrent: Bool { DispatchQueue.getSpecific(key: key) == true }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 
