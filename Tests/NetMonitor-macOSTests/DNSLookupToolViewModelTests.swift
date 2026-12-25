@@ -1,0 +1,91 @@
+import NetMonitorCore
+import Testing
+@testable import NetMonitor_macOS
+
+@Suite("DNSLookupToolViewModel")
+@MainActor
+struct DNSLookupToolViewModelTests {
+    private let dig = "/usr/bin/dig"
+
+    private func commands(answering stdout: String?) -> MockCommandRunner {
+        var answers: [String: CommandOutput] = [:]
+        answers[dig] = stdout.map { MockCommandRunner.output($0) }
+        return MockCommandRunner(answers)
+    }
+
+    private func viewModel(_ commands: MockCommandRunner) -> DNSLookupToolViewModel {
+        DNSLookupToolViewModel(makeRunner: { commands })
+    }
+
+    @Test func asksDigForTheTypeAndListsItsLines() async {
+        let commands = commands(answering: "  10 mail.example.com. \n\n20 backup.example.com.\n")
+        let tool = viewModel(commands)
+
+        await tool.lookup(hostname: "example.com", recordType: .mx)?.value
+
+        let call = MockCommandRunner.Call(executable: dig, arguments: ["+short", "MX", "example.com"], timeout: 10)
+        #expect(await commands.calls == [call])
+        #expect(tool.results == ["10 mail.example.com.", "20 backup.example.com."])
+        #expect(tool.errorMessage == nil)
+        #expect(!tool.isRunning)
+    }
+
+    @Test func isRunningUntilTheAnswerIsIn() async {
+        let tool = viewModel(commands(answering: "192.0.2.1\n"))
+
+        let task = tool.lookup(hostname: "example.com", recordType: .a)
+        #expect(tool.isRunning)
+        await task?.value
+        #expect(!tool.isRunning)
+    }
+
+    @Test func noLinesSaysNoRecordsWereFound() async {
+        let tool = viewModel(commands(answering: "\n"))
+
+        await tool.lookup(hostname: "example.com", recordType: .aaaa)?.value
+
+        #expect(tool.results.isEmpty)
+        #expect(tool.errorMessage == "No AAAA records found for example.com")
+    }
+
+    @Test func aCommandThatFailsShowsItsError() async {
+        let tool = viewModel(commands(answering: nil))
+
+        await tool.lookup(hostname: "example.com", recordType: .a)?.value
+
+        #expect(tool.errorMessage == ToolError.commandNotFound(dig).localizedDescription)
+        #expect(!tool.isRunning)
+    }
+
+    @Test func theNextLookupReplacesTheLastAnswer() async {
+        let commands = commands(answering: "192.0.2.1\n")
+        let tool = viewModel(commands)
+        await tool.lookup(hostname: "example.com", recordType: .a)?.value
+
+        await commands.answer(dig, with: MockCommandRunner.output(""))
+        await tool.lookup(hostname: " example.org ", recordType: .txt)?.value
+
+        #expect(tool.results.isEmpty)
+        #expect(tool.queriedType == .txt)
+        #expect(tool.queriedHost == "example.org")
+    }
+
+    @Test func anEmptyHostnameDoesNothing() async {
+        let commands = commands(answering: "192.0.2.1\n")
+        let tool = viewModel(commands)
+
+        #expect(tool.lookup(hostname: "", recordType: .a) == nil)
+        #expect(!tool.isRunning)
+        #expect(await commands.calls.isEmpty)
+    }
+
+    @Test func clearRemovesTheAnswer() async {
+        let tool = viewModel(commands(answering: "192.0.2.1\n"))
+        await tool.lookup(hostname: "example.com", recordType: .a)?.value
+
+        tool.clear()
+
+        #expect(tool.results.isEmpty)
+        #expect(tool.errorMessage == nil)
+    }
+}

@@ -12,16 +12,8 @@ struct DNSLookupToolView: View {
     @Environment(\.appAccentColor) private var accentColor
     @State private var hostname = ""
     @State private var recordType: DNSRecordType = .a
-    @State private var isRunning = false
-    @State private var results: [String] = []
-    /// The record type `results` answer; the picker may have changed since.
-    @State private var queriedType: DNSRecordType = .a
-    @State private var queriedHost = ""
-    @State private var errorMessage: String?
-    @State private var lookupTask: Task<Void, Never>?
+    @State private var viewModel = DNSLookupToolViewModel()
     @AppStorage("netmonitor.lastUsedTarget") private var lastUsedTarget: String = ""
-
-    private let runner = ShellCommandRunner()
 
     var body: some View {
         ToolSheetContainer(
@@ -39,8 +31,7 @@ struct DNSLookupToolView: View {
             }
         }
         .onDisappear {
-            lookupTask?.cancel()
-            lookupTask = nil
+            viewModel.cancel()
         }
     }
 
@@ -51,7 +42,7 @@ struct DNSLookupToolView: View {
             TextField("Hostname (e.g., example.com)", text: $hostname)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { runLookup() }
-                .disabled(isRunning)
+                .disabled(viewModel.isRunning)
                 .accessibilityIdentifier("dns_textfield_hostname")
 
             Picker("Type", selection: $recordType) {
@@ -60,14 +51,14 @@ struct DNSLookupToolView: View {
                 }
             }
             .frame(width: 100)
-            .disabled(isRunning)
+            .disabled(viewModel.isRunning)
             .accessibilityIdentifier("dns_picker_type")
 
             Button("Lookup") {
                 runLookup()
             }
             .buttonStyle(.borderedProminent)
-            .disabled(hostname.isEmpty || isRunning)
+            .disabled(hostname.isEmpty || viewModel.isRunning)
             .accessibilityIdentifier("dns_button_lookup")
         }
         .padding()
@@ -78,18 +69,18 @@ struct DNSLookupToolView: View {
     private var outputArea: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                if results.isEmpty && errorMessage == nil && !isRunning {
+                if viewModel.results.isEmpty && viewModel.errorMessage == nil && !viewModel.isRunning {
                     Text("Enter a hostname and select a record type to query")
                         .foregroundStyle(MacTheme.Colors.labelTertiary)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, 40)
                 } else {
-                    ForEach(Array(results.enumerated()), id: \.offset) { _, result in
+                    ForEach(Array(viewModel.results.enumerated()), id: \.offset) { _, result in
                         resultRow(result)
                     }
                     .accessibilityIdentifier("dns_section_results")
 
-                    if let error = errorMessage {
+                    if let error = viewModel.errorMessage {
                         Text(error)
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.red)
@@ -142,25 +133,25 @@ struct DNSLookupToolView: View {
 
     /// What the "Explain" strip explains: the finished result on screen (#448).
     private var insightRequest: InsightRequest? {
-        guard !isRunning, !results.isEmpty else { return nil }
-        return ToolInsightBuilder.dnsAnswers(domain: queriedHost, recordType: queriedType, answers: results)
+        guard !viewModel.isRunning, !viewModel.results.isEmpty else { return nil }
+        return ToolInsightBuilder.dnsAnswers(domain: viewModel.queriedHost, recordType: viewModel.queriedType, answers: viewModel.results)
     }
 
     // MARK: - Footer
 
     private var footer: some View {
         HStack {
-            if isRunning {
+            if viewModel.isRunning {
                 ProgressView()
                     .scaleEffect(0.7)
                 Text("Querying DNS...")
                     .foregroundStyle(MacTheme.Colors.labelSecondary)
-            } else if !results.isEmpty {
+            } else if !viewModel.results.isEmpty {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-                Text("\(results.count) record(s) found")
+                Text("\(viewModel.results.count) record(s) found")
                     .foregroundStyle(MacTheme.Colors.labelSecondary)
-            } else if errorMessage != nil {
+            } else if viewModel.errorMessage != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 Text("Query failed")
@@ -172,10 +163,9 @@ struct DNSLookupToolView: View {
 
             Spacer()
 
-            if !results.isEmpty && !isRunning {
+            if !viewModel.results.isEmpty && !viewModel.isRunning {
                 Button("Clear") {
-                    results.removeAll()
-                    errorMessage = nil
+                    viewModel.clear()
                 }
                 .accessibilityIdentifier("dns_button_clear")
             }
@@ -189,40 +179,7 @@ struct DNSLookupToolView: View {
         guard !hostname.isEmpty else { return }
 
         lastUsedTarget = hostname
-        queriedType = recordType
-        queriedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
-        isRunning = true
-        results.removeAll()
-        errorMessage = nil
-
-        lookupTask = Task {
-            do {
-                let output = try await runner.run(
-                    "/usr/bin/dig",
-                    arguments: ["+short", recordType.rawValue, hostname],
-                    timeout: 10
-                )
-
-                await MainActor.run {
-                    let lines = output.stdout
-                        .components(separatedBy: .newlines)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
-
-                    if lines.isEmpty {
-                        errorMessage = "No \(recordType.rawValue) records found for \(hostname)"
-                    } else {
-                        results = lines
-                    }
-                    isRunning = false
-                }
-            } catch {
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    isRunning = false
-                }
-            }
-        }
+        viewModel.lookup(hostname: hostname, recordType: recordType)
     }
 }
 
