@@ -48,7 +48,7 @@ final class MacConnectionService: MacConnectionServiceProtocol {
         case pairing
     }
 
-    private let browser = MacBrowser()
+    private let browser: MacBrowser
     private var connection: NWConnection?
     private let queue = DispatchQueue(label: "com.netmonitor.macconnection", qos: .userInitiated)
     private var heartbeatTask: Task<Void, Never>?
@@ -90,7 +90,7 @@ final class MacConnectionService: MacConnectionServiceProtocol {
         networkProfileManager: NetworkProfileManager = NetworkProfileManager(),
         macStore: PairedMacStore,
         defaults: UserDefaults = .standard,
-        helloTimeout: Duration = .seconds(15)
+        helloTimeout: Duration = .seconds(15), browser: MacBrowser = MacBrowser()
     ) {
         self.insightClient = insightClient
         self.modelClient = modelClient
@@ -98,6 +98,7 @@ final class MacConnectionService: MacConnectionServiceProtocol {
         self.macStore = macStore
         self.defaults = defaults
         self.helloTimeout = helloTimeout
+        self.browser = browser
         reloadPairedMacIfNeeded()
     }
 
