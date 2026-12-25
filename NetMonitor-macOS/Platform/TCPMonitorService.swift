@@ -4,6 +4,14 @@ import Darwin
 
 /// Actor-based TCP port monitoring service
 actor TCPMonitorService: NetworkMonitorService {
+    /// `getaddrinfo`, or a test's stand-in (#824).
+    typealias AddressLookup = @Sendable (String, String, inout addrinfo, inout UnsafeMutablePointer<addrinfo>?) -> Int32
+
+    private let lookup: AddressLookup
+
+    init(lookup: @escaping AddressLookup = { getaddrinfo($0, $1, &$2, &$3) }) {
+        self.lookup = lookup
+    }
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
         // TCP requires a port
@@ -19,7 +27,7 @@ actor TCPMonitorService: NetworkMonitorService {
 
         var result: UnsafeMutablePointer<addrinfo>?
         let portString = String(port)
-        let resolveStatus = getaddrinfo(request.host, portString, &hints, &result)
+        let resolveStatus = lookup(request.host, portString, &hints, &result)
 
         guard resolveStatus == 0, let addrInfo = result else {
             return MeasurementResult(
