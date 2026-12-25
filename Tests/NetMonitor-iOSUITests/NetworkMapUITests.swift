@@ -273,3 +273,52 @@ final class NetworkMapUITests: IOSUITestCase {
         ).firstMatch
     }
 }
+
+@MainActor
+final class ScanDeadlineUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        [
+            "UITEST_FAKE_DEVICES": "1",
+            "UITEST_SCAN_DEADLINE": "1",
+            "UITEST_FAKE_ISP": "1",
+            "UITEST_WIFI": "1"
+        ]
+    }
+
+    func testScanFinishesAfterReturningAndCanStartAgain() {
+        let scan = app.buttons["networkMap_button_scan"]
+        let scanning = app.buttons["networkMap_button_scanInProgress"]
+        XCTAssertTrue(fixtureRowQuery.firstMatch.waitForExistence(timeout: 25), "Wait for the Map's automatic scan to publish")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20))
+        var previousRows = fixtureRows
+
+        scan.tap()
+        XCTAssertTrue(scanning.waitForExistence(timeout: 10))
+        previousRows.formUnion(fixtureRows)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(scan.waitForExistence(timeout: 20), "Scan should become available after returning")
+        previousRows.formUnion(fixtureRows)
+
+        scan.tap()
+        XCTAssertTrue(scanning.waitForExistence(timeout: 10), "Another scan should start")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20))
+        XCTAssertFalse(fixtureRows.subtracting(previousRows).isEmpty, "The replacement scan should publish a new result")
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "scan-completed-after-return"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private var fixtureRowQuery: XCUIElementQuery {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "networkMap_row_192.0.2.")
+        )
+    }
+
+    private var fixtureRows: Set<String> {
+        Set(fixtureRowQuery.allElementsBoundByIndex.map(\.identifier))
+    }
+}

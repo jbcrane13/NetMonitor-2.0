@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Synchronization
 @testable import NetworkScanKit
 
 /// DeviceNameResolver tests.
@@ -85,6 +86,132 @@ struct DeviceNameResolverTests {
         let elapsed = ContinuousClock.now - start
         // Should complete within ~4 seconds (3s timeout + overhead)
         #expect(elapsed < .seconds(5), "Resolver should respect 3-second timeout")
+    }
+
+    @Test("A blocked PTR worker cannot hold the resolver past its deadline")
+    func returnsWhileWorkerIsBlocked() async {
+        let started = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        let resolver = DeviceNameResolver(timeout: .milliseconds(150)) { _ in
+            started.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + 2)
+            return "late.example"
+        }
+        defer { release.signal() }
+
+        let start = ContinuousClock.now
+        #expect(await resolver.resolve(ipAddress: "192.0.2.20") == nil)
+        #expect(started.withLock { $0 })
+        #expect(ContinuousClock.now - start < .seconds(1))
+    }
+
+    @Test("A PTR response within the deadline is retained")
+    func acceptsResponseWithinDeadline() async {
+        let resolver = DeviceNameResolver(timeout: .seconds(1)) { _ in
+            Thread.sleep(forTimeInterval: 0.05)
+            return "printer.example"
+        }
+        #expect(await resolver.resolve(ipAddress: "192.0.2.20") == "printer.example")
+    }
+
+    private final class HeldPTRWorkers: Sendable {
+        let pool = DeviceNameResolver.WorkerPool()
+        let active = Mutex(0)
+        let release = DispatchSemaphore(value: 0)
+
+        func resolve(_: String) -> String? {
+            active.withLock { $0 += 1 }
+            defer { active.withLock { $0 -= 1 } }
+            _ = release.wait(timeout: .now() + 8)
+            return nil
+        }
+
+        func start(timeout: Duration, hosts: Range<Int> = 20..<36) -> [Task<String?, Never>] {
+            let resolver = DeviceNameResolver(timeout: timeout, workerPool: pool, lookup: resolve)
+            return hosts.map { index in
+                Task { await resolver.resolve(ipAddress: "192.0.2.\(index)") }
+            }
+        }
+
+        func waitForCount(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while active.withLock({ $0 != count }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(active.withLock { $0 == count })
+        }
+
+        func releaseAll() {
+            for _ in 0..<20 {
+                release.signal()
+            }
+        }
+    }
+
+    @Test("PTR requests wait for a free worker within their own budget")
+    func waitsForWorkerWithinBudget() async throws {
+        let held = HeldPTRWorkers()
+        let workers = held.start(timeout: .seconds(4))
+        defer { held.releaseAll() }
+        try await held.waitForCount(16)
+
+        let quick = DeviceNameResolver(timeout: .seconds(1), workerPool: held.pool) { _ in "printer.example" }
+        let releaseOne = Task {
+            try await Task.sleep(for: .milliseconds(120))
+            held.release.signal()
+        }
+        #expect(await quick.resolve(ipAddress: "192.0.2.40") == "printer.example")
+        try await releaseOne.value
+
+        held.releaseAll()
+        for worker in workers {
+            _ = await worker.value
+        }
+        try await held.waitForCount(0)
+    }
+
+    @Test("A fresh PTR lookup can succeed while the original workers are stuck")
+    func canResolveWhileAllOriginalWorkersAreStuck() async throws {
+        let held = HeldPTRWorkers()
+        let workers = held.start(timeout: .seconds(1))
+        defer { held.releaseAll() }
+        try await held.waitForCount(16)
+        for worker in workers {
+            #expect(await worker.value == nil)
+        }
+        #expect(held.active.withLock { $0 } == 16)
+
+        let quick = DeviceNameResolver(timeout: .seconds(1), workerPool: held.pool) { _ in "printer.example" }
+        #expect(await quick.resolve(ipAddress: "192.0.2.40") == "printer.example")
+        #expect(held.active.withLock { $0 } == 16)
+
+        let recoveryWorkers = held.start(timeout: .seconds(3), hosts: 40..<44)
+        try await held.waitForCount(20)
+        #expect(await quick.resolve(ipAddress: "192.0.2.44") == nil)
+        #expect(held.active.withLock { $0 } == 20)
+        held.releaseAll()
+        for worker in recoveryWorkers {
+            _ = await worker.value
+        }
+        try await held.waitForCount(0)
+    }
+
+    @Test("Independent PTR pools do not compete for worker slots")
+    func independentPoolsDoNotCompete() async throws {
+        let held = HeldPTRWorkers()
+        let workers = held.start(timeout: .seconds(4))
+        defer { held.releaseAll() }
+        try await held.waitForCount(16)
+
+        let independent = DeviceNameResolver(timeout: .milliseconds(250)) { _ in "printer.example" }
+        #expect(await independent.resolve(ipAddress: "192.0.2.40") == "printer.example")
+        #expect(held.active.withLock { $0 } == 16)
+
+        held.releaseAll()
+        for worker in workers {
+            _ = await worker.value
+        }
+        try await held.waitForCount(0)
     }
 
     // MARK: - Concurrent resolution

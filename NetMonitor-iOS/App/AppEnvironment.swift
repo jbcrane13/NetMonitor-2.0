@@ -103,7 +103,8 @@ final class AppEnvironment {
         }
         return AppEnvironment(
             networkMonitor: networkMonitor(),
-            deviceDiscovery: fake ? UITestFakeDiscoveryService.shared : DeviceDiscoveryService.shared,
+            deviceDiscovery: UITestBootstrap.scanDeadlineDiscovery
+                ?? (fake ? UITestFakeDiscoveryService.shared : DeviceDiscoveryService.shared),
             macConnection: MacConnectionService.shared,
             publicIP: publicIPService(),
             wifiInfo: WiFiInfoService(),

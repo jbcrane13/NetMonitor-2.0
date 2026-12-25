@@ -4,8 +4,8 @@ import SwiftData
 
 struct ContentView: View {
     private let env: AppEnvironment
-    @State private var selectedTab: Tab = .dashboard
-    @State private var selectedSidebarTab: Tab? = .dashboard
+    @State private var selectedTab: Tab = UITestBootstrap.usesScanDeadlineFixture ? .map : .dashboard
+    @State private var selectedSidebarTab: Tab? = UITestBootstrap.usesScanDeadlineFixture ? .map : .dashboard
     // Observe ThemeManager so the entire view tree re-renders on accent color change
     @State private var themeManager = ThemeManager.shared
     @State private var dashboardVM: DashboardViewModel

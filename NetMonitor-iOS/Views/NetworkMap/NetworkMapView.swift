@@ -14,6 +14,7 @@ struct NetworkMapView: View {
     init(env: AppEnvironment) {
         _viewModel = State(initialValue: NetworkMapViewModel(
             deviceDiscoveryService: env.deviceDiscovery,
+            gatewayService: UITestBootstrap.usesScanDeadlineFixture ? GatewayService(gatewayIPProvider: { nil }) : GatewayService(),
             macConnectionService: env.macConnection,
             reviewPrompt: RateAppService.reviewPrompt
         ))
@@ -247,7 +248,9 @@ struct NetworkMapView: View {
                     .foregroundStyle(Theme.Colors.accent)
             }
         }
-        .accessibilityIdentifier("networkMap_button_scan")
+        .accessibilityIdentifier(
+            UITestBootstrap.usesScanDeadlineFixture && viewModel.isScanning ? "networkMap_button_scanInProgress" : "networkMap_button_scan"
+        )
     }
 }
 

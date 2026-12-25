@@ -13,8 +13,9 @@ public struct GatewayNameResolver: Sendable {
     private let query: @Sendable (_ reverseName: String, _ server: String) async -> String?
 
     public init(interface: String = "en0") {
+        let systemResolver = DeviceNameResolver()
         self.init(
-            system: { await DeviceNameResolver().resolve(ipAddress: $0) },
+            system: { await systemResolver.resolve(ipAddress: $0) },
             gateway: { NetworkUtilities.detectDefaultGateway(interface: interface) },
             query: { name, server in
                 let records = try? await DNSUDPResolver.query(domain: name, type: .ptr, server: server, timeout: 2)
@@ -37,7 +38,7 @@ public struct GatewayNameResolver: Sendable {
         if let name = await system(ipAddress), !name.isEmpty {
             return name
         }
-        guard let server = gateway(),
+        guard !Task.isCancelled, let server = gateway(),
               let reverseName = DNSWireFormat.reverseLookupName(for: ipAddress),
               var name = await query(reverseName, server) else { return nil }
         if name.hasSuffix(".") {
