@@ -1,6 +1,7 @@
 import Testing
 import Foundation
-import NetMonitorCore
+import os
+@testable import NetMonitorCore
 
 /// Tests that TracerouteService surfaces errors rather than silently swallowing them.
 ///
@@ -9,9 +10,8 @@ import NetMonitorCore
 /// to complete with zero meaningful hops. These tests verify observable outcomes when
 /// various failure modes occur.
 ///
-/// Note: TracerouteService uses `URLSession.shared` directly in the HTTP fallback
-/// (no session injection), so we test via the public `trace()` API and verify
-/// the stream output for known-bad inputs that exercise error paths.
+/// Note: these use the public `trace()` API and verify the stream output for known-bad inputs
+/// that exercise error paths. Only the localhost trace replaces parts of the service.
 struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - DNS Resolution Failure
@@ -93,20 +93,30 @@ struct TracerouteServiceErrorSurfacingTests {
         #expect(!hops.isEmpty, "Even with maxHops=1, an unresolvable host should yield a timeout hop")
     }
 
-    // Live only since before #747, when this trace could go to check-host.net. A loopback target
-    // is never sent there now; #819 is to run this by default again.
-    @Test("Trace to localhost resolves without hanging", .liveProvider)
+    /// The stand-ins leave one thing to keep this trace from check-host.net: the rule that a
+    /// remote node can't reach loopback. The ping answers and the link check says "elsewhere",
+    /// because a loopback target counts as on-link and the trace would end before that rule.
+    /// The TCP step is real, to 127.0.0.1.
+    @Test("Trace to localhost completes, and check-host.net is asked nothing", .timeLimit(.minutes(1)))
     func traceToLocalhostCompletesWithoutHanging() async {
-        let service = TracerouteService()
-        let stream = await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 1.0)
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let session = MockURLProtocol.makeSession { _ in
+            requests.withLock { $0 += 1 }
+            throw URLError(.badServerResponse)
+        }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: session),
+            probe: { target, _, _ in ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 1) },
+            linkStanding: { _ in .elsewhere }
+        )
 
         var hops: [TracerouteHop] = []
-        for await hop in stream {
+        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 1.0) {
             hops.append(hop)
         }
 
-        // localhost trace should complete (either with hops or timeout) — not hang forever.
-        // The key assertion is that we reach this point (stream finishes).
+        #expect(requests.withLock { $0 } == 0)
+        #expect(!hops.isEmpty)
         let running = await service.isRunning
         #expect(running == false, "Trace to localhost should complete and set running to false")
     }
