@@ -93,6 +93,8 @@ final class DeviceDiscoveryCoordinator {
     private(set) var scanTask: Task<Void, Never>?
     /// The Bonjour browse the latest scan started: scans stop only their own (#842).
     private var scanBrowse: UInt64?
+    /// The latest scan's run: only its end resets the scan state (#847).
+    private var scanRun = 0
 
     /// Set once per scan the first time the engine reports progress from one of the four
     /// enrichment phases — gates the single sparse merge at the discovery→enrichment
@@ -204,6 +206,8 @@ final class DeviceDiscoveryCoordinator {
     func startScan(countsTowardReviewPrompt: Bool = true) {
         guard !isScanning, !isProbing else { return }
         cancelSuggestions()
+        scanRun += 1
+        let run = scanRun
         isScanning = true
         scanProgress = 0.0
         didMergeAtEnrichmentTransition = false
@@ -224,8 +228,10 @@ final class DeviceDiscoveryCoordinator {
 
         scanTask = Task {
             defer {
-                isScanning = false
-                progressiveLatency = [:]
+                if run == scanRun {
+                    isScanning = false
+                    progressiveLatency = [:]
+                }
                 Task { @MainActor [weak self] in self?.runQueuedScanIfFree() }
             }
             do {
