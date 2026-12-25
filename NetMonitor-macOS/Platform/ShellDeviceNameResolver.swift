@@ -13,7 +13,11 @@ import Network
 
 /// Actor for resolving device names using multiple DNS and network strategies
 actor ShellDeviceNameResolver {
-    private let runner = ShellCommandRunner()
+    private let runner: any CommandRunning
+
+    init(runner: any CommandRunning = ShellCommandRunner()) {
+        self.runner = runner
+    }
 
     /// Try all available name resolution strategies for an IP address
     /// - Parameter ipAddress: The IP address to resolve

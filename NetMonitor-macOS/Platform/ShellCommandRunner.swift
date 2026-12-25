@@ -42,6 +42,13 @@ struct CommandOutput {
     let duration: TimeInterval
 }
 
+/// Runs a command to its end. Services take this so tests can stand in for the real commands (#824).
+protocol CommandRunning: Sendable {
+    func run(_ executable: String, arguments: [String], timeout: TimeInterval) async throws -> CommandOutput
+}
+
+extension ShellCommandRunner: CommandRunning {}
+
 /// Actor for executing shell commands safely
 actor ShellCommandRunner {
     private var currentProcess: Process?

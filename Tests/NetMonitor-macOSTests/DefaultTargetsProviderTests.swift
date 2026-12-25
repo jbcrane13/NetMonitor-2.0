@@ -155,3 +155,34 @@ struct DefaultTargetsProviderTests {
         }
     }
 }
+
+struct DefaultTargetsGatewayDetectionTests {
+
+    private static let netstat = "/usr/sbin/netstat"
+
+    @Test func gatewayIsTheFirstDefaultRouteWithAnIPv4Address() async {
+        let runner = FakeCommandRunner([Self.netstat: FakeCommandRunner.output("""
+        Routing tables
+        Internet:
+        Destination        Gateway            Flags        Netif
+        default            link#14            UCSg         utun0
+        default            192.0.2.1          UGScg        en0
+        default            192.0.2.254        UGScIg       en1
+        """)])
+
+        let gateway = await DefaultTargetsProvider.detectGatewayIP(runner: runner)
+
+        #expect(gateway == "192.0.2.1")
+        #expect(await runner.calls == [FakeCommandRunner.Call(executable: Self.netstat, arguments: ["-nr"])])
+    }
+
+    @Test func noGatewayWithoutADefaultRoute() async {
+        let runner = FakeCommandRunner([Self.netstat: FakeCommandRunner.output("192.0.2/24  link#14  UCS  en0\n")])
+
+        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: runner) == nil)
+    }
+
+    @Test func noGatewayWhenNetstatFails() async {
+        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: FakeCommandRunner([:])) == nil)
+    }
+}

@@ -6,10 +6,8 @@ import Testing
 
 struct ShellDeviceNameResolverTests {
 
-    // ShellDeviceNameResolver is an actor that shells out to /usr/bin/host, /usr/bin/dig,
-    // and /usr/bin/smbutil. The ShellCommandRunner dependency is not injectable,
-    // so we test the public API with real system commands where safe, and document
-    // integration gaps for network-dependent resolution.
+    // These run the real /usr/bin/host, dig and smbutil. The steps and their parsing are
+    // covered without them in ShellDeviceNameResolverStepTests.
 
     @Test("resolveName returns nil for RFC 5737 documentation IP (no PTR record)", .liveNetwork)
     func resolveNameReturnsNilForDocumentationIP() async {
@@ -72,74 +70,116 @@ struct ShellDeviceNameResolverTests {
     }
 }
 
-// MARK: - ShellDeviceNameResolver Output Parsing Contract Tests
+// MARK: - ShellDeviceNameResolver Step Tests
 
-struct ShellDeviceNameResolverParsingTests {
-
-    // These tests verify the parsing logic by testing the contract:
-    // the resolver strips trailing dots and rejects empty/IP-equal results.
-
-    @Test("hostname with trailing dot gets dot stripped (contract)")
-    func trailingDotStripped() {
-        // The resolver contains: if hostname.hasSuffix(".") { hostname.removeLast() }
-        // Verify the String operation works as expected
-        var hostname = "router.local."
-        if hostname.hasSuffix(".") {
-            hostname.removeLast()
-        }
-        #expect(hostname == "router.local")
+/// Stands in for the shell commands: answers by executable and records what was asked.
+actor FakeCommandRunner: CommandRunning {
+    struct Call: Equatable {
+        let executable: String
+        let arguments: [String]
     }
 
-    @Test("empty hostname after stripping is rejected (contract)")
-    func emptyHostnameRejected() {
-        // The resolver contains: if !hostname.isEmpty && hostname != ip
-        var hostname = "."
-        if hostname.hasSuffix(".") {
-            hostname.removeLast()
-        }
-        let isValid = !hostname.isEmpty && hostname != "192.168.1.1"
-        #expect(!isValid, "Single dot should result in empty string, rejected")
+    private let answers: [String: CommandOutput]
+    private(set) var calls: [Call] = []
+
+    /// A command with no answer throws, like one that can't be run.
+    init(_ answers: [String: CommandOutput]) {
+        self.answers = answers
     }
 
-    @Test("hostname equal to IP is rejected (contract)")
-    func hostnameEqualToIPRejected() {
-        let hostname = "192.168.1.1"
-        let ip = "192.168.1.1"
-        let isValid = !hostname.isEmpty && hostname != ip
-        #expect(!isValid, "Hostname equal to IP should be rejected")
+    static func output(_ stdout: String, exitCode: Int32 = 0) -> CommandOutput {
+        CommandOutput(stdout: stdout, stderr: "", exitCode: exitCode, duration: 0)
     }
 
-    @Test("valid hostname passes all filters (contract)")
-    func validHostnamePassesFilters() {
-        var hostname = "my-router.local."
-        let ip = "192.168.1.1"
-        if hostname.hasSuffix(".") {
-            hostname.removeLast()
+    func run(_ executable: String, arguments: [String], timeout: TimeInterval) async throws -> CommandOutput {
+        calls.append(Call(executable: executable, arguments: arguments))
+        guard let answer = answers[executable] else {
+            throw ToolError.commandNotFound(executable)
         }
-        let isValid = !hostname.isEmpty && hostname != ip
-        #expect(isValid, "Valid hostname should pass all filters")
-        #expect(hostname == "my-router.local")
+        return answer
+    }
+}
+
+struct ShellDeviceNameResolverStepTests {
+
+    private static let ip = "192.0.2.10"
+    private static let host = "/usr/bin/host"
+    private static let dig = "/usr/bin/dig"
+    private static let smbutil = "/usr/bin/smbutil"
+    private static let allSteps = [host, dig, smbutil]
+
+    private func pointer(_ name: String) -> CommandOutput {
+        FakeCommandRunner.output("10.2.0.192.in-addr.arpa domain name pointer \(name)\n")
     }
 
-    @Test("reverse DNS pointer line parsing extracts hostname")
-    func reverseDNSPointerLineParsing() {
-        let line = "1.1.168.192.in-addr.arpa domain name pointer router.local."
-        let parts = line.components(separatedBy: "domain name pointer ")
-        #expect(parts.count > 1)
-        var hostname = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        if hostname.hasSuffix(".") {
-            hostname.removeLast()
-        }
-        #expect(hostname == "router.local")
+    private func resolve(_ answers: [String: CommandOutput]) async -> (name: String?, calls: [FakeCommandRunner.Call]) {
+        let runner = FakeCommandRunner(answers)
+        let name = await ShellDeviceNameResolver(runner: runner).resolveName(for: Self.ip)
+        let calls = await runner.calls
+        return (name, calls)
     }
 
-    @Test("mDNS dig +short output parsing extracts hostname")
-    func mdnsDigOutputParsing() {
-        let output = "MacBook-Pro.local.\n"
-        var hostname = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hostname.hasSuffix(".") {
-            hostname.removeLast()
-        }
-        #expect(hostname == "MacBook-Pro.local")
+    @Test func nameFromHostStopsThere() async {
+        let result = await resolve([Self.host: pointer("printer.example.")])
+
+        #expect(result.name == "printer.example")
+        #expect(result.calls == [FakeCommandRunner.Call(executable: Self.host, arguments: [Self.ip])])
+    }
+
+    @Test func nameFromDigWhenHostHasNone() async {
+        let result = await resolve([
+            Self.host: FakeCommandRunner.output("Host 10.2.0.192.in-addr.arpa. not found: 3(NXDOMAIN)\n"),
+            Self.dig: FakeCommandRunner.output("studio.local.\n")
+        ])
+
+        #expect(result.name == "studio.local")
+        #expect(result.calls.map(\.executable) == [Self.host, Self.dig])
+        #expect(result.calls.last?.arguments == ["+short", "+time=2", "+tries=1", "-x", Self.ip, "@224.0.0.251", "-p", "5353"])
+    }
+
+    @Test func nameFromSmbutilAfterHostAndDig() async {
+        let result = await resolve([
+            Self.host: FakeCommandRunner.output(""),
+            Self.dig: FakeCommandRunner.output(""),
+            Self.smbutil: FakeCommandRunner.output("OFFICE-PC\n")
+        ])
+
+        #expect(result.name == "OFFICE-PC")
+        #expect(result.calls.map(\.executable) == Self.allSteps)
+        #expect(result.calls.last?.arguments == ["lookup", Self.ip])
+    }
+
+    @Test func noNameWhenNoStepHasOne() async {
+        let empty = FakeCommandRunner.output("")
+        let result = await resolve([Self.host: empty, Self.dig: empty, Self.smbutil: empty])
+
+        #expect(result.name == nil)
+        #expect(result.calls.map(\.executable) == Self.allSteps)
+    }
+
+    @Test("an empty answer or the address itself is not a name", arguments: [
+        ("/usr/bin/host", "x domain name pointer .\n"),
+        ("/usr/bin/host", "x domain name pointer 192.0.2.10.\n"),
+        ("/usr/bin/dig", ".\n"),
+        ("/usr/bin/dig", "192.0.2.10\n"),
+        ("/usr/bin/smbutil", "\n"),
+        ("/usr/bin/smbutil", "192.0.2.10\n")
+    ])
+    func unusableAnswerIsRejected(executable: String, stdout: String) async {
+        let result = await resolve([executable: FakeCommandRunner.output(stdout)])
+
+        #expect(result.name == nil)
+        #expect(result.calls.map(\.executable) == Self.allSteps)
+    }
+
+    @Test func failedCommandsMoveOnToTheNextStep() async {
+        // host can't be run (no answer); dig prints a name but exits with an error.
+        let result = await resolve([
+            Self.dig: FakeCommandRunner.output("wrong.local.\n", exitCode: 9),
+            Self.smbutil: FakeCommandRunner.output("OFFICE-PC\n")
+        ])
+
+        #expect(result.name == "OFFICE-PC")
+        #expect(result.calls.map(\.executable) == Self.allSteps)
     }
 }

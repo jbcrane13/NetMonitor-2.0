@@ -82,9 +82,7 @@ enum DefaultTargetsProvider {
 
     /// Detect the default gateway IP address using netstat
     /// - Returns: Gateway IP address or nil if detection fails
-    private static func detectGatewayIP() async -> String? {
-        let runner = ShellCommandRunner()
-
+    static func detectGatewayIP(runner: any CommandRunning = ShellCommandRunner()) async -> String? {
         do {
             let output = try await runner.run(
                 "/usr/sbin/netstat",

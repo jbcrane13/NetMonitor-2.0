@@ -56,6 +56,18 @@ struct TCPMonitorServicePortValidationTests {
 
 struct TCPMonitorServiceConnectionTests {
 
+    @Test("a host that can't be looked up is unreachable, without asking the system resolver")
+    func checkReportsAFailedLookup() async throws {
+        let service = TCPMonitorService(lookup: { _, _, _, _ in EAI_NONAME })
+        let request = TargetCheckRequest(id: UUID(), host: "printer.invalid", port: 80, targetProtocol: .tcp, timeout: 1.0)
+
+        let result = try await service.check(request: request)
+
+        #expect(!result.isReachable)
+        #expect(result.latency == nil)
+        #expect(result.errorMessage == "Cannot resolve host: printer.invalid")
+    }
+
     @Test("check returns unreachable for non-routable host")
     func checkReturnsUnreachableForNonRoutableHost() async throws {
         let service = TCPMonitorService()
