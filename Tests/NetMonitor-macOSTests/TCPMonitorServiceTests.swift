@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import NetMonitorCore
 @testable import NetMonitor_macOS
@@ -58,14 +59,20 @@ struct TCPMonitorServiceConnectionTests {
 
     @Test("a host that can't be looked up is unreachable, without asking the system resolver")
     func checkReportsAFailedLookup() async throws {
-        let service = TCPMonitorService(lookup: { _, _, _, _ in EAI_NONAME })
-        let request = TargetCheckRequest(id: UUID(), host: "printer.invalid", port: 80, targetProtocol: .tcp, timeout: 1.0)
+        // An address the real lookup would accept, so skipping the stand-in changes the result.
+        let asked = OSAllocatedUnfairLock(initialState: [String]())
+        let service = TCPMonitorService(lookup: { host, _, _, _ in
+            asked.withLock { $0.append(host) }
+            return EAI_NONAME
+        })
+        let request = TargetCheckRequest(id: UUID(), host: "127.0.0.1", port: 80, targetProtocol: .tcp, timeout: 1.0)
 
         let result = try await service.check(request: request)
 
+        #expect(asked.withLock { $0 } == ["127.0.0.1"])
         #expect(!result.isReachable)
         #expect(result.latency == nil)
-        #expect(result.errorMessage == "Cannot resolve host: printer.invalid")
+        #expect(result.errorMessage == "Cannot resolve host: 127.0.0.1")
     }
 
     @Test("check returns unreachable for non-routable host")

@@ -161,10 +161,11 @@ struct DefaultTargetsGatewayDetectionTests {
     private static let netstat = "/usr/sbin/netstat"
 
     @Test func gatewayIsTheFirstDefaultRouteWithAnIPv4Address() async {
-        let runner = FakeCommandRunner([Self.netstat: FakeCommandRunner.output("""
+        let runner = MockCommandRunner([Self.netstat: MockCommandRunner.output("""
         Routing tables
         Internet:
         Destination        Gateway            Flags        Netif
+        198.51.100/24      203.0.113.9        UGSc         en0
         default            link#14            UCSg         utun0
         default            192.0.2.1          UGScg        en0
         default            192.0.2.254        UGScIg       en1
@@ -173,16 +174,16 @@ struct DefaultTargetsGatewayDetectionTests {
         let gateway = await DefaultTargetsProvider.detectGatewayIP(runner: runner)
 
         #expect(gateway == "192.0.2.1")
-        #expect(await runner.calls == [FakeCommandRunner.Call(executable: Self.netstat, arguments: ["-nr"])])
+        #expect(await runner.calls == [MockCommandRunner.Call(executable: Self.netstat, arguments: ["-nr"], timeout: 5)])
     }
 
     @Test func noGatewayWithoutADefaultRoute() async {
-        let runner = FakeCommandRunner([Self.netstat: FakeCommandRunner.output("192.0.2/24  link#14  UCS  en0\n")])
+        let runner = MockCommandRunner([Self.netstat: MockCommandRunner.output("192.0.2/24  link#14  UCS  en0\n")])
 
         #expect(await DefaultTargetsProvider.detectGatewayIP(runner: runner) == nil)
     }
 
     @Test func noGatewayWhenNetstatFails() async {
-        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: FakeCommandRunner([:])) == nil)
+        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: MockCommandRunner([:])) == nil)
     }
 }

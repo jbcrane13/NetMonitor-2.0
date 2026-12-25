@@ -72,34 +72,6 @@ struct ShellDeviceNameResolverTests {
 
 // MARK: - ShellDeviceNameResolver Step Tests
 
-/// Stands in for the shell commands: answers by executable and records what was asked.
-actor FakeCommandRunner: CommandRunning {
-    struct Call: Equatable {
-        let executable: String
-        let arguments: [String]
-    }
-
-    private let answers: [String: CommandOutput]
-    private(set) var calls: [Call] = []
-
-    /// A command with no answer throws, like one that can't be run.
-    init(_ answers: [String: CommandOutput]) {
-        self.answers = answers
-    }
-
-    static func output(_ stdout: String, exitCode: Int32 = 0) -> CommandOutput {
-        CommandOutput(stdout: stdout, stderr: "", exitCode: exitCode, duration: 0)
-    }
-
-    func run(_ executable: String, arguments: [String], timeout: TimeInterval) async throws -> CommandOutput {
-        calls.append(Call(executable: executable, arguments: arguments))
-        guard let answer = answers[executable] else {
-            throw ToolError.commandNotFound(executable)
-        }
-        return answer
-    }
-}
-
 struct ShellDeviceNameResolverStepTests {
 
     private static let ip = "192.0.2.10"
@@ -109,11 +81,11 @@ struct ShellDeviceNameResolverStepTests {
     private static let allSteps = [host, dig, smbutil]
 
     private func pointer(_ name: String) -> CommandOutput {
-        FakeCommandRunner.output("10.2.0.192.in-addr.arpa domain name pointer \(name)\n")
+        MockCommandRunner.output("10.2.0.192.in-addr.arpa domain name pointer \(name)\n")
     }
 
-    private func resolve(_ answers: [String: CommandOutput]) async -> (name: String?, calls: [FakeCommandRunner.Call]) {
-        let runner = FakeCommandRunner(answers)
+    private func resolve(_ answers: [String: CommandOutput]) async -> (name: String?, calls: [MockCommandRunner.Call]) {
+        let runner = MockCommandRunner(answers)
         let name = await ShellDeviceNameResolver(runner: runner).resolveName(for: Self.ip)
         let calls = await runner.calls
         return (name, calls)
@@ -123,13 +95,13 @@ struct ShellDeviceNameResolverStepTests {
         let result = await resolve([Self.host: pointer("printer.example.")])
 
         #expect(result.name == "printer.example")
-        #expect(result.calls == [FakeCommandRunner.Call(executable: Self.host, arguments: [Self.ip])])
+        #expect(result.calls == [MockCommandRunner.Call(executable: Self.host, arguments: [Self.ip], timeout: 5)])
     }
 
     @Test func nameFromDigWhenHostHasNone() async {
         let result = await resolve([
-            Self.host: FakeCommandRunner.output("Host 10.2.0.192.in-addr.arpa. not found: 3(NXDOMAIN)\n"),
-            Self.dig: FakeCommandRunner.output("studio.local.\n")
+            Self.host: MockCommandRunner.output("Host 10.2.0.192.in-addr.arpa. not found: 3(NXDOMAIN)\n"),
+            Self.dig: MockCommandRunner.output("studio.local.\n")
         ])
 
         #expect(result.name == "studio.local")
@@ -139,18 +111,18 @@ struct ShellDeviceNameResolverStepTests {
 
     @Test func nameFromSmbutilAfterHostAndDig() async {
         let result = await resolve([
-            Self.host: FakeCommandRunner.output(""),
-            Self.dig: FakeCommandRunner.output(""),
-            Self.smbutil: FakeCommandRunner.output("OFFICE-PC\n")
+            Self.host: MockCommandRunner.output(""),
+            Self.dig: MockCommandRunner.output(""),
+            Self.smbutil: MockCommandRunner.output("OFFICE-PC\n")
         ])
 
         #expect(result.name == "OFFICE-PC")
         #expect(result.calls.map(\.executable) == Self.allSteps)
-        #expect(result.calls.last?.arguments == ["lookup", Self.ip])
+        // The arguments are left unpinned: `smbutil lookup` expects a name, not an address (#849).
     }
 
     @Test func noNameWhenNoStepHasOne() async {
-        let empty = FakeCommandRunner.output("")
+        let empty = MockCommandRunner.output("")
         let result = await resolve([Self.host: empty, Self.dig: empty, Self.smbutil: empty])
 
         #expect(result.name == nil)
@@ -166,7 +138,7 @@ struct ShellDeviceNameResolverStepTests {
         ("/usr/bin/smbutil", "192.0.2.10\n")
     ])
     func unusableAnswerIsRejected(executable: String, stdout: String) async {
-        let result = await resolve([executable: FakeCommandRunner.output(stdout)])
+        let result = await resolve([executable: MockCommandRunner.output(stdout)])
 
         #expect(result.name == nil)
         #expect(result.calls.map(\.executable) == Self.allSteps)
@@ -175,8 +147,8 @@ struct ShellDeviceNameResolverStepTests {
     @Test func failedCommandsMoveOnToTheNextStep() async {
         // host can't be run (no answer); dig prints a name but exits with an error.
         let result = await resolve([
-            Self.dig: FakeCommandRunner.output("wrong.local.\n", exitCode: 9),
-            Self.smbutil: FakeCommandRunner.output("OFFICE-PC\n")
+            Self.dig: MockCommandRunner.output("wrong.local.\n", exitCode: 9),
+            Self.smbutil: MockCommandRunner.output("OFFICE-PC\n")
         ])
 
         #expect(result.name == "OFFICE-PC")
