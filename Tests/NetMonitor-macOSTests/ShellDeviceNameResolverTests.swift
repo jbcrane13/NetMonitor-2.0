@@ -152,7 +152,10 @@ struct ShellDeviceNameResolverStepTests {
         // Unanswered, and smbutil still exits 0.
         "Operation timed out: unable to get status from 192.0.2.10 using address 192.0.2.10\n",
         "Using IP address of 192.0.2.10: 192.0.2.10\nWorkgroup: WORKGROUP\n\n",
-        "Using IP address of 192.0.2.10: 192.0.2.10\n\n"
+        "Using IP address of 192.0.2.10: 192.0.2.10\n\n",
+        // Only a line that starts with "Server: ", in that case.
+        "server: OFFICE-PC\n",
+        "Workgroup: WORKGROUP Server: OFFICE-PC\n"
     ])
     func statusWithoutAServerNameGivesNone(stdout: String) async {
         let result = await resolve([Self.smbutil: MockCommandRunner.output(stdout)])
