@@ -174,6 +174,121 @@ struct ShellCommandRunnerTests {
         }
     }
 
+    // MARK: - Output larger than a pipe (#865)
+
+    /// Writes `count` bytes of "a"; a pipe holds 64 KiB.
+    private func bytes(_ count: Int) -> String {
+        "/usr/bin/head -c \(count) /dev/zero | /usr/bin/tr '\\0' a"
+    }
+
+    private func shell(_ script: String, timeout: TimeInterval = 10) async throws -> CommandOutput {
+        try await ShellCommandRunner().run("/bin/sh", arguments: ["-c", script], timeout: timeout)
+    }
+
+    @Test("All of a large stdout arrives", .timeLimit(.minutes(1)))
+    func largeStdoutArrivesWhole() async throws {
+        let output = try await shell(bytes(300_000))
+        #expect(output.stdout == String(repeating: "a", count: 300_000))
+        #expect(output.exitCode == 0)
+    }
+
+    @Test("All of a large stderr arrives", .timeLimit(.minutes(1)))
+    func largeStderrArrivesWhole() async throws {
+        let output = try await shell("\(bytes(300_000)) >&2; echo done")
+        #expect(output.stderr == String(repeating: "a", count: 300_000))
+        #expect(output.stdout == "done\n")
+    }
+
+    @Test("A character split between two reads survives", .timeLimit(.minutes(1)))
+    func splitCharacterSurvives() async throws {
+        // The two bytes of "é", written apart, across the 64 KiB mark.
+        let output = try await shell("\(bytes(65535)); printf '\\303'; /bin/sleep 0.2; printf '\\251'")
+        #expect(output.stdout == String(repeating: "a", count: 65535) + "é")
+    }
+
+    @Test("A child that keeps the pipe open ends at the timeout", .timeLimit(.minutes(1)))
+    func heldPipeEndsAtTheTimeout() async {
+        let start = ContinuousClock.now
+        await #expect {
+            try await shell("/bin/sleep 8 & echo started", timeout: 1)
+        } throws: { error in
+            if case ToolError.timeout = error { true } else { false }
+        }
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test("A process that exits at once loses nothing", .timeLimit(.minutes(1)))
+    func quickExitsLoseNothing() async throws {
+        for run in 0 ..< 200 {
+            let output = try await shell("printf out\(run); printf err\(run) >&2")
+            #expect(output.stdout == "out\(run)")
+            #expect(output.stderr == "err\(run)")
+        }
+    }
+
+    @Test("Cancelling the task ends the command as cancelled", .timeLimit(.minutes(1)))
+    func cancellingTheTaskThrowsCancelled() async {
+        let task = Task {
+            try await ShellCommandRunner().run("/bin/sleep", arguments: ["30"], timeout: 30)
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+
+        await #expect {
+            try await task.value
+        } throws: { error in
+            if case ToolError.cancelled = error { true } else { false }
+        }
+    }
+
+    @Test("A timed-out command ending late leaves the retry cancellable", .timeLimit(.minutes(1)))
+    func lateTimedOutCommandLeavesTheRetryCancellable() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let oldPID = folder.appendingPathComponent("old.pid")
+        let release = folder.appendingPathComponent("release")
+        let retryStarted = folder.appendingPathComponent("retry.started")
+        let runner = ShellCommandRunner()
+
+        // Ignores the timeout's SIGTERM and stays until released, so it ends after the retry starts.
+        // It also ends by itself, should the test fail first: when the folder goes, or after 600 rounds.
+        let stubborn = """
+        trap '' TERM; echo $$ > "$1"; n=0
+        while [ -d "$3" ] && [ ! -e "$2" ] && [ $n -lt 600 ]; do n=$((n + 1)); /bin/sleep 0.05; done
+        """
+        _ = try? await runner.run("/bin/sh", arguments: ["-c", stubborn, "sh", oldPID.path, release.path, folder.path], timeout: 1)
+        let old = try #require(pid_t(String(contentsOf: oldPID, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+
+        let retry = Task {
+            try await runner.run("/bin/sh", arguments: ["-c", "touch \"$1\"; exec /bin/sleep 20", "sh", retryStarted.path], timeout: 30)
+        }
+        try await waitUntil("the retry never started") { FileManager.default.fileExists(atPath: retryStarted.path) }
+        try #require(kill(old, 0) == 0, "the timed-out command ended before the retry started")
+
+        #expect(FileManager.default.createFile(atPath: release.path, contents: nil))
+        try await waitUntil("the timed-out command never ended") { kill(old, 0) != 0 }
+        // Room for its termination handler, which runs just after the exit.
+        try await Task.sleep(for: .milliseconds(500))
+        let cancelled = ContinuousClock.now
+        await runner.cancel()
+
+        await #expect {
+            try await retry.value
+        } throws: { error in
+            if case ToolError.cancelled = error { true } else { false }
+        }
+        #expect(ContinuousClock.now - cancelled < .seconds(5))
+    }
+
+    private func waitUntil(_ what: Comment, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition(), what)
+    }
+
     // MARK: - ToolError descriptions
 
     @Test("ToolError.commandNotFound has descriptive message")

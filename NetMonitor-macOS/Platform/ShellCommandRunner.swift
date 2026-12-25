@@ -84,6 +84,9 @@ actor ShellCommandRunner {
 
         currentProcess = process
 
+        // Read both pipes while the process runs: it blocks once one holds 64 KiB (#865).
+        let output = PipeReader(stdoutPipe), errors = PipeReader(stderrPipe)
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let tracker = ContinuationTracker()
@@ -93,33 +96,24 @@ actor ShellCommandRunner {
                     try await Task.sleep(for: .seconds(timeout))
                     if tracker.tryResume() {
                         process.terminate()
+                        output.stop()
+                        errors.stop()
                         continuation.resume(throwing: ToolError.timeout(timeout))
                     }
-                }
-
-                // Run process
-                do {
-                    try process.run()
-                } catch {
-                    timeoutTask.cancel()
-                    if tracker.tryResume() {
-                        continuation.resume(throwing: ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription))
-                    }
-                    return
                 }
 
                 // Use terminationHandler (OS-called on a GCD thread) instead of
                 // Task.detached { waitUntilExit() } — the latter blocks a cooperative
                 // thread and causes timeouts under heavy parallel test load.
                 process.terminationHandler = { [weak self] proc in
-                    timeoutTask.cancel()
-
                     let duration = Date().timeIntervalSince(startTime)
-                    let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
 
                     Task {
-                        await self?.clearCurrentProcess()
+                        // The timeout runs until both pipes end: a child can hold one open.
+                        let stdout = await output.text()
+                        let stderr = await errors.text()
+                        timeoutTask.cancel()
+                        await self?.clearCurrentProcess(ifStill: proc)
 
                         if tracker.tryResume() {
                             let wasCancelled = await self?.isCancelled ?? false
@@ -136,9 +130,26 @@ actor ShellCommandRunner {
                         }
                     }
                 }
+
+                // Run process
+                do {
+                    try process.run()
+                } catch {
+                    timeoutTask.cancel()
+                    output.stop()
+                    errors.stop()
+                    if tracker.tryResume() {
+                        continuation.resume(throwing: ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription))
+                    }
+                    return
+                }
             }
         } onCancel: {
-            Task { await self.cancel() }
+            Task {
+                await self.cancel()
+                output.stop()
+                errors.stop()
+            }
         }
     }
 
@@ -225,11 +236,48 @@ actor ShellCommandRunner {
         currentProcess = process
     }
 
-    private func clearCurrentProcess() {
+    /// A run that timed out ends late, possibly after a retry has taken its place.
+    private func clearCurrentProcess(ifStill process: Process? = nil) {
+        guard process == nil || currentProcess === process else { return }
         currentProcess = nil
     }
 
     private func resetCancelled() {
         isCancelled = false
+    }
+}
+
+// MARK: - PipeReader
+
+/// Collects what a pipe delivers, as it arrives, until its end or `stop()`. No thread waits.
+private struct PipeReader: Sendable {
+    private let handle: FileHandle
+    private let chunks: AsyncStream<Data>.Continuation
+    private let collected: Task<Data, Never>
+
+    init(_ pipe: Pipe) {
+        let (stream, chunks) = AsyncStream<Data>.makeStream()
+        handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard data.isEmpty else {
+                chunks.yield(data)
+                return
+            }
+            handle.readabilityHandler = nil
+            chunks.finish()
+        }
+        self.chunks = chunks
+        collected = Task { await stream.reduce(into: Data()) { $0.append($1) } }
+    }
+
+    func stop() {
+        handle.readabilityHandler = nil
+        chunks.finish()
+    }
+
+    /// Decoded only when complete, so a character split across two reads survives.
+    func text() async -> String {
+        await String(data: collected.value, encoding: .utf8) ?? ""
     }
 }
