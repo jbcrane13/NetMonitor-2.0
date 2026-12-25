@@ -15,6 +15,7 @@ struct BonjourDeadlineTests {
         let events = AsyncStream<Bool>.makeStream()
         let stops = Mutex(0)
         let backlogStarts = Mutex(0)
+        let backlogCancels = Mutex(0)
         let services = [service("Early")] + (1...12).map { service("Backlog-\($0)") }
         let phase = makeOfflinePhase(
             services: services,
@@ -26,7 +27,11 @@ struct BonjourDeadlineTests {
                 backlogStarts.withLock { $0 += 1 }
                 events.continuation.yield(false)
                 defer { replies.continuation.yield(()) }
-                await backlog.wait()
+                await withTaskCancellationHandler {
+                    await backlog.wait()
+                } onCancel: {
+                    backlogCancels.withLock { $0 += 1 }
+                }
                 return BonjourResolution(hostTarget: "late.local.", port: 80)
             },
             addressResolver: { $0 == "early.local." ? ["198.51.100.7"] : ["198.51.100.8"] },
@@ -58,6 +63,10 @@ struct BonjourDeadlineTests {
         }
 
         clock.expireBudget()
+        #expect(await checkpointPublished(in: accumulator))
+        #expect(backlogCancels.withLock { $0 } == 0, "in-flight lookups continue after the checkpoint")
+        #expect(stops.withLock { $0 } == 0)
+        clock.expireGrace()
         // Wall-clock watchdog for the intentionally broken version. Virtual time drives the cutoff.
         let finished = await AsyncDeadline.run(for: .seconds(5)) {
             await scan.value
@@ -72,12 +81,13 @@ struct BonjourDeadlineTests {
         let started = backlogStarts.withLock { $0 }
         #expect(await receivedSignals(started, from: replies.stream), "every released resolver returned")
         #expect(await accumulator.snapshot().map(\.ipAddress) == ["198.51.100.7"], "late answers cannot publish")
-        #expect(started <= 8, "the cutoff stops refilling the eight-slot resolver")
+        #expect(started <= 8, "the hard deadline stops refilling the eight-slot resolver")
+        #expect(backlogCancels.withLock { $0 } == started)
         #expect(stops.withLock { $0 } == 1)
     }
 
-    @Test("A held device-info query cannot hold or replace the resolved device")
-    func deviceInfoCutoffKeepsResolvedDevice() async {
+    @Test("The checkpoint keeps a device and only an in-budget TXT reply enriches it", arguments: [true, false])
+    func deviceInfoCutoffKeepsResolvedDevice(replyBeforeDeadline: Bool) async {
         let clock = BonjourTestClock()
         let query = HeldBonjourReply()
         let started = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -105,24 +115,33 @@ struct BonjourDeadlineTests {
         #expect(await accumulator.isEmpty, "a buffered device is not visible while the phase runs")
 
         clock.expireBudget()
-        #expect(await AsyncDeadline.run(for: .seconds(5)) {
-            await scan.value
-            return true
-        } == true)
+        #expect(await checkpointPublished(in: accumulator))
         let published = await accumulator.snapshot()
         #expect(published.map(\.ipAddress) == ["198.51.100.7"])
         #expect(published.first?.modelName == nil)
 
+        if replyBeforeDeadline {
+            clock.advance(by: .seconds(10))
+            await query.release()
+        } else {
+            clock.expireGrace()
+        }
+        let finished = await AsyncDeadline.run(for: .seconds(5)) {
+            await scan.value
+            return true
+        }
+        #expect(finished == true)
+        if finished != true { scan.cancel() }
         await query.release()
         #expect(await receivedSignals(1, from: replied.stream))
         await scan.value
         let afterReply = await accumulator.snapshot()
         #expect(afterReply.map(\.ipAddress) == ["198.51.100.7"])
-        #expect(afterReply.first?.modelName == nil, "a late model does not change the published scan")
+        #expect(afterReply.first?.modelName == (replyBeforeDeadline ? "Mac16,10" : nil))
         #expect(stops.withLock { $0 } == 1)
     }
 
-    @Test("The work cutoff cancels an in-flight cached address lookup")
+    @Test("The hard deadline cancels an in-flight cached address lookup")
     func cutoffCancelsAddressLookup() async {
         let clock = BonjourTestClock()
         let lookup = HeldBonjourReply()
@@ -150,7 +169,7 @@ struct BonjourDeadlineTests {
             return
         }
 
-        clock.expireBudget()
+        clock.expireGrace()
         #expect(await receivedSignals(1, from: cancelled.stream, within: .seconds(5)))
         await lookup.release()
         await scan.value
@@ -203,6 +222,8 @@ struct BonjourDeadlineTests {
         }
 
         clock.expireBudget()
+        #expect(await checkpointPublished(in: accumulator))
+        clock.expireGrace()
         #expect(await receivedSignals(1, from: stopped.stream, within: .seconds(5)),
                 "publication reaches browser cleanup while progress is still held")
         #expect(await accumulator.snapshot().map(\.ipAddress) == ["198.51.100.7"])
@@ -212,6 +233,97 @@ struct BonjourDeadlineTests {
         // The phase joins its progress delivery before returning.
         await scan.value
         #expect(progressCalls.withLock { $0 } == 1, "only the completed lookup reported resolution progress")
+    }
+
+    @Test("In-flight and queued addresses can publish after the checkpoint unless cancelled", arguments: [false, true])
+    func addressesAfterCheckpoint(cancel: Bool) async {
+        let clock = BonjourTestClock()
+        let held = HeldBonjourReply()
+        let calls = BonjourCallLog()
+        let started = AsyncStream<Void>.makeStream()
+        let replied = AsyncStream<Void>.makeStream()
+        let stops = Mutex(0)
+        let progress = Mutex<[Double]>([])
+        let services = [service("Early")] + (1...8).map { service("Held-\($0)") } + [service("Queued")]
+        let phase = makeOfflinePhase(
+            services: services,
+            stopProvider: { stops.withLock { $0 += 1 } },
+            calls: calls,
+            resolver: { service in
+                if service.name == "Early" {
+                    return BonjourResolution(hostTarget: "198.51.100.7", port: 80)
+                }
+                if service.name == "Queued" {
+                    return BonjourResolution(hostTarget: "198.51.100.9", port: 80)
+                }
+                defer { replied.continuation.yield(()) }
+                started.continuation.yield(())
+                await held.wait()
+                return BonjourResolution(hostTarget: "198.51.100.8", port: 80)
+            },
+            timing: clock.timing
+        )
+        let accumulator = ScanAccumulator()
+        let scan = Task {
+            await phase.execute(context: context, accumulator: accumulator) { value in
+                progress.withLock { $0.append(value) }
+            }
+        }
+        guard await receivedSignals(8, from: started.stream) else {
+            await cancelAndJoin(scan, opening: [held])
+            Issue.record("the eight resolver slots never filled")
+            return
+        }
+
+        clock.expireBudget()
+        #expect(await checkpointPublished(in: accumulator))
+        #expect(await accumulator.sortedSnapshot().map(\.ipAddress) == ["198.51.100.7"])
+        #expect(await !calls.resolves.contains("Queued|_http._tcp."))
+        #expect(stops.withLock { $0 } == 0, "the checkpoint is not the end of the phase")
+
+        if cancel { scan.cancel() }
+        clock.advance(by: .seconds(10))
+        await held.release()
+        #expect(await receivedSignals(8, from: replied.stream))
+        let finished = await AsyncDeadline.run(for: .seconds(5)) {
+            await scan.value
+            return true
+        }
+        #expect(finished == true)
+        if finished != true { await cancelAndJoin(scan, opening: [held]) }
+        let expected = cancel ? ["198.51.100.7"] : ["198.51.100.7", "198.51.100.8", "198.51.100.9"]
+        #expect(await accumulator.sortedSnapshot().map(\.ipAddress) == expected)
+        #expect(stops.withLock { $0 } == 1)
+        let reported = progress.withLock { $0 }
+        #expect(reported == reported.sorted())
+    }
+
+    @Test("A cancelled task cannot publish a batch to the scan accumulator")
+    func cancelledAccumulatorWriterCannotPublish() async {
+        let accumulator = ScanAccumulator()
+        let gate = HeldBonjourReply()
+        let device = DiscoveredDevice(
+            ipAddress: "198.51.100.7", hostname: nil, vendor: nil, macAddress: nil, latency: nil,
+            discoveredAt: Date(), source: .bonjour
+        )
+        let writer = Task {
+            await gate.wait()
+            await accumulator.upsertAnsweredDevices([device])
+        }
+        writer.cancel()
+        await gate.release()
+        await writer.value
+        #expect(await accumulator.isEmpty)
+    }
+
+    private func checkpointPublished(in accumulator: ScanAccumulator) async -> Bool {
+        await AsyncDeadline.run(for: .seconds(5)) {
+            while !Task.isCancelled {
+                if await !accumulator.isEmpty { return true }
+                await Task.yield()
+            }
+            return false
+        } == true
     }
 
     private func cancelAndJoin(_ scan: Task<Void, Never>, opening gates: [HeldBonjourReply]) async {
@@ -262,7 +374,15 @@ private final class BonjourTestClock: Sendable {
     }
 
     func expireBudget() {
-        advance(to: start + .seconds(8))
+        advance(by: .seconds(8))
+    }
+
+    func expireGrace() {
+        advance(by: .seconds(13))
+    }
+
+    func advance(by duration: Duration) {
+        advance(to: start + duration)
     }
 
     private func sleep(until instant: Instant) async throws {

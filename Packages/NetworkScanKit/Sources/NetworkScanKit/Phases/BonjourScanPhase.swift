@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 
 /// Discovers devices via Bonjour/mDNS service browsing.
 ///
@@ -86,13 +87,18 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         accumulator: ScanAccumulator,
         onProgress: @Sendable (Double) async -> Void
     ) async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else {
+            await stopProvider?()
+            return
+        }
         // Includes browsing, leaving headroom to publish before the engine cancels the phase.
         let cutoff = timing.now() + timing.workBudget
         let updates = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
         // Deliver progress in order, but let DNS work and publication proceed while a callback is suspended.
         async let delivery: Void = Self.deliverProgress(updates.stream, to: onProgress)
         await discover(context: context, accumulator: accumulator, cutoff: cutoff, progress: updates.continuation)
+        await stopProvider?()
+        if !Task.isCancelled { updates.continuation.yield(1.0) }
         updates.continuation.finish()
         await delivery
     }
@@ -112,10 +118,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         cutoff: ContinuousClock.Instant,
         progress: AsyncStream<Double>.Continuation
     ) async {
-        guard await waitForServices() else {
-            await stopProvider?()
-            return
-        }
+        guard await waitForServices() else { return }
 
         progress.yield(0.3)
 
@@ -126,16 +129,14 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         // `_device-info._tcp` is TXT-only (no SRV record), so there is nothing to resolve;
         // its model reaches the device through `modelsByName`.
         let capped = Array(unique.filter { !Self.isTXTOnly($0) }.prefix(maxResolves))
-        guard !capped.isEmpty else {
-            await stopProvider?()
-            progress.yield(1.0)
-            return
-        }
+        guard !capped.isEmpty else { return }
 
         // Resolve services to IPs and merge
         let total = capped.count
         var resolved = 0
-        var devices: [DiscoveredDevice] = []
+        let devices = Mutex<[DiscoveredDevice]>([])
+        let deadline = cutoff + .seconds(5)
+        async let _: Void = publishCheckpoint(cutoff, from: { devices.withLock { $0 } }, to: accumulator)
 
         // Several services usually share one host name, so look each host up once. The
         // cache's lookups belong to this scan: cancelled when it is, and when it ends.
@@ -146,11 +147,12 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
                 capped,
                 modelsByName: modelsByName,
                 subnetFilter: context.subnetFilter,
-                cutoff: cutoff,
+                cutoff: deadline,
                 addressResolver: addressResolver
             ) { found in
                 resolved += 1
-                devices += found
+                devices.withLock { $0 += found }
+                if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(found) }
                 progress.yield(0.3 + 0.6 * Double(resolved) / Double(total))
             }
         } onCancel: {
@@ -158,43 +160,40 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         }
         addressCache.cancelAll()
 
-        // Nothing is published after cancellation or a phase timeout: the engine may have
-        // moved on. The browser is still stopped.
-        guard !Task.isCancelled else {
-            await stopProvider?()
-            return
-        }
+        guard !Task.isCancelled else { return }
 
         // Devices with no model from a browsed TXT record: ask for the `_device-info._tcp`
         // TXT record by name, once per name, all at once (DNS-SD queries, no connections).
-        let namesNeedingModel = Set(devices.filter { $0.modelName == nil }.compactMap(\.hostname))
-        var queriedModels: [String: String] = [:]
-        let pendingModels = namesNeedingModel.lazy.prefix { _ in timing.now() < cutoff }
+        let namesNeedingModel = devices.withLock { Set($0.filter { $0.modelName == nil }.compactMap(\.hostname)) }
+        let pendingModels = namesNeedingModel.lazy.prefix { _ in timing.now() < deadline }
         await forEachBounded(pendingModels, limit: maxDeviceInfoConcurrency, operation: { name in
-            let model = await AsyncDeadline.run(until: cutoff, now: timing.now, sleep: timing.sleep) {
+            let model = await AsyncDeadline.run(until: deadline, now: timing.now, sleep: timing.sleep) {
                 await deviceInfoQuery(name)
             }
             return (name, model.flatMap { $0 })
         }, onResult: { name, model in
-            if let model {
-                queriedModels[name] = model
+            guard let model else { return }
+            let updated = devices.withLock { found in
+                found.indices.filter { found[$0].hostname == name && found[$0].modelName == nil }.map { index in
+                    let device = found[index]
+                    var identity = device.identity
+                    identity.model = IdentityValue(model, source: .bonjour)
+                    identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
+                    found[index] = device.withIdentity(identity)
+                    return found[index]
+                }
             }
+            if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(updated) }
         })
 
-        let completed = devices.map { device in
-            guard device.modelName == nil, let name = device.hostname, let model = queriedModels[name] else {
-                return device
-            }
-            var identity = device.identity
-            identity.model = IdentityValue(model, source: .bonjour)
-            identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
-            return device.withIdentity(identity)
-        }
-        await accumulator.upsertAnsweredDevices(completed)
-        await stopProvider?()
-        if !Task.isCancelled {
-            progress.yield(1.0)
-        }
+        await accumulator.upsertAnsweredDevices(devices.withLock { $0 })
+    }
+
+    private func publishCheckpoint(
+        _ cutoff: ContinuousClock.Instant, from snapshot: @Sendable () -> [DiscoveredDevice], to accumulator: ScanAccumulator
+    ) async {
+        try? await timing.sleep(cutoff)
+        await accumulator.upsertAnsweredDevices(snapshot())
     }
 
     /// Adaptive Bonjour collection: polls for services and returns once no new ones arrived for

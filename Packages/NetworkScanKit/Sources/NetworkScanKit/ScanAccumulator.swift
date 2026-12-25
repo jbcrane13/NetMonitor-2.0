@@ -60,8 +60,8 @@ public actor ScanAccumulator {
 
     /// Commits buffered answers in a single actor turn if the phase is still active.
     func upsertAnsweredDevices(_ batch: [DiscoveredDevice]) {
-        guard !Task.isCancelled else { return }
         for device in batch {
+            guard !Task.isCancelled else { return }
             upsert(device)
         }
     }
