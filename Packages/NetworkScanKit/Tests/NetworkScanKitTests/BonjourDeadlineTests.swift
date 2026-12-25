@@ -51,7 +51,11 @@ struct BonjourDeadlineTests {
             return false
         }
         events.continuation.finish()
-        #expect(ready == true, "the fast device is buffered and a resolve is still pending")
+        guard ready == true else {
+            await cancelAndJoin(scan, opening: [backlog])
+            Issue.record("the fast device did not reach the buffer with a resolve still pending")
+            return
+        }
 
         clock.expireBudget()
         // Wall-clock watchdog for the intentionally broken version. Virtual time drives the cutoff.
@@ -93,7 +97,11 @@ struct BonjourDeadlineTests {
         )
         let accumulator = ScanAccumulator()
         let scan = Task { await phase.execute(context: context, accumulator: accumulator) { _ in } }
-        #expect(await receivedSignals(1, from: started.stream))
+        guard await receivedSignals(1, from: started.stream) else {
+            await cancelAndJoin(scan, opening: [query])
+            Issue.record("the device-info query never started")
+            return
+        }
         #expect(await accumulator.isEmpty, "a buffered device is not visible while the phase runs")
 
         clock.expireBudget()
@@ -136,7 +144,11 @@ struct BonjourDeadlineTests {
         )
         let accumulator = ScanAccumulator()
         let scan = Task { await phase.execute(context: context, accumulator: accumulator) { _ in } }
-        #expect(await receivedSignals(1, from: started.stream))
+        guard await receivedSignals(1, from: started.stream) else {
+            await cancelAndJoin(scan, opening: [lookup])
+            Issue.record("the cached address lookup never started")
+            return
+        }
 
         clock.expireBudget()
         #expect(await receivedSignals(1, from: cancelled.stream, within: .seconds(5)))
@@ -150,19 +162,14 @@ struct BonjourDeadlineTests {
         let clock = BonjourTestClock()
         let backlog = HeldBonjourReply()
         let progress = HeldBonjourReply()
-        let stop = HeldBonjourReply()
         let heldResolvers = AsyncStream<Void>.makeStream()
         let heldProgress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let unexpectedProgress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let stopped = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let progressCalls = Mutex(0)
         let services = [service("Early")] + (1...4).map { service("Pending-\($0)") }
         let phase = makeOfflinePhase(
             services: services,
-            stopProvider: {
-                stopped.continuation.yield(())
-                await stop.wait()
-            },
+            stopProvider: { stopped.continuation.yield(()) },
             resolver: { service in
                 if service.name == "Early" {
                     return BonjourResolution(hostTarget: "198.51.100.7", port: 80)
@@ -184,25 +191,34 @@ struct BonjourDeadlineTests {
                 if isFirst {
                     heldProgress.continuation.yield(())
                     await progress.wait()
-                } else {
-                    unexpectedProgress.continuation.yield(())
                 }
             }
         }
-        #expect(await receivedSignals(4, from: heldResolvers.stream))
-        #expect(await receivedSignals(1, from: heldProgress.stream), "one completed result reached progress")
+        guard await receivedSignals(4, from: heldResolvers.stream),
+              await receivedSignals(1, from: heldProgress.stream)
+        else {
+            await cancelAndJoin(scan, opening: [progress, backlog])
+            Issue.record("the four lookups and the progress callback did not all suspend")
+            return
+        }
 
         clock.expireBudget()
         #expect(await receivedSignals(1, from: stopped.stream, within: .seconds(5)),
                 "publication reaches browser cleanup while progress is still held")
         #expect(await accumulator.snapshot().map(\.ipAddress) == ["198.51.100.7"])
 
-        // Keep cleanup held so final progress cannot overwrite a wrongly queued resolve update.
         await progress.release()
-        #expect(await !receivedSignals(1, from: unexpectedProgress.stream, within: .seconds(1)),
-                "none of the four expired lookups reported resolution progress")
-        await stop.release()
         await backlog.release()
+        // The phase joins its progress delivery before returning.
+        await scan.value
+        #expect(progressCalls.withLock { $0 } == 1, "only the completed lookup reported resolution progress")
+    }
+
+    private func cancelAndJoin(_ scan: Task<Void, Never>, opening gates: [HeldBonjourReply]) async {
+        scan.cancel()
+        for gate in gates {
+            await gate.release()
+        }
         await scan.value
     }
 
