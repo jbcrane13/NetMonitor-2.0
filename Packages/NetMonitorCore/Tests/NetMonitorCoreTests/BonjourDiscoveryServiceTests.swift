@@ -85,6 +85,18 @@ struct BonjourDiscoveryServiceTests {
         #expect(service.isDiscovering == false)
     }
 
+    @Test("stopping a browse by its generation leaves a newer one running (#842)")
+    func stopByGenerationLeavesANewerBrowseRunning() {
+        let service = BonjourDiscoveryService()
+        service.startDiscovery()
+        let older = service.generation
+        service.startDiscovery()
+        service.stopDiscovery(generation: older)
+        #expect(service.isDiscovering)
+        service.stopDiscovery(generation: service.generation)
+        #expect(!service.isDiscovering)
+    }
+
     // MARK: - discoveryStream lifecycle
 
     @Test("discoveryStream returns an AsyncStream that can be iterated")

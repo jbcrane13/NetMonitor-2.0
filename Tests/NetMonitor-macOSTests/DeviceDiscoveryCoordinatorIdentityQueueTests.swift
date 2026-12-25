@@ -168,16 +168,17 @@ extension DeviceDiscoveryCoordinatorIdentityTests {
         #expect(box.scans == 2, "one scan held, then exactly one saved")
     }
 
-    /// The Bonjour guard: a pipeline whose run is obsolete doesn't stop the shared browser.
+    /// The Bonjour guard: a pipeline stops the browse it was made for, never a newer one (#842).
     @Test func anObsoletePipelineDoesNotStopTheSharedBonjourBrowser() async throws {
         let box = Box()
         let setup = try setUp(box)
-        _ = setup.coordinator.makePipeline { false }
+        setup.coordinator.bonjourScanner.startDiscovery()
+        _ = setup.coordinator.makePipeline(stopping: setup.coordinator.bonjourScanner.generation)
         let inputs = try #require(box.lastInputs)
         setup.coordinator.bonjourScanner.startDiscovery()
         await inputs.bonjourStopProvider()
         #expect(setup.coordinator.bonjourScanner.isDiscovering)
-        _ = setup.coordinator.makePipeline { true }
+        _ = setup.coordinator.makePipeline(stopping: setup.coordinator.bonjourScanner.generation)
         try await (#require(box.lastInputs)).bonjourStopProvider()
         #expect(!setup.coordinator.bonjourScanner.isDiscovering)
     }

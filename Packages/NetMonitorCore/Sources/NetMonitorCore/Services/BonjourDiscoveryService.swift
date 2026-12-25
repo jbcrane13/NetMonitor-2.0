@@ -18,8 +18,9 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     private var serviceContinuation: AsyncStream<BonjourService>.Continuation?
 
     /// Monotonically increasing generation ID to prevent stale callbacks
-    /// from prior discovery sessions from polluting the current one.
-    private var generation: UInt64 = 0
+    /// from prior discovery sessions from polluting the current one. Read right after starting a
+    /// browse, it names that browse for ``stopDiscovery(generation:)``.
+    public private(set) var generation: UInt64 = 0
 
     /// Tier 1: highest-yield service types — browsed immediately.
     private static let tier1ServiceTypes = [
@@ -93,6 +94,13 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     }
 
     public func stopDiscovery() {
+        tearDown()
+    }
+
+    /// Stops the browse `generation` names; does nothing once a newer one has started. For callers
+    /// that share this browser (#842).
+    public func stopDiscovery(generation: UInt64) {
+        guard generation == self.generation else { return }
         tearDown()
     }
 
