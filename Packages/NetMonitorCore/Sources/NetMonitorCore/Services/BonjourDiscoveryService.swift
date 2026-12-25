@@ -12,7 +12,21 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
     // MARK: - Private state
 
-    public init() {}
+    typealias BrowserStart = @MainActor (String, @escaping @MainActor (BonjourService) -> Void) -> Void
+    typealias Tier2Schedule = @MainActor (Duration, @escaping @MainActor @Sendable () -> Void) -> Task<Void, Never>
+    private let browserStart: BrowserStart?
+    private let scheduleTier2: Tier2Schedule
+
+    public init() {
+        browserStart = nil
+        scheduleTier2 = Self.scheduleLaterTypes
+    }
+
+    init(browserStart: @escaping BrowserStart, scheduleTier2: @escaping Tier2Schedule) {
+        self.browserStart = browserStart
+        self.scheduleTier2 = scheduleTier2
+    }
+
     private var browsers: [NWBrowser] = []
     private let queue = DispatchQueue(label: "com.netmonitor.bonjour")
     private var serviceContinuation: AsyncStream<BonjourService>.Continuation?
@@ -114,8 +128,8 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 addBrowser(for: type, generation: gen)
             }
 
-            tier2Task = Self.scheduleLaterTypes { [weak self] in
-                guard let self, self.generation == gen else { return }
+            tier2Task = scheduleTier2(.milliseconds(500)) { [weak self] in
+                guard !Task.isCancelled, let self, self.generation == gen else { return }
                 for type in Self.tier2ServiceTypes {
                     self.addBrowser(for: type, generation: gen)
                 }
@@ -130,18 +144,24 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         }
     }
 
-    static func scheduleLaterTypes(
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    private static func scheduleLaterTypes(
+        after delay: Duration,
         start: @escaping @MainActor @Sendable () -> Void
     ) -> Task<Void, Never> {
         Task {
-            try? await sleep(.milliseconds(500))
-            guard !Task.isCancelled else { return }
+            try? await Task.sleep(for: delay)
             start()
         }
     }
 
     private func addBrowser(for type: String, generation gen: UInt64) {
+        if let browserStart {
+            browserStart(type) { [weak self] service in
+                guard let self, self.generation == gen else { return }
+                self.addService(service)
+            }
+            return
+        }
         // With TXT records, so device models (#386) arrive with the browse results.
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: type, domain: "local.")
         let parameters = NWParameters()
@@ -212,11 +232,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                         domain: domain,
                         txtRecords: Self.txtRecords(of: result)
                     )
-                    guard !discoveredServices.contains(where: { $0.name == name && $0.type == type }) else {
-                        continue
-                    }
-                    discoveredServices.append(service)
-                    serviceContinuation?.yield(service)
+                    addService(service)
                 }
             case .changed(_, let result, _):
                 // TXT records can arrive or change after the service was first seen.
@@ -237,6 +253,12 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 break
             }
         }
+    }
+
+    private func addService(_ service: BonjourService) {
+        guard !discoveredServices.contains(where: { $0.name == service.name && $0.type == service.type }) else { return }
+        discoveredServices.append(service)
+        serviceContinuation?.yield(service)
     }
 
     /// TXT record keys (lowercased) and values from a browse result, or empty.

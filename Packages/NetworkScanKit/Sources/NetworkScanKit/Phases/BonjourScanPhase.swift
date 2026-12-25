@@ -212,7 +212,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             }
 
             let services = await serviceProvider()
-            let currentCount = services.count
+            let currentCount = services.count { !Self.isTXTOnly($0) }
             if currentCount > lastServiceCount {
                 lastServiceCount = currentCount
                 lastNewServiceInstant = timing.now()

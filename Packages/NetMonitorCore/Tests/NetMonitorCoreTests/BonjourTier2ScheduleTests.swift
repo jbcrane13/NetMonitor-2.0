@@ -7,159 +7,154 @@ import Testing
 @MainActor
 struct BonjourTier2ScheduleTests {
     @Test("A quiet scan finds a workstation advertised only by the later tier")
-    func quietBrowseFindsTier2OnlyWorkstation() async throws {
-        let fixture = ScheduledBonjourFixture(advertisesWorkstation: true)
-        let accumulator = try await runQuietPhase(fixture)
-        let stop = try #require(fixture.browseDuration)
-        #expect(await accumulator.snapshot().map(\.ipAddress) == [fixture.workstationIP], "The quiet browse stopped at +\(stop).")
+    func quietBrowseFindsTier2OnlyWorkstation() async {
+        let fixture = ScheduledBonjourFixture(replies: [.init(type: "_workstation._tcp", at: .seconds(1))])
+        let result = await fixture.runQuietPhase()
+        #expect(result.devices.map(\.ipAddress) == [fixture.workstationIP], "The quiet browse stopped at +\(result.duration).")
+        #expect(fixture.startedTypes.contains("_workstation._tcp"))
     }
 
     @Test("An empty quiet scan still finishes at two seconds")
-    func emptyQuietBrowseKeepsExistingDuration() async throws {
-        let fixture = ScheduledBonjourFixture(advertisesWorkstation: false)
-        let accumulator = try await runQuietPhase(fixture)
-        #expect(await accumulator.isEmpty)
-        #expect(fixture.browseDuration == .seconds(2))
+    func emptyQuietBrowseKeepsExistingDuration() async {
+        let result = await ScheduledBonjourFixture().runQuietPhase()
+        #expect(result.devices.isEmpty)
+        #expect(result.duration == .seconds(2))
     }
 
     @Test("Stopping before half a second prevents the later browser batch")
-    func stopBeforeHalfSecondPreventsLaterBrowsers() async throws {
-        let fixture = ScheduledBonjourFixture(advertisesWorkstation: true, holdFirstPoll: true)
-        let later = startLaterTypes(in: fixture)
-        defer { later.cancel() }
-        try #require(await fixture.armed())
-        let phase = fixture.phase(stopping: later)
-        let scan = Task { await phase.execute(context: fixture.context, accumulator: ScanAccumulator()) { _ in } }
-        defer { scan.cancel() }
-        try #require(await fixture.firstPollIsWaiting())
-        fixture.advanceToQuarterSecond()
-        scan.cancel()
-        await scan.value
-        await later.value
-        #expect(fixture.browseDuration == .milliseconds(250))
-        #expect(!fixture.startedLaterTypes)
+    func stopBeforeHalfSecondPreventsLaterBrowsers() async {
+        let fixture = ScheduledBonjourFixture()
+        let service = fixture.makeService()
+        service.startDiscovery()
+        let initial = fixture.startedTypes
+        #expect(initial.count == 6)
+        await fixture.advance(to: .milliseconds(250))
+        service.stopDiscovery()
+        await fixture.advance(to: .milliseconds(500))
+        #expect(fixture.startedTypes == initial)
     }
 
-    private func runQuietPhase(_ fixture: ScheduledBonjourFixture) async throws -> ScanAccumulator {
-        let later = startLaterTypes(in: fixture)
-        defer { later.cancel() }
-        try #require(await fixture.armed())
-        let accumulator = ScanAccumulator()
-        await fixture.phase(stopping: later).execute(context: fixture.context, accumulator: accumulator) { _ in }
-        await later.value
-        return accumulator
+    @Test("A TXT-only reply at 1.5 seconds does not extend the quiet browse")
+    func txtOnlyReplyKeepsQuietDuration() async {
+        let fixture = ScheduledBonjourFixture(replies: [.init(type: "_device-info._tcp", at: .milliseconds(1500))])
+        let result = await fixture.runQuietPhase()
+        #expect(result.browsedServices.map(\.type) == ["_device-info._tcp."])
+        #expect(result.devices.isEmpty)
+        #expect(result.duration == .seconds(2), "Zero devices after \(result.duration).")
     }
 
-    private func startLaterTypes(in fixture: ScheduledBonjourFixture) -> Task<Void, Never> {
-        BonjourDiscoveryService.scheduleLaterTypes(sleep: fixture.parkLaterTypes) {
-            fixture.didStartLaterTypes()
-        }
+    @Test("An SMB device still gets its model from the separate TXT-only service")
+    func txtRecordStillSuppliesModel() async {
+        let fixture = ScheduledBonjourFixture(replies: [
+            .init(type: "_smb._tcp", at: .milliseconds(500)),
+            .init(type: "_device-info._tcp", at: .milliseconds(1500), txt: ["model": "Mac16,10"]),
+        ])
+        let result = await fixture.runQuietPhase()
+        #expect(result.devices.map(\.ipAddress) == [fixture.workstationIP])
+        #expect(result.devices.first?.modelName == "Mac16,10")
     }
 }
 
-private final class ScheduledBonjourFixture: Sendable {
-    private struct Times {
-        var now: ContinuousClock.Instant
-        var scheduled: ContinuousClock.Instant?
-        var started: ContinuousClock.Instant?
-        var stopped: ContinuousClock.Instant?
+@MainActor
+private final class ScheduledBonjourFixture {
+    struct Reply {
+        let type: String
+        let at: Duration
+        var txt: [String: String] = [:]
+    }
+
+    private struct ScheduledBatch {
+        let due: ContinuousClock.Instant
+        let gate: AsyncStream<Void>.Continuation
+        let task: Task<Void, Never>
     }
 
     let workstationIP = "198.51.100.27"
     private let start = ContinuousClock.now
-    private let times: Mutex<Times>
-    private let advertisesWorkstation: Bool
-    private let holdFirstPoll: Bool
-    private let armedSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let allowStart = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let didStart = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let wroteFirstPoll = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let interrupted = AsyncStream<Void>.makeStream()
+    private let instant: Mutex<ContinuousClock.Instant>
+    private var batch: ScheduledBatch?
+    private var deliveries: [String: @MainActor (BonjourService) -> Void] = [:]
+    private let replies: [Reply]
+    private(set) var startedTypes: [String] = []
 
-    init(advertisesWorkstation: Bool, holdFirstPoll: Bool = false) {
-        self.advertisesWorkstation = advertisesWorkstation
-        self.holdFirstPoll = holdFirstPoll
-        times = Mutex(Times(now: start))
+    init(replies: [Reply] = []) {
+        self.replies = replies
+        instant = Mutex(start)
     }
 
-    var context: ScanContext { ScanContext(hosts: [], subnetFilter: { [workstationIP] in $0 == workstationIP }, localIP: nil) }
-    var browseDuration: Duration? { times.withLock { $0.stopped.map { $0 - start } } }
-    var startedLaterTypes: Bool { times.withLock { $0.started != nil } }
-
-    func advanceToQuarterSecond() { times.withLock { $0.now = start + .milliseconds(250) } }
-
-    func armed() async -> Bool { await observed(armedSignal.stream) }
-    func firstPollIsWaiting() async -> Bool { await observed(wroteFirstPoll.stream) }
-
-    func parkLaterTypes(for duration: Duration) async throws {
-        times.withLock { $0.scheduled = start + duration }
-        armedSignal.continuation.yield(())
-        var gate = allowStart.stream.makeAsyncIterator()
-        _ = await gate.next()
-        try Task.checkCancellation()
+    func makeService() -> BonjourDiscoveryService {
+        BonjourDiscoveryService(browserStart: startBrowser, scheduleTier2: schedule)
     }
 
-    func didStartLaterTypes() {
-        times.withLock { $0.started = $0.now }
-        didStart.continuation.yield(())
+    func advance(to offset: Duration) async {
+        await advance(to: start + offset)
     }
 
-    func phase(stopping later: Task<Void, Never>) -> BonjourScanPhase {
-        BonjourScanPhase(
+    func runQuietPhase() async -> (devices: [DiscoveredDevice], duration: Duration, browsedServices: [BonjourService]) {
+        let service = makeService()
+        _ = service.discoveryStream()
+        defer { service.stopDiscovery() }
+        let phase = BonjourScanPhase(
             serviceProvider: {
-                let isVisible = self.times.withLock { times in
-                    self.advertisesWorkstation && times.stopped == nil &&
-                        (times.started.map { times.now - $0 >= .milliseconds(250) } ?? false)
+                await service.discoveredServices.map {
+                    BonjourServiceInfo(name: $0.name, type: $0.type, domain: $0.domain, txtRecord: $0.txtRecords)
                 }
-                return isVisible ? [BonjourServiceInfo(name: "Tier2 Workstation", type: "_workstation._tcp.", domain: "local.")] : []
             },
-            stopProvider: {
-                self.times.withLock { $0.stopped = $0.now }
-                later.cancel()
-            },
-            resolver: { _ in BonjourResolution(hostTarget: self.workstationIP, port: 9) },
+            stopProvider: { await service.stopDiscovery() },
+            resolver: { [workstationIP] _ in BonjourResolution(hostTarget: workstationIP, port: 9) },
             addressResolver: { _ in [] },
             deviceInfoQuery: { _ in nil },
-            timing: .init(now: { self.times.withLock { $0.now } }, sleep: sleepUntilPoll)
+            timing: .init(now: { self.instant.withLock { $0 } }, sleep: { try await self.sleepUntilPoll($0) })
         )
+        let accumulator = ScanAccumulator()
+        let context = ScanContext(hosts: [], subnetFilter: { [workstationIP] in $0 == workstationIP }, localIP: nil)
+        await phase.execute(context: context, accumulator: accumulator) { _ in }
+        let devices = await accumulator.snapshot()
+        return (devices, instant.withLock { $0 - start }, service.discoveredServices)
+    }
+
+    private func startBrowser(type: String, deliver: @escaping @MainActor (BonjourService) -> Void) {
+        startedTypes.append(type)
+        if replies.contains(where: { $0.type == type }) {
+            deliveries[type] = deliver
+        }
+    }
+
+    private func schedule(delay: Duration, start: @escaping @MainActor @Sendable () -> Void) -> Task<Void, Never> {
+        let gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream {}
+            start()
+        }
+        batch = ScheduledBatch(due: instant.withLock { $0 + delay }, gate: gate.continuation, task: task)
+        return task
     }
 
     private func sleepUntilPoll(_ deadline: ContinuousClock.Instant) async throws {
-        if holdFirstPoll, deadline == start + .milliseconds(500) {
-            wroteFirstPoll.continuation.yield(())
-            var gate = interrupted.stream.makeAsyncIterator()
-            _ = await gate.next()
-            try Task.checkCancellation()
-        }
         if deadline > start + .seconds(6) {
-            // These cases do not advance to the checkpoint or resolver deadline.
+            // Resolver and checkpoint deadlines stay parked until their owner cancels them.
             let timer = AsyncStream<Void>.makeStream()
             defer { timer.continuation.finish() }
-            var gate = timer.stream.makeAsyncIterator()
-            _ = await gate.next()
+            for await _ in timer.stream {}
             try Task.checkCancellation()
             return
         }
-
-        let scheduled = times.withLock { clock -> ContinuousClock.Instant? in
-            guard let due = clock.scheduled, clock.started == nil, due <= deadline else { return nil }
-            clock.now = due
-            return due
-        }
-        if scheduled != nil {
-            // Let the actual scheduled start run before the poll takes its snapshot,
-            // even when the main actor is under load.
-            allowStart.continuation.yield(())
-            if await !observed(didStart.stream) { Issue.record("the later browser batch did not start after its clock opened") }
-        }
-        times.withLock { $0.now = deadline }
+        await advance(to: deadline)
         try Task.checkCancellation()
     }
 
-    private func observed(_ stream: AsyncStream<Void>) async -> Bool {
-        await AsyncDeadline.run(for: .seconds(3)) {
-            var event = stream.makeAsyncIterator()
-            return await event.next() != nil
-        } == true
+    private func advance(to deadline: ContinuousClock.Instant) async {
+        if let batch, batch.due <= deadline {
+            self.batch = nil
+            instant.withLock { $0 = batch.due }
+            batch.gate.finish()
+            await batch.task.value
+        }
+        instant.withLock { $0 = deadline }
+        for reply in replies where start + reply.at <= deadline {
+            deliveries.removeValue(forKey: reply.type)?(
+                BonjourService(name: "Tier2 Fixture", type: reply.type + ".", domain: "local.", txtRecords: reply.txt)
+            )
+        }
     }
 }
