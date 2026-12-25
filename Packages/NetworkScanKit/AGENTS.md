@@ -12,7 +12,6 @@ NetworkScanKit is a standalone Swift Package Manager (SPM) library providing com
 | File | Purpose |
 |------|---------|
 | `Package.swift` | SPM manifest defining the NetworkScanKit library target |
-| `Sources/NetworkScanKit/AsyncDeadline.swift` | Deadline for waiting on an async operation, including one that cannot stop on cancellation |
 
 ## Subdirectories
 

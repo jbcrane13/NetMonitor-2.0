@@ -115,6 +115,7 @@ struct DeviceNameResolverTests {
     }
 
     private final class HeldPTRWorkers: Sendable {
+        let pool = DeviceNameResolver.WorkerPool()
         let active = Mutex(0)
         let release = DispatchSemaphore(value: 0)
 
@@ -126,7 +127,7 @@ struct DeviceNameResolverTests {
         }
 
         func start(timeout: Duration, hosts: Range<Int> = 20..<36) -> [Task<String?, Never>] {
-            let resolver = DeviceNameResolver(timeout: timeout, lookup: resolve)
+            let resolver = DeviceNameResolver(timeout: timeout, workerPool: pool, lookup: resolve)
             return hosts.map { index in
                 Task { await resolver.resolve(ipAddress: "192.0.2.\(index)") }
             }
@@ -154,7 +155,7 @@ struct DeviceNameResolverTests {
         defer { held.releaseAll() }
         try await held.waitForCount(16)
 
-        let quick = DeviceNameResolver(timeout: .seconds(1)) { _ in "printer.example" }
+        let quick = DeviceNameResolver(timeout: .seconds(1), workerPool: held.pool) { _ in "printer.example" }
         let releaseOne = Task {
             try await Task.sleep(for: .milliseconds(120))
             held.release.signal()
@@ -180,7 +181,7 @@ struct DeviceNameResolverTests {
         }
         #expect(held.active.withLock { $0 } == 16)
 
-        let quick = DeviceNameResolver(timeout: .seconds(1)) { _ in "printer.example" }
+        let quick = DeviceNameResolver(timeout: .seconds(1), workerPool: held.pool) { _ in "printer.example" }
         #expect(await quick.resolve(ipAddress: "192.0.2.40") == "printer.example")
         #expect(held.active.withLock { $0 } == 16)
 
@@ -190,6 +191,24 @@ struct DeviceNameResolverTests {
         #expect(held.active.withLock { $0 } == 20)
         held.releaseAll()
         for worker in recoveryWorkers {
+            _ = await worker.value
+        }
+        try await held.waitForCount(0)
+    }
+
+    @Test("Independent PTR pools do not compete for worker slots")
+    func independentPoolsDoNotCompete() async throws {
+        let held = HeldPTRWorkers()
+        let workers = held.start(timeout: .seconds(4))
+        defer { held.releaseAll() }
+        try await held.waitForCount(16)
+
+        let independent = DeviceNameResolver(timeout: .milliseconds(250)) { _ in "printer.example" }
+        #expect(await independent.resolve(ipAddress: "192.0.2.40") == "printer.example")
+        #expect(held.active.withLock { $0 } == 16)
+
+        held.releaseAll()
+        for worker in workers {
             _ = await worker.value
         }
         try await held.waitForCount(0)

@@ -98,6 +98,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     private let userDefaults: UserDefaults
 
     private var scanTask: Task<Void, Never>?
+    private var networkChangeRequest: UInt64 = 0
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
 
     private static let deviceCacheStorageKey = "netmonitor.deviceCacheByProfileID"
@@ -460,10 +461,13 @@ extension DeviceDiscoveryService {
     /// devices from the list, lets a scan of the old network wind down,
     /// then scans the new one. The old network's devices stay in its cache for next time.
     public func rescanAfterNetworkChange(profile: NetworkProfile?) async {
-        let running = scanTask
-        running?.cancel()
-        await running?.value
-        guard scanAttempt == nil else { return }
+        networkChangeRequest &+= 1
+        let request = networkChangeRequest
+        while request == networkChangeRequest, let running = scanTask {
+            running.cancel()
+            await running.value
+        }
+        guard request == networkChangeRequest else { return }
         isScanning = false
         discoveredDevices = []
         scanProgress = 0

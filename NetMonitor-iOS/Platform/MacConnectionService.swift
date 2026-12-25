@@ -50,7 +50,6 @@ final class MacConnectionService: MacConnectionServiceProtocol {
 
     private let browser = MacBrowser()
     private var connection: NWConnection?
-    private let sendGate = CompanionSendGate()
     private let queue = DispatchQueue(label: "com.netmonitor.macconnection", qos: .userInitiated)
     private var heartbeatTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -225,7 +224,6 @@ extension MacConnectionService {
     /// Ends what a link carried: its heartbeat, the Mac's name, the freshness of its device list
     /// (#598), and the Mac's model, whose requests in flight fail (#457). Every path that drops or replaces a link calls it.
     private func tearDownLink() {
-        sendGate.linkEnded()
         heartbeatTask?.cancel()
         heartbeatTask = nil
         connectedMacName = nil
@@ -708,12 +706,16 @@ extension MacConnectionService {
         }
         do {
             let data = try message.encodeLengthPrefixed()
-            return await sendGate.send(message) { completion in
-                conn.send(content: data, completion: .contentProcessed { [logger = Self.logger] error in
-                    if let error { logger.error("Send error: \(error)") }
-                    Task { @MainActor [success = error == nil] in completion(success) }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                conn.send(content: data, completion: .contentProcessed { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
                 })
             }
+            return true
         } catch {
             Self.logger.error("Send error: \(error)")
             return false

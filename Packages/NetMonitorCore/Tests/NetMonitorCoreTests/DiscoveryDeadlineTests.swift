@@ -1,5 +1,6 @@
 import Foundation
 import NetworkScanKit
+import Observation
 import Testing
 @testable import NetMonitorCore
 
@@ -182,6 +183,99 @@ struct DiscoveryDeadlineTests {
         #expect(service.completedScanDevices.map(\.ipAddress) == ["192.0.2.21"])
         #expect(service.completedScanDevices.first?.identity.maker == nil)
         #expect(service.scanProgress == 1)
+    }
+
+    private struct NetworkChangePhase: ScanPhase {
+        let id: ScanPhaseID = .arp
+        let displayName = "Network change fixture"
+        let weight = 1.0
+        let initialScan: HeldCallback
+        let interveningScan: HeldCallback
+
+        func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+            guard let address = context.hosts.first else { return }
+            if address == "192.0.2.1" {
+                await initialScan.wait()
+            }
+            if address == "192.0.2.17" {
+                await interveningScan.wait()
+            }
+            await accumulator.upsert(FixturePhase.device(address))
+            await onProgress(1)
+        }
+    }
+
+    private func profile(_ subnet: String) throws -> NetworkProfile {
+        let prefix = try #require(NetworkUtilities.ipv4ToUInt32(subnet))
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: prefix, broadcastAddress: prefix + 15, interfaceAddress: prefix + 2, netmask: 0xffff_fff0
+        )
+        return NetworkProfile(
+            interfaceName: "fixture", ipAddress: NetworkUtilities.uint32ToIPv4(network.interfaceAddress),
+            network: network, connectionType: .wifi, name: subnet, gatewayIP: NetworkUtilities.uint32ToIPv4(prefix + 1),
+            subnet: "\(subnet)/28", isLocal: false, discoveryMethod: .manual
+        )
+    }
+
+    @Test func latestNetworkChangeScansLastWhenAnotherScanStartsDuringCancellation() async throws {
+        let suite = "discovery-latest-network-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let initial = try profile("192.0.2.0")
+        let intervening = try profile("192.0.2.16")
+        let older = try profile("198.51.100.0")
+        let newer = try profile("203.0.113.0")
+        let initialHold = HeldCallback()
+        let interveningHold = HeldCallback()
+        let fallback = releaseEventually([initialHold, interveningHold])
+        defer { fallback.cancel() }
+        let joinClock = NetworkJoinClock(changes: AsyncStream<String> { $0.finish() })
+        joinClock.networkIsCurrent = { _ in true }
+        let service = DeviceDiscoveryService(
+            userDefaults: defaults, joinClock: joinClock, postScanDeadline: .seconds(1), enrich: { _, _, _ in }
+        ) { _, _ in
+            let phase = NetworkChangePhase(initialScan: initialHold, interveningScan: interveningHold)
+            return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
+        }
+
+        let running = Task { await service.scanNetwork(profile: initial) }
+        let startDeadline = ContinuousClock.now + .seconds(2)
+        while await !initialHold.started, ContinuousClock.now < startDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(await initialHold.started)
+
+        let (finishes, finish) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = service.isScanning
+        } onChange: {
+            // A scan begins as the old one clears isScanning, before the waiting
+            // network-change requests get their next main-actor turn.
+            Task(priority: .high) { @MainActor in
+                await service.scanNetwork(profile: intervening)
+                finish.yield(())
+                finish.finish()
+            }
+        }
+
+        let firstChange = Task { @MainActor in
+            let secondChange = Task { @MainActor in
+                await service.rescanAfterNetworkChange(profile: newer)
+            }
+            await service.rescanAfterNetworkChange(profile: older)
+            return secondChange
+        }
+        await running.value
+        let secondChange = await firstChange.value
+        await secondChange.value
+        await initialHold.release()
+        await interveningHold.release()
+        #expect(await AsyncDeadline.run(for: .seconds(2)) {
+            var finished = finishes.makeAsyncIterator()
+            return await finished.next() != nil
+        } == true)
+        #expect(service.completedScanToken?.networkID == newer.id)
+        #expect(service.completedScanDevices.map(\.ipAddress) == ["203.0.113.1"])
     }
 
     @Test(arguments: [CommandAction.scanDevices, .refreshDevices])

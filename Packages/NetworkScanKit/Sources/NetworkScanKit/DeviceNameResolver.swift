@@ -3,20 +3,40 @@ import Synchronization
 
 /// Resolves device hostnames using DNS PTR lookup off the main actor.
 public final class DeviceNameResolver: Sendable {
-    // Two normal batches of eight. After a worker misses its deadline, allow four
-    // recovery workers. Every started lookup counts until getnameinfo actually returns.
-    private static let normalWorkerLimit = 16
-    private static let totalWorkerLimit = 20
-    private static let workers = Mutex<[UUID: ContinuousClock.Instant]>([:])
+    final class WorkerPool: Sendable {
+        // Two normal batches of eight. Allow four recovery workers after a
+        // deadline passes, and count every worker until getnameinfo returns.
+        private static let normalWorkerLimit = 16
+        private static let totalWorkerLimit = 20
+        private let workers = Mutex<[UUID: ContinuousClock.Instant]>([:])
+
+        func reserve(_ id: UUID, deadline: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Bool {
+            workers.withLock { workers in
+                let hasOverdueWorker = workers.values.contains { $0 <= now }
+                guard workers.count < Self.normalWorkerLimit
+                    || (hasOverdueWorker && workers.count < Self.totalWorkerLimit) else { return false }
+                workers[id] = deadline
+                return true
+            }
+        }
+
+        func release(_ id: UUID) {
+            workers.withLock { _ = $0.removeValue(forKey: id) }
+        }
+    }
+
+    private static let systemWorkerPool = WorkerPool()
+    private let workerPool: WorkerPool
     private let timeout: Duration
     private let lookup: @Sendable (String) -> String?
 
     public convenience init() {
-        self.init(timeout: .seconds(3), lookup: Self.systemLookup)
+        self.init(timeout: .seconds(3), workerPool: Self.systemWorkerPool, lookup: Self.systemLookup)
     }
 
-    init(timeout: Duration, lookup: @escaping @Sendable (String) -> String?) {
+    init(timeout: Duration, workerPool: WorkerPool = WorkerPool(), lookup: @escaping @Sendable (String) -> String?) {
         self.timeout = timeout
+        self.workerPool = workerPool
         self.lookup = lookup
     }
 
@@ -32,18 +52,11 @@ public final class DeviceNameResolver: Sendable {
         let id = UUID()
         let clock = ContinuousClock()
         while !Task.isCancelled, clock.now < deadline {
-            let hasSlot = Self.workers.withLock { workers in
-                let hasOverdueWorker = workers.values.contains { $0 <= clock.now }
-                guard workers.count < Self.normalWorkerLimit
-                    || (hasOverdueWorker && workers.count < Self.totalWorkerLimit) else { return false }
-                workers[id] = deadline
-                return true
-            }
-            if hasSlot {
+            if workerPool.reserve(id, deadline: deadline, now: clock.now) {
                 return await withCheckedContinuation { continuation in
                     DispatchQueue.global(qos: .userInitiated).async {
                         let name = self.lookup(ipAddress)
-                        Self.workers.withLock { _ = $0.removeValue(forKey: id) }
+                        self.workerPool.release(id)
                         continuation.resume(returning: name)
                     }
                 }
