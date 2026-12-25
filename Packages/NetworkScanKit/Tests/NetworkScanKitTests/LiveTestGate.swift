@@ -5,8 +5,9 @@ import Testing
 ///
 /// Set `NETMONITOR_LIVE_TESTS=1` in the test process environment to run them (the same switch
 /// NetMonitorCore and the app test targets use). The default `swift test` run, which the CI
-/// coverage gate executes, leaves them out, so it sends no system-DNS query. (Some default tests
-/// still send LAN or RFC 5737 probes: ARP, TCP probe, Bonjour; those reach no provider.)
+/// coverage gate executes, leaves them out. A few default tests still ask the system resolver about
+/// loopback or text that isn't an address, and some send LAN or RFC 5737 probes (ARP, TCP probe,
+/// Bonjour). None of these is known to reach a provider.
 enum LiveTestGate {
     static var isEnabled: Bool {
         ProcessInfo.processInfo.environment["NETMONITOR_LIVE_TESTS"] == "1"

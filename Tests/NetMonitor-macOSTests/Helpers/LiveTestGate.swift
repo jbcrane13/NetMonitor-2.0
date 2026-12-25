@@ -20,9 +20,9 @@ enum LiveTestGate {
 extension Trait where Self == ConditionTrait {
     /// Skips a test that can contact an external internet provider (public ping anchors,
     /// Cloudflare speed test, check-host.net and the like) unless `NETMONITOR_LIVE_TESTS=1`
-    /// is set (via xcodebuild: `TEST_RUNNER_NETMONITOR_LIVE_TESTS=1`). The default unit-test
-    /// run, including the CI coverage gate, must stay provider-free; the skip reason shows
-    /// in the test output.
+    /// is set (via xcodebuild: `TEST_RUNNER_NETMONITOR_LIVE_TESTS=1`). This keeps the known
+    /// external calls out of the default unit-test run and the CI coverage gate; the skip reason
+    /// shows in the test output.
     static var liveProvider: Self {
         .enabled(
             if: LiveTestGate.isEnabled,

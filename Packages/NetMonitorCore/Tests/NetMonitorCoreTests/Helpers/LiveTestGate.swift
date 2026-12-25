@@ -28,8 +28,8 @@ extension Trait where Self == ConditionTrait {
     /// Skips a test or suite that can contact an external internet provider (Cloudflare,
     /// WHOIS/RDAP servers, public TLS sites and the like; for ip-api.com see
     /// ``LiveTestGate/allowsProviderCalls``) unless
-    /// `NETMONITOR_LIVE_TESTS=1` is set. `.tags(.integration)` alone does not skip anything,
-    /// so the default `swift test` run (and the CI coverage gate) must stay provider-free.
+    /// `NETMONITOR_LIVE_TESTS=1` is set. `.tags(.integration)` alone does not skip anything. This
+    /// keeps the known external calls out of the default `swift test` run and the CI coverage gate.
     /// The skip reason appears in the test output, so skipped live tests are visible.
     static var liveProvider: Self {
         .enabled(

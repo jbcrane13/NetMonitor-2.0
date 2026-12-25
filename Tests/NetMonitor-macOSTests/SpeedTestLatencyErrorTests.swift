@@ -23,10 +23,12 @@ struct SpeedTestLatencyErrorTests {
         return SpeedTestService(session: session)
     }
 
-    /// Creates a SpeedTestService wired to a session that always returns the given HTTP status
-    /// with an empty body.
-    private func makeStatusService(statusCode: Int) -> SpeedTestService {
+    /// Runs the latency phase against a session that answers every request with `statusCode`, and
+    /// checks that all three probes were answered and gave a latency, as any answer does.
+    private func expectLatencyMeasured(whenEveryProbeGets statusCode: Int) async {
+        let probes = RequestMethods()
         let session = MockURLProtocol.makeSession { request in
+            probes.append(request.httpMethod)
             let response = HTTPURLResponse(
                 url: request.url ?? URL(string: "https://speed.cloudflare.com")!,
                 statusCode: statusCode,
@@ -35,7 +37,23 @@ struct SpeedTestLatencyErrorTests {
             )!
             return (response, Data())
         }
-        return SpeedTestService(session: session)
+        let service = SpeedTestService(session: session)
+        service.useOfflineLoopbackServer()
+        let testTask = Task<Void, Never> {
+            _ = try? await service.startTest()
+        }
+        // Set once the service has processed the last probe.
+        await waitUntil { service.latency > 0 }
+        #expect(probes.all == ["HEAD", "HEAD", "HEAD"])
+        #expect(service.latency > 0)
+
+        service.stopTest()
+        testTask.cancel()
+        // Let the stopped run finish here (on loopback) rather than in a later test.
+        await testTask.value
+        #expect(service.isRunning == false)
+        #expect(service.phase == .idle)
+        #expect(service.latency > 0, "stopping keeps the measured latency")
     }
 
     // MARK: - All-probes-fail path
@@ -98,38 +116,14 @@ struct SpeedTestLatencyErrorTests {
 
     // MARK: - HTTP error responses
 
-    @Test("HTTP 503 on all probes: service does not crash")
-    func http503OnAllProbesNoCrash() async {
-        let service = makeStatusService(statusCode: 503)
-        service.useOfflineLoopbackServer()
-        let testTask = Task<Void, Never> {
-            _ = try? await service.startTest()
-        }
-        await Task.yield()
-        service.stopTest()
-        testTask.cancel()
-
-        // State must be self-consistent regardless of HTTP errors
-        #expect(service.isRunning == false || service.isRunning == true)
-        // Let the stopped run finish here (on loopback) rather than in a later test.
-        await testTask.value
-        #expect(service.isRunning == false)
+    @Test("HTTP 503 on all probes: the latency is still measured, and a stop leaves the service idle")
+    func http503OnAllProbesStillMeasuresLatency() async {
+        await expectLatencyMeasured(whenEveryProbeGets: 503)
     }
 
-    @Test("HTTP 404 on HEAD ping: service handles gracefully and sets isRunning false")
-    func http404OnPingHandledGracefully() async {
-        let service = makeStatusService(statusCode: 404)
-        service.useOfflineLoopbackServer()
-        let testTask = Task<Void, Never> {
-            _ = try? await service.startTest()
-        }
-        await Task.yield()
-        service.stopTest()
-        testTask.cancel()
-
-        #expect(service.isRunning == false)
-        // Let the stopped run finish here (on loopback) rather than in a later test.
-        await testTask.value
+    @Test("HTTP 404 on all probes: the latency is still measured, and a stop leaves the service idle")
+    func http404OnAllProbesStillMeasuresLatency() async {
+        await expectLatencyMeasured(whenEveryProbeGets: 404)
     }
 
     // MARK: - Cancellation during latency phase
@@ -211,6 +205,14 @@ struct SpeedTestLatencyErrorTests {
         #expect(service.latency > 0, "two successful probes give a latency")
         #expect(service.isRunning == false)
     }
+}
+
+/// The HTTP methods a mocked session was asked for, in order.
+private final class RequestMethods: @unchecked Sendable {
+    private let lock = NSLock()
+    private var methods: [String?] = []
+    var all: [String?] { lock.withLock { methods } }
+    func append(_ method: String?) { lock.withLock { methods.append(method) } }
 }
 
 /// Polls `condition` on the main actor until it holds or `timeout` passes.

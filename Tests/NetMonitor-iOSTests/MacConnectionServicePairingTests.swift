@@ -324,10 +324,10 @@ struct MacConnectionServicePairingTests {
         #expect(service.pairedMac == nil)
         #expect(try store.load() != nil)
 
-        // Browsing and a relaunch don't bring it back.
-        service.startBrowsing()
-        service.stopBrowsing()
+        // Connecting reads the key again, as browsing does; neither that nor a relaunch brings it back.
+        service.connect(to: mac)
         #expect(service.pairedMac == nil)
+        #expect(service.linkProblem == .notPaired)
         let (relaunched, _) = makeService(backing, defaults: defaults)
         #expect(relaunched.pairedMac == nil)
         relaunched.addDiscoveredMacForTesting(mac, endpoint: .hostPort(host: .ipv4(.loopback), port: 9))
@@ -340,6 +340,25 @@ struct MacConnectionServicePairingTests {
         #expect(later.pairedMac == nil)
         #expect(try store.load() == nil)
         #expect(!defaults.bool(forKey: MacConnectionService.pendingForgetKey))
+    }
+
+    @Test(
+        "Browsing doesn't bring back a Mac whose Forget failed",
+        .enabled(if: LiveTestGate.isEnabled, "Browses the local network over Bonjour; set NETMONITOR_LIVE_TESTS=1 to run")
+    )
+    func browsingDoesNotRestoreAFailedForget() async throws {
+        let code = CompanionPairingCode.random()
+        let fake = try FakeCompanionMac(code: code)
+        defer { fake.stop() }
+        let backing = InMemoryCompanionSecretStore()
+        let (service, _) = makeService(backing)
+        _ = try await pair(service, with: fake, code: code)
+        backing.failDeletes = true
+        await service.forgetMac()
+
+        service.startBrowsing()
+        service.stopBrowsing()
+        #expect(service.pairedMac == nil)
     }
 
     // MARK: - Keychain

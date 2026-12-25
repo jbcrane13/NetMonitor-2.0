@@ -152,15 +152,15 @@ struct TCPMonitorServiceConnectionTests {
         }
         let listener = try LoopbackSocket(listening: true)
         defer { listener.close() }
-        // Bound and closed again: nothing listens there, so the connection is refused.
-        let closed = try LoopbackSocket(listening: false)
-        closed.close()
-
         let open = try await check(listener.port)
         #expect(open.isReachable)
         #expect(open.latency != nil)
         #expect(open.errorMessage == nil)
 
+        // Closed right before the probe, so the port isn't free for long. macOS doesn't refuse a
+        // port that is bound but not listening: the connection times out.
+        let closed = try LoopbackSocket(listening: false)
+        closed.close()
         let refused = try await check(closed.port)
         #expect(!refused.isReachable)
         #expect(refused.latency == nil)
