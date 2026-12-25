@@ -29,6 +29,19 @@ swiftlint lint --quiet       # Must show 0 errors
 swiftformat --lint .         # Must show 0 files need formatting
 ```
 
+### Run the live speed test once
+
+The default tests don't contact a real speed-test server, so run one live speed test on purpose before each release:
+
+```bash
+cd Packages/NetMonitorCore
+NETMONITOR_LIVE_TESTS=1 swift test --no-parallel --filter 'SpeedTestServiceIntegrationTests/realSpeedTestProducesResults'
+```
+
+**This contacts Cloudflare** (speed.cloudflare.com) and transfers real data for about four seconds. Look for the line `Test "Real speed test produces non-zero download and upload speeds" passed`. If it says `skipped`, the variable wasn't set and nothing was tested, even though the last line still says `passed`. On mini-pro-1, run it inside the test lock (see Test Execution Policy in `AGENTS.md`).
+
+This step can be dropped once #834 is closed.
+
 ## Step 2 — Bump version in project.yml
 
 Version fields to update in `project.yml`:
