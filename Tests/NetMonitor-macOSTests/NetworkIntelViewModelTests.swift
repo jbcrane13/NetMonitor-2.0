@@ -52,6 +52,36 @@ struct NetworkIntelViewModelTests {
         #expect(!card.isLoading)
     }
 
+    /// Without `-a`, netstat leaves listening sockets out and LISTENING reads 0 (#855).
+    @Test func netstatAsksForListeningSocketsToo() async {
+        let commands = runner()
+        let card = viewModel(commands, resolver: nil)
+
+        await card.update()
+
+        let call = MockCommandRunner.Call(executable: netstat, arguments: ["-a", "-n", "-p", "tcp"], timeout: 5)
+        #expect(await commands.calls.first == call)
+    }
+
+    @Test func listenersAreCountedApartFromActiveConnections() {
+        let counts = NetworkIntelViewModel.connectionCounts(netstat: """
+        tcp4       0      0  *.22                   *.*                    LISTEN
+        tcp6       0      0  *.22                   *.*                    LISTEN
+        tcp4       0      0  192.0.2.10.50000       198.51.100.1.443       ESTABLISHED
+        """)
+
+        #expect(counts == .init(active: 1, established: 1, listening: 2, timeWait: 0))
+    }
+
+    /// macOS prints SYN_RCVD, not SYN_RECEIVED (#855).
+    @Test func aHalfOpenIncomingConnectionIsActive() {
+        let counts = NetworkIntelViewModel.connectionCounts(netstat: """
+        tcp4       0      0  192.0.2.10.22          198.51.100.1.50000     SYN_RCVD
+        """)
+
+        #expect(counts.active == 1)
+    }
+
     @Test func aFailedNetstatKeepsTheLastCounts() async {
         let commands = runner(netstat: connections)
         let card = viewModel(commands, resolver: nil)

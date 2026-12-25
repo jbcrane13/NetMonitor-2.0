@@ -92,7 +92,7 @@ final class NetworkIntelViewModel {
 
     private func updateConnections() async {
         // A failed netstat leaves the last counts on the card.
-        guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-n", "-p", "tcp"], timeout: 5) else {
+        guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5) else {
             return
         }
         counts = Self.connectionCounts(netstat: result.stdout)
@@ -106,12 +106,11 @@ final class NetworkIntelViewModel {
                 counts.active += 1
             } else if line.contains("LISTEN") {
                 counts.listening += 1
-                counts.active += 1
             } else if line.contains("TIME_WAIT") {
                 counts.timeWait += 1
                 counts.active += 1
             } else if line.contains("CLOSE_WAIT") || line.contains("SYN_SENT") ||
-                line.contains("SYN_RECEIVED") || line.contains("FIN_WAIT") {
+                line.contains("SYN_RCVD") || line.contains("FIN_WAIT") {
                 counts.active += 1
             }
         }
