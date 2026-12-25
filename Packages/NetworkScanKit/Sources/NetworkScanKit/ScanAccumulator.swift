@@ -58,10 +58,10 @@ public actor ScanAccumulator {
         }
     }
 
-    /// Commits buffered answers in a single actor turn if the phase is still active.
-    func upsertAnsweredDevices(_ batch: [DiscoveredDevice]) {
-        for device in batch {
-            guard !Task.isCancelled else { return }
+    /// Keep this free of awaits so readers see the whole admitted batch, even if cancellation arrives mid-turn.
+    func upsertAnsweredDevices(_ snapshot: @Sendable () -> [DiscoveredDevice]) {
+        guard !Task.isCancelled else { return }
+        for device in snapshot() {
             upsert(device)
         }
     }

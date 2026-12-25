@@ -87,10 +87,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         accumulator: ScanAccumulator,
         onProgress: @Sendable (Double) async -> Void
     ) async {
-        guard !Task.isCancelled else {
-            await stopProvider?()
-            return
-        }
+        guard !Task.isCancelled else { return }
         // Includes browsing, leaving headroom to publish before the engine cancels the phase.
         let cutoff = timing.now() + timing.workBudget
         let updates = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -136,7 +133,8 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         var resolved = 0
         let devices = Mutex<[DiscoveredDevice]>([])
         let deadline = cutoff + .seconds(5)
-        async let _: Void = publishCheckpoint(cutoff, from: { devices.withLock { $0 } }, to: accumulator)
+        let snapshot: @Sendable () -> [DiscoveredDevice] = { devices.withLock { $0 } }
+        async let _: Void = publishCheckpoint(cutoff, from: snapshot, to: accumulator)
 
         // Several services usually share one host name, so look each host up once. The
         // cache's lookups belong to this scan: cancelled when it is, and when it ends.
@@ -152,7 +150,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             ) { found in
                 resolved += 1
                 devices.withLock { $0 += found }
-                if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(found) }
+                if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }
                 progress.yield(0.3 + 0.6 * Double(resolved) / Double(total))
             }
         } onCancel: {
@@ -173,27 +171,26 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             return (name, model.flatMap { $0 })
         }, onResult: { name, model in
             guard let model else { return }
-            let updated = devices.withLock { found in
-                found.indices.filter { found[$0].hostname == name && found[$0].modelName == nil }.map { index in
+            devices.withLock { found in
+                for index in found.indices where found[index].hostname == name && found[index].modelName == nil {
                     let device = found[index]
                     var identity = device.identity
                     identity.model = IdentityValue(model, source: .bonjour)
                     identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
                     found[index] = device.withIdentity(identity)
-                    return found[index]
                 }
             }
-            if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(updated) }
+            if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }
         })
 
-        await accumulator.upsertAnsweredDevices(devices.withLock { $0 })
+        await accumulator.upsertAnsweredDevices(snapshot)
     }
 
     private func publishCheckpoint(
         _ cutoff: ContinuousClock.Instant, from snapshot: @Sendable () -> [DiscoveredDevice], to accumulator: ScanAccumulator
     ) async {
         try? await timing.sleep(cutoff)
-        await accumulator.upsertAnsweredDevices(snapshot())
+        await accumulator.upsertAnsweredDevices(snapshot)
     }
 
     /// Adaptive Bonjour collection: polls for services and returns once no new ones arrived for

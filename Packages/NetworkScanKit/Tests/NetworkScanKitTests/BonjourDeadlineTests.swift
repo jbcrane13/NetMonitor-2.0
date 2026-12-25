@@ -308,7 +308,7 @@ struct BonjourDeadlineTests {
         )
         let writer = Task {
             await gate.wait()
-            await accumulator.upsertAnsweredDevices([device])
+            await accumulator.upsertAnsweredDevices { [device] }
         }
         writer.cancel()
         await gate.release()
@@ -352,7 +352,7 @@ struct BonjourDeadlineTests {
 }
 
 /// Browse polls advance virtual time. Work timers wait for the test to advance the same clock.
-private final class BonjourTestClock: Sendable {
+final class BonjourTestClock: Sendable {
     private typealias Instant = ContinuousClock.Instant
 
     private struct State {
@@ -362,10 +362,12 @@ private final class BonjourTestClock: Sendable {
 
     private let start: Instant
     private let state: Mutex<State>
+    private let checkpointGate: HeldBonjourReply?
 
-    init() {
+    init(checkpointGate: HeldBonjourReply? = nil) {
         let start = ContinuousClock.now
         self.start = start
+        self.checkpointGate = checkpointGate
         state = Mutex(State(now: start))
     }
 
@@ -405,6 +407,10 @@ private final class BonjourTestClock: Sendable {
             state.withLock { $0.sleepers.removeValue(forKey: id) }?.1.resume()
         }
         try Task.checkCancellation()
+        if instant == start + .seconds(8), let checkpointGate {
+            await checkpointGate.wait()
+            try Task.checkCancellation()
+        }
     }
 
     private func advance(to instant: Instant) {
@@ -420,7 +426,7 @@ private final class BonjourTestClock: Sendable {
 }
 
 /// Models a callback that returns a real answer even after its waiting task was cancelled.
-private actor HeldBonjourReply {
+actor HeldBonjourReply {
     private var isReleased = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
