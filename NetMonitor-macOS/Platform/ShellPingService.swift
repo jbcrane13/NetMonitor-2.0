@@ -26,7 +26,7 @@ struct ShellPingLine {
 }
 
 /// Actor-based service for executing ping commands via /sbin/ping.
-/// Used by GatewayInfoCard for latency measurement.
+/// Used for latency measurement.
 actor ShellPingService {
     private let pingPath = "/sbin/ping"
     private let runner = ShellCommandRunner()
