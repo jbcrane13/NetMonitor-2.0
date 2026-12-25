@@ -8,7 +8,8 @@ import Testing
 
 /// #842: scans and identification probes share one Bonjour browser, and each stops only the browse
 /// it started. "Still running" is `isDiscovering`: what a real browser finds depends on the network.
-@Suite("Bonjour browser ownership (#842)", .serialized, .timeLimit(.minutes(1)))
+/// #847: a scan's end resets the scan state only while no newer scan has started.
+@Suite("Scan ownership (#842, #847)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct BonjourBrowserOwnerTests {
     /// One pipeline's real Bonjour phase, with its cleanup held until released.
@@ -285,7 +286,86 @@ struct BonjourBrowserOwnerTests {
             }
             try #require(await ends(scan), "a cancelled scan ends while its phase is still in its cleanup")
             #expect(!setup.browser.isDiscovering)
+            #expect(!setup.coordinator.isScanning)
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == nil, "the phase hadn't cleaned up yet")
+        }
+    }
+
+    @Test func aReplacedScansEndLeavesTheReplacementScanning() async throws {
+        try await withSetup { setup in
+            #expect(setup.coordinator.rescan(.user(setup.otherNetwork)))
+            try await waitUntil("the first scan browses") { setup.phases.at(0)?.isBrowsing == true }
+            let replaced = try setup.currentScan()
+            #expect(setup.coordinator.rescan(.networkChanged))
+            let replacement = try setup.currentScan()
+            try #require(await ends(replaced), "the replaced scan ends")
+            #expect(setup.coordinator.isScanning)
+            #expect(!setup.coordinator.rescan(.user(setup.otherNetwork)), "a scan is already running")
+            #expect(setup.coordinator.scanTask == replacement)
+
+            try await waitUntil("the replacement browses") { setup.phases.at(1)?.isBrowsing == true }
+            setup.phases.at(1)?.releaseCleanup()
+            try #require(await ends(replacement), "the replacement ends")
+            #expect(!setup.coordinator.isScanning)
+        }
+    }
+
+    @Test func aReplacedScansLateEndKeepsTheReplacementsLatency() async throws {
+        let results = HeldResults()
+        try await withSetup(holding: results) { setup in
+            let coordinator = setup.coordinator
+            #expect(coordinator.rescan(.user(setup.otherNetwork)))
+            try await waitUntil("the first scan's results are held") { results.isHeld }
+            let replaced = try setup.currentScan()
+            #expect(coordinator.rescan(.networkChanged))
+            _ = try setup.currentScan()
+            let network = try #require(coordinator.networkProfile?.id)
+            let row = LocalDevice(ipAddress: "192.168.1.50", macAddress: "AC:DE:48:00:00:A1", hostname: "tv", networkProfileID: network)
+            coordinator.modelContext.insert(row)
+            try coordinator.modelContext.save()
+            coordinator.mergeSparseSnapshot(
+                [DeviceDiscoveryCoordinatorReconcileTests.device("192.168.1.50", nil, mac: "AC:DE:48:00:00:A1", latency: 9)], profileID: network
+            )
+            #expect(coordinator.progressiveLatency[row.id] == 9)
+
+            try #require(!results.timedOut, "the replaced scan is still held")
+            results.release()
+            try #require(await ends(replaced), "the replaced scan ends")
+            #expect(coordinator.progressiveLatency[row.id] == 9)
+        }
+    }
+
+    /// The local network's scan was queued while the first scan ran, as when its network settles.
+    /// It runs after the scan that followed Stop, not on top of it, and only once.
+    @Test func aStoppedScansEndLeavesTheQueuedScanWaitingForTheNextOne() async throws {
+        try await withSetup { setup in
+            let coordinator = setup.coordinator
+            #expect(coordinator.rescan(.user(setup.otherNetwork)))
+            try await waitUntil("the first scan browses") { setup.phases.at(0)?.isBrowsing == true }
+            let stopped = try setup.currentScan()
+            coordinator.localScanQueued = true
+            coordinator.stopScan()
+            #expect(coordinator.rescan(.user(setup.otherNetwork)))
+            let next = try setup.currentScan()
+            try #require(await ends(stopped), "the stopped scan ends")
+            await letQueuedScansStart()
+            #expect(coordinator.scanTask == next, "no scan started on top of the running one")
+            #expect(coordinator.localScanQueued, "the queued scan still waits")
+
+            try await waitUntil("the next scan browses") { setup.phases.at(1)?.isBrowsing == true }
+            #expect(setup.phases.at(2) == nil)
+            setup.phases.at(1)?.releaseCleanup()
+            try #require(await ends(next), "the next scan ends")
+            try await waitUntil("the queued scan browses") { setup.phases.at(2)?.isBrowsing == true }
+            #expect(coordinator.networkProfile?.id == coordinator.networkProfileManager.localProfile?.id)
+            #expect(!coordinator.localScanQueued)
+
+            let queued = try setup.currentScan()
+            setup.phases.at(2)?.releaseCleanup()
+            try #require(await ends(queued), "the queued scan ends")
+            await letQueuedScansStart()
+            #expect(!coordinator.isScanning, "the queued scan ran once")
+            #expect(setup.phases.at(3) == nil)
         }
     }
 
@@ -296,6 +376,7 @@ struct BonjourBrowserOwnerTests {
             #expect(!setup.coordinator.rescan(.user(setup.otherNetwork)), "the scan waits for the probe")
             probe.cancel()
             try #require(await ends(probe), "the probe ends")
+            #expect(await probe.value == nil, "a cancelled probe has no answer")
             try await waitUntil("the queued scan browses once the probe ends") { setup.phases.at(1)?.isBrowsing == true }
 
             setup.phases.at(0)?.releaseCleanup()
@@ -378,6 +459,14 @@ private struct HoldResultsPhase: ScanPhase {
 
     func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
         await results.hold(accumulator)
+    }
+}
+
+/// Lets the main actor run what a scan's end put on it: starting a queued scan.
+@MainActor
+private func letQueuedScansStart() async {
+    for _ in 0 ..< 20 {
+        await Task.yield()
     }
 }
 
