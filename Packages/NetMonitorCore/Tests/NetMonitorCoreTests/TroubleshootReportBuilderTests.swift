@@ -256,4 +256,31 @@ struct TroubleshootReportBuilderTests {
         #expect(report.accepts("The network check finished without finding any issues. Every check completed within its limits."))
         #expect(!report.accepts("Your Wi-Fi signal is weak."))
     }
+
+    // MARK: - #698
+
+    @Test func aSavedAnswerQuotingADecimalIsShown() throws {
+        #expect(try report(.slowOrUnstableInternet, Self.weakAndLossy).accepts(
+            "The Wi-Fi signal averaged -80.5 dBm over 2 readings, which is below -75 dBm and indicates a weak signal. "
+                + "The most likely cause is the weak signal. Move closer to the router, or use the Wi-Fi Heatmap tool to find where it drops."
+        ))
+    }
+
+    @Test(arguments: [
+        "The Wi-Fi signal averaged -80.5 dBm, which is not weak.",
+        "Your signal averaged -60.5 dBm, so the signal is fine.",
+        "The signal measured -80.5 dBm. Your signal is good."
+    ])
+    func aDenialAroundADecimalIsStillDropped(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.weakAndLossy).accepts(answer))
+    }
+
+    /// Judged in one piece with the advice after it, this denial would be skipped as advice.
+    @Test func aDecimalDoesNotTurnADenialIntoAdvice() throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.weakAndLossy).accepts("Your signal is great at -50.5 dBm, so check the router."))
+    }
+
+    @Test func aDecimalPercentageIsNotReadAsZeroPercent() throws {
+        #expect(try report(.slowOrUnstableInternet, Self.lossy).accepts("Packet loss was 10.0%."))
+    }
 }

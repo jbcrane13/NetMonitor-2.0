@@ -393,6 +393,21 @@ struct TroubleshootStateTests {
         #expect(state.explanation == Self.answer)
     }
 
+    /// The report's own check reads "0.0%" as no denial (#698); the number check before it
+    /// refuses a zero the app never gave, so nothing reaches the screen.
+    @Test(arguments: [
+        ("The test showed 0.0% packet loss.", false),
+        ("Packet loss to your router was 20.0%.", true)
+    ])
+    func aZeroPacketLossAnswerIsNotShown(answer: String, shown: Bool) async {
+        let probes = MockTroubleshootProbes()
+        probes.pingTimes["192.168.1.1"] = Array(repeating: 4, count: 8)
+        let state = make(probes, insight: FixedAnswerInsightService(answer: answer))
+        await state.choose(.slowOrUnstableInternet)
+        #expect(state.findings.first?.kind == .gatewayLoss)
+        #expect(state.explanation == (shown ? answer : nil))
+    }
+
     @Test func anAnswerAboutTheWrongCauseIsDropped() async {
         let probes = MockTroubleshootProbes()
         probes.readings = [WiFiReading(rssi: -80, noise: -92)]
@@ -645,5 +660,27 @@ struct TroubleshootStateModemLightsTests {
         #expect(state.phase == .stopped(TroubleshootState.cancelledMessage))
         #expect(state.findings.map(\.kind) == [.modemProblem])
         #expect(state.explanation == nil && state.appSummary == nil)
+    }
+}
+
+extension TroubleshootStateTests {
+    /// Any zero in the report, here one in the name that was checked, lets "0.0%" past the number
+    /// check, so the report's own check has to read it as no loss (#698).
+    @Test(arguments: [
+        ("The test showed 0.0% packet loss.", false),
+        ("The test showed 0.00% packet loss.", false),
+        // Beside advice the decimal point still splits the sentence, so the first half is judged.
+        ("Packet loss was negligible at 0.0%, so check the router.", false),
+        ("Packet loss to your router was 20.0%.", true)
+    ])
+    func aZeroPacketLossIsADenialEvenWhenTheReportHasAZero(answer: String, shown: Bool) async {
+        let probes = MockTroubleshootProbes()
+        probes.lookups["0.example.com"] = 5000
+        probes.pingTimes["192.168.1.1"] = Array(repeating: 4, count: 4)
+        let state = make(probes, insight: FixedAnswerInsightService(answer: answer))
+        await state.choose(.websiteNotLoading)
+        await state.useHost("0.example.com")
+        #expect(state.findings.first?.kind == .gatewayLoss)
+        #expect(state.explanation == (shown ? answer : nil))
     }
 }
