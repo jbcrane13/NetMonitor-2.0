@@ -471,6 +471,70 @@ extension BonjourBrowserOwnerTests {
         }
     }
 
+    enum DetailBrowseCase: CaseIterable {
+        case recentlySeen, lastSeenSixteenMinutesAgo, heldBrowserStart
+        case offline, cached, closesWhileOnline, closesWhileOffline, closesWhileCached
+
+        var status: DeviceStatus {
+            switch self {
+            case .offline, .closesWhileOffline: .offline
+            case .cached, .closesWhileCached: .cached
+            default: .online
+            }
+        }
+
+        var closesEarly: Bool { [.closesWhileOnline, .closesWhileOffline, .closesWhileCached].contains(self) }
+    }
+
+    @Test(arguments: DetailBrowseCase.allCases)
+    func detailLabelsOnlyTheOpenOnlineRow(scenario: DetailBrowseCase) async throws {
+        try await withSetup { setup in
+            let row = detailRow(in: setup)
+            let minutesAgo = scenario == .lastSeenSixteenMinutesAgo ? 16 : 1
+            row.lastSeen = Date().addingTimeInterval(-60 * Double(minutesAgo))
+            let other = LocalDevice(ipAddress: "127.0.0.10", macAddress: "", hostname: "fixture.local")
+            other.discoveredServices = ["Other saved label"]
+            setup.coordinator.modelContext.insert(other)
+            let browser = DetailBrowserFixture(services: [
+                BonjourService(name: "Fixture Web", type: "_http._tcp"),
+                BonjourService(name: "Unrelated", type: "_ssh._tcp", hostName: "fixture.local", addresses: ["127.0.0.10"])
+            ], holdStart: scenario == .heldBrowserStart)
+            let window = showDetail(ProDeviceDetailView(device: row, makeBonjourScanner: { browser }), in: setup)
+            defer {
+                browser.finishStarting()
+                window.close()
+            }
+
+            try await waitUntil("the detail requests a browse") { browser.startedAt != nil }
+            row.status = scenario.status
+            if scenario == .heldBrowserStart {
+                let requested = try #require(browser.startedAt)
+                // Hold past the entire production lookup window, then publish the first replies.
+                try await ContinuousClock().sleep(until: requested + .seconds(5))
+                #expect(browser.stopCount == 0, "the lookup window must not expire while the browser is starting")
+                browser.finishStarting()
+            }
+            if scenario.closesEarly {
+                row.discoveredServices = ["Refreshed during browse"]
+                try setup.coordinator.modelContext.save()
+                window.contentView = nil
+                window.close()
+            }
+            try await waitUntil("the detail stops browsing") { browser.stopCount == 1 }
+
+            switch scenario {
+            case .closesWhileOnline, .closesWhileOffline, .closesWhileCached:
+                #expect(row.discoveredServices == ["Refreshed during browse"])
+            case .recentlySeen, .heldBrowserStart:
+                #expect(row.discoveredServices == ["Alpha", "Fixture Web (_http._tcp)", "Zulu"])
+            case .offline, .cached, .lastSeenSixteenMinutesAgo:
+                #expect(row.discoveredServices == ["Zulu", "Alpha"])
+            }
+            #expect(other.discoveredServices == ["Other saved label"])
+            #expect(row.status == scenario.status)
+        }
+    }
+
     private func detailRow(in setup: Setup) -> LocalDevice {
         let row = LocalDevice(ipAddress: "127.0.0.1", macAddress: "", hostname: "fixture.local", vendor: "Fixture")
         row.openPorts = [80]
@@ -487,6 +551,9 @@ extension BonjourBrowserOwnerTests {
         }
         detail.lookupMaker = { _ in nil }
         detail.lookupHostname = { _ in nil }
+        detail.bonjourLookup.ipv4Addresses = { service in
+            service.name == "Fixture Web" ? ["127.0.0.1"] : service.addresses
+        }
         HostedPageStores.keep(setup.container)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false
@@ -501,10 +568,20 @@ extension BonjourBrowserOwnerTests {
 @MainActor
 private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
     let isBrowseUsable = true
-    let discoveredServices = [
-        BonjourService(name: "Fixture Web", type: "_http._tcp", addresses: ["127.0.0.1"]),
-        BonjourService(name: "Other service", type: "_ssh._tcp", hostName: "different.local")
-    ]
+    let discoveredServices: [BonjourService]
+    private let startGate: BonjourBrowserOwnerTests.Gate?
+
+    init(
+        services: [BonjourService] = [
+            BonjourService(name: "Fixture Web", type: "_http._tcp", addresses: ["127.0.0.1"]),
+            BonjourService(name: "Other service", type: "_ssh._tcp", hostName: "different.local")
+        ],
+        holdStart: Bool = false
+    ) {
+        discoveredServices = services
+        startGate = holdStart ? BonjourBrowserOwnerTests.Gate() : nil
+    }
+
     private(set) var isDiscovering = false
     private(set) var startedAt: ContinuousClock.Instant?
     private(set) var stoppedAt: ContinuousClock.Instant?
@@ -517,13 +594,26 @@ private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
         isDiscovering = true
         let (stream, continuation) = AsyncStream.makeStream(of: BonjourService.self)
         self.continuation = continuation
-        for service in discoveredServices {
-            continuation.yield(service)
-        }
+        if startGate == nil { yieldServices() }
         return stream
     }
 
-    func browsersStarted() async -> Bool { true }
+    func browsersStarted() async -> Bool {
+        await startGate?.wait()
+        return isDiscovering
+    }
+
+    func finishStarting() {
+        guard let startGate else { return }
+        startGate.open()
+        yieldServices()
+    }
+
+    private func yieldServices() {
+        for service in discoveredServices {
+            continuation?.yield(service)
+        }
+    }
 
     func stopDiscovery() {
         stopCount += 1

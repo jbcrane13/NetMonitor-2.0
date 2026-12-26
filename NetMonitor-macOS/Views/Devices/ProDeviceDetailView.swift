@@ -36,6 +36,7 @@ struct ProDeviceDetailView: View {
     @State private var wolAction = WakeOnLanAction()
 
     private let makeBonjourScanner: @MainActor () -> any BonjourDiscoveryServiceProtocol
+    var bonjourLookup = BonjourDetailLookup()
     var measureLatency: @MainActor (String) async throws -> ShellPingResult = { try await ShellPingService().ping(host: $0, count: 5, timeout: 3) }
     var lookupMaker: @MainActor (String) async -> String? = { await MACVendorLookupService().lookupVendorEnhanced(macAddress: $0) }
     var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
@@ -690,30 +691,16 @@ private extension ProDeviceDetailView {
         let (currentMember, memberID, token) = probe
 
         let targetIP = currentMember.ipAddress
-        let targetHostname = currentMember.hostname ?? currentMember.resolvedHostname ?? ""
-        var found = Set(currentMember.discoveredServices ?? [])
-
+        let targetMAC = currentMember.macAddress
         let stream = bonjourScanner.discoveryStream(serviceType: nil)
-        let browseTask = Task {
-            for await service in stream {
-                let matchesIP = service.addresses.contains(targetIP)
-                let matchesHost = !targetHostname.isEmpty &&
-                    (service.hostName?.localizedCaseInsensitiveContains(targetHostname) == true ||
-                     targetHostname.localizedCaseInsensitiveContains(service.hostName ?? "") == true)
-                if matchesIP || matchesHost {
-                    let label = service.name.isEmpty ? service.type : "\(service.name) (\(service.type))"
-                    found.insert(label)
-                }
-            }
-        }
+        defer { bonjourScanner.stopDiscovery() }
 
         await bonjourScanner.browsersStarted()
-        try? await Task.sleep(for: .seconds(4))
-        browseTask.cancel()
-        bonjourScanner.stopDiscovery()
-
-        let services = found.sorted()
-        if !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
+        let found = await bonjourLookup.labels(in: stream, for: targetIP)
+        if let row = rowToUpdate(memberID, startedWith: token, matching: (targetIP, targetMAC)),
+           row.status == .online, wasSeenRecently(row) {
+            let services = found.union(row.discoveredServices ?? []).sorted()
+            guard !services.isEmpty else { return }
             bonjourServices = services
             row.discoveredServices = services
             try? modelContext.save()
