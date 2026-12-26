@@ -39,6 +39,7 @@ struct ProDeviceDetailView: View {
     var measureLatency: @MainActor (String) async throws -> ShellPingResult = { try await ShellPingService().ping(host: $0, count: 5, timeout: 3) }
     var lookupMaker: @MainActor (String) async -> String? = { await MACVendorLookupService().lookupVendorEnhanced(macAddress: $0) }
     var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
+    var scanPorts: @MainActor (String) async -> [Int] = { await ProDeviceDetailView.probeOpenPorts(on: $0) }
     @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
 
@@ -89,6 +90,7 @@ struct ProDeviceDetailView: View {
         .frame(minWidth: 640, minHeight: 480)
         .macThemedBackground()
         .task { await loadData() }
+        .task { await enrichPorts() }
         .task { await enrichBonjourServices() }
         // Grouping can change the device's identity, which recreates this view: its draft is
         // saved first (#619).
@@ -595,7 +597,6 @@ private extension ProDeviceDetailView {
         // Run all enrichment in parallel
         async let latency: Void = enrichLatency()
         async let maker: Void = enrichVendor()
-        async let _ = enrichPorts()
         _ = await (enrichHostname(), latency, maker)
     }
 
@@ -620,6 +621,9 @@ private extension ProDeviceDetailView {
             return !Task.isCancelled && row.networkProfileID == token.networkID && (row.ipAddress, row.macAddress) == address
         }
     }
+
+    /// A row not seen for this long may have lost its address to another device.
+    private func wasSeenRecently(_ row: LocalDevice) -> Bool { Date().timeIntervalSince(row.lastSeen) <= DeviceGracePolicy().interval }
 
     private func enrichLatency() async {
         guard let probe = startProbe() else { return }
@@ -657,7 +661,7 @@ private extension ProDeviceDetailView {
         defer { isLoadingHostname = false }
 
         if let name = await lookupHostname(address.ip), let row = rowToUpdate(memberID, startedWith: token, matching: address),
-           row.status == .online, row.hostname?.isEmpty != false, Date().timeIntervalSince(row.lastSeen) <= DeviceGracePolicy().interval {
+           row.status == .online, row.hostname?.isEmpty != false, wasSeenRecently(row) {
             row.hostname = name
             try? modelContext.save()
         }
@@ -669,10 +673,11 @@ private extension ProDeviceDetailView {
         isLoadingPorts = true
         defer { isLoadingPorts = false }
 
-        let ip = currentMember.ipAddress
-        let found: [Int] = await Task.detached { await Self.probeOpenPorts(on: ip) }.value
+        let address = (ip: currentMember.ipAddress, mac: currentMember.macAddress)
+        let found = await scanPorts(address.ip)
 
-        if !found.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
+        if !found.isEmpty, let row = rowToUpdate(memberID, startedWith: token, matching: address),
+           row.status == .online, row.openPorts?.isEmpty != false, wasSeenRecently(row) {
             row.openPorts = found
             try? modelContext.save()
         }

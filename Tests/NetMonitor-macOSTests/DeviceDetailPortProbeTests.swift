@@ -47,10 +47,10 @@ private final class RecordingPortScanner: PortScannerServiceProtocol, @unchecked
     func stop() async {}
 }
 
-@Suite("Pro detail enrichment (#876)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Pro detail enrichment (#876, #880)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct ProDeviceDetailEnrichmentTests {
-    @Test func openPageKeepsAllThreeLookupsAliveAndSavesTheirResults() async throws {
+    @Test func openPageKeepsAllLookupsAliveAndSavesTheirResults() async throws {
         let fixture = try makeFixture()
         let lastSeen = fixture.row.lastSeen
         defer {
@@ -58,17 +58,60 @@ struct ProDeviceDetailEnrichmentTests {
             fixture.lookups.release()
         }
 
-        try await waitUntil("latency, maker and hostname requests are in flight") { fixture.lookups.allStarted }
+        try await waitUntil("latency, maker, hostname and port requests are in flight") { fixture.lookups.allStarted }
         fixture.lookups.release()
-        try await waitUntil("all three fixture requests returned") { fixture.lookups.allReturned }
+        try await waitUntil("all fixture requests returned") { fixture.lookups.allReturned }
 
         #expect(fixture.lookups.cancelled.isEmpty, "lookups must stay alive while the Pro page is open")
         #expect(fixture.row.lastLatency == 2)
         #expect(fixture.row.latencyHistory == [2])
         #expect(fixture.row.vendor == "Fixture Maker")
         #expect(fixture.row.hostname == "fixture-host.local")
+        #expect(fixture.row.openPorts == [22, 443])
         #expect(fixture.row.status == .online)
         #expect(fixture.row.lastSeen == lastSeen)
+    }
+
+    @Test func aPortScanThatFinishesLastIsSaved() async throws {
+        let fixture = try makeFixture()
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("all requests are in flight") { fixture.lookups.allStarted }
+        fixture.lookups.release([.latency, .maker, .hostname])
+        try await waitUntil("the other lookups are saved while the port scan is held") {
+            fixture.row.lastLatency == 2 && fixture.row.vendor == "Fixture Maker" && fixture.row.hostname == "fixture-host.local"
+        }
+        try #require(fixture.row.openPorts == nil)
+        fixture.lookups.release()
+        try await waitUntil("the port scan returned") { fixture.lookups.allReturned }
+
+        #expect(fixture.lookups.cancelled.isEmpty, "the port scan must stay alive after the other lookups")
+        #expect(try fixture.savedRow().openPorts == [22, 443])
+    }
+
+    @Test(arguments: [nil, [80]])
+    func theOtherLookupsDoNotDependOnThePortScan(savedPorts: [Int]?) async throws {
+        let fixture = try makeFixture(openPorts: savedPorts)
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("all requests are in flight") { fixture.lookups.allStarted }
+        // No port scan runs with ports already saved; without them, it is over first.
+        fixture.lookups.release([.ports])
+        try await waitUntil("the row has its ports") { fixture.row.openPorts == savedPorts ?? [22, 443] }
+        fixture.lookups.release()
+        try await waitUntil("the other lookups returned") { fixture.lookups.allReturned }
+
+        #expect(fixture.lookups.cancelled.isEmpty)
+        #expect(fixture.row.lastLatency == 2)
+        #expect(fixture.row.vendor == "Fixture Maker")
+        #expect(fixture.row.hostname == "fixture-host.local")
+        #expect(fixture.row.openPorts == savedPorts ?? [22, 443])
     }
 
     @Test(arguments: [DeviceStatus.offline, .cached], [false, true])
@@ -85,13 +128,14 @@ struct ProDeviceDetailEnrichmentTests {
             fixture.row.status = status
         }
         fixture.lookups.release()
-        try await waitUntil("the saved address returned latency and a hostname") { fixture.lookups.allReturned }
+        try await waitUntil("the saved address returned latency, a hostname and ports") { fixture.lookups.allReturned }
 
         #expect(fixture.row.status == status)
         #expect(fixture.row.lastSeen == lastSeen)
         #expect(fixture.row.lastLatency == 42)
         #expect(fixture.row.latencyHistory.isEmpty)
         #expect(fixture.row.hostname == nil)
+        #expect(fixture.row.openPorts == nil)
         #expect(fixture.row.vendor == "Fixture Maker")
     }
 
@@ -102,34 +146,36 @@ struct ProDeviceDetailEnrichmentTests {
             fixture.lookups.release()
         }
 
-        try await waitUntil("all three requests are in flight before closing") { fixture.lookups.allStarted }
+        try await waitUntil("all requests are in flight before closing") { fixture.lookups.allStarted }
         try #require(fixture.lookups.cancelled.isEmpty, "the page is still open")
         fixture.close()
-        try await waitUntil("closure cancels all three requests while they are held") { fixture.lookups.allCancelled }
+        try await waitUntil("closure cancels all requests while they are held") { fixture.lookups.allCancelled }
         fixture.lookups.release()
         try await waitUntil("the cancelled services still return their late values") { fixture.lookups.allReturned }
 
         #expect(fixture.row.lastLatency == nil)
         #expect(fixture.row.vendor == nil)
         #expect(fixture.row.hostname == nil)
+        #expect(fixture.row.openPorts == nil)
     }
 
-    @Test func aPathChangeStillRejectsAllThreeLateResults() async throws {
+    @Test func aPathChangeStillRejectsAllLateResults() async throws {
         let fixture = try makeFixture()
         defer {
             fixture.close()
             fixture.lookups.release()
         }
 
-        try await waitUntil("all three requests started on the old path") { fixture.lookups.allStarted }
+        try await waitUntil("all requests started on the old path") { fixture.lookups.allStarted }
         fixture.joinClock.noteResume()
         fixture.lookups.release()
-        try await waitUntil("all three requests returned after the path change") { fixture.lookups.allReturned }
+        try await waitUntil("all requests returned after the path change") { fixture.lookups.allReturned }
 
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.lastLatency == nil)
         #expect(fixture.row.vendor == nil)
         #expect(fixture.row.hostname == nil)
+        #expect(fixture.row.openPorts == nil)
     }
 
     @Test func aScanCanMoveTheRowWithoutAcceptingOldAddressReadings() async throws {
@@ -139,7 +185,7 @@ struct ProDeviceDetailEnrichmentTests {
             fixture.lookups.release()
         }
 
-        try await waitUntil("the old address is being pinged and resolved") { fixture.lookups.allStarted }
+        try await waitUntil("the old address is being pinged, resolved and scanned") { fixture.lookups.allStarted }
         let moved = DeviceDiscoveryCoordinatorReconcileTests.device("192.0.2.31", nil, mac: fixture.row.macAddress)
         try #require(fixture.coordinator.reconcileScan([moved], profileID: nil))
         let reloaded = try fixture.savedRow()
@@ -155,6 +201,7 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
         #expect(row.vendor == nil)
+        #expect(row.openPorts == nil)
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
     }
@@ -166,22 +213,24 @@ struct ProDeviceDetailEnrichmentTests {
             fixture.lookups.release()
         }
 
-        try await waitUntil("the missing maker and hostname are being looked up") { fixture.lookups.allStarted }
+        try await waitUntil("the missing maker, hostname and ports are being looked up") { fixture.lookups.allStarted }
         let observation = DiscoveredDevice(
             ipAddress: fixture.row.ipAddress, hostname: "scan-host.local", vendor: "Scan Maker",
-            macAddress: fixture.row.macAddress, latency: nil, discoveredAt: .now, source: .local
+            macAddress: fixture.row.macAddress, latency: nil, discoveredAt: .now, source: .local, openPorts: [80]
         )
         try #require(fixture.coordinator.reconcileScan([observation], profileID: nil))
         let reloaded = try fixture.savedRow()
         try #require(reloaded.hostname == "scan-host.local")
         try #require(reloaded.vendor == "Scan Maker")
+        try #require(reloaded.openPorts == [80])
 
         fixture.lookups.release()
-        try await waitUntil("the late maker and hostname returned") { fixture.lookups.allReturned }
+        try await waitUntil("the late maker, hostname and ports returned") { fixture.lookups.allReturned }
 
         let row = try fixture.savedRow()
         #expect(row.hostname == "scan-host.local")
         #expect(row.vendor == "Scan Maker")
+        #expect(row.openPorts == [80])
     }
 
     @Test(arguments: [false, true])
@@ -207,6 +256,7 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
         #expect(row.vendor == nil)
+        #expect(row.openPorts == nil)
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
     }
@@ -234,37 +284,39 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
         #expect(row.vendor == nil)
+        #expect(row.openPorts == nil)
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
     }
 
-    @Test func aHostnameReplyIsDroppedWhenTheRowWasSeenSixteenMinutesAgo() async throws {
-        try await checkHostname(lastSeenMinutesAgo: 16, expected: nil)
+    @Test func aHostnameAndPortsAreDroppedWhenTheRowWasSeenSixteenMinutesAgo() async throws {
+        try await checkReplies(lastSeenMinutesAgo: 16, hostname: nil, openPorts: nil)
     }
 
-    @Test func aHostnameReplyIsSavedWhenTheRowWasSeenAMinuteAgo() async throws {
-        try await checkHostname(lastSeenMinutesAgo: 1, expected: "fixture-host.local")
+    @Test func aHostnameAndPortsAreSavedWhenTheRowWasSeenAMinuteAgo() async throws {
+        try await checkReplies(lastSeenMinutesAgo: 1, hostname: "fixture-host.local", openPorts: [22, 443])
     }
 
-    private func checkHostname(lastSeenMinutesAgo: TimeInterval, expected: String?) async throws {
+    private func checkReplies(lastSeenMinutesAgo: TimeInterval, hostname: String?, openPorts: [Int]?) async throws {
         let fixture = try makeFixture()
         defer {
             fixture.close()
             fixture.lookups.release()
         }
 
-        try await waitUntil("the hostname lookup is in flight") { fixture.lookups.allStarted }
+        try await waitUntil("the hostname lookup and the port scan are in flight") { fixture.lookups.allStarted }
         let lastSeen = Date().addingTimeInterval(-lastSeenMinutesAgo * 60)
         fixture.row.lastSeen = lastSeen
         try fixture.container.mainContext.save()
         fixture.lookups.release()
-        try await waitUntil("the hostname lookup returned") { fixture.lookups.allReturned }
+        try await waitUntil("the hostname lookup and the port scan returned") { fixture.lookups.allReturned }
 
         let row = try fixture.savedRow()
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(row.status == .online)
         #expect(row.lastSeen == lastSeen)
-        #expect(row.hostname == expected)
+        #expect(row.hostname == hostname)
+        #expect(row.openPorts == openPorts)
     }
 
     private struct Fixture {
@@ -290,7 +342,7 @@ struct ProDeviceDetailEnrichmentTests {
     }
 
     private func makeFixture(
-        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01"
+        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01", openPorts: [Int]? = nil
     ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
@@ -298,15 +350,16 @@ struct ProDeviceDetailEnrichmentTests {
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
         let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
         row.lastSeen = .now
-        row.openPorts = [80]
+        row.openPorts = openPorts
         context.insert(row)
         try context.save()
 
-        let lookups = HeldDetailLookups()
+        let lookups = HeldDetailLookups(scansPorts: openPorts == nil)
         var detail = ProDeviceDetailView(device: row, makeBonjourScanner: { EmptyDetailBrowser() })
         detail.measureLatency = lookups.measureLatency
         detail.lookupMaker = lookups.lookupMaker
         detail.lookupHostname = lookups.lookupHostname
+        detail.scanPorts = lookups.scanPorts
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false
         )
@@ -331,20 +384,27 @@ struct ProDeviceDetailEnrichmentTests {
 @MainActor
 private final class HeldDetailLookups {
     enum Probe: CaseIterable, Sendable {
-        case latency, maker, hostname
+        case latency, maker, hostname, ports
     }
+
+    /// A row with saved ports gets no port scan.
+    private let expected: Set<Probe>
 
     private var started: Set<Probe> = []
     private var returned: Set<Probe> = []
     private(set) var cancelled: Set<Probe> = []
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var isReleased = false
+    private var waiters: [Probe: CheckedContinuation<Void, Never>] = [:]
+    private var released: Set<Probe> = []
 
-    var addressLookupsStarted: Bool { started.contains(.latency) && started.contains(.hostname) }
-    var addressLookupsReturned: Bool { returned.contains(.latency) && returned.contains(.hostname) }
-    var allStarted: Bool { started.count == Probe.allCases.count }
-    var allReturned: Bool { returned.count == Probe.allCases.count }
-    var allCancelled: Bool { cancelled.count == Probe.allCases.count }
+    var addressLookupsStarted: Bool { started == expected.subtracting([.maker]) }
+    var addressLookupsReturned: Bool { returned == expected.subtracting([.maker]) }
+    var allStarted: Bool { started == expected }
+    var allReturned: Bool { returned == expected }
+    var allCancelled: Bool { cancelled == expected }
+
+    init(scansPorts: Bool) {
+        expected = scansPorts ? Set(Probe.allCases) : [.latency, .maker, .hostname]
+    }
 
     func measureLatency(_ host: String) async throws -> ShellPingResult {
         #expect(host == "192.0.2.30")
@@ -367,11 +427,18 @@ private final class HeldDetailLookups {
         return "fixture-host.local"
     }
 
+    func scanPorts(_ host: String) async -> [Int] {
+        #expect(host == "192.0.2.30")
+        await hold(.ports)
+        returned.insert(.ports)
+        return [22, 443]
+    }
+
     private func hold(_ probe: Probe) async {
         started.insert(probe)
         await withTaskCancellationHandler {
-            if !isReleased {
-                await withCheckedContinuation { waiters.append($0) }
+            if !released.contains(probe) {
+                await withCheckedContinuation { waiters[probe] = $0 }
             }
         } onCancel: {
             Task { @MainActor in _ = self.cancelled.insert(probe) }
@@ -381,12 +448,11 @@ private final class HeldDetailLookups {
         }
     }
 
-    func release() {
-        isReleased = true
-        for waiter in waiters {
-            waiter.resume()
+    func release(_ probes: [Probe] = Probe.allCases) {
+        released.formUnion(probes)
+        for probe in probes {
+            waiters.removeValue(forKey: probe)?.resume()
         }
-        waiters.removeAll()
     }
 }
 
