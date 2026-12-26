@@ -71,24 +71,18 @@ struct CompanionServiceAuthTests {
     @Test("A removed phone's live link closes, and on reconnect it is refused")
     func revokedPhone() async throws {
         let identity = CompanionIdentity()
-        let mac = try await TestMac.start(paired: [identity.pin])
+        let mac = try await TestMac.start(paired: [identity.pin], limits: .init(), listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let phone = TestCompanionPhone(identity: identity, macPin: mac.pin, port: mac.port)
-        await phone.start()
-        _ = await phone.firstMessage()
-        #expect(await mac.service.revoke(identity.pin))
-        #expect(await phone.waitUntilClosed())
+        try await phone.startAndRequireHello(.paired)
+        try #require(await mac.service.revoke(identity.pin))
+        #expect(await phone.waitUntilClosed(timeout: stallTolerance))
         #expect(await mac.service.pairedPhones().isEmpty)
 
         let again = TestCompanionPhone(identity: identity, macPin: mac.pin, port: mac.port)
-        await again.start()
-        guard case .serverHello(let hello)? = await again.firstMessage() else {
-            Issue.record("expected the refusal")
-            return
-        }
-        #expect(hello.mode == .refused)
+        try await again.startAndRequireHello(.refused)
         again.send(.heartbeat(HeartbeatPayload()))
-        #expect(await again.waitUntilClosed())
+        #expect(await again.waitUntilClosed(timeout: stallTolerance))
         #expect(!mac.handled.contains("heartbeat"))
     }
 
@@ -134,17 +128,12 @@ struct CompanionServiceAuthTests {
 
     @Test("Pairing with the QR: proofs both ways, the same code, both confirmations, then the phone is paired")
     func pairingRoundTrip() async throws {
-        let mac = try await TestMac.start()
+        let mac = try await TestMac.start(limits: .init(), listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let offer = try #require(await mac.service.openPairingWindow())
         let phoneIdentity = CompanionIdentity()
         let phone = TestCompanionPhone(identity: phoneIdentity, macPin: offer.invitation.macPin, port: mac.port)
-        await phone.start()
-        guard case .serverHello(let hello)? = await phone.firstMessage() else {
-            Issue.record("expected serverHello")
-            return
-        }
-        #expect(hello.mode == .pairing)
+        let hello = try await phone.startAndRequireHello(.pairing)
         let commitment = try #require(hello.commitment)
         let binding = try phone.binding(macPin: offer.invitation.macPin)
         let phoneNonce = CompanionPairingProof.makeNonce()
@@ -154,7 +143,7 @@ struct CompanionServiceAuthTests {
             nonce: phoneNonce,
             phoneName: "Test\u{0007} iPhone"
         )))
-        guard case .pairChallenge(let challenge)? = await phone.nextMessage() else {
+        guard case .pairChallenge(let challenge)? = await phone.nextMessage(timeout: stallTolerance) else {
             Issue.record("expected pairChallenge")
             return
         }
@@ -162,7 +151,7 @@ struct CompanionServiceAuthTests {
         // The Mac reveals the nonce it committed to before seeing the phone's.
         #expect(CompanionPairingProof.commitment(to: challenge.nonce) == commitment)
 
-        let event = try #require(await mac.nextEvent())
+        let event = try #require(await mac.nextEvent(timeout: stallTolerance))
         guard case .awaitingConfirmation(let link, let name, let code) = event else {
             Issue.record("expected awaitingConfirmation, got \(event)")
             return
@@ -175,10 +164,10 @@ struct CompanionServiceAuthTests {
 
         // The Mac's user clicks Pair first: nothing is pinned until the phone says the codes match.
         await mac.service.confirmPairing(link: link, accepted: true)
-        #expect(await mac.nextEvent() == .awaitingPhone(link: link))
+        #expect(await mac.nextEvent(timeout: stallTolerance) == .awaitingPhone(link: link))
         #expect(await mac.service.pairedPhones().isEmpty)
         phone.send(.pairResult(PairResultPayload(accepted: true)))
-        guard case .pairResult(let result)? = await phone.nextMessage() else {
+        guard case .pairResult(let result)? = await phone.nextMessage(timeout: stallTolerance) else {
             Issue.record("expected pairResult")
             return
         }
@@ -186,12 +175,7 @@ struct CompanionServiceAuthTests {
         #expect(await mac.service.pairedPhones().map(\.pin) == [phoneIdentity.pin])
 
         let paired = TestCompanionPhone(identity: phoneIdentity, macPin: mac.pin, port: mac.port)
-        await paired.start()
-        guard case .serverHello(let again)? = await paired.firstMessage() else {
-            Issue.record("expected serverHello")
-            return
-        }
-        #expect(again.mode == .paired)
+        try await paired.startAndRequireHello(.paired)
     }
 
     @Test("Don't Match on the phone after the Mac clicked Pair: no pin, and the phone is refused later")
@@ -227,23 +211,25 @@ struct CompanionServiceAuthTests {
     func rejectedPairing() async throws {
         for failsStorage in [false, true] {
             let backing = InMemoryCompanionSecretStore()
-            let mac = try await TestMac.start(backing: backing)
+            let mac = try await TestMac.start(backing: backing, limits: .init(), listenerTimeout: stallTolerance)
             defer { mac.stop() }
             let offer = try #require(await mac.service.openPairingWindow())
             let identity = CompanionIdentity()
             let phone = TestCompanionPhone(identity: identity, macPin: offer.invitation.macPin, port: mac.port)
-            await phone.start()
-            _ = await phone.firstMessage()
+            try await phone.startAndRequireHello(.pairing)
             try phone.sendPairRequest(offer: offer)
-            _ = await phone.nextMessage()
-            guard case .awaitingConfirmation(let link, _, _)? = await mac.nextEvent() else {
+            guard case .pairChallenge? = await phone.nextMessage(timeout: stallTolerance) else {
+                Issue.record("expected pairChallenge")
+                return
+            }
+            guard case .awaitingConfirmation(let link, _, _)? = await mac.nextEvent(timeout: stallTolerance) else {
                 Issue.record("expected awaitingConfirmation")
                 return
             }
             backing.failWrites = failsStorage
             phone.send(.pairResult(PairResultPayload(accepted: true)))
             await mac.service.confirmPairing(link: link, accepted: failsStorage)
-            guard case .pairResult(let result)? = await phone.nextMessage() else {
+            guard case .pairResult(let result)? = await phone.nextMessage(timeout: stallTolerance) else {
                 Issue.record("expected pairResult")
                 return
             }
@@ -251,29 +237,26 @@ struct CompanionServiceAuthTests {
             #expect(await mac.service.pairedPhones().isEmpty)
             await mac.service.closePairingWindow()
             let retry = TestCompanionPhone(identity: identity, macPin: mac.pin, port: mac.port)
-            await retry.start()
-            guard case .serverHello(let hello)? = await retry.firstMessage() else {
-                Issue.record("expected the refusal")
-                return
-            }
-            #expect(hello.mode == .refused)
+            try await retry.startAndRequireHello(.refused)
         }
     }
 
     @Test("Once one phone has proved the secret, the window's other connections close and a second request gets nothing")
     func secondPairingRefused() async throws {
-        let mac = try await TestMac.start()
+        let mac = try await TestMac.start(limits: .init(), listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let offer = try #require(await mac.service.openPairingWindow())
         let first = TestCompanionPhone(identity: CompanionIdentity(), macPin: offer.invitation.macPin, port: mac.port)
         let second = TestCompanionPhone(identity: CompanionIdentity(), macPin: offer.invitation.macPin, port: mac.port)
-        await first.start()
-        await second.start()
-        _ = await first.firstMessage()
-        _ = await second.firstMessage()
+        try await first.startAndRequireHello(.pairing)
+        try await second.startAndRequireHello(.pairing)
+        try #require(await mac.service.linkCountForTesting == 2)
         try first.sendPairRequest(offer: offer)
-        _ = await first.nextMessage()
-        #expect(await second.waitUntilClosed())
+        guard case .pairChallenge? = await first.nextMessage(timeout: stallTolerance) else {
+            Issue.record("expected the first phone's pairChallenge")
+            return
+        }
+        try #require(await second.waitUntilClosed(timeout: stallTolerance))
         try? second.sendPairRequest(offer: offer)
         #expect(await second.nextMessage(timeout: .milliseconds(300)) == nil)
     }
@@ -342,19 +325,29 @@ struct CompanionServiceLimitsTests {
     @Test("A model request held back across a revoke never reaches the handler")
     func deferredWorkAfterRevoke() async throws {
         let identity = CompanionIdentity()
-        let mac = try await TestMac.start(paired: [identity.pin])
-        defer { mac.stop() }
+        let mac = try await TestMac.start(paired: [identity.pin], limits: .init(), listenerTimeout: stallTolerance)
         let release = AsyncGate()
-        await mac.service.setDeferredStartHookForTesting { await release.wait() }
+        defer {
+            Task { await release.open() }
+            mac.stop()
+        }
+        let resumedCancelled = Locked<Bool?>(nil)
+        await mac.service.setDeferredStartHookForTesting {
+            await release.wait()
+            resumedCancelled.with { $0 = Task.isCancelled }
+        }
         let phone = TestCompanionPhone(identity: identity, macPin: mac.pin, port: mac.port)
-        await phone.start()
-        _ = await phone.firstMessage()
+        try await phone.startAndRequireHello(.paired)
         phone.send(Self.insightRequest())
-        #expect(await poll { await release.waiters > 0 })
-        #expect(await mac.service.revoke(identity.pin))
+        try #require(await poll(timeout: stallTolerance) { await release.waiters == 1 })
+        try #require(await mac.service.revoke(identity.pin))
+        try #require(await phone.waitUntilClosed(timeout: stallTolerance))
         await release.open()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!mac.handled.contains("insightRequest"))
+        let wasCancelled = try #require(await poll(timeout: stallTolerance) { resumedCancelled.with { $0 } })
+        #expect(wasCancelled)
+        // The hook resumed, but the service still needs a turn to decide whether to call the handler.
+        let reachedHandler = await poll(timeout: .milliseconds(300)) { mac.handled.contains("insightRequest") }
+        #expect(!reachedHandler)
     }
 
     @Test("The handler's token turns false when the phone is removed while the handler is paused")

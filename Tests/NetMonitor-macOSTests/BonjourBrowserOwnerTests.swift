@@ -427,7 +427,7 @@ extension BonjourBrowserOwnerTests {
             let window = showDetail(ProDeviceDetailView(device: row), in: setup)
             defer { window.close() }
 
-            try await waitUntil("the Pro detail's Bonjour lookup completed and saved its labels") {
+            try await waitUntil("the Pro detail's Bonjour lookup completed and saved its labels", timeout: stallTolerance) {
                 row.discoveredServices?.filter { $0 == "Alpha" || $0 == "Zulu" } == ["Alpha", "Zulu"]
             }
             #expect(setup.browser.generation == scanBrowse, "opening Pro Detail must not replace the scan's browse")
@@ -457,7 +457,7 @@ extension BonjourBrowserOwnerTests {
                 window.close()
             }
 
-            try await waitUntil("the detail stops its browse") { detailBrowser.stoppedAt != nil }
+            try await waitUntil("the detail stops its browse", timeout: stallTolerance) { detailBrowser.stoppedAt != nil }
             #expect(!detailBrowser.isDiscovering)
             #expect(detailBrowser.stopCount == 1)
             #expect(setup.browser.isDiscovering)
@@ -600,9 +600,9 @@ private func letQueuedScansStart() async {
 /// Fails the test, naming `what` it waited for, when `condition` isn't met in time.
 @MainActor
 private func waitUntil(
-    _ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
+    _ what: Comment, timeout: Duration = .seconds(15), sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
 ) async throws {
-    let deadline = ContinuousClock.now + .seconds(15)
+    let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))
     }

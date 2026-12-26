@@ -4,6 +4,10 @@ import NetMonitorCore
 import Testing
 @testable import NetMonitor_macOS
 
+/// A bounded wait for a test condition on a stalled CI runner (#860, #871, #886).
+/// A passing wait returns as soon as the condition holds.
+let stallTolerance: Duration = .seconds(30)
+
 /// Loopback harness for the companion service tests (#590): a Mac on a free port with in-memory
 /// credentials, a TLS phone, and small helpers.
 
@@ -64,6 +68,7 @@ final class TestMac: @unchecked Sendable {
         backing: InMemoryCompanionSecretStore = InMemoryCompanionSecretStore(),
         limits: CompanionService.Limits = CompanionService.Limits(authDeadline: .milliseconds(800), pairingDeadline: .seconds(20)),
         handlerPause: AsyncGate? = nil,
+        listenerTimeout: Duration = .seconds(5),
         reply: (@Sendable (CompanionMessage, CompanionAuthorization) async -> CompanionMessage?)? = nil
     ) async throws -> TestMac {
         let phones = pins.map { PairedPhone(pin: $0, name: "Phone", pairedAt: Date()) }
@@ -84,7 +89,7 @@ final class TestMac: @unchecked Sendable {
             }
             return await reply?(message, authorization)
         })
-        let port = try #require(await poll { await service.listeningPort.flatMap { $0 == 0 ? nil : $0 } })
+        let port = try #require(await poll(timeout: listenerTimeout) { await service.listeningPort.flatMap { $0 == 0 ? nil : $0 } })
         return TestMac(
             service: service, credentials: credentials, port: port, handled: handled, events: events, tokenAfterPause: tokenAfterPause
         )
@@ -131,7 +136,7 @@ final class TestCompanionPhone: @unchecked Sendable {
         connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: parameters)
     }
 
-    func start() async {
+    func start(timeout: Duration = .seconds(5)) async {
         let ready = ready, closed = closed
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -147,7 +152,7 @@ final class TestCompanionPhone: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        _ = await poll { ready.with { $0 } }
+        _ = await poll(timeout: timeout) { ready.with { $0 } }
     }
 
     private func receive() {
@@ -195,6 +200,16 @@ final class TestCompanionPhone: @unchecked Sendable {
             nonce: CompanionPairingProof.makeNonce(),
             phoneName: "iPhone"
         )))
+    }
+
+    @discardableResult
+    func startAndRequireHello(_ mode: ServerHelloPayload.Mode) async throws -> ServerHelloPayload {
+        await start(timeout: stallTolerance)
+        let message = await firstMessage(timeout: stallTolerance)
+        let hello: ServerHelloPayload? = if case .serverHello(let payload)? = message { payload } else { nil }
+        let payload = try #require(hello, "expected a server hello")
+        try #require(payload.mode == mode)
+        return payload
     }
 
     func firstMessage(timeout: Duration = .seconds(5)) async -> CompanionMessage? {

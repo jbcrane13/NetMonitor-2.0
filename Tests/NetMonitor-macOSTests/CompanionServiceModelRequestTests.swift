@@ -199,27 +199,32 @@ struct CompanionServiceModelRequestTests {
         let phoneA = CompanionIdentity(), phoneB = CompanionIdentity()
         let release = AsyncGate()
         let outcomes = Locked<[UUID: Bool]>([:])
-        let mac = try await TestMac.start(paired: [phoneA.pin, phoneB.pin]) { message, _ in
+        let mac = try await TestMac.start(paired: [phoneA.pin, phoneB.pin], limits: .init(), listenerTimeout: stallTolerance) { message, _ in
             guard case .insightRequest(let payload) = message else { return nil }
             await release.wait()
             let wasCancelled = Task.isCancelled
             outcomes.with { $0[payload.requestID] = wasCancelled }
             return .insightResponse(InsightResponsePayload(requestID: payload.requestID, answer: "SSH is open."))
         }
-        defer { mac.stop() }
-        let first = await Self.connect(mac, identity: phoneA)
-        let second = await Self.connect(mac, identity: phoneB)
+        defer {
+            Task { await release.open() }
+            mac.stop()
+        }
+        let first = TestCompanionPhone(identity: phoneA, macPin: mac.pin, port: mac.port)
+        let second = TestCompanionPhone(identity: phoneB, macPin: mac.pin, port: mac.port)
+        try await first.startAndRequireHello(.paired)
+        try await second.startAndRequireHello(.paired)
         let idA = UUID(), idB = UUID()
         first.send(Self.insightRequest(idA))
         second.send(Self.insightRequest(idB))
-        #expect(await poll { await release.waiters == 2 })
+        try #require(await poll(timeout: stallTolerance) { await release.waiters == 2 })
 
         first.disconnect()
-        #expect(await poll { await mac.service.linkCountForTesting == 1 })
+        try #require(await poll(timeout: stallTolerance) { await mac.service.linkCountForTesting == 1 })
         await release.open()
 
-        #expect(await Self.insightResponse(second)?.requestID == idB)
-        #expect(await poll { outcomes.with { $0.count } == 2 })
+        #expect(await Self.insightResponse(second, timeout: stallTolerance)?.requestID == idB)
+        try #require(await poll(timeout: stallTolerance) { outcomes.with { $0.count } == 2 })
         #expect(outcomes.with { $0[idA] } == true)
         #expect(outcomes.with { $0[idB] } == false)
     }
