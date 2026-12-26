@@ -145,6 +145,10 @@ struct BrowserStartTests {
         #expect(fake.started == false, "ask() waited for the browser")
 
         prompt = nil
+        await waitUntil { fake.entered }
+        #expect(fake.entered)
+        // Lets the main actor run anything due: a delay counted from the tap would begin here.
+        await waitUntil({ wait.entered }, timeout: .milliseconds(200))
         #expect(!wait.entered, "the two seconds ran before the start returned")
         fake.release()
 

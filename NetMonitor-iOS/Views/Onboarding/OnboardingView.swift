@@ -1,6 +1,5 @@
 import SwiftUI
 import CoreLocation
-import Network
 import UserNotifications
 
 struct OnboardingView: View {

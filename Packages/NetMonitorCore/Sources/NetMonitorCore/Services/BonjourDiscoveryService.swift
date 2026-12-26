@@ -457,7 +457,7 @@ public final class BrowseSession: @unchecked Sendable {
     }
 }
 
-/// Stops its session when the service lets go of it.
+/// Stops its session when its holder lets go of it.
 public final class BrowseHandle: Sendable {
     public let session: BrowseSession
 
