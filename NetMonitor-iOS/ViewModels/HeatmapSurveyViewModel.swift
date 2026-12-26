@@ -537,6 +537,7 @@ extension HeatmapSurveyViewModel {
         state.setProject(project)
         surveyFile = file
         knownBytes = bytes
+        lastSaveDate = nil
         surveyNumber += 1
     }
 

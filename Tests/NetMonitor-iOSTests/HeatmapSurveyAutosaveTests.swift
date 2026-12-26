@@ -58,11 +58,17 @@ struct HeatmapSurveyAutosaveTests {
         await vm.takeMeasurement(at: CGPoint(x: 0.5, y: 0.5))
     }
 
-    private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+    /// True once a held measurement signals that it started, false after 5 s.
+    private func started(_ stream: AsyncStream<Void>, _ signal: AsyncStream<Void>.Continuation) async -> Bool {
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(5))
+            signal.finish()
         }
+        defer { limit.cancel() }
+        for await _ in stream {
+            return true
+        }
+        return false
     }
 
     private var photo: Data {
@@ -88,6 +94,18 @@ struct HeatmapSurveyAutosaveTests {
         #expect(try pointsOnDisk("Flat.netmonsurvey") == 0)
         vm.undo()
         #expect(try pointsOnDisk("Flat.netmonsurvey") == 2)
+    }
+
+    @Test func aNewSurveyShowsNoSavedTick() async throws {
+        let vm = viewModel()
+        try vm.importFloorPlan(imageData: photo, name: "Flat")
+        await measure(vm)
+        #expect(vm.lastSaveDate != nil)
+
+        try vm.importFloorPlan(imageData: photo, name: "Attic")
+        vm.skipCalibration()
+
+        #expect(vm.lastSaveDate == nil)
     }
 
     @Test func anImportAloneWritesNothing() throws {
@@ -181,13 +199,16 @@ struct HeatmapSurveyAutosaveTests {
     @Test func aMeasurementThatEndsAfterAnotherSurveyWasOpenedIsDropped() async throws {
         let (hold, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
-        service.beforeAnswer = { for await _ in hold {} }
+        let (began, begin) = AsyncStream<Void>.makeStream()
+        service.beforeAnswer = {
+            begin.yield()
+            for await _ in hold {}
+        }
         let other = try stored("Other", points: 0, at: "Other.netmonsurvey")
         let vm = viewModel()
         try vm.importFloorPlan(imageData: photo, name: "Flat")
         let measurement = Task { await measure(vm) }
-        await waitUntil { service.measureCallCount == 1 }
-        try #require(service.measureCallCount == 1)
+        try #require(await started(began, begin))
 
         try vm.loadProject(from: other)
         release.finish()
@@ -301,12 +322,15 @@ struct HeatmapSurveyAutosaveTests {
         let (hold, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
         let slow = MockHeatmapService()
-        slow.beforeAnswer = { for await _ in hold {} }
+        let (began, begin) = AsyncStream<Void>.makeStream()
+        slow.beforeAnswer = {
+            begin.yield()
+            for await _ in hold {}
+        }
         let left = HeatmapSurveyViewModel(service: slow, fileManager: files)
         try left.loadProject(from: url)
         let measurement = Task { await measure(left) }
-        await waitUntil { slow.measureCallCount == 1 }
-        try #require(slow.measureCallCount == 1)
+        try #require(await started(began, begin))
         let reopened = viewModel()
         try reopened.loadProject(from: url)
         reopened.deleteMeasurement(id: reopened.measurementPoints[0].id)
@@ -346,17 +370,32 @@ struct HeatmapSurveyAutosaveTests {
         #expect(try files.load(from: shared).measurementPoints.count == 1)
     }
 
+    /// What a failed replace leaves behind, and whether the draft must survive it.
+    enum FailedReplace: CaseIterable {
+        case originalMovedAndRestored, originalMovedAndLost, originalMovedAndPathTaken, originalUntouched, originalGoneUnreported
+
+        var keepsDraft: Bool { self != .originalMovedAndRestored && self != .originalUntouched }
+    }
+
     /// Apple: a failed replace can leave the original somewhere else, named in the error.
-    @Test(arguments: [true, false])
-    func aReplaceThatMovedTheOriginalPutsItBackOrKeepsTheDraft(canRestore: Bool) async throws {
+    @Test(arguments: FailedReplace.allCases)
+    func aFailedReplaceKeepsTheDraftUnlessTheOriginalIsSafe(outcome: FailedReplace) async throws {
         let url = try stored("Flat", points: 2, at: "Flat.netmonsurvey")
         let aside = throwawayHeatmapFolder().appendingPathComponent("original.netmonsurvey")
         var draft: URL?
         let failing = HeatmapFileManager(directory: folder) { original, finished in
             draft = finished
-            try FileManager.default.moveItem(at: original, to: aside)
-            let reported = canRestore ? aside : aside.appendingPathExtension("gone")
-            throw NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: ["NSFileOriginalItemLocationKey": reported])
+            var info: [String: Any] = [:]
+            if outcome != .originalUntouched {
+                try FileManager.default.moveItem(at: original, to: aside)
+            }
+            if outcome == .originalMovedAndPathTaken {
+                try Data().write(to: original)
+            }
+            if outcome != .originalUntouched, outcome != .originalGoneUnreported {
+                info["NSFileOriginalItemLocationKey"] = outcome == .originalMovedAndLost ? aside.appendingPathExtension("gone") : aside
+            }
+            throw NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: info)
         }
         let vm = HeatmapSurveyViewModel(service: service, fileManager: failing)
         try vm.loadProject(from: url)
@@ -365,11 +404,38 @@ struct HeatmapSurveyAutosaveTests {
 
         #expect(vm.errorMessage != nil)
         let staged = try #require(draft)
-        #expect(FileManager.default.fileExists(atPath: staged.path) == !canRestore)
-        if canRestore {
+        #expect(FileManager.default.fileExists(atPath: staged.path) == outcome.keepsDraft)
+        if !outcome.keepsDraft {
             #expect(try pointsOnDisk("Flat.netmonsurvey") == 2)
         }
         try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+    }
+
+    @Test func aHundredTakenNamesShowAnErrorInsteadOfTryingForEver() async throws {
+        let taken = ["Flat"] + (2 ... 100).map { "Flat \($0)" }
+        for name in taken {
+            try Data().write(to: folder.appendingPathComponent("\(name).netmonsurvey"))
+        }
+        let vm = viewModel()
+        try vm.importFloorPlan(imageData: photo, name: "Flat")
+
+        await measure(vm)
+
+        #expect(vm.errorMessage != nil)
+        #expect(surveys().count == 100)
+    }
+
+    @Test func aPointThatLandsWhileClearIsAskedIsClearedAndUndoBringsItBack() async throws {
+        let vm = viewModel()
+        try vm.loadProject(from: stored("Flat", points: 2, at: "Flat.netmonsurvey"))
+        let asked = vm.surveyNumber
+        await measure(vm)
+
+        vm.clearMeasurements(surveyNumber: asked)
+
+        #expect(try pointsOnDisk("Flat.netmonsurvey") == 0)
+        vm.undo()
+        #expect(try pointsOnDisk("Flat.netmonsurvey") == 3)
     }
 
     @Test func aSwapThatFailsLeavesThePreviousSurveyAndSaysSo() throws {

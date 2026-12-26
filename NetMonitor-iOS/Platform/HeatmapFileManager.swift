@@ -107,17 +107,16 @@ struct HeatmapFileManager {
             do {
                 try swap(file, draft)
             } catch {
-                // Apple: a failed replace can leave the original somewhere else.
-                if let moved = (error as NSError).userInfo["NSFileOriginalItemLocationKey"] as? URL,
-                   !FileManager.default.fileExists(atPath: file.path) {
-                    do { try FileManager.default.moveItem(at: moved, to: file) } catch { keepsScratch = true }
-                }
+                // Apple: a failed replace can leave the original somewhere else. The draft goes
+                // only if the original is put back, or never left.
+                let moved = (error as NSError).userInfo["NSFileOriginalItemLocationKey"] as? URL
+                keepsScratch = moved.map { (try? FileManager.default.moveItem(at: $0, to: file)) == nil }
+                    ?? !FileManager.default.fileExists(atPath: file.path)
                 throw error
             }
             return (file, written)
         }
-        var number = 2
-        while true {
+        for number in 2 ... 101 {
             do {
                 // Unlike a replace, a move fails when the name is taken.
                 try FileManager.default.moveItem(at: draft, to: target)
@@ -125,9 +124,9 @@ struct HeatmapFileManager {
             } catch CocoaError.fileWriteFileExists {
                 guard let next = autoSaveURL(for: "\(project.name) \(number)") else { throw HeatmapError.saveFailed }
                 target = next
-                number += 1
             }
         }
+        throw HeatmapError.saveFailed
     }
 
     // MARK: - Enumeration
