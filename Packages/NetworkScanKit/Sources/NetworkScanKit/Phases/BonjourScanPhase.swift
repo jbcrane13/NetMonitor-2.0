@@ -131,9 +131,14 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
         // Resolve services to IPs and merge
         let total = capped.count
         var resolved = 0
-        let devices = Mutex<[DiscoveredDevice]>([])
+        let devices = Mutex((reports: [DiscoveredDevice](), needsPublication: false))
         let deadline = cutoff + .seconds(5)
-        let snapshot: @Sendable () -> [DiscoveredDevice] = { devices.withLock { $0 } }
+        let snapshot: @Sendable () -> [DiscoveredDevice] = {
+            devices.withLock { buffer in
+                buffer.needsPublication = false
+                return buffer.reports
+            }
+        }
         async let _: Void = publishCheckpoint(cutoff, from: snapshot, to: accumulator)
 
         // Several services usually share one host name, so look each host up once. The
@@ -149,8 +154,12 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
                 addressResolver: addressResolver
             ) { found in
                 resolved += 1
-                devices.withLock { $0 += found }
-                if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }
+                let needsPublication = devices.withLock { buffer in
+                    buffer.reports += found
+                    buffer.needsPublication = buffer.needsPublication || !found.isEmpty
+                    return buffer.needsPublication
+                }
+                if timing.now() >= cutoff, needsPublication { await accumulator.upsertAnsweredDevices(snapshot) }
                 progress.yield(0.3 + 0.6 * Double(resolved) / Double(total))
             }
         } onCancel: {
@@ -162,7 +171,7 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
 
         // Devices with no model from a browsed TXT record: ask for the `_device-info._tcp`
         // TXT record by name, once per name, all at once (DNS-SD queries, no connections).
-        let namesNeedingModel = devices.withLock { Set($0.filter { $0.modelName == nil }.compactMap(\.hostname)) }
+        let namesNeedingModel = devices.withLock { Set($0.reports.filter { $0.modelName == nil }.compactMap(\.hostname)) }
         let pendingModels = namesNeedingModel.lazy.prefix { _ in timing.now() < deadline }
         await forEachBounded(pendingModels, limit: maxDeviceInfoConcurrency, operation: { name in
             let model = await AsyncDeadline.run(until: deadline, now: timing.now, sleep: timing.sleep) {
@@ -171,13 +180,14 @@ public struct BonjourScanPhase: ScanPhase, Sendable {
             return (name, model.flatMap { $0 })
         }, onResult: { name, model in
             guard let model else { return }
-            devices.withLock { found in
-                for index in found.indices where found[index].hostname == name && found[index].modelName == nil {
-                    let device = found[index]
+            devices.withLock { buffer in
+                for index in buffer.reports.indices where buffer.reports[index].hostname == name && buffer.reports[index].modelName == nil {
+                    let device = buffer.reports[index]
                     var identity = device.identity
                     identity.model = IdentityValue(model, source: .bonjour)
                     identity.maker = identity.maker ?? IdentityValue(BonjourTXT.vendor(txt: [:], model: model), source: .bonjour)
-                    found[index] = device.withIdentity(identity)
+                    buffer.reports[index] = device.withIdentity(identity)
+                    buffer.needsPublication = true
                 }
             }
             if timing.now() >= cutoff { await accumulator.upsertAnsweredDevices(snapshot) }

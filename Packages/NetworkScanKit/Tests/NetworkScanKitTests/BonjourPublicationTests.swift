@@ -376,6 +376,158 @@ struct BonjourPublicationTests {
     }
 }
 
+extension BonjourPublicationTests {
+    @Test("A published buffer lets an empty reply refill the resolver while the accumulator is busy")
+    func emptyReplyRefillsWithAccumulatorBusy() async {
+        let clock = BonjourTestClock()
+        let empty = HeldBonjourReply()
+        let held = HeldBonjourReply()
+        let started = AsyncStream<Void>.makeStream()
+        let buffered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let refilled = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let names = ["Early", "Empty"] + (1...7).map { "Held \($0)" } + ["Refill"]
+        let phase = makeOfflinePhase(services: services(names), resolver: { service in
+            switch service.name {
+            case "Early":
+                return BonjourResolution(hostTarget: earlyIP, port: 80)
+            case "Empty":
+                started.continuation.yield(())
+                await empty.wait()
+                return nil
+            case "Refill":
+                refilled.continuation.yield(())
+                await held.wait()
+                return nil
+            default:
+                started.continuation.yield(())
+                await held.wait()
+                return nil
+            }
+        }, timing: clock.timing)
+        let accumulator = ScanAccumulator()
+        let scan = Task {
+            await phase.execute(context: context, accumulator: accumulator) { value in
+                if value > 0.3, value < 0.4 { buffered.continuation.yield(()) }
+            }
+        }
+        #expect(await signals(8, from: started.stream))
+        #expect(await signals(1, from: buffered.stream))
+        clock.expireBudget()
+        #expect(await published(earlyIP, in: accumulator))
+
+        let entered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let releaseActor = DispatchSemaphore(value: 0)
+        let blocker = Task {
+            await holdTurn(on: accumulator, entered: entered.continuation, until: releaseActor, timeout: .seconds(8))
+        }
+        let actorHeld = await signals(1, from: entered.stream)
+        if actorHeld {
+            await empty.release()
+            #expect(await signals(1, from: refilled.stream, within: .seconds(2)),
+                    "the empty reply must refill before the accumulator is released")
+        } else {
+            Issue.record("the accumulator turn was not held")
+        }
+        scan.cancel()
+        releaseActor.signal()
+        #expect(await blocker.value)
+        await empty.release()
+        await held.release()
+        await scan.value
+    }
+
+    @Test("The last address before cutoff survives interruption with and without a delayed checkpoint", arguments: [false, true])
+    func preCutoffReplySurvivesInterruption(checkpointDelayed: Bool) async {
+        let checkpoint = HeldBonjourReply()
+        let clock = BonjourTestClock(checkpointGate: checkpointDelayed ? checkpoint : nil)
+        let early = HeldBonjourReply()
+        let empty = HeldBonjourReply()
+        let held = HeldBonjourReply()
+        let started = AsyncStream<Void>.makeStream()
+        let buffered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let phase = makeOfflinePhase(services: services(["Before cutoff", "Empty", "Held"]), resolver: { service in
+            started.continuation.yield(())
+            switch service.name {
+            case "Before cutoff":
+                await early.wait()
+                return BonjourResolution(hostTarget: earlyIP, port: 80)
+            case "Empty":
+                await empty.wait()
+                return nil
+            default:
+                await held.wait()
+                return nil
+            }
+        }, timing: clock.timing)
+        let accumulator = ScanAccumulator()
+        let scan = Task {
+            await phase.execute(context: context, accumulator: accumulator) { value in
+                if value > 0.3, value < 0.6 { buffered.continuation.yield(()) }
+            }
+        }
+        #expect(await signals(3, from: started.stream))
+        clock.advance(by: .milliseconds(7750))
+        await early.release()
+        #expect(await signals(1, from: buffered.stream))
+        #expect(await accumulator.isEmpty)
+        clock.expireBudget()
+        if checkpointDelayed { await empty.release() }
+        #expect(await published(earlyIP, in: accumulator),
+                "the checkpoint or the empty reply must publish the unadmitted device")
+
+        scan.cancel()
+        await checkpoint.release()
+        await empty.release()
+        await held.release()
+        await scan.value
+        #expect(await accumulator.snapshot().map(\.ipAddress) == [earlyIP])
+    }
+
+    @Test("A late nonempty reply publishes between two empty completions")
+    func nonemptyReplyPublishesBetweenEmptyReplies() async {
+        let clock = BonjourTestClock()
+        let before = HeldBonjourReply()
+        let late = HeldBonjourReply()
+        let after = HeldBonjourReply()
+        let held = HeldBonjourReply()
+        let started = AsyncStream<Void>.makeStream()
+        let firstEmpty = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let secondEmpty = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let phase = makeOfflinePhase(services: services(["Empty before", "Late", "Empty after", "Held"]), resolver: { service in
+            started.continuation.yield(())
+            switch service.name {
+            case "Empty before": await before.wait()
+            case "Late":
+                await late.wait()
+                return BonjourResolution(hostTarget: lateIP, port: 80)
+            case "Empty after": await after.wait()
+            default: await held.wait()
+            }
+            return nil
+        }, timing: clock.timing)
+        let accumulator = ScanAccumulator()
+        let scan = Task {
+            await phase.execute(context: context, accumulator: accumulator) { value in
+                if (0.4..<0.5).contains(value) { firstEmpty.continuation.yield(()) }
+                if (0.7..<0.8).contains(value) { secondEmpty.continuation.yield(()) }
+            }
+        }
+        #expect(await signals(4, from: started.stream))
+        clock.expireBudget()
+        await before.release()
+        #expect(await signals(1, from: firstEmpty.stream))
+        await late.release()
+        #expect(await published(lateIP, in: accumulator))
+        await after.release()
+        #expect(await signals(1, from: secondEmpty.stream))
+
+        scan.cancel()
+        await held.release()
+        await scan.value
+        #expect(await accumulator.snapshot().map(\.ipAddress) == [lateIP])
+    }
+}
+
 // Observe the checkpoint's actual suspension at the occupied accumulator. Checking
 // only that its clock woke would leave a race with the snapshot read before the call.
 private final class CheckpointTurnExecutor: TaskExecutor, Sendable {
