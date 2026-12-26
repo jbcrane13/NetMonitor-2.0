@@ -42,7 +42,7 @@ final class DNSLookupToolViewModel {
             do {
                 let output = try await runner.run(
                     "/usr/bin/dig",
-                    arguments: ["+noall", "+answer", "+comments", recordType.rawValue, hostname],
+                    arguments: ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline", recordType.rawValue, hostname],
                     timeout: 10
                 )
                 // A lookup dismissed after the runner settled its result writes nothing (#856).

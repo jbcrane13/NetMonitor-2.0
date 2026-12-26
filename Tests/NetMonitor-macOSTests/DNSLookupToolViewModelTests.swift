@@ -24,7 +24,8 @@ struct DNSLookupToolViewModelTests {
 
         await tool.lookup(hostname: "example.com", recordType: .mx)?.value
 
-        let call = MockCommandRunner.Call(executable: dig, arguments: ["+noall", "+answer", "+comments", "MX", "example.com"], timeout: 10)
+        let format = ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline"]
+        let call = MockCommandRunner.Call(executable: dig, arguments: format + ["MX", "example.com"], timeout: 10)
         #expect(await commands.calls == [call])
         #expect(tool.results == ["10 mail.example.com.", "20 backup.example.com."])
         #expect(tool.errorMessage == nil)

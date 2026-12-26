@@ -18,6 +18,9 @@ struct DNSLookupReplyStatusTests {
     private let dig = "/usr/bin/dig"
     private let host = "host.example.test"
 
+    /// Every part of the answer lines is pinned, whatever the user's `~/.digrc` says.
+    private let format = ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline"]
+
     private func runner(_ reply: DigReply) -> MockCommandRunner {
         MockCommandRunner([dig: MockCommandRunner.output(reply.full)])
     }
@@ -31,7 +34,7 @@ struct DNSLookupReplyStatusTests {
 
         #expect(tool.results == reply.short.split(separator: "\n").map(String.init))
         #expect(tool.errorMessage == nil)
-        let asked = ["+noall", "+answer", "+comments", reply.type.rawValue, host]
+        let asked = format + [reply.type.rawValue, host]
         #expect(await commands.calls == [MockCommandRunner.Call(executable: dig, arguments: asked, timeout: 10)])
     }
 
@@ -78,7 +81,7 @@ struct DNSLookupReplyStatusTests {
         try await HostedWindow.waitUntil("the refusal is on screen") { hosted.text("dns_label_error") != nil }
 
         #expect(hosted.text("dns_label_error") == "The DNS server refused the request (REFUSED).")
-        let asked = ["+noall", "+answer", "+comments", "A", host]
+        let asked = format + ["A", host]
         #expect(await commands.calls.first?.arguments == asked)
     }
 
