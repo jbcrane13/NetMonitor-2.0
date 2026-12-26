@@ -12,19 +12,32 @@ import Testing
 struct BrowserStartTests {
     /// A browser for the Mac whose real `NWBrowser`s are kept, never started, so a test can call
     /// their handlers as the system would.
+    /// What the browser asked for. Apart from `Phone`, so the maker closure needn't capture it.
     @MainActor
-    private final class Phone {
+    private final class Shelf {
         var made: [NWBrowser] = []
         var fakes: [HeldBrowser] = []
+    }
+
+    @MainActor
+    private final class Phone {
+        private let shelf = Shelf()
         var browser: MacBrowser?
-        private let held: Bool
+
+        var made: [NWBrowser] {
+            shelf.made
+        }
+
+        var fakes: [HeldBrowser] {
+            shelf.fakes
+        }
 
         init(held: Bool = false) {
-            self.held = held
-            browser = MacBrowser { [unowned self] real in
-                made.append(real)
-                fakes.append(HeldBrowser(held: held, after: fakes.last))
-                return fakes[fakes.count - 1]
+            browser = MacBrowser { [shelf] real in
+                shelf.made.append(real)
+                let fake = HeldBrowser(held: held, after: shelf.fakes.last)
+                shelf.fakes.append(fake)
+                return fake
             }
         }
 
