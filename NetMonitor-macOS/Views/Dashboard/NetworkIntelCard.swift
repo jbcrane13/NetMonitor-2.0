@@ -38,13 +38,13 @@ struct NetworkIntelCard: View {
             } else {
                 // Connection stats grid
                 HStack(spacing: 0) {
-                    statTile(value: "\(viewModel.counts.active)", label: "ACTIVE", color: MacTheme.Colors.info)
+                    statTile(value: viewModel.counts?.active, label: "ACTIVE", color: MacTheme.Colors.info)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(viewModel.counts.established)", label: "ESTABLISHED", color: MacTheme.Colors.success)
+                    statTile(value: viewModel.counts?.established, label: "ESTABLISHED", color: MacTheme.Colors.success)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(viewModel.counts.listening)", label: "LISTENING", color: MacTheme.Colors.warning)
+                    statTile(value: viewModel.counts?.listening, label: "LISTENING", color: MacTheme.Colors.warning)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(viewModel.counts.timeWait)", label: "TIME_WAIT", color: MacTheme.Colors.textSecondary)
+                    statTile(value: viewModel.counts?.timeWait, label: "TIME_WAIT", color: MacTheme.Colors.textSecondary)
                 }
                 .padding(.vertical, 4)
                 .background(MacTheme.Colors.chartSurfaceShallow, in: RoundedRectangle(cornerRadius: 6))
@@ -101,9 +101,9 @@ struct NetworkIntelCard: View {
 
     // MARK: - Sub-views
 
-    private func statTile(value: String, label: String, color: Color) -> some View {
+    private func statTile(value: Int?, label: String, color: Color) -> some View {
         VStack(spacing: 2) {
-            Text(value)
+            Text(value.map { "\($0)" } ?? "—")
                 .font(.system(size: 16, weight: .bold, design: .monospaced))
                 .foregroundStyle(color)
             Text(label)

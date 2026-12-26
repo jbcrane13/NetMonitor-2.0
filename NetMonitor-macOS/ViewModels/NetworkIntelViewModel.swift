@@ -52,7 +52,8 @@ final class NetworkIntelViewModel {
         }
     }
 
-    private(set) var counts = ConnectionCounts()
+    /// Nil when netstat printed nothing, so the counts are unknown (#855).
+    private(set) var counts: ConnectionCounts? = ConnectionCounts()
     private(set) var dnsLatencyMs: Double?
     private(set) var dnsResolver = "—"
     private(set) var recentEvents: [NetEvent] = []
@@ -94,7 +95,8 @@ final class NetworkIntelViewModel {
         guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5) else {
             return
         }
-        counts = Self.connectionCounts(netstat: result.stdout)
+        let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        counts = output.isEmpty ? nil : Self.connectionCounts(netstat: output)
     }
 
     static func connectionCounts(netstat output: String) -> ConnectionCounts {
@@ -140,7 +142,8 @@ final class NetworkIntelViewModel {
 
     // MARK: - Events
 
-    static func events(counts: ConnectionCounts, dnsLatencyMs: Double?, time: String) -> [NetEvent] {
+    static func events(counts known: ConnectionCounts?, dnsLatencyMs: Double?, time: String) -> [NetEvent] {
+        let counts = known ?? ConnectionCounts()
         var events: [NetEvent] = []
 
         if counts.established > 50 {
@@ -155,7 +158,9 @@ final class NetworkIntelViewModel {
             events.append(NetEvent(icon: "exclamationmark.circle", text: "DNS latency elevated: \(Int(ms))ms", time: time, severity: .warning))
         }
 
-        if events.isEmpty {
+        if known == nil {
+            events.append(NetEvent(icon: "questionmark.circle", text: "Connection counts unavailable", time: time, severity: .neutral))
+        } else if events.isEmpty {
             events.append(NetEvent(icon: "checkmark.shield", text: "All systems nominal", time: time, severity: .success))
         }
 

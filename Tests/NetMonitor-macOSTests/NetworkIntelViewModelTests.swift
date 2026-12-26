@@ -90,7 +90,32 @@ struct NetworkIntelViewModelTests {
         await commands.answer(netstat, with: nil)
         await card.update()
 
-        #expect(card.counts.active == 6)
+        #expect(card.counts?.active == 6)
+    }
+
+    /// netstat that succeeds and prints nothing told us nothing: not four zeros, not "nominal" (#855).
+    @Test(arguments: ["", "\n"])
+    func anEmptyNetstatReadsAsUnknown(output: String) async {
+        let commands = runner(netstat: connections)
+        let card = viewModel(commands, resolver: nil)
+        await card.update()
+
+        await commands.answer(netstat, with: MockCommandRunner.output(output))
+        await card.update()
+
+        #expect(card.counts == nil)
+        #expect(card.recentEvents.map(\.text) == ["Connection counts unavailable"])
+        #expect(card.recentEvents.map(\.severity) == [.neutral])
+    }
+
+    /// Headers and no connections is a real zero.
+    @Test func aNetstatWithNoConnectionsCountsZero() async {
+        let card = viewModel(runner(netstat: "Active Internet connections\nProto Recv-Q Send-Q  Local Address\n"), resolver: nil)
+
+        await card.update()
+
+        #expect(card.counts == .init())
+        #expect(card.recentEvents.map(\.text) == ["All systems nominal"])
     }
 
     @Test func resolverIsTheFirstNameserverAndStaysWhenNoneIsListed() async {
