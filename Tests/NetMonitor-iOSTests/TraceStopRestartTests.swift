@@ -51,10 +51,11 @@ private func hop(_ number: Int) -> TracerouteHop {
     TracerouteHop(hopNumber: number, ipAddress: nil, isTimeout: true)
 }
 
-/// Lets every task that is ready on the main actor run.
+/// Waits for the service to have been asked for `count` traces, and stops here if it wasn't.
 @MainActor
-private func settle() async {
-    try? await Task.sleep(for: .milliseconds(100))
+private func require(_ count: Int, tracesOn service: HeldTracerouteService) async throws {
+    await waitUntil { service.streams.count >= count }
+    try #require(service.streams.count >= count)
 }
 
 @Suite(.serialized)
@@ -69,19 +70,20 @@ struct TracerouteStopRestartTests {
         return vm
     }
 
-    @Test func aStoppedTraceLeavesTheNextOneRunning() async {
+    @Test func aStoppedTraceLeavesTheNextOneRunning() async throws {
         service.holdsFirst = true
         let vm = makeVM()
         vm.startTrace()
-        await waitUntil { service.hosts.count == 1 }
+        try await require(1, tracesOn: service)
         service.streams[0].yield(hop(9))
         vm.stopTrace()
         vm.host = "second.example"
         vm.startTrace()
-        await waitUntil { service.hosts.count == 2 }
+        try await require(2, tracesOn: service)
         service.release()
+        await waitUntil { service.isOver(0) }
         service.streams[1].yield(hop(1))
-        await settle()
+        await waitUntil { vm.hops.count == 1 }
 
         #expect(vm.isRunning)
         #expect(vm.hops.map(\.hopNumber) == [1])
@@ -90,39 +92,45 @@ struct TracerouteStopRestartTests {
         #expect(log.entries.map(\.target) == ["first.example"])
     }
 
-    @Test func aStopAfterTwoHopsLogsThatTraceOnce() async {
+    @Test func aStopAfterTwoHopsLogsThatTraceOnce() async throws {
         let vm = makeVM()
         vm.startTrace()
-        await waitUntil { service.hosts.count == 1 }
+        try await require(1, tracesOn: service)
         service.streams[0].yield(hop(1))
         service.streams[0].yield(hop(2))
         await waitUntil { vm.hops.count == 2 }
         vm.host = "typed-next.example"
         vm.stopTrace()
         vm.stopTrace()
-        await settle()
-
+        await waitUntil { service.isOver(0) }
         #expect(service.isOver(0))
+        // A second trace's hop arrives after whatever the stopped one's task still had to do.
+        vm.startTrace()
+        try await require(2, tracesOn: service)
+        service.streams[1].yield(hop(1))
+        await waitUntil { vm.hops.count == 1 }
+
         #expect(log.entries.map(\.target) == ["first.example"])
         #expect(log.entries.first?.result == "2 hops")
     }
 
-    @Test func aTraceStoppedBeforeItStartsSendsNothing() async {
+    @Test func aTraceStoppedBeforeItStartsSendsNothing() async throws {
         let vm = makeVM()
         vm.startTrace()
         vm.stopTrace()
         vm.host = "second.example"
         vm.startTrace()
-        await waitUntil { !service.hosts.isEmpty }
-        await settle()
+        try await require(1, tracesOn: service)
+        service.streams[0].yield(hop(1))
+        await waitUntil { vm.hops.count == 1 }
 
         #expect(service.hosts == ["second.example"])
     }
 
-    @Test func aFinishedTraceLogsTheHostItStartedWith() async {
+    @Test func aFinishedTraceLogsTheHostItStartedWith() async throws {
         let vm = makeVM()
         vm.startTrace()
-        await waitUntil { service.hosts.count == 1 }
+        try await require(1, tracesOn: service)
         vm.host = "typed-next.example"
         service.streams[0].yield(hop(1))
         service.streams[0].finish()
@@ -144,19 +152,20 @@ struct GeoTraceStopRestartTests {
         return vm
     }
 
-    @Test func aStoppedTraceLeavesTheNextOneRunning() async {
+    @Test func aStoppedTraceLeavesTheNextOneRunning() async throws {
         service.holdsFirst = true
         let vm = makeVM()
         vm.startTrace()
-        await waitUntil { service.hosts.count == 1 }
+        try await require(1, tracesOn: service)
         service.streams[0].yield(hop(9))
         vm.stopTrace()
         vm.host = "second.example"
         vm.startTrace()
-        await waitUntil { service.hosts.count == 2 }
+        try await require(2, tracesOn: service)
         service.release()
+        await waitUntil { service.isOver(0) }
         service.streams[1].yield(hop(1))
-        await settle()
+        await waitUntil { vm.hops.count == 1 }
 
         #expect(vm.isRunning)
         #expect(vm.hops.map(\.hop.hopNumber) == [1])
@@ -165,31 +174,37 @@ struct GeoTraceStopRestartTests {
         #expect(log.entries.map(\.target) == ["first.example"])
     }
 
-    @Test func aStopAfterTwoHopsLogsThatTraceOnce() async {
+    @Test func aStopAfterTwoHopsLogsThatTraceOnce() async throws {
         let vm = makeVM()
         vm.startTrace()
-        await waitUntil { service.hosts.count == 1 }
+        try await require(1, tracesOn: service)
         service.streams[0].yield(hop(1))
         service.streams[0].yield(hop(2))
         await waitUntil { vm.hops.count == 2 }
         vm.host = "typed-next.example"
         vm.stopTrace()
         vm.stopTrace()
-        await settle()
-
+        await waitUntil { service.isOver(0) }
         #expect(service.isOver(0))
+        // A second trace's hop arrives after whatever the stopped one's task still had to do.
+        vm.startTrace()
+        try await require(2, tracesOn: service)
+        service.streams[1].yield(hop(1))
+        await waitUntil { vm.hops.count == 1 }
+
         #expect(log.entries.map(\.target) == ["first.example"])
         #expect(log.entries.first?.result == "2 hops")
     }
 
-    @Test func aTraceStoppedBeforeItStartsSendsNothing() async {
+    @Test func aTraceStoppedBeforeItStartsSendsNothing() async throws {
         let vm = makeVM()
         vm.startTrace()
         vm.stopTrace()
         vm.host = "second.example"
         vm.startTrace()
-        await waitUntil { !service.hosts.isEmpty }
-        await settle()
+        try await require(1, tracesOn: service)
+        service.streams[0].yield(hop(1))
+        await waitUntil { vm.hops.count == 1 }
 
         #expect(service.hosts == ["second.example"])
     }
