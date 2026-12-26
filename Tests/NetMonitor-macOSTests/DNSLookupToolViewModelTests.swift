@@ -121,15 +121,22 @@ struct DNSLookupToolViewModelTests {
     // MARK: - A dismissed lookup writes nothing (#856)
 
     @Test(arguments: [true, false])
-    func aDismissedLookupLeavesTheStateAlone(succeeds: Bool) async {
+    func aDismissedLookupLeavesTheStateAlone(succeeds: Bool) async throws {
         let held = HeldRunner(output: succeeds ? MockCommandRunner.output("192.0.2.1\n") : nil)
         let tool = DNSLookupToolViewModel(makeRunner: { held })
         let task = tool.lookup(hostname: "example.com", recordType: .a)
 
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !held.isHolding, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let reached = await held.isHolding
         tool.cancel()
+        // Before any failure can return: no call is left suspended, now or later.
         await held.deliver()
         await task?.value
 
+        #expect(reached, "the lookup never reached the runner")
         #expect(tool.results.isEmpty)
         #expect(tool.errorMessage == nil)
         #expect(!tool.isRunning)
@@ -140,7 +147,7 @@ struct DNSLookupToolViewModelTests {
 /// has already decided on a result by the time the view is dismissed. Nil output throws.
 private actor HeldRunner: CommandRunning {
     private let output: CommandOutput?
-    private var waiter: CheckedContinuation<Void, Never>?
+    private var call: CheckedContinuation<Void, Never>?
     private var delivered = false
 
     init(output: CommandOutput?) {
@@ -149,15 +156,21 @@ private actor HeldRunner: CommandRunning {
 
     func run(_ executable: String, arguments _: [String], timeout _: TimeInterval) async throws -> CommandOutput {
         if !delivered {
-            await withCheckedContinuation { waiter = $0 }
+            await withCheckedContinuation { call = $0 }
         }
         guard let output else { throw ToolError.commandNotFound(executable) }
         return output
     }
 
+    /// True once `run` is suspended: a cancel from then on is too late to stop the call.
+    var isHolding: Bool {
+        call != nil
+    }
+
+    /// Answers the held call, and lets a later one straight through.
     func deliver() {
         delivered = true
-        waiter?.resume()
-        waiter = nil
+        call?.resume()
+        call = nil
     }
 }
