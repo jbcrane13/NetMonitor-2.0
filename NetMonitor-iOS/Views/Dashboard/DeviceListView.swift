@@ -18,7 +18,8 @@ struct DeviceListView: View {
     let networkID: UUID?
     let isScanning: Bool
     /// The network's saved devices, paged by device (#594).
-    @State private var saved = SavedDeviceRows()
+    @State private var saved = SavedDeviceRows(reportsFetchErrors: true)
+    @Environment(\.modelContext) private var modelContext
     @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
     /// The connected Mac's inventory, computed once per change (#585).
     @Environment(MacInventoryModel.self) private var inventoryModel: MacInventoryModel?
@@ -43,7 +44,11 @@ struct DeviceListView: View {
             presence: presence, overlay: inventoryModel?.overlay ?? .none
         )
         ScrollView {
-            if saved.isLoaded, list.entries.isEmpty, list.pastCount == 0, !isScanning {
+            if saved.loadFailed, list.entries.isEmpty, list.pastCount == 0, !isScanning {
+                ContentUnavailableView { Label("Couldn't load devices", systemImage: "exclamationmark.triangle") } actions: {
+                    Button("Retry") { saved.refresh(network: networkID, in: modelContext) }.accessibilityIdentifier("deviceList_button_retry")
+                }.accessibilityElement(children: .contain).accessibilityIdentifier("deviceList_error_loadFailed")
+            } else if saved.isLoaded, list.entries.isEmpty, list.pastCount == 0, !isScanning {
                 ContentUnavailableView(
                     "No Devices Found",
                     systemImage: "network.slash",

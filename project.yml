@@ -325,6 +325,7 @@ targets:
       - path: Tests/NetMonitor-macOSTests
       - path: Packages/NetMonitorCore/Tests/NetMonitorCoreTests/Helpers/MockInsightService.swift
       - path: Tests/Shared/StoreDump.swift
+      - path: Tests/Shared/DeviceReadFixture.swift
     settings:
       base:
         DEVELOPMENT_TEAM: 32XZRDTGK3
@@ -342,6 +343,7 @@ targets:
       - path: Tests/NetMonitor-iOSTests
       - path: Packages/NetMonitorCore/Tests/NetMonitorCoreTests/Helpers/MockInsightService.swift
       - path: Tests/Shared/StoreDump.swift
+      - path: Tests/Shared/DeviceReadFixture.swift
     settings:
       base:
         DEVELOPMENT_TEAM: 32XZRDTGK3
