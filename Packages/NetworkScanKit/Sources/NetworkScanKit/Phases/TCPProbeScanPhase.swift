@@ -49,27 +49,34 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         _ interface: NWInterface.InterfaceType?
     ) async -> Double?
 
+    /// One TCP connect of the sweep of unlisted hosts, its wait for a connection slot included.
+    typealias SweepConnect = @Sendable (String, UInt16, Duration, NWInterface.InterfaceType?) async -> PortProbeOutcome
+
     /// How long the latency pass may run.
     private let latencyPassBudget: Duration
     private let budget: ConnectionBudget
     private let timedConnect: TimedConnect
+    private let sweepConnect: SweepConnect
 
     public init(maxConcurrentHosts: Int = 40) {
         self.init(maxConcurrentHosts: maxConcurrentHosts, timedConnect: Self.singlePortLatencyProbe)
     }
 
     /// Test seam: replaces the timed connect used on already-known devices and in the latency
-    /// pass, the connection budget those connects draw on, and the pass's time budget.
+    /// pass, the connection budget those connects draw on, the pass's time budget, and the
+    /// sweep's connect.
     init(
         maxConcurrentHosts: Int = 40,
         latencyPassBudget: Duration = .seconds(10),
         budget: ConnectionBudget = .shared,
+        sweepConnect: @escaping SweepConnect = Self.probePort,
         timedConnect: @escaping TimedConnect
     ) {
         self.maxConcurrentHosts = maxConcurrentHosts
         self.latencyPassBudget = latencyPassBudget
         self.budget = budget
         self.timedConnect = timedConnect
+        self.sweepConnect = sweepConnect
     }
 
     public func execute(
@@ -152,7 +159,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let started = ContinuousClock.now
 
         await forEachBounded(hostsToProbe, limit: concurrencyLimit, operation: { ip in
-            await Self.probeHost(ip, tracker: tracker, requiredInterfaceType: context.requiredInterfaceType)
+            await probeHost(ip, tracker: tracker, requiredInterfaceType: context.requiredInterfaceType)
         }, onResult: { host in
             scannedCount += 1
 
@@ -191,18 +198,18 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     }
 
     /// Probe a host with staged port groups, using adaptive timeouts from the RTT tracker.
-    private static func probeHost(
+    private func probeHost(
         _ ip: String,
         tracker: RTTTracker,
         requiredInterfaceType: NWInterface.InterfaceType?
     ) async -> AnsweredHost? {
         guard !Task.isCancelled else { return nil }
-        let primaryTimeoutMs = await tracker.adaptiveTimeout(base: basePrimaryTimeout)
+        let primaryTimeoutMs = await tracker.adaptiveTimeout(base: Self.basePrimaryTimeout)
         let primaryResult = await probePortGroup(
             ip: ip,
-            ports: primaryProbePorts,
+            ports: Self.primaryProbePorts,
             timeout: .milliseconds(primaryTimeoutMs),
-            maxConcurrentPorts: maxConcurrentPortProbes,
+            maxConcurrentPorts: Self.maxConcurrentPortProbes,
             tracker: tracker,
             requiredInterfaceType: requiredInterfaceType
         )
@@ -216,12 +223,12 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        let secondaryTimeoutMs = await tracker.adaptiveTimeout(base: baseSecondaryTimeout)
+        let secondaryTimeoutMs = await tracker.adaptiveTimeout(base: Self.baseSecondaryTimeout)
         let secondaryResult = await probePortGroup(
             ip: ip,
-            ports: secondaryProbePorts,
+            ports: Self.secondaryProbePorts,
             timeout: .milliseconds(secondaryTimeoutMs),
-            maxConcurrentPorts: maxConcurrentPortProbes,
+            maxConcurrentPorts: Self.maxConcurrentPortProbes,
             tracker: tracker,
             requiredInterfaceType: requiredInterfaceType
         )
@@ -233,7 +240,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         return nil
     }
 
-    private static func probePortGroup(
+    private func probePortGroup(
         ip: String,
         ports: [UInt16],
         timeout: Duration,
@@ -251,7 +258,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             while pending < maxConcurrentPorts, let port = iterator.next() {
                 pending += 1
                 group.addTask {
-                    await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
+                    await (port, sweepConnect(ip, port, timeout, requiredInterfaceType))
                 }
             }
 
@@ -281,7 +288,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 if let port = iterator.next() {
                     pending += 1
                     group.addTask {
-                        await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
+                        await (port, sweepConnect(ip, port, timeout, requiredInterfaceType))
                     }
                 }
             }
