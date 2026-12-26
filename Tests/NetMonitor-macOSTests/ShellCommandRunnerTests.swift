@@ -268,8 +268,6 @@ struct ShellCommandRunnerTests {
 
         #expect(FileManager.default.createFile(atPath: release.path, contents: nil))
         try await waitUntil("the timed-out command never ended") { kill(old, 0) != 0 }
-        // Room for its termination handler, which runs just after the exit.
-        try await Task.sleep(for: .milliseconds(500))
         let cancelled = ContinuousClock.now
         await runner.cancel()
 
@@ -279,14 +277,6 @@ struct ShellCommandRunnerTests {
             if case ToolError.cancelled = error { true } else { false }
         }
         #expect(ContinuousClock.now - cancelled < .seconds(5))
-    }
-
-    private func waitUntil(_ what: Comment, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(condition(), what)
     }
 
     // MARK: - ToolError descriptions
@@ -337,5 +327,176 @@ struct ShellCommandRunnerTests {
         #expect(output.stderr == "err")
         #expect(output.exitCode == 42)
         #expect(output.duration == 1.5)
+    }
+}
+
+// MARK: - Cancelling
+
+extension ShellCommandRunnerTests {
+
+    // MARK: - One run's cancelling leaves the others alone
+
+    /// A shell script started in its own task; returns once the script has created its marker.
+    private func started(
+        _ script: String, on runner: ShellCommandRunner
+    ) async throws -> Task<CommandOutput, Error> {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let task = Task {
+            try await runner.run("/bin/sh", arguments: ["-c", "touch \"$1\"; \(script)", "sh", marker], timeout: 30)
+        }
+        try await waitUntil("the command never started") { FileManager.default.fileExists(atPath: marker) }
+        try? FileManager.default.removeItem(atPath: marker)
+        return task
+    }
+
+    private func expectCancelled(_ task: Task<CommandOutput, Error>, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await #expect(sourceLocation: sourceLocation) {
+            try await task.value
+        } throws: { error in
+            if case ToolError.cancelled = error { true } else { false }
+        }
+    }
+
+    @Test("A retry during a cancelled run's drain gets no truncated success", .timeLimit(.minutes(1)))
+    func retryDuringACancelledDrain() async throws {
+        let runner = ShellCommandRunner()
+        for _ in 0 ..< 20 {
+            // The shell exits at once; its child keeps the pipe open, so the run is still draining.
+            let first = try await started("echo partial; /bin/sleep 5 &", on: runner)
+            try await Task.sleep(for: .milliseconds(100))
+            first.cancel()
+            let retry = Task { try await runner.run("/bin/echo", arguments: ["retry"]) }
+
+            await expectCancelled(first)
+            #expect(try await retry.value.stdout == "retry\n")
+        }
+    }
+
+    @Test("Cancelling one task ends only its own command", .timeLimit(.minutes(1)))
+    func cancellingATaskLeavesTheOtherRunAlone() async throws {
+        let runner = ShellCommandRunner()
+        let first = try await started("exec /bin/sleep 20", on: runner)
+        let second = try await started("/bin/sleep 1; echo second", on: runner)
+        let start = ContinuousClock.now
+
+        first.cancel()
+
+        await expectCancelled(first)
+        #expect(try await second.value.stdout == "second\n")
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test("Cancelling the runner stops its newest run", .timeLimit(.minutes(1)))
+    func cancellingTheRunnerStopsTheNewestRun() async throws {
+        let runner = ShellCommandRunner()
+        let first = try await started("/bin/sleep 1; echo first", on: runner)
+        let second = try await started("exec /bin/sleep 20", on: runner)
+
+        await runner.cancel()
+
+        await expectCancelled(second)
+        #expect(try await first.value.stdout == "first\n")
+    }
+
+    @Test("An older run finishing leaves the newer one cancellable", .timeLimit(.minutes(1)))
+    func olderRunFinishingKeepsTheNewerCancellable() async throws {
+        let runner = ShellCommandRunner()
+        let first = try await started("/bin/sleep 0.3", on: runner)
+        let second = try await started("exec /bin/sleep 20", on: runner)
+        _ = try await first.value
+        let start = ContinuousClock.now
+
+        await runner.cancel()
+
+        await expectCancelled(second)
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test("Cancelling the runner ends a run held open by a child as cancelled", .timeLimit(.minutes(1)))
+    func cancellingTheRunnerWithAHeldPipe() async throws {
+        let runner = ShellCommandRunner()
+        let run = try await started("/bin/sleep 5 &", on: runner)
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+
+        await runner.cancel()
+
+        await expectCancelled(run)
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    @Test("A task cancelled before the run starts launches nothing", .timeLimit(.minutes(1)))
+    func taskCancelledBeforeTheRun() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let task = Task {
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return try await ShellCommandRunner().run("/usr/bin/touch", arguments: [marker])
+        }
+        task.cancel()
+
+        await expectCancelled(task)
+        #expect(!FileManager.default.fileExists(atPath: marker))
+    }
+
+    @Test("A run that never launches leaves the running one cancellable", .timeLimit(.minutes(1)))
+    func unlaunchedRunLeavesTheRunningOneCancellable() async throws {
+        let runner = ShellCommandRunner()
+        let running = try await started("exec /bin/sleep 20", on: runner)
+        let cancelledEarly = Task {
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return try await runner.run("/bin/echo", arguments: ["never"])
+        }
+        cancelledEarly.cancel()
+        await expectCancelled(cancelledEarly)
+        // A directory passes the exists check and fails to launch.
+        _ = try? await runner.run("/bin", arguments: [])
+        let start = ContinuousClock.now
+
+        await runner.cancel()
+
+        await expectCancelled(running)
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test("Cancelling the runner stops a stream", .timeLimit(.minutes(1)))
+    func cancellingTheRunnerStopsAStream() async {
+        let runner = ShellCommandRunner()
+        let lines = await runner.stream("/bin/sh", arguments: ["-c", "echo first; exec /bin/sleep 20"])
+        let start = ContinuousClock.now
+
+        await #expect {
+            for try await _ in lines {
+                await runner.cancel()
+            }
+        } throws: { error in
+            if case ToolError.cancelled = error { true } else { false }
+        }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    // MARK: not on cd4592f1
+
+    @Test("A finished run's cancel action isn't kept", .timeLimit(.minutes(1)))
+    func finishedRunKeepsNoCancelAction() async throws {
+        let runner = ShellCommandRunner()
+        _ = try await runner.run("/bin/echo", arguments: ["done"])
+        #expect(await !runner.holdsRunCancel)
+
+        _ = try? await runner.run("/bin/sleep", arguments: ["5"], timeout: 0.2)
+        #expect(await !runner.holdsRunCancel)
+    }
+
+    // MARK: end
+
+    private func waitUntil(_ what: Comment, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition(), what)
     }
 }

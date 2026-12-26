@@ -53,6 +53,9 @@ extension ShellCommandRunner: CommandRunning {}
 actor ShellCommandRunner {
     private var currentProcess: Process?
     private var isCancelled = false
+    /// Cancels the newest `run`, until it finishes; `flag` tells the runs apart.
+    private var currentRun: (flag: ContinuationTracker, cancel: @Sendable () -> Void)?
+    var holdsRunCancel: Bool { currentRun != nil }
 
     /// Run a command and return the full output
     /// - Parameters:
@@ -82,15 +85,24 @@ actor ShellCommandRunner {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        currentProcess = process
-
         // Read both pipes while the process runs: it blocks once one holds 64 KiB (#865).
         let output = PipeReader(stdoutPipe), errors = PipeReader(stderrPipe)
 
+        // This run's own outcome and cancelling: another run on this runner can't touch them.
+        let tracker = ContinuationTracker(), cancelled = ContinuationTracker()
+        let cancelRun: @Sendable () -> Void = {
+            guard !tracker.hasResumed else { return }
+            // Flag first: output cut off by stop() must never read as a result.
+            _ = cancelled.tryResume()
+            if process.isRunning {
+                process.terminate()
+            }
+            output.stop()
+            errors.stop()
+        }
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let tracker = ContinuationTracker()
-
                 // Set up timeout
                 let timeoutTask = Task {
                     try await Task.sleep(for: .seconds(timeout))
@@ -98,6 +110,7 @@ actor ShellCommandRunner {
                         process.terminate()
                         output.stop()
                         errors.stop()
+                        await self.forget(cancelled)
                         continuation.resume(throwing: ToolError.timeout(timeout))
                     }
                 }
@@ -113,11 +126,10 @@ actor ShellCommandRunner {
                         let stdout = await output.text()
                         let stderr = await errors.text()
                         timeoutTask.cancel()
-                        await self?.clearCurrentProcess(ifStill: proc)
 
                         if tracker.tryResume() {
-                            let wasCancelled = await self?.isCancelled ?? false
-                            if wasCancelled {
+                            await self?.forget(cancelled)
+                            if cancelled.hasResumed {
                                 continuation.resume(throwing: ToolError.cancelled)
                             } else {
                                 continuation.resume(returning: CommandOutput(
@@ -133,23 +145,28 @@ actor ShellCommandRunner {
 
                 // Run process
                 do {
+                    if Task.isCancelled {
+                        throw ToolError.cancelled
+                    }
                     try process.run()
+                    // Only a launched run becomes the newest, so a failed or cancelled one
+                    // can't take the running one's place. No await since the launch.
+                    currentProcess = nil
+                    currentRun = (cancelled, cancelRun)
                 } catch {
                     timeoutTask.cancel()
                     output.stop()
                     errors.stop()
                     if tracker.tryResume() {
-                        continuation.resume(throwing: ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription))
+                        let failure = ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription)
+                        continuation.resume(throwing: error as? ToolError ?? failure)
                     }
                     return
                 }
             }
         } onCancel: {
-            Task {
-                await self.cancel()
-                output.stop()
-                errors.stop()
-            }
+            // Through the actor, so it can't land in the middle of the launch.
+            Task { await self.perform(cancelRun) }
         }
     }
 
@@ -230,15 +247,26 @@ actor ShellCommandRunner {
         isCancelled = true
         currentProcess?.terminate()
         currentProcess = nil
+        currentRun?.cancel()
+        currentRun = nil
+    }
+
+    private func perform(_ action: @Sendable () -> Void) {
+        action()
+    }
+
+    private func forget(_ flag: ContinuationTracker) {
+        if currentRun?.flag === flag {
+            currentRun = nil
+        }
     }
 
     private func setCurrentProcess(_ process: Process) {
         currentProcess = process
+        currentRun = nil
     }
 
-    /// A run that timed out ends late, possibly after a retry has taken its place.
-    private func clearCurrentProcess(ifStill process: Process? = nil) {
-        guard process == nil || currentProcess === process else { return }
+    private func clearCurrentProcess() {
         currentProcess = nil
     }
 
