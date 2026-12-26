@@ -27,7 +27,8 @@ typealias BonjourBrowserMaker = @Sendable (String, @escaping @Sendable ([Bonjour
 @MainActor
 @Observable
 public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
-    nonisolated private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
+    nonisolated private static let logger =
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
     public private(set) var discoveredServices: [BonjourService] = []
     public private(set) var isDiscovering: Bool = false
 

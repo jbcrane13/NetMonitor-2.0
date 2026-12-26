@@ -708,7 +708,7 @@ private extension ProDeviceDetailView {
         bonjourScanner.stopDiscovery()
 
         let services = found.sorted()
-        if !Task.isCancelled, !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
+        if !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
             bonjourServices = services
             row.discoveredServices = services
             try? modelContext.save()

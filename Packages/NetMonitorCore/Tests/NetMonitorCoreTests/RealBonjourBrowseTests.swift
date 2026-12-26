@@ -3,9 +3,11 @@ import Foundation
 import Testing
 
 /// #886: one browse against the system's Bonjour service, for a change to how browsers report:
-/// fakes skip the conversion of Apple's results. Off unless asked for. Advertise first:
-/// `dns-sd -R nm-test-886 _http._tcp local 9 model=nm886`, remove it once the file at
-/// `NM_REAL_BROWSE_FOUND` appears, and pass `TEST_RUNNER_NM_REAL_BROWSE_FOUND` to xcodebuild.
+/// fakes skip the conversion of Apple's results. Off unless asked for. Advertise first, under a
+/// made-up host so none of this machine's details go out:
+/// `dns-sd -P nm-test-886 _http._tcp local 9 nm-test-886.local 127.0.0.1 model=nm886`.
+/// Stop it once the file named by `NM_REAL_BROWSE_FOUND` appears. Under xcodebuild, set
+/// `TEST_RUNNER_NM_REAL_BROWSE_FOUND`.
 /// It looks at that one service and records nothing else the browse sees.
 @Suite("Real Bonjour browse")
 @MainActor
