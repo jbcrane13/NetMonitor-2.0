@@ -386,14 +386,14 @@ extension TCPProbeScanPhase {
         return found
     }
 
-    /// Tries once more, with at least the base timeout, the devices that still have no latency:
-    /// fast answers from other devices can shrink the shared timeout below what a slow one needs.
-    /// Ends after ``secondTriesBudget``: a try starts only if its whole timeout still fits.
+    /// Tries once more, with at least the base timeout, the devices that still have no latency: fast answers can
+    /// shrink the shared timeout too far. Ends at a deadline: a try starts only if its whole timeout still fits.
     private func tryAgain(_ ips: [String], tracker: RTTTracker, accumulator: ScanAccumulator, interface: NWInterface.InterfaceType?) async {
         let withoutLatency = await Set(accumulator.ipsWithoutLatency())
         let timeout = await Duration.milliseconds(max(500, tracker.adaptiveTimeout(base: 500)))
         let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
-        let lastStart = ContinuousClock.now + secondTriesBudget - timeout
+        let deadline = ContinuousClock.now + secondTriesBudget
+        let lastStart = deadline - timeout
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 let ipsInTime = ips.lazy.filter(withoutLatency.contains).prefix { _ in ContinuousClock.now <= lastStart }
@@ -401,12 +401,13 @@ extension TCPProbeScanPhase {
                     await quickLatencyProbe(ip: ip, timeout: timeout, lastStart: lastStart, requiredInterfaceType: interface)
                 }, onResult: { host in
                     guard let host else { return }
-                    // Checks for a cancel as it writes, so a try that is cut off changes nothing.
-                    await accumulator.upsertAnsweredDevices { [DiscoveredDevice(ipAddress: host.ip, latency: host.latency, discoveredAt: Date())] }
+                    let device = DiscoveredDevice(ipAddress: host.ip, latency: host.latency, discoveredAt: Date())
+                    // Checks for a cancel and the deadline as it writes: the cancel can arrive after the deadline.
+                    await accumulator.upsertAnsweredDevices { ContinuousClock.now < deadline ? [device] : [] }
                 })
             }
             // Stops the tries still waiting for a connection slot.
-            group.addTask { try? await Task.sleep(until: lastStart + timeout, clock: .continuous) }
+            group.addTask { try? await Task.sleep(until: deadline, clock: .continuous) }
             await group.next()
             group.cancelAll()
         }

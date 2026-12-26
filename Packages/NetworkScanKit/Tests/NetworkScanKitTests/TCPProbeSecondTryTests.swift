@@ -154,11 +154,12 @@ struct TCPProbeSecondTryTests {
 
     // MARK: - Time limit
 
-    @Test("with few devices tried at once, no second try starts once its timeout doesn't fit", .timeLimit(.minutes(1)))
-    func timeLimitWithFewAtOnce() async {
-        let atOnce = ThermalThrottleMonitor.shared.effectiveLimit(from: 4)
-        let fast = Self.fast(30), slow = (1...12).map { "10.0.1.\($0)" }
-        // Tries may start for 3 s, and the first ones take longer than that.
+    // One at a time in the next two: the number at once then doesn't depend on how hot this Mac is.
+
+    @Test("with one device tried at a time, no second try starts once its timeout doesn't fit", .timeLimit(.minutes(1)))
+    func timeLimitWithOneAtATime() async {
+        let fast = Self.fast(30), slow = (1...3).map { "10.0.1.\($0)" }
+        // Tries may start for 3 s, and the first one takes longer than that.
         let network = FakeNetwork(fast: fast, others: Dictionary(uniqueKeysWithValues: slow.map { ($0, 300) })) { ip, timeout in
             if slow.contains(ip), timeout >= .milliseconds(500) {
                 try? await Task.sleep(for: .milliseconds(3100))
@@ -166,39 +167,53 @@ struct TCPProbeSecondTryTests {
         }
         let accumulator = await Self.accumulator(listing: slow)
 
-        await network.run(hosts: fast + slow, accumulator: accumulator, maxConcurrentHosts: 4, secondTriesBudget: .milliseconds(3500))
+        await network.run(hosts: fast + slow, accumulator: accumulator, maxConcurrentHosts: 1, secondTriesBudget: .milliseconds(3500))
 
-        await Self.expectSecondTries([.milliseconds(100), .milliseconds(500)], count: atOnce, of: slow, network, accumulator)
+        await Self.expectOneSecondTry([.milliseconds(100), .milliseconds(500)], of: slow, network, accumulator)
     }
 
     @Test("when the shared timeout has grown to 1 s, a second try starts only if 1 s still fits", .timeLimit(.minutes(1)))
     func timeLimitWithALongTimeout() async {
-        let atOnce = ThermalThrottleMonitor.shared.effectiveLimit(from: 16)
-        let late = (1...3).map { "10.0.2.\($0)" }, fast = Self.fast(30), slow = (1...20).map { "10.0.1.\($0)" }
-        let lateConnects = Counter(), slowConnects = Counter()
-        let accumulator = await Self.accumulator(listing: late + fast + slow)
-        // The late devices start with 500 ms. They answer last: once every slow one has had its
-        // 100 ms and every fast answer is saved, so nothing shrinks the timeout again.
-        let network = FakeNetwork(fast: fast, others: Dictionary(uniqueKeysWithValues: late.map { ($0, 490) })) { ip, timeout in
-            if late.contains(ip) {
-                _ = await lateConnects.increment()
-                _ = await eventually {
-                    let silent = await Set(accumulator.ipsWithoutLatency())
-                    return await slowConnects.value >= slow.count * 4 && silent.isDisjoint(with: fast)
-                }
-            } else if fast.contains(ip) {
-                _ = await eventually { await lateConnects.value >= late.count * 4 }
-            } else if timeout < .milliseconds(500) {
-                _ = await slowConnects.increment()
-            } else {
-                // Tries may start for 3 s, and the first ones take longer than that.
+        // The slow ones have had their 100 ms before the last ones are tried, whose answers use up
+        // the whole timeout each time and so lift it to 1 s.
+        let fast = Self.fast(30), slow = (1...3).map { "10.0.1.\($0)" }, last = (1...8).map { "10.0.2.\($0)" }
+        let network = FakeNetwork(
+            fast: fast, others: Dictionary(uniqueKeysWithValues: last.map { ($0, FakeNetwork.wholeTimeout) })
+        ) { ip, timeout in
+            // Tries may start for 3 s, and the first one takes longer than that.
+            if slow.contains(ip), timeout >= .milliseconds(500) {
                 try? await Task.sleep(for: .milliseconds(3100))
             }
         }
+        let accumulator = await Self.accumulator(listing: slow + last)
 
-        await network.run(hosts: late + fast + slow, accumulator: accumulator, maxConcurrentHosts: 16, secondTriesBudget: .seconds(4))
+        await network.run(hosts: fast + slow + last, accumulator: accumulator, maxConcurrentHosts: 1, secondTriesBudget: .seconds(4))
 
-        await Self.expectSecondTries([.milliseconds(100), .seconds(1)], count: atOnce, of: slow, network, accumulator)
+        await Self.expectOneSecondTry([.milliseconds(100), .seconds(1)], of: slow, network, accumulator)
+    }
+
+    @Test("an answer that comes after the time limit but before the cancel changes nothing", .timeLimit(.minutes(1)))
+    func lateAnswerBeforeTheCancelChangesNothing() async {
+        let fast = Self.fast(30)
+        let secondTryConnects = Counter()
+        // The answer takes as long as the second tries may, so it comes after their deadline. It
+        // blocks the executor's only thread, which then runs all that follows from the answer
+        // before the timer's wake-up, and so before the cancel.
+        let network = FakeNetwork(fast: fast, others: [Self.slow: 300]) { ip, timeout in
+            if ip == Self.slow, timeout >= .milliseconds(500), await secondTryConnects.increment() == 1 {
+                Self.blockThread(seconds: 1.5)
+            }
+        }
+        let accumulator = await Self.accumulator(listing: [Self.slow])
+
+        await withTaskExecutorPreference(OwnWorkFirstExecutor()) {
+            await network.run(hosts: fast + [Self.slow], accumulator: accumulator, secondTriesBudget: .milliseconds(1500))
+        }
+
+        #expect(network.tries(of: Self.slow) == [.milliseconds(100), .milliseconds(500)])
+        let device = await accumulator.device(Self.slow)
+        #expect(device?.latency == nil)
+        #expect(device?.isCached == true)
     }
 
     @Test(
@@ -210,17 +225,22 @@ struct TCPProbeSecondTryTests {
         let slots = ConnectionBudget(limit: 1)
         let holder = SlotHolder(budget: slots)
         let readings = Counter()
+        let (lastReading, reachLastReading) = AsyncStream.makeStream(of: ContinuousClock.Instant.self)
         let fast = Self.fast(3), slow = (1...3).map { "10.0.1.\($0)" }
         let network = FakeNetwork(fast: fast, others: Dictionary(uniqueKeysWithValues: slow.map { ($0, 300) })) { ip, _ in
             if fast.contains(ip), await readings.increment() == fast.count * 3 {
                 await holder.lineUp()
+                reachLastReading.yield(.now)
             }
         }
         let accumulator = await Self.accumulator(listing: slow)
         let ended = Counter()
         let scan = Task {
             await network.run(hosts: fast + slow, accumulator: accumulator, budget: slots, secondTriesBudget: .milliseconds(1500))
+            let end = ContinuousClock.now
+            reachLastReading.finish()
             _ = await ended.increment()
+            return end
         }
 
         if freedTooLate {
@@ -238,9 +258,13 @@ struct TCPProbeSecondTryTests {
         let slotStillHeld = await holder.isHolding
         scan.cancel()
         await holder.letGo()
-        await scan.value
+        let end = await scan.value
+        var iterator = lastReading.makeAsyncIterator()
+        let start = await iterator.next()
 
         #expect(endedInTime, "the phase kept waiting for a connection slot")
+        // The 1.5 s, one timeout, and 2 s for a busy Mac.
+        #expect(start.map { end - $0 } ?? .seconds(60) < .seconds(4))
         #expect(slotStillHeld != freedTooLate)
         for ip in slow {
             await Self.expectUntouched(ip, network, accumulator)
@@ -249,12 +273,12 @@ struct TCPProbeSecondTryTests {
 
     // MARK: - Helpers
 
-    /// `count` of the devices had a second try, whichever they are, and the others are untouched.
-    private static func expectSecondTries(
-        _ timeouts: [Duration], count: Int, of ips: [String], _ network: FakeNetwork, _ accumulator: ScanAccumulator
+    /// One of the devices had a second try, whichever it is, and the others are untouched.
+    private static func expectOneSecondTry(
+        _ timeouts: [Duration], of ips: [String], _ network: FakeNetwork, _ accumulator: ScanAccumulator
     ) async {
         let triedAgain = ips.filter { network.tries(of: $0).count > 1 }
-        #expect(triedAgain.count == count)
+        #expect(triedAgain.count == 1)
         #expect(triedAgain.allSatisfy { network.tries(of: $0) == timeouts })
         for ip in ips where !triedAgain.contains(ip) {
             await expectUntouched(ip, network, accumulator)
@@ -267,6 +291,10 @@ struct TCPProbeSecondTryTests {
         let device = await accumulator.device(ip)
         #expect(device?.latency == nil)
         #expect(device?.isCached == true)
+    }
+
+    private static func blockThread(seconds: TimeInterval) {
+        Thread.sleep(forTimeInterval: seconds)
     }
 
     private static func fast(_ count: Int) -> [String] {
@@ -292,8 +320,33 @@ private extension ScanAccumulator {
     }
 }
 
+/// One thread for a task and its children. What they queue from that thread runs before anything
+/// queued from elsewhere, such as the wake-up of a timer.
+private final class OwnWorkFirstExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "TCPProbeSecondTryTests.executor")
+    private let isOnQueue = DispatchSpecificKey<Bool>()
+    private let jobs = Mutex<(own: [UnownedJob], others: [UnownedJob])>(([], []))
+
+    init() {
+        queue.setSpecific(key: isOnQueue, value: true)
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        let isOwn = DispatchQueue.getSpecific(key: isOnQueue) == true
+        jobs.withLock { isOwn ? $0.own.append(job) : $0.others.append(job) }
+        queue.async {
+            let next = self.jobs.withLock { $0.own.isEmpty ? $0.others.removeFirst() : $0.own.removeFirst() }
+            next.runSynchronously(on: self.asUnownedTaskExecutor())
+        }
+    }
+}
+
 /// Devices that answer on every port after a fixed time. No sockets, and no waiting.
 private final class FakeNetwork: Sendable {
+    /// For a device that always answers just before its timeout, however long that is.
+    static let wholeTimeout = Double.infinity
+
     private let latencies: [String: Double]
     private let beforeAnswer: @Sendable (_ ip: String, _ timeout: Duration) async -> Void
     private let log = Mutex<[(ip: String, timeout: Duration)]>([])
@@ -340,6 +393,8 @@ private final class FakeNetwork: Sendable {
     }
 
     private func answer(_ ip: String, within timeout: Duration) -> Double? {
-        latencies[ip].flatMap { .milliseconds($0) <= timeout ? $0 : nil }
+        guard let latency = latencies[ip] else { return nil }
+        if latency == Self.wholeTimeout { return timeout / .milliseconds(1) }
+        return .milliseconds(latency) <= timeout ? latency : nil
     }
 }
