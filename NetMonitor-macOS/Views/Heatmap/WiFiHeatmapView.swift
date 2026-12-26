@@ -12,10 +12,12 @@ struct WiFiHeatmapView: View {
 
     /// Names access points in the heatmap advisor; a renamed device refreshes it.
     @Query private var devices: [LocalDevice]
-    @State private var viewModel = WiFiHeatmapViewModel()
+    @State var viewModel = WiFiHeatmapViewModel()
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImportOptions = false
     @State private var showBlueprintImporter = false
+    /// Runs the save panel; a test answers for it.
+    var chooseSaveURL: @MainActor (NSSavePanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
 
     var body: some View {
         HSplitView {
@@ -46,8 +48,8 @@ struct WiFiHeatmapView: View {
         .fileImporters(
             showImportSheet: $viewModel.showImportSheet,
             showBlueprintImporter: $showBlueprintImporter,
-            onFileImport: handleFileImport,
-            onBlueprintImport: handleBlueprintImport
+            onFileImport: { handleImport($0, with: viewModel.importFloorPlan) },
+            onBlueprintImport: { handleImport($0, with: viewModel.importBlueprint) }
         )
         .photosPicker(
             isPresented: $viewModel.showPhotoPicker,
@@ -58,27 +60,12 @@ struct WiFiHeatmapView: View {
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
             Task<Void, Never> {
-                await handlePhotoImport(newItem)
+                await viewModel.importPhoto { try await newItem.loadTransferable(type: Data.self) }
             }
             selectedPhotoItem = nil
         }
         .sheet(isPresented: $viewModel.showCalibrationSheet) {
             CalibrationSheet(viewModel: viewModel)
-        }
-        .onOpenURL { url in
-            if url.pathExtension == "netmonblueprint" {
-                let didAccess = url.startAccessingSecurityScopedResource()
-                defer {
-                    if didAccess {
-                        url.stopAccessingSecurityScopedResource()
-                    }
-                }
-                do {
-                    try viewModel.importBlueprint(from: url)
-                } catch {
-                    viewModel.errorMessage = error.localizedDescription
-                }
-            }
         }
         .onChange(of: pendingSurveyURL) { _, _ in
             viewModel.openPendingFile(&pendingSurveyURL)
@@ -111,10 +98,36 @@ struct WiFiHeatmapView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
+        .alert("Save changes to “\(viewModel.surveyProject?.name ?? "")”?", isPresented: isAskingToReplace) {
+            Button("Save…") {
+                let asked = viewModel.requestNumber
+                saveProject()
+                // Cancelled. The question comes back after a failed save, and for a file that came meanwhile.
+                if viewModel.errorMessage == nil, asked == viewModel.requestNumber { viewModel.answerReplacement(replace: false) }
+            }
+            .accessibilityIdentifier("heatmap_button_replaceSave")
+            Button("Don't Save", role: .destructive) { viewModel.answerReplacement(replace: true) }
+                .accessibilityIdentifier("heatmap_button_replaceDiscard")
+            Button("Cancel", role: .cancel) { viewModel.answerReplacement(replace: false) }
+                .accessibilityIdentifier("heatmap_button_replaceCancel")
+        } message: {
+            Text("Opening another file replaces this survey. It has changes you haven't saved.")
+        }
         .onDisappear { viewModel.onDisappear() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Wi-Fi Heatmap")
         .accessibilityIdentifier("screen_heatmap")
+    }
+
+    /// The question waits for the page's own sheets and dialogs, and for the project's save panel (#680).
+    private var isAskingToReplace: Binding<Bool> {
+        Binding(
+            get: {
+                viewModel.waitingReplacement != nil && !viewModel.isSaving && viewModel.errorMessage == nil && !viewModel.showCalibrationSheet
+                    && !viewModel.showImportSheet && !viewModel.showPhotoPicker && !showImportOptions && !showBlueprintImporter
+            },
+            set: { _ in } // The buttons answer.
+        )
     }
 
     // MARK: - Canvas
@@ -192,63 +205,25 @@ struct WiFiHeatmapView: View {
 
     // MARK: - File Handling
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
+    private func handleImport(_ result: Result<[URL], Error>, with load: @escaping @MainActor (URL) throws -> Void) {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            let didAccess = url.startAccessingSecurityScopedResource()
-            defer {
-                if didAccess {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            do {
-                try viewModel.importFloorPlan(from: url)
-            } catch {
-                viewModel.errorMessage = error.localizedDescription
-            }
+            viewModel.open(url, with: load)
         case .failure(let error):
-            viewModel.errorMessage = error.localizedDescription
-        }
-    }
-
-    private func handleBlueprintImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let didAccess = url.startAccessingSecurityScopedResource()
-            defer {
-                if didAccess {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            do {
-                try viewModel.importBlueprint(from: url)
-            } catch {
-                viewModel.errorMessage = error.localizedDescription
-            }
-        case .failure(let error):
-            viewModel.errorMessage = error.localizedDescription
-        }
-    }
-
-    private func handlePhotoImport(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-        let name = "Photo Import"
-        do {
-            try viewModel.importFloorPlan(imageData: data, name: name)
-        } catch {
             viewModel.errorMessage = error.localizedDescription
         }
     }
 
     private func saveProject() {
+        viewModel.isSaving = true
+        defer { viewModel.isSaving = false } // After a save, what waited opens in this turn: no point can come in between.
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "netmonsurvey")].compactMap { $0 }
         panel.nameFieldStringValue = viewModel.surveyProject?.name ?? "Survey"
-        if panel.runModal() == .OK, let url = panel.url {
+        if let url = chooseSaveURL(panel) {
             do {
-                try viewModel.saveProject(to: url)
+                try viewModel.saveProject(to: url, arriving: pendingSurveyURL)
             } catch {
                 viewModel.errorMessage = error.localizedDescription
             }
@@ -260,15 +235,7 @@ struct WiFiHeatmapView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            do {
-                if url.pathExtension == "netmonblueprint" {
-                    try viewModel.importBlueprint(from: url)
-                } else {
-                    try viewModel.loadProject(from: url)
-                }
-            } catch {
-                viewModel.errorMessage = error.localizedDescription
-            }
+            viewModel.open(url, with: viewModel.openFile)
         }
     }
 
@@ -278,11 +245,7 @@ struct WiFiHeatmapView: View {
         panel.canChooseDirectories = false
         panel.message = "Select a .netmonblueprint file exported from the iOS Room Scanner"
         if panel.runModal() == .OK, let url = panel.url {
-            do {
-                try viewModel.importBlueprint(from: url)
-            } catch {
-                viewModel.errorMessage = error.localizedDescription
-            }
+            viewModel.open(url, with: viewModel.importBlueprint)
         }
     }
 
