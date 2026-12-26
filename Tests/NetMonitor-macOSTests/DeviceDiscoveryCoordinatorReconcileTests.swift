@@ -86,6 +86,7 @@ struct DeviceDiscoveryCoordinatorReconcileTests {
             bonjourScanner: BonjourDiscoveryService(),
             // No ambient network: rows use the "no network" scope.
             networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: pipeline ?? { _ in ScanPipeline(steps: []) },
             portChecker: { _, _, _ in false },
             scanHistory: .forTesting(),

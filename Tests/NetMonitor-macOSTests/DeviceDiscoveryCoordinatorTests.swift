@@ -177,7 +177,8 @@ struct DeviceDiscoveryCoordinatorTests {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             // Opts out of enrichment explicitly (E9): a fixture pipeline that ignores
             // `ScanPipelineInputs.standardEnrichmentStep` never invokes `portChecker` or
             // `pingRunner`, so this scan is fully hermetic — no shell-out, no real network.
@@ -258,7 +259,8 @@ struct DeviceDiscoveryCoordinatorTests {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [
                     ScanPipeline.Step(phases: [FixtureSleepingScanPhase()], concurrent: false)
@@ -611,6 +613,7 @@ struct DeviceDiscoveryEnrichmentTests {
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: noAmbientProfileManager,
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [
                     ScanPipeline.Step(phases: [FixtureUpsertScanPhase(box: seedDevices)], concurrent: false),
@@ -676,7 +679,8 @@ struct DeviceDiscoveryEnrichmentTests {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [
                     ScanPipeline.Step(phases: [FixtureUpsertScanPhase(box: seedDevices)], concurrent: false),
@@ -752,6 +756,7 @@ struct DeviceDiscoveryEnrichmentTests {
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: noAmbientProfileManager,
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 let inputs = ScanPipelineInputs(
                     bonjourServiceProvider: { [] },

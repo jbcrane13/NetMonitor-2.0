@@ -287,7 +287,8 @@ struct DeviceDiscoveryNewDeviceHookTests {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [ScanPipeline.Step(phases: [ListUpsertPhase(box: box)], concurrent: false)])
             },
@@ -355,7 +356,7 @@ struct DeviceDiscoveryNewDeviceHookTests {
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
         let context = container.mainContext
-        let profiles = NetworkProfileManager()
+        let profiles = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] })
         let profileID = profiles.activeProfile?.id
         for (ip, status) in [("192.0.2.1", DeviceStatus.cached), ("192.0.2.2", .cached), ("192.0.2.3", .online)] {
             context.insert(LocalDevice(ipAddress: ip, macAddress: "", status: status, networkProfileID: profileID))
@@ -367,6 +368,7 @@ struct DeviceDiscoveryNewDeviceHookTests {
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: profiles,
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [ScanPipeline.Step(phases: [ListUpsertPhase(box: box)], concurrent: false)])
             },
