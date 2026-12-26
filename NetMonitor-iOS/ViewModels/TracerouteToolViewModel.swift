@@ -37,7 +37,7 @@ final class TracerouteToolViewModel {
     private var traceTask: Task<Void, Never>?
 
     init(
-        tracerouteService: any TracerouteServiceProtocol = TracerouteService(),
+        tracerouteService: any TracerouteServiceProtocol = UITestGeoTrace.tracerouteService ?? TracerouteService(),
         initialHost: String? = nil,
         activityLog: ToolActivityLog = .shared
     ) {
@@ -79,24 +79,29 @@ final class TracerouteToolViewModel {
         tracedHost = trimmed
 
         traceTask = Task {
+            // Stopped before it started: nothing is sent.
+            guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(
-                host: host.trimmingCharacters(in: .whitespaces),
+                host: tracedHost,
                 maxHops: maxHops,
                 timeout: nil
             )
 
             for await hop in stream {
+                guard !Task.isCancelled else { break }
                 hops.append(hop)
                 if hops.count >= maxHops {
                     break
                 }
             }
 
+            // A stopped trace was logged by `stopTrace`; what is on screen now may be the next one's (#751).
+            guard !Task.isCancelled else { return }
             isRunning = false
 
             activityLog.add(
                 tool: "Traceroute",
-                target: host,
+                target: tracedHost,
                 result: "\(hops.count) hops",
                 success: !hops.isEmpty
             )
@@ -106,9 +111,8 @@ final class TracerouteToolViewModel {
     func stopTrace() {
         traceTask?.cancel()
         traceTask = nil
-        Task {
-            await tracerouteService.stop()
-        }
+        // Cancelling the task ends this trace only; `stop()` could end the next one (#751).
+        if isRunning { activityLog.add(tool: "Traceroute", target: tracedHost, result: "\(hops.count) hops", success: !hops.isEmpty) }
         isRunning = false
     }
 

@@ -46,9 +46,11 @@ enum UITestGeoTrace {
     final class FakeTraceroute: TracerouteServiceProtocol {
         func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
             AsyncStream { continuation in
-                for hop in UITestGeoTrace.hops {
+                for hop in host.hasPrefix("hold") ? [TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.66")] : UITestGeoTrace.hops {
                     continuation.yield(hop)
                 }
+                // A "hold" host stays running until it is stopped, so a UI test can stop it (#751).
+                if host.hasPrefix("hold") { return }
                 continuation.finish()
             }
         }

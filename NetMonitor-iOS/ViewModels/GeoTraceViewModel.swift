@@ -114,6 +114,8 @@ final class GeoTraceViewModel {
         tracedHost = trimmedHost
 
         traceTask = Task {
+            // Stopped before it started: nothing is sent.
+            guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(host: trimmedHost, maxHops: 30, timeout: nil)
 
             for await hop in stream {
@@ -134,6 +136,8 @@ final class GeoTraceViewModel {
                 }
             }
 
+            // A stopped trace was logged by `stopTrace`; what is on screen now may be the next one's (#751).
+            guard !Task.isCancelled else { return }
             isRunning = false
             activityLog.add(
                 tool: "Geo Trace",
@@ -147,7 +151,8 @@ final class GeoTraceViewModel {
     func stopTrace() {
         traceTask?.cancel()
         traceTask = nil
-        Task { await tracerouteService.stop() }
+        // Cancelling the task ends this trace only; `stop()` could end the next one (#751).
+        if isRunning { activityLog.add(tool: "Geo Trace", target: tracedHost, result: "\(hops.count) hops", success: !hops.isEmpty) }
         isRunning = false
     }
 
