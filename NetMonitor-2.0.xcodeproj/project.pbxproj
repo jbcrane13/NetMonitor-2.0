@@ -552,6 +552,7 @@
 		C14002E15473749A68D1239D /* MacBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFE78C1F67A9AB5870386650 /* MacBrowser.swift */; };
 		C1FE2E51EF14F1CF5DDB86A8 /* LabelValueRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4242598E5085508175C23443 /* LabelValueRow.swift */; };
 		C22CD2C4F138EBB88F30000B /* RateAppService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08548A1C1E2724BA55054DBB /* RateAppService.swift */; };
+		C25E4D0602EEFA69B60BB31D /* ProDeviceDetailView+Ports.swift in Sources */ = {isa = PBXBuildFile; fileRef = F61DFC7281D93C9EA9FB455D /* ProDeviceDetailView+Ports.swift */; };
 		C25F716B54CA12D16EFE75C8 /* DeviceDiscoveryCoordinatorFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = A242FEF3FDE1E77C8561270B /* DeviceDiscoveryCoordinatorFixtures.swift */; };
 		C27D1C5E68E88D4354AA53DC /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F3D104B92118BB96E87C4E1 /* OnboardingView.swift */; };
 		C323E9367B0F864A8517172D /* ISPLookupServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0203A45AF57DA6D9B5EDF5F5 /* ISPLookupServiceTests.swift */; };
@@ -1491,6 +1492,7 @@
 		F5F5B7D3D4459240EB54F9B4 /* AskMacViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskMacViewModel.swift; sourceTree = "<group>"; };
 		F5FB4FB0D3D64F7724CB521D /* PublicIPService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicIPService.swift; sourceTree = "<group>"; };
 		F60F86180BBDA5E9C2473370 /* ShortcutsWiFiProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsWiFiProviderTests.swift; sourceTree = "<group>"; };
+		F61DFC7281D93C9EA9FB455D /* ProDeviceDetailView+Ports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProDeviceDetailView+Ports.swift"; sourceTree = "<group>"; };
 		F6D260F565079AC63677DCB7 /* GeneralSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsView.swift; sourceTree = "<group>"; };
 		F84B2379791919EAF70CBFB5 /* MacOSToolOutcomeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacOSToolOutcomeUITests.swift; sourceTree = "<group>"; };
 		F9745FD9482D4F193CBA93FE /* TracerouteToolViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TracerouteToolViewModel.swift; sourceTree = "<group>"; };
@@ -1863,6 +1865,7 @@
 				46BBB08BF4ADF98EC6F7E0D0 /* DeviceNotesCard.swift */,
 				F20411F8F70463985233E688 /* NetworkIdentityCard.swift */,
 				5E860F3EF10679F1668E178B /* ProDeviceDetailView.swift */,
+				F61DFC7281D93C9EA9FB455D /* ProDeviceDetailView+Ports.swift */,
 				C6FE541A23CE7784745B9EBA /* ProModeRowView.swift */,
 			);
 			path = Devices;
@@ -3171,6 +3174,7 @@
 				B90A3DA2C8AC570A246AC885 /* PortScannerToolView.swift in Sources */,
 				6CF1E14F84CC3C0FD7A7905F /* PresenceViews.swift in Sources */,
 				40F4B26744E22BB9A735228A /* PreviewContainer.swift in Sources */,
+				C25E4D0602EEFA69B60BB31D /* ProDeviceDetailView+Ports.swift in Sources */,
 				D0CD37E8D9B698772C9ED7FA /* ProDeviceDetailView.swift in Sources */,
 				56BE0732C5AEF012678BEF86 /* ProModeRowView.swift in Sources */,
 				7C15E30650A9210433ED8208 /* QuickJumpSheet.swift in Sources */,
