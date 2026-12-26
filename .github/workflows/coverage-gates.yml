@@ -75,6 +75,16 @@ jobs:
             build/coverage/NetMonitorCore-coverage.json
             build/coverage/NetworkScanKit-coverage.json
 
+      - name: Wait for crash reports on failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          deadline=$((SECONDS + 60))
+          until compgen -G "$HOME/Library/Logs/DiagnosticReports/*.ips" > /dev/null || (( SECONDS >= deadline )); do
+            sleep 1
+          done
+
       - name: Upload crash reports on failure
         if: failure()
         uses: actions/upload-artifact@v7
