@@ -40,6 +40,8 @@ final class GatewayService: GatewayServiceProtocol {
             gateway = nil
             return
         }
+        // Read with the address, before the probe: Wi-Fi or a VPN can change while it runs.
+        let isAssumed = routedIPProvider() != gatewayIP
 
         let latency = await measureLatency(to: gatewayIP)
 
@@ -55,7 +57,7 @@ final class GatewayService: GatewayServiceProtocol {
             macAddress: nil,
             vendor: nil,
             latency: latency,
-            isAssumed: routedIPProvider() != gatewayIP
+            isAssumed: isAssumed
         )
     }
 
