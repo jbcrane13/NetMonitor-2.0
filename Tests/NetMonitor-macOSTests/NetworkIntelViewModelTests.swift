@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import NetMonitor_macOS
 
@@ -37,7 +38,7 @@ struct NetworkIntelViewModelTests {
         let card = viewModel(runner(), resolver: nil)
 
         #expect(card.isLoading)
-        #expect(card.counts == .init())
+        #expect(card.counts == nil)
         #expect(card.dnsResolver == "—")
         #expect(card.dnsHealth == .unknown)
         #expect(card.recentEvents.isEmpty)
@@ -60,7 +61,7 @@ struct NetworkIntelViewModelTests {
         await card.update()
 
         let call = MockCommandRunner.Call(executable: netstat, arguments: ["-a", "-n", "-p", "tcp"], timeout: 5)
-        #expect(await commands.calls.first == call)
+        #expect(await commands.calls.contains(call))
     }
 
     @Test func listenersAreCountedApartFromActiveConnections() {
@@ -82,6 +83,16 @@ struct NetworkIntelViewModelTests {
         #expect(counts.active == 1)
     }
 
+    /// Never read: unknown, not zero (#855).
+    @Test func aNetstatThatFailsFirstReadsAsUnknown() async {
+        let card = viewModel(runner(digAnswers: false), resolver: nil)
+
+        await card.update()
+
+        #expect(card.counts == nil)
+        #expect(card.recentEvents.map(\.text) == ["Connection counts unavailable"])
+    }
+
     @Test func aFailedNetstatKeepsTheLastCounts() async {
         let commands = runner(netstat: connections)
         let card = viewModel(commands, resolver: nil)
@@ -96,7 +107,8 @@ struct NetworkIntelViewModelTests {
     /// netstat that succeeds and prints nothing told us nothing: not four zeros, not "nominal" (#855).
     @Test(arguments: ["", "\n"])
     func anEmptyNetstatReadsAsUnknown(output: String) async {
-        let commands = runner(netstat: connections)
+        // No DNS answer: a slow one on a busy host would add its own warning.
+        let commands = runner(netstat: connections, digAnswers: false)
         let card = viewModel(commands, resolver: nil)
         await card.update()
 
@@ -108,9 +120,48 @@ struct NetworkIntelViewModelTests {
         #expect(card.recentEvents.map(\.severity) == [.neutral])
     }
 
+    /// Holds `dig` until `hold` ends, and says when it got there.
+    private struct HeldDig: CommandRunning {
+        let commands: MockCommandRunner
+        let hold: AsyncStream<Void>
+        let reached: AsyncStream<Void>.Continuation
+
+        func run(_ executable: String, arguments: [String], timeout: TimeInterval) async throws -> CommandOutput {
+            if executable == "/usr/bin/dig" {
+                reached.yield()
+                for await _ in hold {}
+            }
+            return try await commands.run(executable, arguments: arguments, timeout: timeout)
+        }
+    }
+
+    /// The tiles and the event change together, however long the DNS lookup takes (#855).
+    @Test func unknownCountsNeverShowBesideNominal() async {
+        let commands = runner(netstat: connections, digAnswers: false)
+        let (hold, letGo) = AsyncStream<Void>.makeStream()
+        let (reached, reach) = AsyncStream<Void>.makeStream()
+        var current: any CommandRunning = commands
+        let card = NetworkIntelViewModel(makeRunner: { current }, resolverConfiguration: { nil })
+        await card.update()
+
+        await commands.answer(netstat, with: MockCommandRunner.output(""))
+        current = HeldDig(commands: commands, hold: hold, reached: reach)
+        let refresh = Task { await card.update() }
+        for await _ in reached {
+            break
+        }
+
+        let saysUnknown = card.recentEvents.map(\.text) == ["Connection counts unavailable"]
+        #expect((card.counts == nil) == saysUnknown)
+        letGo.finish()
+        await refresh.value
+        #expect(card.counts == nil)
+        #expect(card.recentEvents.map(\.text) == ["Connection counts unavailable"])
+    }
+
     /// Headers and no connections is a real zero.
     @Test func aNetstatWithNoConnectionsCountsZero() async {
-        let card = viewModel(runner(netstat: "Active Internet connections\nProto Recv-Q Send-Q  Local Address\n"), resolver: nil)
+        let card = viewModel(runner(netstat: "Active Internet connections\nProto Recv-Q Send-Q  Local Address\n", digAnswers: false), resolver: nil)
 
         await card.update()
 

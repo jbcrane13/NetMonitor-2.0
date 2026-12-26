@@ -52,8 +52,8 @@ final class NetworkIntelViewModel {
         }
     }
 
-    /// Nil when netstat printed nothing, so the counts are unknown (#855).
-    private(set) var counts: ConnectionCounts? = ConnectionCounts()
+    /// Nil when unknown: netstat printed nothing, or has never been read (#855).
+    private(set) var counts: ConnectionCounts?
     private(set) var dnsLatencyMs: Double?
     private(set) var dnsResolver = "—"
     private(set) var recentEvents: [NetEvent] = []
@@ -79,8 +79,9 @@ final class NetworkIntelViewModel {
     }
 
     func update() async {
-        await updateConnections()
         await measureDNS()
+        // Last, so the counts and their events reach the card in one update.
+        await updateConnections()
 
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
@@ -95,8 +96,8 @@ final class NetworkIntelViewModel {
         guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5) else {
             return
         }
-        let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        counts = output.isEmpty ? nil : Self.connectionCounts(netstat: output)
+        let isEmpty = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        counts = isEmpty ? nil : Self.connectionCounts(netstat: result.stdout)
     }
 
     static func connectionCounts(netstat output: String) -> ConnectionCounts {
