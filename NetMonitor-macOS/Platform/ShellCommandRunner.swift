@@ -53,6 +53,11 @@ extension ShellCommandRunner: CommandRunning {}
 actor ShellCommandRunner {
     private var currentProcess: Process?
     private var isCancelled = false
+    /// For tests: a launched `run` handled its command's exit. A run already over calls it last.
+    var callbackHandled: (@Sendable () -> Void)?
+    /// Cancels the newest `run`, until it finishes; `flag` tells the runs apart.
+    private var currentRun: (flag: ContinuationTracker, cancel: @Sendable () -> Void)?
+    var holdsRunCancel: Bool { currentRun != nil }
 
     /// Run a command and return the full output
     /// - Parameters:
@@ -82,48 +87,52 @@ actor ShellCommandRunner {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        currentProcess = process
+        // Read both pipes while the process runs: it blocks once one holds 64 KiB (#865).
+        let output = PipeReader(stdoutPipe), errors = PipeReader(stderrPipe)
+
+        // This run's own outcome and cancelling: another run on this runner can't touch them.
+        let tracker = ContinuationTracker(), cancelled = ContinuationTracker()
+        let cancelRun: @Sendable () -> Void = {
+            // Flag first: output cut off by stop() must never read as a result, and a
+            // completion that claimed the run but hasn't read the flag yet must see it.
+            _ = cancelled.tryResume()
+            guard !tracker.hasResumed else { return }
+            if process.isRunning {
+                process.terminate()
+            }
+            output.stop()
+            errors.stop()
+        }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let tracker = ContinuationTracker()
-
                 // Set up timeout
                 let timeoutTask = Task {
                     try await Task.sleep(for: .seconds(timeout))
                     if tracker.tryResume() {
                         process.terminate()
-                        continuation.resume(throwing: ToolError.timeout(timeout))
+                        output.stop()
+                        errors.stop()
+                        let wasCancelled = await self.finish(cancelled)
+                        continuation.resume(throwing: wasCancelled ? ToolError.cancelled : .timeout(timeout))
                     }
-                }
-
-                // Run process
-                do {
-                    try process.run()
-                } catch {
-                    timeoutTask.cancel()
-                    if tracker.tryResume() {
-                        continuation.resume(throwing: ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription))
-                    }
-                    return
                 }
 
                 // Use terminationHandler (OS-called on a GCD thread) instead of
                 // Task.detached { waitUntilExit() } — the latter blocks a cooperative
                 // thread and causes timeouts under heavy parallel test load.
-                process.terminationHandler = { [weak self] proc in
-                    timeoutTask.cancel()
-
+                process.terminationHandler = { [weak self, callbackHandled] proc in
                     let duration = Date().timeIntervalSince(startTime)
-                    let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
 
                     Task {
-                        await self?.clearCurrentProcess()
+                        // The timeout runs until both pipes end: a child can hold one open.
+                        let stdout = await output.text()
+                        let stderr = await errors.text()
+                        timeoutTask.cancel()
 
                         if tracker.tryResume() {
-                            let wasCancelled = await self?.isCancelled ?? false
-                            if wasCancelled {
+                            callbackHandled?()
+                            if await self?.finish(cancelled) ?? cancelled.hasResumed {
                                 continuation.resume(throwing: ToolError.cancelled)
                             } else {
                                 continuation.resume(returning: CommandOutput(
@@ -133,12 +142,37 @@ actor ShellCommandRunner {
                                     duration: duration
                                 ))
                             }
+                        } else {
+                            callbackHandled?()
                         }
                     }
                 }
+
+                // Run process
+                do {
+                    if Task.isCancelled {
+                        throw ToolError.cancelled
+                    }
+                    try process.run()
+                    // Only a launched run becomes the newest, so a failed or cancelled one
+                    // can't take the running one's place. No await since the launch.
+                    currentProcess = nil
+                    currentRun = (cancelled, cancelRun)
+                } catch {
+                    timeoutTask.cancel()
+                    output.stop()
+                    errors.stop()
+                    if tracker.tryResume() {
+                        let failure = ToolError.executionFailed(exitCode: -1, stderr: error.localizedDescription)
+                        continuation.resume(throwing: error as? ToolError ?? failure)
+                    }
+                    return
+                }
             }
         } onCancel: {
-            Task { await self.cancel() }
+            _ = cancelled.tryResume()
+            // Ending the command goes through the actor, so it can't land mid-launch.
+            Task { await self.perform(cancelRun) }
         }
     }
 
@@ -219,10 +253,26 @@ actor ShellCommandRunner {
         isCancelled = true
         currentProcess?.terminate()
         currentProcess = nil
+        currentRun?.cancel()
+        currentRun = nil
+    }
+
+    private func perform(_ action: @Sendable () -> Void) {
+        action()
+    }
+
+    /// Ends a run: drops its cancel action and says whether it was cancelled, in one
+    /// step, so `cancel()` either counts for the run or finds it over.
+    private func finish(_ flag: ContinuationTracker) -> Bool {
+        if currentRun?.flag === flag {
+            currentRun = nil
+        }
+        return flag.hasResumed
     }
 
     private func setCurrentProcess(_ process: Process) {
         currentProcess = process
+        currentRun = nil
     }
 
     private func clearCurrentProcess() {
@@ -231,5 +281,40 @@ actor ShellCommandRunner {
 
     private func resetCancelled() {
         isCancelled = false
+    }
+}
+
+// MARK: - PipeReader
+
+/// Collects what a pipe delivers, as it arrives, until its end or `stop()`. No thread waits.
+private struct PipeReader: Sendable {
+    private let handle: FileHandle
+    private let chunks: AsyncStream<Data>.Continuation
+    private let collected: Task<Data, Never>
+
+    init(_ pipe: Pipe) {
+        let (stream, chunks) = AsyncStream<Data>.makeStream()
+        handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard data.isEmpty else {
+                chunks.yield(data)
+                return
+            }
+            handle.readabilityHandler = nil
+            chunks.finish()
+        }
+        self.chunks = chunks
+        collected = Task { await stream.reduce(into: Data()) { $0.append($1) } }
+    }
+
+    func stop() {
+        handle.readabilityHandler = nil
+        chunks.finish()
+    }
+
+    /// Decoded only when complete, so a character split across two reads survives.
+    func text() async -> String {
+        await String(data: collected.value, encoding: .utf8) ?? ""
     }
 }
