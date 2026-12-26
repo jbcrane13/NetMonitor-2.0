@@ -77,7 +77,7 @@ struct BonjourDeadlineTests {
         #expect(stops.withLock { $0 } == 1)
 
         await backlog.release()
-        await scan.value
+        await finishes(scan)
         let started = backlogStarts.withLock { $0 }
         #expect(await receivedSignals(started, from: replies.stream), "every released resolver returned")
         #expect(await accumulator.snapshot().map(\.ipAddress) == ["198.51.100.7"], "late answers cannot publish")
@@ -134,7 +134,7 @@ struct BonjourDeadlineTests {
         if finished != true { scan.cancel() }
         await query.release()
         #expect(await receivedSignals(1, from: replied.stream))
-        await scan.value
+        await finishes(scan)
         let afterReply = await accumulator.snapshot()
         #expect(afterReply.map(\.ipAddress) == ["198.51.100.7"])
         #expect(afterReply.first?.modelName == (replyBeforeDeadline ? "Mac16,10" : nil))
@@ -172,7 +172,7 @@ struct BonjourDeadlineTests {
         clock.expireGrace()
         #expect(await receivedSignals(1, from: cancelled.stream, within: .seconds(5)))
         await lookup.release()
-        await scan.value
+        await finishes(scan)
         #expect(await accumulator.isEmpty)
     }
 
@@ -231,7 +231,7 @@ struct BonjourDeadlineTests {
         await progress.release()
         await backlog.release()
         // The phase joins its progress delivery before returning.
-        await scan.value
+        await finishes(scan)
         #expect(progressCalls.withLock { $0 } == 1, "only the completed lookup reported resolution progress")
     }
 
@@ -331,7 +331,7 @@ struct BonjourDeadlineTests {
         for gate in gates {
             await gate.release()
         }
-        await scan.value
+        await finishes(scan)
     }
 
     private func receivedSignals(
@@ -427,6 +427,20 @@ final class BonjourTestClock: Sendable {
             sleeper.resume()
         }
     }
+}
+
+/// Waits for a task that should be ending. A held reply ignores cancellation, so the wait has a
+/// limit of its own, and the test fails instead of hanging.
+@discardableResult
+func finishes<Value: Sendable>(
+    _ task: Task<Value, Never>, _ name: String = "the scan", sourceLocation: SourceLocation = #_sourceLocation
+) async -> Value? {
+    let value = await AsyncDeadline.run(for: .seconds(5)) { await task.value }
+    if value == nil {
+        task.cancel()
+        Issue.record("\(name) did not finish", sourceLocation: sourceLocation)
+    }
+    return value
 }
 
 /// Models a callback that returns a real answer even after its waiting task was cancelled.

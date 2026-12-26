@@ -381,20 +381,6 @@ struct BonjourPublicationTests {
 }
 
 extension BonjourPublicationTests {
-    /// Waits for a task that should be ending. A held reply ignores cancellation, so the wait has a
-    /// limit of its own, and the test fails instead of hanging.
-    @discardableResult
-    private func finishes<Value: Sendable>(
-        _ task: Task<Value, Never>, _ name: String = "the scan", sourceLocation: SourceLocation = #_sourceLocation
-    ) async -> Value? {
-        let value = await AsyncDeadline.run(for: .seconds(5)) { await task.value }
-        if value == nil {
-            task.cancel()
-            Issue.record("\(name) did not finish", sourceLocation: sourceLocation)
-        }
-        return value
-    }
-
     private static var currentTask: Int? {
         withUnsafeCurrentTask { $0?.hashValue }
     }
