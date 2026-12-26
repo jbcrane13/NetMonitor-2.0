@@ -323,6 +323,25 @@ struct DiscoveryDropTests {
         }
     }
 
+    private struct FixedInventory: UniFiNetworkServiceProtocol {
+        let entries: [UniFiInventoryEntry]
+        func inventory() async -> [UniFiInventoryEntry] { entries }
+    }
+
+    private func makeService(
+        defaults: UserDefaults, clock: NetworkJoinClock, changesPath: @escaping @Sendable () -> Bool = { false },
+        inventory: [UniFiInventoryEntry] = []
+    ) -> DeviceDiscoveryService {
+        let generation = clock.generation
+        return DeviceDiscoveryService(
+            userDefaults: defaults, joinClock: clock, unifiInventory: FixedInventory(entries: inventory)
+        ) { _, _ in
+            ScanPipeline(steps: [.init(
+                phases: [FixturePhase(generation: generation, changesPath: changesPath)], concurrent: false
+            )])
+        }
+    }
+
     final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var value = true
@@ -338,14 +357,9 @@ struct DiscoveryDropTests {
         let (changes, _) = AsyncStream<String>.makeStream()
         let clock = NetworkJoinClock(changes: changes)
         clock.generation.notePathUpdate()
-        let generation = clock.generation
         let first = Flag()
         let defaults = try #require(UserDefaults(suiteName: "discovery-drop-\(UUID().uuidString)"))
-        let service = DeviceDiscoveryService(userDefaults: defaults, joinClock: clock) { _, _ in
-            ScanPipeline(steps: [ScanPipeline.Step(
-                phases: [FixturePhase(generation: generation, changesPath: { first.takeFirst() })], concurrent: false
-            )])
-        }
+        let service = makeService(defaults: defaults, clock: clock, changesPath: { first.takeFirst() })
         var drops = 0
         service.onScanDropped = { _ in drops += 1 }
 
@@ -365,6 +379,20 @@ struct DiscoveryDropTests {
         #expect(clock.isCurrent(service.discoveredDevicesToken))
     }
 
+    @Test func aScanTakesNamesFromTheFixedUniFiInventory() async throws {
+        let clock = NetworkJoinClock(changes: AsyncStream<String> { $0.finish() })
+        clock.generation.notePathUpdate()
+        let defaults = try #require(UserDefaults(suiteName: "discovery-unifi-\(UUID().uuidString)"))
+        let service = makeService(defaults: defaults, clock: clock, inventory: [
+            UniFiInventoryEntry(ipAddress: "192.0.2.20", name: "Office Printer", model: nil, macAddress: nil, isUniFiDevice: false)
+        ])
+
+        await service.scanNetwork(subnet: "192.0.2")
+
+        let device = try #require(service.completedScanDevices.first { $0.ipAddress == "192.0.2.20" })
+        #expect(device.identity.friendlyName == IdentityValue("Office Printer", source: .unifi))
+    }
+
     /// Lead verification on #633: a published scan whose token goes stale before it is saved is
     /// retracted as dropped: the last scan date, completed list and cache go back, and the same
     /// "dropped" signal fires with the network it scanned.
@@ -372,13 +400,8 @@ struct DiscoveryDropTests {
         let (changes, _) = AsyncStream<String>.makeStream()
         let clock = NetworkJoinClock(changes: changes)
         clock.generation.notePathUpdate()
-        let generation = clock.generation
         let defaults = try #require(UserDefaults(suiteName: "discovery-retract-\(UUID().uuidString)"))
-        let service = DeviceDiscoveryService(userDefaults: defaults, joinClock: clock) { _, _ in
-            ScanPipeline(steps: [ScanPipeline.Step(
-                phases: [FixturePhase(generation: generation, changesPath: { false })], concurrent: false
-            )])
-        }
+        let service = makeService(defaults: defaults, clock: clock)
         var dropped: [String?] = []
         service.onScanDropped = { dropped.append($0?.name) }
 

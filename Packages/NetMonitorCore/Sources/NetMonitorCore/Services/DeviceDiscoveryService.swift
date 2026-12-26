@@ -113,11 +113,12 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         macConnectionService: (any MacConnectionServiceProtocol)? = nil,
         userDefaults: UserDefaults = .standard,
         joinClock: NetworkJoinClock = .shared,
+        unifiInventory: any UniFiNetworkServiceProtocol = UniFiNetworkService(),
         pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
         self.init(
             macConnectionService: macConnectionService, userDefaults: userDefaults, joinClock: joinClock,
-            postScanDeadline: .seconds(45), pipelineFactory: pipelineFactory
+            postScanDeadline: .seconds(45), unifiInventory: unifiInventory, pipelineFactory: pipelineFactory
         )
     }
 
@@ -127,6 +128,7 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         joinClock: NetworkJoinClock = .shared,
         companionSendDeadline: Duration = .seconds(2),
         postScanDeadline: Duration,
+        unifiInventory: any UniFiNetworkServiceProtocol = UniFiNetworkService(),
         enrich: (@Sendable (ScanContext, ScanAccumulator, GatewayNameResolver) async -> Void)? = nil,
         pipelineFactory: (@MainActor (BonjourDiscoveryService, GatewayNameResolver) -> ScanPipeline)? = nil
     ) {
@@ -134,7 +136,9 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
         self.pipelineFactory = pipelineFactory
         self.companionSendDeadline = companionSendDeadline
         self.postScanDeadline = postScanDeadline
-        self.enrich = enrich ?? Self.identifyDevices
+        self.enrich = enrich ?? { context, accumulator, nameResolver in
+            await Self.identifyDevices(context: context, accumulator: accumulator, nameResolver: nameResolver, inventory: unifiInventory)
+        }
         self.macConnectionService = macConnectionService
         self.userDefaults = userDefaults
         loadCachedDevices()
@@ -450,9 +454,10 @@ extension DeviceDiscoveryService {
     /// iOS runs the hostname step here instead of in the pipeline, so a guess sees the
     /// companion's makers and names, and companion-only devices get a lookup (ADR-022).
     nonisolated private static func identifyDevices(
-        context: ScanContext, accumulator: ScanAccumulator, nameResolver: GatewayNameResolver
+        context: ScanContext, accumulator: ScanAccumulator, nameResolver: GatewayNameResolver,
+        inventory: any UniFiNetworkServiceProtocol
     ) async {
-        await UniFiInventoryPhase().execute(context: context, accumulator: accumulator) { _ in }
+        await UniFiInventoryPhase(service: inventory).execute(context: context, accumulator: accumulator) { _ in }
         await HostnameIdentityPhase(lookUpName: { await nameResolver.resolve(ipAddress: $0) })
             .execute(context: context, accumulator: accumulator) { _ in }
     }
