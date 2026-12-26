@@ -17,6 +17,9 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      - name: Mark coverage job start
+        run: touch "$RUNNER_TEMP/coverage-start"
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -80,8 +83,11 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          start="$RUNNER_TEMP/coverage-start"
           deadline=$((SECONDS + 60))
-          until compgen -G "$HOME/Library/Logs/DiagnosticReports/*.ips" > /dev/null || (( SECONDS >= deadline )); do
+          until [[ -n "$(find "$reports" -maxdepth 1 -type f -name '*.ips' -newer "$start" -print -quit 2>/dev/null)" ]] ||
+            (( SECONDS >= deadline )); do
             sleep 1
           done
 
