@@ -1,6 +1,6 @@
 import NetMonitorCore
 import NetworkScanKit
-import Synchronization
+import os
 
 struct BonjourDetailLookup {
     var ipv4Addresses: @Sendable (BonjourService) async -> [String] = { service in
@@ -10,7 +10,7 @@ struct BonjourDetailLookup {
     }
 
     func labels(in stream: AsyncStream<BonjourService>, for ip: String) async -> Set<String> {
-        let found = Mutex(Set<String>())
+        let found = OSAllocatedUnfairLock(initialState: Set<String>())
         _ = await AsyncDeadline.run(for: .seconds(4)) {
             await withTaskGroup(of: Void.self) { group in
                 var spareSlots = 8
