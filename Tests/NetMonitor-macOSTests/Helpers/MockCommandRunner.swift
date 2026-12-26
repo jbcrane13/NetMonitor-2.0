@@ -9,12 +9,17 @@ actor MockCommandRunner: CommandRunning {
         let timeout: TimeInterval
     }
 
-    private let answers: [String: CommandOutput]
+    private var answers: [String: CommandOutput]
     private(set) var calls: [Call] = []
 
     /// A command with no answer throws, like one that can't be run.
     init(_ answers: [String: CommandOutput]) {
         self.answers = answers
+    }
+
+    /// Changes what a command answers from now on; nil makes it throw.
+    func answer(_ executable: String, with output: CommandOutput?) {
+        answers[executable] = output
     }
 
     static func output(_ stdout: String, exitCode: Int32 = 0) -> CommandOutput {

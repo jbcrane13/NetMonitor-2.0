@@ -10,22 +10,7 @@ import NetMonitorCore
 
 /// Compact network intelligence card — active connections, listeners, DNS health, events.
 struct NetworkIntelCard: View {
-    @State private var activeConnections: Int = 0
-    @State private var listeningPorts: Int = 0
-    @State private var establishedCount: Int = 0
-    @State private var timeWaitCount: Int = 0
-    @State private var dnsLatencyMs: Double?
-    @State private var dnsResolver: String = "—"
-    @State private var recentEvents: [NetEvent] = []
-    @State private var isLoading = true
-
-    struct NetEvent: Identifiable {
-        let id = UUID()
-        let icon: String
-        let text: String
-        let time: String
-        let color: Color
-    }
+    @State private var viewModel = NetworkIntelViewModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -37,7 +22,7 @@ struct NetworkIntelCard: View {
                     .foregroundStyle(MacTheme.Colors.labelSecondary)
                     .tracking(1.4)
                 Spacer()
-                if !isLoading {
+                if !viewModel.isLoading {
                     Text("LIVE")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(MacTheme.Colors.success)
@@ -48,18 +33,18 @@ struct NetworkIntelCard: View {
                 }
             }
 
-            if isLoading {
+            if viewModel.isLoading {
                 CardLoadingSkeleton(showChart: false, lineCount: 4)
             } else {
                 // Connection stats grid
                 HStack(spacing: 0) {
-                    statTile(value: "\(activeConnections)", label: "ACTIVE", color: MacTheme.Colors.info)
+                    statTile(value: "\(viewModel.counts.active)", label: "ACTIVE", color: MacTheme.Colors.info)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(establishedCount)", label: "ESTABLISHED", color: MacTheme.Colors.success)
+                    statTile(value: "\(viewModel.counts.established)", label: "ESTABLISHED", color: MacTheme.Colors.success)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(listeningPorts)", label: "LISTENING", color: MacTheme.Colors.warning)
+                    statTile(value: "\(viewModel.counts.listening)", label: "LISTENING", color: MacTheme.Colors.warning)
                     Divider().frame(height: 28).opacity(0.2)
-                    statTile(value: "\(timeWaitCount)", label: "TIME_WAIT", color: MacTheme.Colors.textSecondary)
+                    statTile(value: "\(viewModel.counts.timeWait)", label: "TIME_WAIT", color: MacTheme.Colors.textSecondary)
                 }
                 .padding(.vertical, 4)
                 .background(MacTheme.Colors.chartSurfaceShallow, in: RoundedRectangle(cornerRadius: 6))
@@ -73,12 +58,12 @@ struct NetworkIntelCard: View {
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(MacTheme.Colors.labelSecondary)
                         .tracking(0.8)
-                    Text(dnsResolver)
+                    Text(viewModel.dnsResolver)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(MacTheme.Colors.textSecondary)
                         .lineLimit(1)
                     Spacer()
-                    if let ms = dnsLatencyMs {
+                    if let ms = viewModel.dnsLatencyMs {
                         Text(String(format: "%.0fms", ms))
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundStyle(dnsHealthColor)
@@ -86,14 +71,14 @@ struct NetworkIntelCard: View {
                 }
 
                 // Recent events feed
-                if !recentEvents.isEmpty {
+                if !viewModel.recentEvents.isEmpty {
                     Divider().background(MacTheme.Colors.cardDivider)
                     VStack(alignment: .leading, spacing: 3) {
-                        ForEach(recentEvents.prefix(3)) { event in
+                        ForEach(viewModel.recentEvents.prefix(3)) { event in
                             HStack(spacing: 6) {
                                 Image(systemName: event.icon)
                                     .font(.system(size: 9))
-                                    .foregroundStyle(event.color)
+                                    .foregroundStyle(color(for: event.severity))
                                     .frame(width: 12)
                                 Text(event.text)
                                     .font(.system(size: 10))
@@ -130,127 +115,34 @@ struct NetworkIntelCard: View {
     }
 
     private var dnsHealthColor: Color {
-        guard let ms = dnsLatencyMs else { return .secondary }
-        if ms < 20 {
-            return MacTheme.Colors.success
+        switch viewModel.dnsHealth {
+        case .unknown: .secondary
+        case .good: MacTheme.Colors.success
+        case .fair: MacTheme.Colors.info
+        case .slow: MacTheme.Colors.warning
+        case .bad: MacTheme.Colors.error
         }
-        if ms < 50 {
-            return MacTheme.Colors.info
+    }
+
+    private func color(for severity: NetworkIntelViewModel.NetEvent.Severity) -> Color {
+        switch severity {
+        case .warning: MacTheme.Colors.warning
+        case .neutral: .secondary
+        case .success: MacTheme.Colors.success
         }
-        if ms < 100 {
-            return MacTheme.Colors.warning
-        }
-        return MacTheme.Colors.error
     }
 
     // MARK: - Data
 
     private func refresh() async {
-        // Parse netstat for connection states
-        await parseNetstat()
-
-        // Get DNS resolver + measure latency
-        await measureDNS()
-
-        // Generate initial events
-        recentEvents = generateEvents()
-        isLoading = false
+        await viewModel.update()
 
         // Refresh every 10 seconds
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { break }
-            await parseNetstat()
-            await measureDNS()
-            recentEvents = generateEvents()
+            await viewModel.update()
         }
-    }
-
-    private func parseNetstat() async {
-        do {
-            let runner = ShellCommandRunner()
-            let result = try await runner.run("/usr/sbin/netstat", arguments: ["-n", "-p", "tcp"], timeout: 5)
-            let lines = result.stdout.components(separatedBy: .newlines)
-
-            var established = 0, listening = 0, timeWait = 0, total = 0
-
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.contains("ESTABLISHED") {
-                    established += 1
-                    total += 1
-                } else if trimmed.contains("LISTEN") {
-                    listening += 1
-                total += 1
-                } else if trimmed.contains("TIME_WAIT") {
-                    timeWait += 1
-                total += 1
-                } else if trimmed.contains("CLOSE_WAIT") || trimmed.contains("SYN_SENT") ||
-                        trimmed.contains("SYN_RECEIVED") || trimmed.contains("FIN_WAIT") {
-                    total += 1
-                }
-            }
-
-            activeConnections = total
-            establishedCount = established
-            listeningPorts = listening
-            timeWaitCount = timeWait
-        } catch {
-            // Silently fail — card shows stale data
-        }
-    }
-
-    private func measureDNS() async {
-        // Read system DNS resolver
-        if let contents = try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8) {
-            let lines = contents.components(separatedBy: .newlines)
-            if let nameserver = lines.first(where: { $0.hasPrefix("nameserver") }) {
-                dnsResolver = nameserver.replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
-            }
-        }
-
-        // Measure DNS lookup latency via shell dig — avoids blocking the main actor
-        // CFHostStartInfoResolution is synchronous and can hang indefinitely
-        let start = ContinuousClock.now
-        let runner = ShellCommandRunner()
-        guard await (try? runner.run(
-            "/usr/bin/dig",
-            arguments: ["+time=2", "+tries=1", "+short", "apple.com"],
-            timeout: 3
-        )) != nil else {
-            dnsLatencyMs = nil
-            return
-        }
-        let elapsed = ContinuousClock.now - start
-        let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-        dnsLatencyMs = ms
-    }
-
-    private func generateEvents() -> [NetEvent] {
-        // Build events from real system state
-        var events: [NetEvent] = []
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        let now = formatter.string(from: Date())
-
-        if establishedCount > 50 {
-            events.append(NetEvent(icon: "exclamationmark.triangle", text: "\(establishedCount) active connections — high load", time: now, color: MacTheme.Colors.warning))
-        }
-
-        if timeWaitCount > 20 {
-            events.append(NetEvent(icon: "clock.arrow.circlepath", text: "\(timeWaitCount) connections in TIME_WAIT", time: now, color: .secondary))
-        }
-
-        if let ms = dnsLatencyMs, ms > 50 {
-            events.append(NetEvent(icon: "exclamationmark.circle", text: "DNS latency elevated: \(Int(ms))ms", time: now, color: MacTheme.Colors.warning))
-        }
-
-        if events.isEmpty {
-            events.append(NetEvent(icon: "checkmark.shield", text: "All systems nominal", time: now, color: MacTheme.Colors.success))
-        }
-
-        return events
     }
 }
 
