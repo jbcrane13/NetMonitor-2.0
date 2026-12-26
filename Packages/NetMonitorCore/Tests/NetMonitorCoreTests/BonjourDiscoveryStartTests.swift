@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkScanKit
 import os
 import Testing
@@ -177,6 +178,85 @@ struct BonjourDiscoveryStartTests {
 
         try? await Task.sleep(for: .milliseconds(50))
         #expect(bonjour.discoveredServices.isEmpty)
+    }
+
+    // MARK: - Whether a browse can be believed (#897)
+
+    /// The states the first browsers report, by index, and whether an empty result then means anything.
+    nonisolated static let states: [([Int: [BonjourChange.Kind]], Bool)] = [
+        ([:], false),
+        ([0: [.unready], 1: [.unready]], false),
+        ([0: [.ready]], true),
+        ([0: [.ready, .unready]], false),
+        ([0: [.unready], 1: [.ready]], true)
+    ]
+
+    @Test(arguments: states)
+    func aBrowseIsUsableOnlyWhileABrowserIsReady(reports: [Int: [BonjourChange.Kind]], usable: Bool) async throws {
+        let browsers = FakeBrowsers()
+        let bonjour = service(browsers)
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+
+        for (index, kinds) in reports.sorted(by: { $0.key < $1.key }) {
+            for kind in kinds {
+                browsers.report(kind, "", on: index)
+            }
+        }
+        // A marker behind them, so every report above has been handled.
+        browsers.find("marker", on: 2)
+        await waitUntil { !bonjour.discoveredServices.isEmpty }
+        // waitUntil returns on timeout too: without the marker, no report has been seen.
+        try #require(!bonjour.discoveredServices.isEmpty)
+
+        #expect(bonjour.isBrowseUsable == usable)
+    }
+
+    @Test func aReplacedBrowsesLateReadyDoesNotCount() async throws {
+        let browsers = FakeBrowsers()
+        let bonjour = service(browsers)
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+        let replaced = browsers.startedCount
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+        try #require(browsers.startedCount > replaced)
+
+        browsers.report(.ready, "", on: 0)
+        browsers.find("marker", on: replaced)
+        await waitUntil { !bonjour.discoveredServices.isEmpty }
+        try #require(!bonjour.discoveredServices.isEmpty)
+
+        #expect(!bonjour.isBrowseUsable)
+    }
+
+    @Test func theAnswerOutlivesTheStopAndTheNextBrowseStartsWithout() async {
+        let browsers = FakeBrowsers()
+        let bonjour = service(browsers)
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+        browsers.report(.ready, "")
+        await waitUntil { bonjour.isBrowseUsable }
+
+        bonjour.stopDiscovery()
+        browsers.report(.unready, "")
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(bonjour.isBrowseUsable, "the iPhone reads it after stopping the browse")
+
+        bonjour.startDiscovery()
+        #expect(!bonjour.isBrowseUsable)
+    }
+
+    @Test func theSystemsStatesBecomeReports() {
+        func kind(_ state: NWBrowser.State) -> BonjourChange.Kind? {
+            BonjourDiscoveryService.kind(of: state)
+        }
+        #expect(kind(.ready) == .ready)
+        // -65570: kDNSServiceErr_PolicyDenied, Local Network access refused.
+        #expect(kind(.waiting(.dns(-65570))) == .unready)
+        #expect(kind(.failed(.dns(-65563))) == .unready)
+        #expect(kind(.setup) == nil)
+        #expect(kind(.cancelled) == nil)
     }
 
     enum End: CaseIterable {
@@ -372,8 +452,8 @@ private final class FakeBrowsers: @unchecked Sendable {
         browser.report([BonjourChange(kind: .added, name: name, type: browser.type)])
     }
 
-    func report(_ kind: BonjourChange.Kind, _ name: String, txt: [String: String] = [:]) {
-        let browser = lock.withLock { started[0] }
+    func report(_ kind: BonjourChange.Kind, _ name: String, txt: [String: String] = [:], on index: Int = 0) {
+        let browser = lock.withLock { started[index] }
         browser.report([BonjourChange(kind: kind, name: name, type: browser.type, txtRecords: txt)])
     }
 

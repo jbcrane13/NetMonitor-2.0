@@ -13,7 +13,7 @@ extension NWBrowser: BonjourBrowsing {}
 
 /// What a browser reports about one service.
 struct BonjourChange: Sendable {
-    enum Kind: Sendable { case added, changed, removed }
+    enum Kind: Sendable { case added, changed, removed, ready, unready }
     let kind: Kind
     let name: String
     let type: String
@@ -31,6 +31,9 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
     public private(set) var discoveredServices: [BonjourService] = []
     public private(set) var isDiscovering: Bool = false
+    /// Whether a browser is ready now, or was when the browse stopped. False: nothing found means nothing (#897).
+    public var isBrowseUsable: Bool { !readyTypes.isEmpty }
+    private var readyTypes: Set<String> = []
 
     // MARK: - Private state
 
@@ -166,6 +169,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     private func startBrowsing(serviceType: String?, generation gen: UInt64) {
         browse = BrowseHandle(BrowseSession(control: controlQueue))
         isUp = nil
+        readyTypes = []
         capTask = Task { [weak self, startCap] in
             try? await Task.sleep(for: startCap)
             guard !Task.isCancelled, let self, self.generation == gen, self.isUp == nil else { return }
@@ -232,6 +236,9 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         browser.stateUpdateHandler = { state in
             if case .failed(let error) = state {
                 logger.error("Browser failed for \(type): \(error)")
+            }
+            if let kind = kind(of: state) {
+                report([BonjourChange(kind: kind, name: "", type: type)])
             }
         }
 
@@ -304,7 +311,19 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 }
             case .removed:
                 discoveredServices.removeAll { $0.name == name && $0.type == type }
+            case .ready:
+                readyTypes.insert(type)
+            case .unready:
+                readyTypes.remove(type)
             }
+        }
+    }
+
+    nonisolated static func kind(of state: NWBrowser.State) -> BonjourChange.Kind? {
+        switch state {
+        case .ready: .ready
+        case .waiting, .failed: .unready
+        default: nil
         }
     }
 

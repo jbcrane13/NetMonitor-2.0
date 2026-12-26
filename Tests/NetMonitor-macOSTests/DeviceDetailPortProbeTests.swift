@@ -392,6 +392,7 @@ private final class HeldDetailLookups {
 
 @MainActor
 private final class EmptyDetailBrowser: BonjourDiscoveryServiceProtocol {
+    let isBrowseUsable = true
     let discoveredServices: [BonjourService] = []
     let isDiscovering = false
 
