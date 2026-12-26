@@ -15,6 +15,10 @@ struct TCPProbeSecondTryTests {
         case fewAtOnce
     }
 
+    private enum Moment {
+        case lastReading, secondTry, answer
+    }
+
     private static let slow = "10.0.1.1"
 
     // MARK: - Found
@@ -216,6 +220,49 @@ struct TCPProbeSecondTryTests {
         #expect(device?.isCached == true)
     }
 
+    @Test("an answer that comes in time but is saved after the time limit changes nothing", .timeLimit(.minutes(1)))
+    func answerSavedTooLateChangesNothing() async throws {
+        let fast = Self.fast(30)
+        let budget = Duration.seconds(3)
+        let accumulator = await Self.accumulator(listing: [Self.slow])
+        let executor = OwnWorkFirstExecutor()
+        let secondTryConnects = Counter()
+        let times = Mutex<[Moment: ContinuousClock.Instant]>([:])
+        // The answer comes at once, but another task has the accumulator's turn. It gives the turn
+        // up once the time is over and the timer has gone off. The timer's wake-up, and so the
+        // cancel, waits until the save has had its turn.
+        let network = FakeNetwork(fast: fast, others: [Self.slow: 300]) { ip, timeout in
+            if ip != Self.slow {
+                times.withLock { $0[.lastReading] = .now }
+            } else if timeout >= .milliseconds(500), await secondTryConnects.increment() == 1 {
+                let start = ContinuousClock.now
+                guard Self.occupy(accumulator, until: start + budget, andTimerWakes: executor) else { return }
+                times.withLock { $0.merge([.secondTry: start, .answer: .now]) { $1 } }
+            }
+        }
+
+        await withTaskExecutorPreference(executor) {
+            await network.run(hosts: fast + [Self.slow], accumulator: accumulator, secondTriesBudget: budget)
+        }
+
+        // The order this test is about. The deadline is `budget` after a moment between the last
+        // reading and the second try.
+        let seen = times.withLock { $0 }
+        let lastReading = try #require(seen[.lastReading])
+        let secondTry = try #require(seen[.secondTry], "the other task had the turn before the answer came")
+        let answer = try #require(seen[.answer])
+        let handover = try #require(executor.handover)
+        #expect(answer < lastReading + budget, "the answer came before the deadline")
+        #expect(handover.time >= secondTry + budget, "the save got its turn after the deadline")
+        #expect(handover.timerWaited, "the cancel was still to come")
+        #expect(handover.saveWaited, "the save was waiting for its turn")
+
+        #expect(network.tries(of: Self.slow) == [.milliseconds(100), .milliseconds(500)])
+        let device = await accumulator.device(Self.slow)
+        #expect(device?.latency == nil)
+        #expect(device?.isCached == true)
+    }
+
     @Test(
         "when every connection slot is taken, the phase still ends and the devices stay as they were",
         .timeLimit(.minutes(1)), arguments: [false, true]
@@ -297,6 +344,23 @@ struct TCPProbeSecondTryTests {
         Thread.sleep(forTimeInterval: seconds)
     }
 
+    /// Returns once another task has the accumulator's turn, or `false` if it doesn't get it. The
+    /// task keeps the turn until `end`, and until a timer's wake-up waits at `executor`.
+    private static func occupy(
+        _ accumulator: ScanAccumulator, until end: ContinuousClock.Instant, andTimerWakes executor: OwnWorkFirstExecutor
+    ) -> Bool {
+        let isOccupied = DispatchSemaphore(value: 0)
+        executor.holdOthers()
+        Task.detached {
+            await accumulator.upsertAnsweredDevices {
+                isOccupied.signal()
+                executor.waitForOthers(until: end)
+                return []
+            }
+        }
+        return isOccupied.wait(timeout: .now() + 10) == .success
+    }
+
     private static func fast(_ count: Int) -> [String] {
         (1...count).map { "10.0.0.\($0)" }
     }
@@ -323,9 +387,34 @@ private extension ScanAccumulator {
 /// One thread for a task and its children. What they queue from that thread runs before anything
 /// queued from elsewhere, such as the wake-up of a timer.
 private final class OwnWorkFirstExecutor: TaskExecutor {
+    /// How the hold on the others ended.
+    struct Handover {
+        let time: ContinuousClock.Instant
+        /// A job from elsewhere, the timer's wake-up, was being held.
+        let timerWaited: Bool
+        /// The next job came from elsewhere too: a save that had been waiting for its turn.
+        var saveWaited = false
+    }
+
+    private struct Jobs {
+        var own: [UnownedJob] = []
+        var others: [UnownedJob] = []
+        var holdsOthers = false
+        /// The next job to arrive, from anywhere, goes first and ends the hold.
+        var holdEndsWithNext = false
+        var isRunning = false
+        var handover: Handover?
+
+        mutating func next() -> UnownedJob? {
+            let next = !own.isEmpty ? own.removeFirst() : holdsOthers || others.isEmpty ? nil : others.removeFirst()
+            isRunning = next != nil
+            return next
+        }
+    }
+
     private let queue = DispatchQueue(label: "TCPProbeSecondTryTests.executor")
     private let isOnQueue = DispatchSpecificKey<Bool>()
-    private let jobs = Mutex<(own: [UnownedJob], others: [UnownedJob])>(([], []))
+    private let jobs = Mutex(Jobs())
 
     init() {
         queue.setSpecific(key: isOnQueue, value: true)
@@ -334,10 +423,47 @@ private final class OwnWorkFirstExecutor: TaskExecutor {
     func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
         let isOwn = DispatchQueue.getSpecific(key: isOnQueue) == true
-        jobs.withLock { isOwn ? $0.own.append(job) : $0.others.append(job) }
+        jobs.withLock {
+            if isOwn || $0.holdEndsWithNext {
+                $0.own.append(job)
+            } else {
+                $0.others.append(job)
+            }
+            if $0.holdEndsWithNext {
+                $0.holdsOthers = false
+                $0.holdEndsWithNext = false
+                $0.handover?.saveWaited = !isOwn
+            }
+        }
         queue.async {
-            let next = self.jobs.withLock { $0.own.isEmpty ? $0.others.removeFirst() : $0.own.removeFirst() }
-            next.runSynchronously(on: self.asUnownedTaskExecutor())
+            while let next = self.jobs.withLock({ $0.next() }) {
+                next.runSynchronously(on: self.asUnownedTaskExecutor())
+            }
+        }
+    }
+
+    /// Jobs queued from elsewhere wait from now on.
+    func holdOthers() {
+        jobs.withLock { $0.holdsOthers = true }
+    }
+
+    var handover: Handover? { jobs.withLock { $0.handover } }
+
+    /// Blocks until `end`, and until such a job waits and nothing else is left to run, for 10 s
+    /// more at most. The hold then ends with the next job.
+    func waitForOthers(until end: ContinuousClock.Instant) {
+        while true {
+            let now = ContinuousClock.now
+            let isDone = jobs.withLock {
+                let timerWaits = !$0.others.isEmpty
+                let isReady = timerWaits && $0.own.isEmpty && !$0.isRunning
+                guard now >= (isReady ? end : end + .seconds(10)) else { return false }
+                $0.handover = Handover(time: now, timerWaited: timerWaits)
+                $0.holdEndsWithNext = true
+                return true
+            }
+            if isDone { return }
+            usleep(1000)
         }
     }
 }
