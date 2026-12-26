@@ -122,21 +122,25 @@ struct ScanOfflineRefusalTests {
         #expect(coordinator.lastScanTime(for: home.id) == seen)
     }
 
-    @Test func devicesShowsTheNoticeUntilTheNetworkIsBack() async throws {
-        let (coordinator, _, home) = try make()
+    /// A LAN, and a Mac with only a VPN (#915): each clears the notice when its interface is back.
+    @Test(arguments: ["en1", "utun4"])
+    func scanOnDevicesShowsTheNoticeUntilTheNetworkIsBack(interface: String) async throws {
+        let (coordinator, _, _) = try make(on: interface)
         defer { coordinator.stopScan() }
         let store = try #require(interfaces.store)
         readTextAsAccessibility(true)
         defer { readTextAsAccessibility(false) }
         let hosted = HostedWindow()
         defer { hosted.close() }
-        coordinator.rescan(.user(home))
         hosted.show(NavigationStack { DevicesView() }.environment(coordinator).modelContainer(store))
         let identifier = "devices_label_noLocalNetwork"
 
+        try await HostedWindow.waitUntil("Scan is on screen") { hosted.shows("devices_button_scan") }
+        #expect(!hosted.shows(identifier))
+        hosted.press("devices_button_scan")
         try await HostedWindow.waitUntil("the notice is on screen") { hosted.shows(identifier) }
-        hosted.savePicture("926-devices-offline")
-        interfaces.up = [("en1", "10.20.0.5")]
+        hosted.savePicture("926-devices-offline-\(interface)")
+        interfaces.up = [(interface, "10.20.0.5")]
 
         try await HostedWindow.waitUntil("the notice goes without a scan") { !hosted.shows(identifier) }
         #expect(!coordinator.isScanning)
@@ -249,6 +253,15 @@ struct ScanOfflineRefusalTests {
 extension HostedWindow {
     /// Whether anything in the window, toolbar included, has this accessibility identifier.
     fileprivate func shows(_ identifier: String) -> Bool {
+        element(identifier) != nil
+    }
+
+    /// Presses the control with this accessibility identifier, as an assistive client would.
+    fileprivate func press(_ identifier: String) {
+        _ = element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
+    }
+
+    private func element(_ identifier: String) -> NSObject? {
         var queue: [Any] = [window]
         var visited = Set<ObjectIdentifier>()
         while let next = queue.popLast() {
@@ -258,12 +271,12 @@ extension HostedWindow {
                 return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
             }
             if value("accessibilityIdentifier") as? String == identifier {
-                return true
+                return object
             }
             queue += value("accessibilityChildren") as? [Any] ?? []
             queue += (object as? NSView)?.subviews ?? []
         }
-        return false
+        return nil
     }
 
     /// This window alone, title bar and toolbar included, as a PNG in the test's temporary directory.

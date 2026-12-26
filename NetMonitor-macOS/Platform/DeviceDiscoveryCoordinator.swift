@@ -417,8 +417,8 @@ final class DeviceDiscoveryCoordinator {
 
     /// The notice goes when a local network is back (#926). No scan starts by itself on the same one:
     /// the network-change monitor reports only a different network.
-    func recheckLackedNetwork() {
-        if NetworkUtilities.hasLocalNetwork(localInterfaces()) { scanLackedNetwork = false }
+    func recheckLackedNetwork(_ profile: NetworkProfile?) {
+        if !lacksNetwork(for: profile) { scanLackedNetwork = false }
     }
 
     /// Whether a scan of `profile` (nil: the current network) has nothing to run on (#914, #926): the

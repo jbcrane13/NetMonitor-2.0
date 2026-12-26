@@ -1,5 +1,5 @@
 import Foundation
-import NetMonitorCore
+@testable import NetMonitorCore
 import NetworkScanKit
 import SwiftData
 import Testing
@@ -59,7 +59,7 @@ struct ScanCommandTests {
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext,
-            bonjourScanner: BonjourDiscoveryService(),
+            bonjourScanner: BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() }),
             networkProfileManager: manager,
             localInterfaces: { [] },
             pipelineFactory: { _ in ScanPipeline(steps: [ScanPipeline.Step(phases: [HoldScanPhase()], concurrent: false)]) },

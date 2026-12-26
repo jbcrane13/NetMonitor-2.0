@@ -156,7 +156,7 @@ struct NetworkDevicesPanel: View {
             .padding(.bottom, 8)
 
             if coordinator?.scanLackedNetwork == true {
-                NoLocalNetworkNotice(identifier: "networkDevicesPanel_label_noLocalNetwork") { coordinator?.recheckLackedNetwork() }
+                NoLocalNetworkNotice(identifier: "networkDevicesPanel_label_noLocalNetwork") { coordinator?.recheckLackedNetwork(nil) }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
             }
