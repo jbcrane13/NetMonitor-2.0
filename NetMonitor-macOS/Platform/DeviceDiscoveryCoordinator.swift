@@ -203,7 +203,7 @@ final class DeviceDiscoveryCoordinator {
 
     /// - Parameter countsTowardReviewPrompt: `false` for scans the user didn't start here
     ///   (launch scan, companion requests), so they don't trigger the review prompt (#337).
-    func startScan(countsTowardReviewPrompt: Bool = true) {
+    func startScan(countsTowardReviewPrompt: Bool = true) { // swiftlint:disable:this cyclomatic_complexity
         guard !isScanning, !isProbing else { return }
         cancelSuggestions()
         scanRun += 1
@@ -241,6 +241,15 @@ final class DeviceDiscoveryCoordinator {
                 let browse = bonjourScannerRef.generation
                 scanBrowse = browse
                 defer { bonjourScannerRef.stopDiscovery(generation: browse) }
+                // The scan's Bonjour wait counts from when the browsers are up (#886).
+                await bonjourScannerRef.browsersStarted()
+                try Task.checkCancellation()
+                guard bonjourScannerRef.generation == browse else { return }
+                // The network changed meanwhile: drop the scan now, so its replacement runs.
+                guard isCurrent(token) else {
+                    _ = commitScan([], profileID: profileID, now: scanTime, token: token)
+                    return
+                }
                 let pipeline = makePipeline(stopping: browse)
 
                 let engine = ScanEngine()

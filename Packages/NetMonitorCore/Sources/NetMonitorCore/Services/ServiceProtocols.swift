@@ -233,6 +233,10 @@ public protocol BonjourDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService>
     @MainActor func startDiscovery(serviceType: String?)
     @MainActor func stopDiscovery()
+    /// Returns once the browse just started is up (true), or won't be: time a browse from here (#886).
+    /// A caller that overwrites saved data with what it finds MUST check the result.
+    @discardableResult
+    @MainActor func browsersStarted() async -> Bool
     func resolveService(_ service: BonjourService) async -> BonjourService?
 }
 

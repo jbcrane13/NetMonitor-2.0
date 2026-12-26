@@ -702,6 +702,7 @@ private extension ProDeviceDetailView {
             }
         }
 
+        await bonjourScanner.browsersStarted()
         try? await Task.sleep(for: .seconds(4))
         browseTask.cancel()
         bonjourScanner.stopDiscovery()

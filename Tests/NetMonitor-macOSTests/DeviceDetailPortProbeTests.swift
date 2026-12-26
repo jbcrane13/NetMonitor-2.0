@@ -401,5 +401,6 @@ private final class EmptyDetailBrowser: BonjourDiscoveryServiceProtocol {
 
     func startDiscovery(serviceType: String?) {}
     func stopDiscovery() {}
+    func browsersStarted() async -> Bool { true }
     func resolveService(_ service: BonjourService) async -> BonjourService? { nil }
 }

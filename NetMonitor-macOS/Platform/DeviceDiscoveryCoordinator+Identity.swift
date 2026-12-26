@@ -136,6 +136,11 @@ extension DeviceDiscoveryCoordinator {
         bonjourScanner.startDiscovery()
         let browse = bonjourScanner.generation
         defer { bonjourScanner.stopDiscovery(generation: browse) }
+        let path = joinClock.generation.value
+        await bonjourScanner.browsersStarted()
+        // Cancelled, replaced or on another path meanwhile: this probe is no evidence (#886).
+        guard !Task.isCancelled, run == probeRun, bonjourScanner.generation == browse,
+              joinClock.generation.value == path else { return nil }
         // A controller's inventory may be another site's (a reachable UniFi controller of the old
         // one): the probe matches only what this network answers.
         let full = makePipeline(stopping: browse)

@@ -159,6 +159,17 @@ final class MockBonjourDiscoveryService: BonjourDiscoveryServiceProtocol, @unche
     var startCallCount = 0
     var stopCallCount = 0
     var mockStreamServices: [BonjourService] = []
+    /// A browse that is still starting: `browsersStarted()` waits until `finishStart()`.
+    var holdsStart = false
+    /// False: the browse never came up.
+    var startSucceeds = true
+    private(set) var startWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func finishStart() {
+        holdsStart = false
+        startWaiters.forEach { $0.resume() }
+        startWaiters = []
+    }
 
     func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService> {
         let services = mockStreamServices
@@ -171,6 +182,13 @@ final class MockBonjourDiscoveryService: BonjourDiscoveryServiceProtocol, @unche
     func startDiscovery(serviceType: String?) {
         startCallCount += 1
         isDiscovering = true
+    }
+
+    func browsersStarted() async -> Bool {
+        if holdsStart {
+            await withCheckedContinuation { startWaiters.append($0) }
+        }
+        return startSucceeds
     }
 
     func stopDiscovery() {

@@ -276,6 +276,8 @@ struct BonjourBrowserToolView: View {
         browseTask = Task { @MainActor in
             let stream = discoveryService.discoveryStream(serviceType: nil)
             services = []
+            await discoveryService.browsersStarted()
+            guard !Task.isCancelled else { return }
 
             // Schedule a 10-second timeout. When it fires, stop the discovery
             // service so the stream finishes and unblocks the for-await below.

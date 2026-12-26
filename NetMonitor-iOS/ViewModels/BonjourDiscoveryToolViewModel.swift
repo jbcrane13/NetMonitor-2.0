@@ -59,6 +59,8 @@ final class BonjourDiscoveryToolViewModel {
 
         // Poll discoveredServices at regular intervals (10 s deadline, mirrors macOS behaviour)
         pollingTask = Task { @MainActor [weak self] in
+            await self?.bonjourService.browsersStarted()
+            guard !Task.isCancelled else { return }
             let deadline = Date.now.addingTimeInterval(10)
 
             while !Task.isCancelled {
