@@ -20,6 +20,7 @@ final class DeviceGroupingDetailTests {
     init() throws {
         let schema = AppModelStore.schema
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        HostedPageStores.keep(container)
         context = container.mainContext
     }
 

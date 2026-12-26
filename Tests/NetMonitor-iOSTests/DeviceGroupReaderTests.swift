@@ -41,7 +41,9 @@ struct DeviceGroupReaderTests {
     func makeContainer() throws -> ModelContainer {
         let schema = Schema([LocalDevice.self, MonitoringTarget.self, ToolResult.self, SpeedTestResult.self, PairedMac.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        return try ModelContainer(for: schema, configurations: [config])
+        let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
+        return container
     }
 
     /// The seeded device: `extra` rows are inserted first (a bounded fetch's other devices).

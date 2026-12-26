@@ -2,6 +2,20 @@ import CoreLocation
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import SwiftData
+
+// MARK: - Test Stores
+
+/// Keeps a test's store until the test host quits (#760). A suggestion pass can outlive its test,
+/// and reading a row whose store was released stops the host. The app keeps its one store too.
+@MainActor
+enum HostedPageStores {
+    private static var kept: [ModelContainer] = []
+
+    static func keep(_ store: ModelContainer) {
+        kept.append(store)
+    }
+}
 
 // MARK: - Test Waiting Helper
 

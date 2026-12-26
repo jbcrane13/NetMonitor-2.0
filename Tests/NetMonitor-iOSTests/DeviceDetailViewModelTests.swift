@@ -700,6 +700,7 @@ extension DeviceDetailViewModelTests {
         ])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         return (container, container.mainContext)
     }
 }

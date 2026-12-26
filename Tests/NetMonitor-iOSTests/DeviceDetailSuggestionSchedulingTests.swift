@@ -131,3 +131,62 @@ extension DeviceDetailViewModelTests {
         #expect(insight.suggestionRequests.count == 1, "asked again by itself")
     }
 }
+
+// MARK: - The store under a held pass (#760)
+
+extension DeviceDetailViewModelTests {
+    /// A test's store is still there while a suggestion pass holds one of its rows. The answer is
+    /// let through only then: reading the row of a released store stops the test host.
+    @Test func theStoreOutlivesItsTestWhileAPassHoldsARow() async throws {
+        weak var store: ModelContainer?
+        let insight = HeldInsightService()
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [scannedNamed("192.168.1.95")]
+        let viewModel = DeviceDetailViewModel(
+            deviceDiscoveryService: discovery,
+            suggester: DeviceSuggester(
+                service: insight,
+                store: DeviceSuggestionStore(defaults: UserDefaults(suiteName: "HeldPass.\(UUID().uuidString)") ?? UserDefaults())
+            ),
+            joinClock: .forTests
+        )
+        do {
+            let (container, context) = try makeInMemoryStore()
+            store = container
+            viewModel.loadDevice(ipAddress: "192.168.1.95", context: context)
+            await waitUntil({ insight.isAsked }, timeout: stallTolerance)
+            try #require(insight.isAsked)
+        }
+
+        try #require(store != nil, "the store was released while a pass held its row")
+        insight.answer()
+        await viewModel.suggestionTask?.value
+        #expect(viewModel.suggestedType == .tv)
+    }
+}
+
+/// Holds its answer until the test gives it.
+private final class HeldInsightService: InsightServiceProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = AsyncStream<Void>.makeStream()
+    private var asked = false
+
+    var isAsked: Bool { lock.withLock { asked } }
+    var isAvailable: Bool { true }
+
+    func answer() {
+        gate.continuation.yield()
+    }
+
+    func explain(_: InsightRequest) -> AsyncStream<InsightUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func suggestIdentity(_: DeviceEvidence) async -> DeviceSuggestion? {
+        lock.withLock { asked = true }
+        for await _ in gate.stream {
+            break
+        }
+        return DeviceSuggestion(deviceType: .tv, confidence: .high)
+    }
+}
