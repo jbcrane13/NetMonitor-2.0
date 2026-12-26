@@ -319,6 +319,94 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.openPorts == openPorts)
     }
 
+    enum AddressOwner: CaseIterable {
+        case newer, newerSavedByScan, sameTime, older, otherNetwork, otherAddress, unassigned
+
+        var vetoesWrite: Bool { self == .newer || self == .newerSavedByScan }
+
+        func lastSeen(relativeTo original: Date) -> Date {
+            switch self {
+            case .sameTime: original
+            case .older: original.addingTimeInterval(-1)
+            default: original.addingTimeInterval(1)
+            }
+        }
+    }
+
+    @Test(arguments: AddressOwner.allCases)
+    func lateHostnameAndPortsRespectNewerAddressOwners(owner: AddressOwner) async throws {
+        let fixture = try makeFixture(onKnownNetwork: owner != .unassigned)
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("hostname and ports started before the other row was saved") { fixture.lookups.allStarted }
+        let original = fixture.row
+        let lastSeen = Date().addingTimeInterval(-60)
+        original.lastSeen = lastSeen
+        try fixture.container.mainContext.save()
+        let otherID = try saveOtherAddressOwner(owner, in: fixture)
+
+        let storedBeforeReply = try fixture.savedRow()
+        try #require(storedBeforeReply.status == .online && storedBeforeReply.lastSeen == lastSeen)
+        try #require(storedBeforeReply.hostname == nil && storedBeforeReply.openPorts == nil)
+        try #require(otherID != original.id)
+        fixture.lookups.release()
+        try await waitUntil("both address replies returned while the page stayed open") { fixture.lookups.allReturned }
+
+        let expectedName = owner.vetoesWrite ? nil : "fixture-host.local"
+        let expectedPorts = owner.vetoesWrite ? nil : [22, 443]
+        let storedAfterReply = try fixture.savedRow()
+        #expect(storedAfterReply.hostname == expectedName)
+        #expect(storedAfterReply.openPorts == expectedPorts)
+        #expect(original.hostname == expectedName)
+        #expect(original.openPorts == expectedPorts)
+        #expect(fixture.lookups.cancelled.isEmpty)
+
+        let reader = ModelContext(fixture.container)
+        let other = try #require(try reader.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == otherID })).first)
+        #expect(other.hostname == "scan-host.local")
+        #expect(other.openPorts == [80])
+    }
+
+    private func saveOtherAddressOwner(_ owner: AddressOwner, in fixture: Fixture) throws -> UUID {
+        let original = fixture.row
+        let mac = "02:00:00:00:00:02"
+        let lastSeen = owner.lastSeen(relativeTo: original.lastSeen)
+        if owner == .newerSavedByScan {
+            // reconcileScan creates its own ModelContext and saves before the page gets either reply.
+            let observation = DiscoveredDevice(
+                ipAddress: original.ipAddress, hostname: "scan-host.local", vendor: nil, macAddress: mac, latency: nil,
+                discoveredAt: lastSeen, source: .local, openPorts: [80]
+            )
+            try #require(fixture.coordinator.reconcileScan([observation], profileID: original.networkProfileID, now: lastSeen))
+            let reader = ModelContext(fixture.container)
+            let other = try #require(try reader.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.macAddress == mac })).first)
+            try #require(other.networkProfileID == original.networkProfileID && other.ipAddress == original.ipAddress)
+            try #require(other.lastSeen > original.lastSeen)
+            return other.id
+        }
+
+        var profileID = original.networkProfileID
+        if owner == .otherNetwork {
+            let profile = try #require(fixture.coordinator.networkProfileManager.addProfile(
+                gateway: "192.0.2.254", subnet: "192.0.2.0/24", name: "Other fixture network"
+            ))
+            profileID = profile.id
+            try #require(profileID != original.networkProfileID)
+        }
+        let other = LocalDevice(
+            ipAddress: owner == .otherAddress ? "192.0.2.31" : original.ipAddress, macAddress: mac,
+            hostname: "scan-host.local", networkProfileID: profileID
+        )
+        other.openPorts = [80]
+        other.lastSeen = lastSeen
+        fixture.container.mainContext.insert(other)
+        try fixture.container.mainContext.save()
+        return other.id
+    }
+
     private struct Fixture {
         let container: ModelContainer
         let window: NSWindow
@@ -342,7 +430,8 @@ struct ProDeviceDetailEnrichmentTests {
     }
 
     private func makeFixture(
-        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01", openPorts: [Int]? = nil
+        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01", openPorts: [Int]? = nil,
+        onKnownNetwork: Bool = false
     ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
@@ -350,6 +439,12 @@ struct ProDeviceDetailEnrichmentTests {
         let joinClock = NetworkJoinClock.forTests
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
         let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
+        if onKnownNetwork {
+            let profile = try #require(coordinator.networkProfileManager.addProfile(
+                gateway: "192.0.2.1", subnet: "192.0.2.0/24", name: "Fixture network"
+            ))
+            row.networkProfileID = profile.id
+        }
         row.lastSeen = .now
         row.openPorts = openPorts
         context.insert(row)
