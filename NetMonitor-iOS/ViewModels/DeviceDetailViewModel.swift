@@ -306,6 +306,11 @@ final class DeviceDetailViewModel {
         // Phase 1: Collect services from stream (up to 10 seconds)
         var collectedServices: [BonjourService] = []
         let stream = bonjourService.discoveryStream(serviceType: nil)
+        await bonjourService.browsersStarted()
+        guard !Task.isCancelled else {
+            bonjourService.stopDiscovery()
+            return
+        }
 
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(10))

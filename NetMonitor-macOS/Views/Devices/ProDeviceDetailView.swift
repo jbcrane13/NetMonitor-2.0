@@ -702,12 +702,13 @@ private extension ProDeviceDetailView {
             }
         }
 
+        await bonjourScanner.browsersStarted()
         try? await Task.sleep(for: .seconds(4))
         browseTask.cancel()
         bonjourScanner.stopDiscovery()
 
         let services = found.sorted()
-        if !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
+        if !Task.isCancelled, !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
             bonjourServices = services
             row.discoveredServices = services
             try? modelContext.save()

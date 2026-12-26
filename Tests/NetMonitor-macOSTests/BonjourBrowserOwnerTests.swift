@@ -521,6 +521,8 @@ private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
         return stream
     }
 
+    func browsersStarted() async {}
+
     func stopDiscovery() {
         stopCount += 1
         stoppedAt = .now

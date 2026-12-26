@@ -3,18 +3,54 @@ import Network
 import NetworkScanKit
 import os
 
+/// One browser as the service drives it: an `NWBrowser` in the app.
+protocol BonjourBrowsing: Sendable {
+    func start(queue: DispatchQueue)
+    func cancel()
+}
+
+extension NWBrowser: BonjourBrowsing {}
+
+/// What a browser reports about one service.
+struct BonjourChange: Sendable {
+    enum Kind: Sendable { case added, changed, removed }
+    let kind: Kind
+    let name: String
+    let type: String
+    var domain = "local."
+    var txtRecords: [String: String] = [:]
+}
+
+/// Makes the browser for a service type; it reports what it finds to the closure.
+typealias BonjourBrowserMaker = @Sendable (String, @escaping @Sendable ([BonjourChange]) -> Void) -> any BonjourBrowsing
+
 @MainActor
 @Observable
 public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
+    nonisolated private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
     public private(set) var discoveredServices: [BonjourService] = []
     public private(set) var isDiscovering: Bool = false
 
     // MARK: - Private state
 
-    public init() {}
-    private var browsers: [NWBrowser] = []
+    public convenience init() {
+        self.init(makeBrowser: Self.networkBrowser)
+    }
+
+    init(makeBrowser: @escaping BonjourBrowserMaker, startCap: Duration = .seconds(10), tier2Delay: Duration = .seconds(3)) {
+        self.makeBrowser = makeBrowser
+        self.startCap = startCap
+        self.tier2Delay = tier2Delay
+    }
+
+    private let makeBrowser: BonjourBrowserMaker
+    private let startCap: Duration
+    private let tier2Delay: Duration
+    private var browse: BrowseHandle?
+    private var isStarting = false
+    private var startWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let queue = DispatchQueue(label: "com.netmonitor.bonjour")
+    private let controlQueue = DispatchQueue(label: "com.netmonitor.bonjour.control")
     private var serviceContinuation: AsyncStream<BonjourService>.Continuation?
 
     /// Monotonically increasing generation ID to prevent stale callbacks
@@ -53,6 +89,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
     private var tier2Task: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
+    private var capTask: Task<Void, Never>?
 
     // MARK: - Public API
 
@@ -97,6 +134,23 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         tearDown()
     }
 
+    /// Returns once the current browse's first browsers have started, or it was stopped or
+    /// replaced, the caller was cancelled, or 10 s passed. Time a browse from here (#886).
+    public func browsersStarted() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                if isStarting, !Task.isCancelled {
+                    startWaiters[id] = waiter
+                } else {
+                    waiter.resume()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.startWaiters.removeValue(forKey: id)?.resume() }
+        }
+    }
+
     /// Stops the browse `generation` names; does nothing once a newer one has started. For callers
     /// that share this browser (#842).
     public func stopDiscovery(generation: UInt64) {
@@ -107,33 +161,64 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     // MARK: - Private: browsing
 
     private func startBrowsing(serviceType: String?, generation gen: UInt64) {
-        if let type = serviceType {
-            addBrowser(for: type, generation: gen)
-        } else {
-            // Tier 1: browse highest-yield types immediately
-            for type in Self.tier1ServiceTypes {
-                addBrowser(for: type, generation: gen)
-            }
-
-            // Tier 2: browse remaining types after 3-second delay
-            tier2Task = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, let self, self.generation == gen else { return }
-                for type in Self.tier2ServiceTypes {
-                    self.addBrowser(for: type, generation: gen)
-                }
-            }
-
-            // Auto-finish after 30 seconds so the stream never hangs indefinitely.
-            timeoutTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled, let self, self.generation == gen else { return }
-                self.finishStream()
+        browse = BrowseHandle(BrowseSession(control: controlQueue))
+        isStarting = true
+        capTask = Task { [weak self, startCap] in
+            try? await Task.sleep(for: startCap)
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            self.releaseStartWaiters()
+        }
+        // Tier 1: the highest-yield types first. The timers count from when they're up.
+        start(serviceType.map { [$0] } ?? Self.tier1ServiceTypes, generation: gen) { service in
+            service.releaseStartWaiters()
+            if serviceType == nil {
+                service.startTimers(generation: gen)
             }
         }
     }
 
-    private func addBrowser(for type: String, generation gen: UInt64) {
+    private func startTimers(generation gen: UInt64) {
+        // Tier 2: browse remaining types after 3-second delay
+        tier2Task = Task { [weak self, tier2Delay] in
+            try? await Task.sleep(for: tier2Delay)
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            self.start(Self.tier2ServiceTypes, generation: gen)
+        }
+
+        // Auto-finish after 30 seconds so the stream never hangs indefinitely.
+        timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            self.finishStream()
+        }
+    }
+
+    /// Starts browsers off the main thread: a start waits on the system's Bonjour service (#886).
+    private func start(
+        _ types: [String], generation gen: UInt64, then: @escaping @MainActor (BonjourDiscoveryService) -> Void = { _ in }
+    ) {
+        let report: @Sendable ([BonjourChange]) -> Void = { [weak self] changes in
+            Task { @MainActor [weak self] in
+                // Cancels are queued, so a browser can still report after a stop.
+                guard let self, self.generation == gen, self.browse != nil else { return }
+                self.handleChanges(changes)
+            }
+        }
+        browse?.session.start(types, results: queue, make: { [makeBrowser] in makeBrowser($0, report) }, then: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == gen, self.browse != nil else { return }
+                then(self)
+            }
+        })
+    }
+
+    private func releaseStartWaiters() {
+        isStarting = false
+        startWaiters.values.forEach { $0.resume() }
+        startWaiters = [:]
+    }
+
+    nonisolated private static let networkBrowser: BonjourBrowserMaker = { type, report in
         // With TXT records, so device models (#386) arrive with the browse results.
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: type, domain: "local.")
         let parameters = NWParameters()
@@ -141,24 +226,17 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
         let browser = NWBrowser(for: descriptor, using: parameters)
 
-        browser.stateUpdateHandler = { [weak self] state in
+        browser.stateUpdateHandler = { state in
             if case .failed(let error) = state {
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    Self.logger.error("Browser failed for \(type): \(error)")
-                }
+                logger.error("Browser failed for \(type): \(error)")
             }
         }
 
-        browser.browseResultsChangedHandler = { [weak self] _, changes in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == gen else { return }
-                self.handleChanges(changes)
-            }
+        browser.browseResultsChangedHandler = { _, changes in
+            report(changes.compactMap(change))
         }
 
-        browser.start(queue: queue)
-        browsers.append(browser)
+        return browser
     }
 
     // MARK: - Private: teardown
@@ -170,11 +248,12 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         tier2Task = nil
         timeoutTask?.cancel()
         timeoutTask = nil
+        capTask?.cancel()
+        capTask = nil
 
-        for browser in browsers {
-            browser.cancel()
-        }
-        browsers.removeAll()
+        // Releasing the handle stops its browsers, here and when the service itself goes.
+        browse = nil
+        releaseStartWaiters()
 
         finishStream()
     }
@@ -193,42 +272,44 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
     // MARK: - Change handling
 
-    private func handleChanges(_ changes: Set<NWBrowser.Result.Change>) {
+    private func handleChanges(_ changes: [BonjourChange]) {
         for change in changes {
-            switch change {
-            case .added(let result):
-                if case let .service(name, type, domain, _) = result.endpoint {
-                    let service = BonjourService(
-                        name: name,
-                        type: type,
-                        domain: domain,
-                        txtRecords: Self.txtRecords(of: result)
-                    )
-                    guard !discoveredServices.contains(where: { $0.name == name && $0.type == type }) else {
-                        continue
-                    }
-                    discoveredServices.append(service)
-                    serviceContinuation?.yield(service)
+            let (name, type) = (change.name, change.type)
+            switch change.kind {
+            case .added:
+                let service = BonjourService(name: name, type: type, domain: change.domain, txtRecords: change.txtRecords)
+                guard !discoveredServices.contains(where: { $0.name == name && $0.type == type }) else {
+                    continue
                 }
-            case .changed(_, let result, _):
+                discoveredServices.append(service)
+                serviceContinuation?.yield(service)
+            case .changed:
                 // TXT records can arrive or change after the service was first seen.
-                if case let .service(name, type, domain, _) = result.endpoint,
-                   let index = discoveredServices.firstIndex(where: { $0.name == name && $0.type == type }) {
-                    discoveredServices[index] = BonjourService(
-                        name: name,
-                        type: type,
-                        domain: domain,
-                        txtRecords: Self.txtRecords(of: result)
-                    )
+                if let index = discoveredServices.firstIndex(where: { $0.name == name && $0.type == type }) {
+                    discoveredServices[index] = BonjourService(name: name, type: type, domain: change.domain, txtRecords: change.txtRecords)
                 }
-            case .removed(let result):
-                if case let .service(name, type, _, _) = result.endpoint {
-                    discoveredServices.removeAll { $0.name == name && $0.type == type }
-                }
-            default:
-                break
+            case .removed:
+                discoveredServices.removeAll { $0.name == name && $0.type == type }
             }
         }
+    }
+
+    nonisolated private static func change(_ change: NWBrowser.Result.Change) -> BonjourChange? {
+        switch change {
+        case .added(let result):
+            return report(.added, result)
+        case .changed(_, let result, _):
+            return report(.changed, result)
+        case .removed(let result):
+            return report(.removed, result)
+        default:
+            return nil
+        }
+    }
+
+    nonisolated private static func report(_ kind: BonjourChange.Kind, _ result: NWBrowser.Result) -> BonjourChange? {
+        guard case let .service(name, type, domain, _) = result.endpoint else { return nil }
+        return BonjourChange(kind: kind, name: name, type: type, domain: domain, txtRecords: txtRecords(of: result))
     }
 
     /// TXT record keys (lowercased) and values from a browse result, or empty.
@@ -301,5 +382,56 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         let components = value.split(separator: ".")
         guard components.count == 4 else { return false }
         return components.allSatisfy { UInt8($0) != nil }
+    }
+}
+
+// MARK: - BrowseSession
+
+/// One browse's browsers, started and cancelled on the control queue; `browsers` is touched only
+/// there. The flag is read before each start, so after a stop at most the start under way finishes,
+/// and the queued cancel ends it.
+private final class BrowseSession: @unchecked Sendable {
+    private let control: DispatchQueue
+    private let isStopped = OSAllocatedUnfairLock(initialState: false)
+    private var browsers: [any BonjourBrowsing] = []
+
+    init(control: DispatchQueue) {
+        self.control = control
+    }
+
+    func start(
+        _ types: [String], results: DispatchQueue,
+        make: @escaping @Sendable (String) -> any BonjourBrowsing, then: @escaping @Sendable () -> Void
+    ) {
+        control.async {
+            for type in types {
+                guard !self.isStopped.withLock({ $0 }) else { return }
+                let browser = make(type)
+                browser.start(queue: results)
+                self.browsers.append(browser)
+            }
+            then()
+        }
+    }
+
+    func stop() {
+        isStopped.withLock { $0 = true }
+        control.async {
+            self.browsers.forEach { $0.cancel() }
+            self.browsers = []
+        }
+    }
+}
+
+/// Stops its session when the service lets go of it.
+private final class BrowseHandle: Sendable {
+    let session: BrowseSession
+
+    init(_ session: BrowseSession) {
+        self.session = session
+    }
+
+    deinit {
+        session.stop()
     }
 }

@@ -99,6 +99,8 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     private var scanTask: Task<Void, Never>?
     private var networkChangeRequest: UInt64 = 0
+    /// For tests: the scan's Bonjour browser, started even with a fixture pipeline.
+    var bonjourFactory: (@MainActor () -> BonjourDiscoveryService)?
     private var cachedDevicesByProfileID: [String: [DiscoveredDevice]] = [:]
 
     private static let deviceCacheStorageKey = "netmonitor.deviceCacheByProfileID"
@@ -253,11 +255,19 @@ extension DeviceDiscoveryService {
         }
         guard !Task.isCancelled else { return }
 
-        let bonjourService = BonjourDiscoveryService()
-        if pipelineFactory == nil {
+        let bonjourService = bonjourFactory?() ?? BonjourDiscoveryService()
+        if pipelineFactory == nil || bonjourFactory != nil {
             bonjourService.startDiscovery()
         }
         defer { bonjourService.stopDiscovery() }
+        // The scan's Bonjour wait counts from when the browsers are up (#886).
+        await bonjourService.browsersStarted()
+        guard !Task.isCancelled, scanAttempt === attempt else { return }
+        // The network changed meanwhile: drop the scan now, as at its end.
+        guard joinClock.isCurrent(token) else {
+            finishScan([], restoring: staleDevices, cacheKey: cacheKey, token: token, profile: profile, macSightings: [])
+            return
+        }
 
         // Build ScanContext — use the profile's interface for local IP detection
         let filter = scanTarget.filter

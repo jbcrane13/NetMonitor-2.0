@@ -233,6 +233,8 @@ public protocol BonjourDiscoveryServiceProtocol: AnyObject, Sendable {
     @MainActor func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService>
     @MainActor func startDiscovery(serviceType: String?)
     @MainActor func stopDiscovery()
+    /// Returns once the browse just started is up, or won't be: time a browse from here (#886).
+    @MainActor func browsersStarted() async
     func resolveService(_ service: BonjourService) async -> BonjourService?
 }
 

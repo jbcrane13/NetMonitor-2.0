@@ -240,6 +240,37 @@ struct DeviceDetailViewModelTests {
         #expect(viewModel.isDiscovering == false)
     }
 
+    /// #886: the services are read once the browsers are up, and not at all if cancelled first.
+    @Test(arguments: [false, true])
+    func discoverServicesWaitsForTheBrowsers(cancelled: Bool) async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let discovery = MockDeviceDiscoveryService()
+        let bonjour = MockBonjourDiscoveryService()
+        bonjour.holdsStart = true
+        bonjour.mockStreamServices = [BonjourService(name: "Camera", type: "_rtsp._tcp", hostName: "192.168.1.88")]
+        let viewModel = makeViewModel(bonjourService: bonjour, deviceDiscoveryService: discovery)
+        openListed(viewModel, in: discovery, ip: "192.168.1.88", mac: "AA:BB", context: context)
+
+        let search = Task { await viewModel.discoverServices() }
+        await waitUntil({ !bonjour.startWaiters.isEmpty }, timeout: .seconds(5))
+        #expect(bonjour.startWaiters.count == 1)
+        #expect(viewModel.device?.discoveredServices == nil, "read before the browsers were up")
+
+        if cancelled {
+            search.cancel()
+        }
+        bonjour.finishStart()
+        await search.value
+
+        #expect(viewModel.device?.discoveredServices == (cancelled ? nil : ["Camera (_rtsp._tcp)"]))
+        // Without a cancel, the finished search's timeout task also stops the browse, at its own pace.
+        if cancelled {
+            #expect(bonjour.stopCallCount == 1)
+        }
+        #expect(!viewModel.isDiscovering)
+    }
+
     @Test func enrichDeviceWithNilDeviceDoesNothing() async {
         let macLookup = MockMACVendorLookupService(vendor: "ShouldNotBeUsed")
         let viewModel = makeViewModel(macLookupService: macLookup)

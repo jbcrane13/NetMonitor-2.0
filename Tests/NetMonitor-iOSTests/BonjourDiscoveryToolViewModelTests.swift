@@ -174,4 +174,25 @@ struct BonjourDiscoveryToolViewModelTests {
         #expect(vm.services.first?.name == "Found",
                 "Final discovered services must be synced before stopping")
     }
+
+    /// #886: the 10 s deadline and the polling start once the browsers are up.
+    @Test func nothingIsPolledWhileTheBrowsersStart() async throws {
+        let mock = MockBonjourDiscoveryService()
+        mock.holdsStart = true
+        let vm = BonjourDiscoveryToolViewModel(bonjourService: mock)
+
+        vm.startDiscovery()
+        mock.discoveredServices = [BonjourService(name: "Found", type: "_http._tcp")]
+        await waitUntil { !mock.startWaiters.isEmpty }
+        // Longer than the 400 ms poll, so a poll that didn't wait would have run.
+        try await Task.sleep(for: .milliseconds(600))
+
+        #expect(vm.isDiscovering)
+        #expect(vm.services.isEmpty, "polled before the browsers were up")
+
+        mock.finishStart()
+        await waitUntil({ !vm.services.isEmpty }, timeout: .seconds(5))
+        #expect(vm.services.map(\.name) == ["Found"])
+        vm.stopDiscovery()
+    }
 }
