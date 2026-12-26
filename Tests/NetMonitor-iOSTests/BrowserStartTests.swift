@@ -28,6 +28,17 @@ struct BrowserStartTests {
             }
         }
 
+        /// Calls a browser handler and returns once the main actor has dealt with it.
+        func deliver(_ callback: () -> Void) async {
+            await withCheckedContinuation { handled in
+                browser?.onCallback = { [weak self] in
+                    self?.browser?.onCallback = nil
+                    handled.resume()
+                }
+                callback()
+            }
+        }
+
         func releaseStarts() {
             fakes.forEach { $0.release() }
         }
@@ -91,8 +102,7 @@ struct BrowserStartTests {
         phone.browser?.start()
         phone.browser?.start()
 
-        phone.made[0].stateUpdateHandler?(.cancelled)
-        await Task { @MainActor in }.value
+        await phone.deliver { phone.made[0].stateUpdateHandler?(.cancelled) }
 
         #expect(phone.browser?.isBrowsing == true)
     }
@@ -107,8 +117,7 @@ struct BrowserStartTests {
         )
         phone.browser?.stop()
 
-        phone.made[0].browseResultsChangedHandler?([], [])
-        await Task { @MainActor in }.value
+        await phone.deliver { phone.made[0].browseResultsChangedHandler?([], []) }
 
         #expect(phone.browser?.discoveredMacs.map(\.name) == ["Test Mac"])
     }
@@ -120,8 +129,7 @@ struct BrowserStartTests {
         phone.browser?.start()
         phone.browser?.stop()
 
-        phone.made[0].stateUpdateHandler?(.failed(.dns(-65563)))
-        await Task { @MainActor in }.value
+        await phone.deliver { phone.made[0].stateUpdateHandler?(.failed(.dns(-65563))) }
 
         #expect(failures == 0)
     }

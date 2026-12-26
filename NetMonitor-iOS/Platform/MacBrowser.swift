@@ -10,6 +10,8 @@ import os
     private(set) var isBrowsing = false
     /// Told when the Bonjour browser fails.
     var onFailure: ((String) -> Void)?
+    /// Told once a browser's callback has been handled or ignored: tests wait for it.
+    var onCallback: (() -> Void)?
 
     /// Maps DiscoveredMac.id → NWEndpoint for connection lookups
     private var endpoints: [String: NWEndpoint] = [:]
@@ -47,6 +49,7 @@ import os
 
         newBrowser.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
+                defer { self?.onCallback?() }
                 guard let self, self.generation == generation else { return }
                 switch state {
                 case .ready:
@@ -67,6 +70,7 @@ import os
         }
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor [weak self] in
+                defer { self?.onCallback?() }
                 guard let self, self.generation == generation else { return }
                 self.handle(results)
             }

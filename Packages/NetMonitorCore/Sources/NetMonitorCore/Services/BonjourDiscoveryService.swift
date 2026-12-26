@@ -429,7 +429,8 @@ public final class BrowseSession: @unchecked Sendable {
     private var browsers: [any BonjourBrowsing] = []
 
     public init(control: DispatchQueue) {
-        self.control = control
+        // Its own serial queue on the caller's: a stop can't overtake a start, whatever that one is.
+        self.control = DispatchQueue(label: "com.netmonitor.browse.session", target: control)
     }
 
     public func start(
