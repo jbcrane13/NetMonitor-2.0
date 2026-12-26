@@ -194,6 +194,32 @@ struct ScanOfflineRefusalTests {
         try await HostedWindow.waitUntil("the replacement still runs") { replaced }
     }
 
+    /// The recheck is for the network that was refused, not the one scanned last.
+    @Test func theNoticeStaysAfterAnEarlierScanOfANetworkAddedByHand() throws {
+        let (coordinator, manager, home) = try make()
+        defer { coordinator.stopScan() }
+        let office = try #require(manager.addProfile(gateway: "10.30.0.1", subnet: "10.30.0.0/24", name: "Office"))
+        #expect(coordinator.rescan(.user(office)))
+        coordinator.stopScan()
+        #expect(!coordinator.rescan(.user(home)))
+
+        coordinator.recheckLackedNetwork()
+
+        #expect(coordinator.scanLackedNetwork)
+    }
+
+    @Test func anAcceptedScanForgetsTheRefusedNetwork() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        coordinator.rescan(.user(home))
+        #expect(coordinator.refusedTarget?.id == home.id)
+
+        interfaces.up = [("en1", "10.20.0.5")]
+        coordinator.rescan(.user(home))
+
+        #expect(coordinator.refusedTarget == nil)
+    }
+
     @Test func aNetworkAddedByHandStillScans() throws {
         let (coordinator, manager, _) = try make()
         defer { coordinator.stopScan() }

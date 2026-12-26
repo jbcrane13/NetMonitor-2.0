@@ -48,6 +48,7 @@ final class DeviceDiscoveryCoordinator {
     /// Whether the last scan the user asked for was refused for want of a local network (#926).
     /// The scan controls say so until a scan starts.
     private(set) var scanLackedNetwork = false
+    private(set) var refusedTarget: NetworkProfile?
     /// The suggestion pass started by the last completed scan. Cancelled when a scan starts or
     /// stops and before rows are deleted, so it never writes to a deleted row.
     private(set) var suggestionTask: Task<Void, Never>?
@@ -215,7 +216,7 @@ final class DeviceDiscoveryCoordinator {
         cancelSuggestions()
         scanRun += 1
         let run = scanRun
-        scanLackedNetwork = false
+        (scanLackedNetwork, refusedTarget) = (false, nil)
         isScanning = true
         scanProgress = 0.0
         didMergeAtEnrichmentTransition = false
@@ -383,7 +384,7 @@ final class DeviceDiscoveryCoordinator {
         // Refused before anything changes (#926): only a scan the user asked for says so.
         if case .start(let profile) = decision, lacksNetwork(for: profile) {
             Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): not connected to a local network")
-            if case .user = reason { scanLackedNetwork = true }
+            if case .user = reason { (scanLackedNetwork, refusedTarget) = (true, profile) }
             return false
         }
         switch decision {
@@ -417,8 +418,8 @@ final class DeviceDiscoveryCoordinator {
 
     /// The notice goes when a local network is back (#926). No scan starts by itself on the same one:
     /// the network-change monitor reports only a different network.
-    func recheckLackedNetwork(_ profile: NetworkProfile?) {
-        if !lacksNetwork(for: profile) { scanLackedNetwork = false }
+    func recheckLackedNetwork() {
+        if !lacksNetwork(for: refusedTarget) { scanLackedNetwork = false }
     }
 
     /// Whether a scan of `profile` (nil: the current network) has nothing to run on (#914, #926): the
