@@ -88,8 +88,10 @@ final class HeatmapSurveyViewModel {
     var lastSaveDate: Date?
     /// The open survey's own file, nil until it has one.
     private var surveyFile: URL?
+    /// What that file held when this screen last read or wrote it.
+    private var knownBytes: Data?
     /// Counts the surveys opened, so work begun on one never lands in the next.
-    private var surveyNumber = 0
+    private(set) var surveyNumber = 0
 
     // MARK: - Advisor (#455)
 
@@ -296,12 +298,6 @@ final class HeatmapSurveyViewModel {
         isHeatmapGenerated = false
     }
 
-    private func open(_ project: SurveyProject, from file: URL? = nil) {
-        state.setProject(project)
-        surveyFile = file
-        surveyNumber += 1
-    }
-
     // MARK: - Calibration
 
     func startCalibration() {
@@ -483,8 +479,11 @@ final class HeatmapSurveyViewModel {
     }
 
     func loadProject(from url: URL) throws {
+        let file = fileManager.holds(url) ? url : nil
+        // Read before loading: a change in between then counts as someone else's.
+        let bytes = file.flatMap { fileManager.surveyBytes(at: $0) }
         let project = try fileManager.load(from: url)
-        open(project, from: fileManager.holds(url) ? url : nil)
+        open(project, from: file, holding: bytes)
         floorPlanImage = UIImage(data: project.floorPlan.imageData)
         if !state.measurementPoints.isEmpty {
             updateHeatmap()
@@ -492,14 +491,15 @@ final class HeatmapSurveyViewModel {
     }
 
     func autoSave() {
-        guard let project = state.surveyProject,
-              let saveURL = surveyFile ?? fileManager.unusedURL(for: project.name)
-        else { return }
+        guard var project = state.surveyProject else { return }
+        project.measurementPoints = state.measurementPoints
         do {
-            try saveProject(to: saveURL)
-            surveyFile = saveURL
+            (surveyFile, knownBytes) = try fileManager.publish(project, to: surveyFile, replacing: knownBytes)
+            lastSaveDate = Date()
         } catch {
-            state.errorMessage = "Save failed: \(error.localizedDescription)"
+            lastSaveDate = nil
+            let reason = (error as? SurveyFileError)?.localizedDescription ?? error.localizedDescription
+            state.errorMessage = "Save failed: \(reason)"
         }
     }
 
@@ -526,5 +526,23 @@ final class HeatmapSurveyViewModel {
     /// Compatibility wrapper for existing call sites and tests.
     func qualityLabel(_ rssi: Int) -> String {
         RSSIQuality(rssi: rssi).label
+    }
+}
+
+// MARK: - One survey at a time (#908)
+
+extension HeatmapSurveyViewModel {
+
+    private func open(_ project: SurveyProject, from file: URL? = nil, holding bytes: Data? = nil) {
+        state.setProject(project)
+        surveyFile = file
+        knownBytes = bytes
+        surveyNumber += 1
+    }
+
+    /// Clear, asked about one survey.
+    func clearMeasurements(surveyNumber asked: Int) {
+        guard asked == surveyNumber else { return }
+        clearMeasurements()
     }
 }

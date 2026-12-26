@@ -221,9 +221,155 @@ struct HeatmapSurveyAutosaveTests {
 
         vm.autoSave()
 
-        #expect(vm.errorMessage != nil)
+        #expect(vm.errorMessage?.contains("Could not encode") == true)
+        #expect(vm.lastSaveDate == nil)
         #expect(try pointsOnDisk("Flat.netmonsurvey") == 2)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Flat.netmonsurvey"])
+    }
+
+    /// Only a taken name moves on to the next one; any other failure shows.
+    @Test func aFirstSaveThatCannotBeWrittenSaysSo() async throws {
+        let vm = viewModel()
+        try vm.importFloorPlan(imageData: photo, name: "Flat")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        await measure(vm)
+
+        #expect(vm.errorMessage != nil)
+        #expect(surveys().isEmpty)
+    }
+
+    /// Renamed in Files and another survey put where it was.
+    @Test(arguments: ["Other", "Flat"])
+    func anotherSurveyPutAtThePathIsLeftAlone(name: String) async throws {
+        let url = try stored("Flat", points: 1, at: "Flat.netmonsurvey")
+        let vm = viewModel()
+        try vm.loadProject(from: url)
+        try FileManager.default.removeItem(at: url)
+        _ = try stored(name, points: 3, at: "Flat.netmonsurvey")
+
+        await measure(vm)
+        await measure(vm)
+
+        #expect(surveys() == ["Flat 2.netmonsurvey", "Flat.netmonsurvey"])
+        #expect(try pointsOnDisk("Flat.netmonsurvey") == 3)
+        #expect(try pointsOnDisk("Flat 2.netmonsurvey") == 3)
+    }
+
+    /// The floor plan is its own file in the bundle, and a save replaces it too.
+    @Test func aFloorPlanChangedOnDiskIsLeftAlone() async throws {
+        let url = try stored("Flat", points: 1, at: "Flat.netmonsurvey")
+        let vm = viewModel()
+        try vm.loadProject(from: url)
+        try Data([9, 9]).write(to: url.appendingPathComponent("floorplan.png"))
+
+        await measure(vm)
+
+        #expect(surveys() == ["Flat 2.netmonsurvey", "Flat.netmonsurvey"])
+        #expect(try files.load(from: url).floorPlan.imageData == Data([9, 9]))
+    }
+
+    @Test func somethingUnreadableAtThePathIsLeftAlone() async throws {
+        let url = try stored("Flat", points: 1, at: "Flat.netmonsurvey")
+        let vm = viewModel()
+        try vm.loadProject(from: url)
+        try FileManager.default.removeItem(at: url.appendingPathComponent("survey.json"))
+
+        await measure(vm)
+
+        #expect(surveys() == ["Flat 2.netmonsurvey", "Flat.netmonsurvey"])
+        #expect(!FileManager.default.fileExists(atPath: url.appendingPathComponent("survey.json").path))
+    }
+
+    @Test func aRenamedSurveyKeepsItsFileAndOursReturnsUnderTheOldName() async throws {
+        let url = try stored("Flat", points: 1, at: "Old name.netmonsurvey")
+        let vm = viewModel()
+        try vm.loadProject(from: url)
+        try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent("Kept.netmonsurvey"))
+
+        await measure(vm)
+
+        #expect(surveys() == ["Kept.netmonsurvey", "Old name.netmonsurvey"])
+        #expect(try pointsOnDisk("Kept.netmonsurvey") == 1)
+        #expect(try pointsOnDisk("Old name.netmonsurvey") == 2)
+    }
+
+    /// The first screen is left while it measures, and the survey is reopened and edited.
+    @Test func aLateMeasurementFromALeftScreenKeepsBothVersions() async throws {
+        let url = try stored("Flat", points: 2, at: "Flat.netmonsurvey")
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let slow = MockHeatmapService()
+        slow.beforeAnswer = { for await _ in hold {} }
+        let left = HeatmapSurveyViewModel(service: slow, fileManager: files)
+        try left.loadProject(from: url)
+        let measurement = Task { await measure(left) }
+        await waitUntil { slow.measureCallCount == 1 }
+        try #require(slow.measureCallCount == 1)
+        let reopened = viewModel()
+        try reopened.loadProject(from: url)
+        reopened.deleteMeasurement(id: reopened.measurementPoints[0].id)
+
+        release.finish()
+        await measurement.value
+
+        #expect(surveys() == ["Flat 2.netmonsurvey", "Flat.netmonsurvey"])
+        #expect(try pointsOnDisk("Flat.netmonsurvey") == 1)
+        #expect(try pointsOnDisk("Flat 2.netmonsurvey") == 3)
+    }
+
+    @Test func aClearAskedAboutOneSurveyLeavesTheNextAlone() throws {
+        let other = try stored("Other", points: 2, at: "Other.netmonsurvey")
+        let vm = viewModel()
+        try vm.loadProject(from: stored("Flat", points: 3, at: "Flat.netmonsurvey"))
+        let asked = vm.surveyNumber
+        try vm.loadProject(from: other)
+
+        vm.clearMeasurements(surveyNumber: asked)
+
+        #expect(vm.measurementPoints.count == 2)
+        vm.clearMeasurements(surveyNumber: vm.surveyNumber)
+        #expect(vm.measurementPoints.isEmpty)
+    }
+
+    /// Room-scan names are free text.
+    @Test func aNameWithASlashSavesListsAndShares() async throws {
+        let vm = viewModel()
+        try vm.importFloorPlan(imageData: photo, name: "Floor 1/2")
+
+        await measure(vm)
+
+        #expect(surveys() == ["Floor 1-2.netmonsurvey"])
+        #expect(try pointsOnDisk("Floor 1-2.netmonsurvey") == 1)
+        let shared = try #require(vm.exportProjectFile())
+        #expect(try files.load(from: shared).measurementPoints.count == 1)
+    }
+
+    /// Apple: a failed replace can leave the original somewhere else, named in the error.
+    @Test(arguments: [true, false])
+    func aReplaceThatMovedTheOriginalPutsItBackOrKeepsTheDraft(canRestore: Bool) async throws {
+        let url = try stored("Flat", points: 2, at: "Flat.netmonsurvey")
+        let aside = throwawayHeatmapFolder().appendingPathComponent("original.netmonsurvey")
+        var draft: URL?
+        let failing = HeatmapFileManager(directory: folder) { original, finished in
+            draft = finished
+            try FileManager.default.moveItem(at: original, to: aside)
+            let reported = canRestore ? aside : aside.appendingPathExtension("gone")
+            throw NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: ["NSFileOriginalItemLocationKey": reported])
+        }
+        let vm = HeatmapSurveyViewModel(service: service, fileManager: failing)
+        try vm.loadProject(from: url)
+
+        await measure(vm)
+
+        #expect(vm.errorMessage != nil)
+        let staged = try #require(draft)
+        #expect(FileManager.default.fileExists(atPath: staged.path) == !canRestore)
+        if canRestore {
+            #expect(try pointsOnDisk("Flat.netmonsurvey") == 2)
+        }
+        try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
     }
 
     @Test func aSwapThatFailsLeavesThePreviousSurveyAndSaysSo() throws {

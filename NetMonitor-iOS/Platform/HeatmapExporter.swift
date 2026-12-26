@@ -76,6 +76,7 @@ struct HeatmapExporter {
     ) -> URL? {
         let fileName = project.name
             .replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "/", with: "-")
             .lowercased()
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(fileName).netmonsurvey")
