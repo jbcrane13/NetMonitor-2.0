@@ -20,14 +20,18 @@ struct ScanNetworkIntent: AppIntent {
         await service.scanNetwork(profile: network)
         // Dropped because the network path changed while it ran (#628): its list is the old one.
         let dropped = await MainActor.run { service.droppedScanCount != before }
-        let count = dropped ? 0 : await MainActor.run {
+        let lackedNetwork = await MainActor.run { service.lastScanLackedNetwork }
+        let count = dropped || lackedNetwork ? 0 : await MainActor.run {
             Self.deviceCount(service.discoveredDevices, grouped: AppModelStore.sharedContainer().map(Self.groupedRows) ?? [])
         }
-        return .result(value: count, dialog: IntentDialog(stringLiteral: Self.message(count: count, dropped: dropped)))
+        return .result(value: count, dialog: IntentDialog(stringLiteral: Self.message(count: count, dropped: dropped, lackedNetwork: lackedNetwork)))
     }
 
     /// What the intent says: the count, or that a dropped scan saved nothing (#628).
-    static func message(count: Int, dropped: Bool) -> String {
+    static func message(count: Int, dropped: Bool, lackedNetwork: Bool = false) -> String {
+        if lackedNetwork {
+            return "No local network, so nothing was scanned."
+        }
         if dropped {
             return "The network changed during the scan, so nothing was saved. Try again."
         }

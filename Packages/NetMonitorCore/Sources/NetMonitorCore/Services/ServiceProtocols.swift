@@ -174,6 +174,8 @@ public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     /// Whether the last completed scan's token is still current (#628); a caller stamps "last
     /// scanned" or counts a scan only then.
     @MainActor var lastScanIsCurrent: Bool { get }
+    /// Whether the last scan asked for was refused because there is no local network (#777).
+    @MainActor var lastScanLackedNetwork: Bool { get }
     /// Retracts a published scan whose token went stale before it was saved (#628); false when
     /// nothing was retracted.
     @MainActor func retractScan(_ token: JoinToken) -> Bool
@@ -196,6 +198,7 @@ public extension DeviceDiscoveryServiceProtocol {
     /// For a conformer that never drops a scan: none.
     var droppedScanCount: Int { 0 }
     var lastScanIsCurrent: Bool { true }
+    var lastScanLackedNetwork: Bool { false }
     func retractScan(_: JoinToken) -> Bool { false }
 }
 

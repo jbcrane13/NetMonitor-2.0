@@ -324,6 +324,8 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
     var dropsNextScan = false
     /// What `lastScanIsCurrent` answers (#628).
     var lastScanIsCurrent = true
+    /// What `lastScanLackedNetwork` answers (#777).
+    var lastScanLackedNetwork = false
     /// The tokens `retractScan` was asked to retract (#628).
     private(set) var retracted: [JoinToken] = []
 
