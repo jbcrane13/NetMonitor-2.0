@@ -42,22 +42,36 @@ public struct ProjectSaveLoadManager: Sendable {
     private static let floorPlanFilename = "floorplan.png"
     private static let heatmapCacheDirectory = "heatmap-cache"
 
+    /// The default is safe to use from any thread. A test can put one here whose moves fail.
+    nonisolated(unsafe) var fileManager = FileManager.default
+
     public init() {}
 
     // MARK: - Save
 
+    /// Builds the bundle aside, then moves it in whole, so a save that fails halfway leaves the old survey as it was.
     public func save(project: SurveyProject, to url: URL) throws {
-        let fileManager = FileManager.default
-
-        // Remove existing bundle to prevent stale files
-        if fileManager.fileExists(atPath: url.path) {
-            do {
-                try fileManager.removeItem(at: url)
-            } catch {
-                throw SurveyFileError.writeFailed("Could not remove existing bundle: \(error.localizedDescription)")
-            }
+        let isNew = !fileManager.fileExists(atPath: url.path)
+        let scratch: URL
+        do {
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            scratch = try fileManager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        } catch { throw SurveyFileError.writeFailed("Could not create bundle directory: \(error.localizedDescription)") }
+        var canDelete = true
+        defer { if canDelete { try? fileManager.removeItem(at: scratch) } }
+        let draft = scratch.appendingPathComponent(url.lastPathComponent)
+        try write(project, to: draft)
+        canDelete = isNew // A failed swap can leave the only copy of the old survey in `scratch`, so it always stays then.
+        do {
+            if isNew { try fileManager.moveItem(at: draft, to: url) } else { _ = try fileManager.replaceItemAt(url, withItemAt: draft) }
+            canDelete = true
+        } catch {
+            if let old = (error as NSError).userInfo["NSFileOriginalItemLocationKey"] as? URL { try? fileManager.moveItem(at: old, to: url) }
+            throw SurveyFileError.writeFailed(error.localizedDescription)
         }
+    }
 
+    private func write(_ project: SurveyProject, to url: URL) throws {
         // Create bundle directory
         do {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)

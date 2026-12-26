@@ -283,6 +283,38 @@ struct ProjectSaveLoadOverwriteTests {
         #expect(loaded.floorPlan.imageData == Data([4, 5, 6]))
     }
 
+    @Test("a save into a folder that doesn't exist yet makes the folder")
+    func saveMakesMissingFolders() throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let bundleURL = tempDir.appendingPathComponent("New/Folder/survey.netmonsurvey")
+        let manager = ProjectSaveLoadManager()
+
+        try manager.save(project: makeProject(name: "Saved"), to: bundleURL)
+
+        #expect(try manager.load(from: bundleURL).name == "Saved")
+    }
+
+    @Test("a save that fails halfway leaves the old survey as it was (#930)")
+    func failedSaveKeepsTheOldSurvey() throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let bundleURL = tempDir.appendingPathComponent("survey.netmonsurvey")
+        let manager = ProjectSaveLoadManager()
+        let old = makeProject(name: "Old")
+        try manager.save(project: old, to: bundleURL)
+
+        // The floor plan is written first; then this point can't be encoded, as JSON has no NaN.
+        var broken = makeProject(name: "New", imageData: Data([1, 2, 3]))
+        broken.measurementPoints.append(MeasurementPoint(floorPlanX: .nan, floorPlanY: 0.5, rssi: -50))
+        #expect(throws: SurveyFileError.self) { try manager.save(project: broken, to: bundleURL) }
+
+        let loaded = try manager.load(from: bundleURL)
+        #expect(loaded.name == "Old")
+        #expect(loaded.measurementPoints.map(\.id) == old.measurementPoints.map(\.id))
+        #expect(loaded.floorPlan.imageData == old.floorPlan.imageData)
+    }
+
     @Test("overwrite removes stale files from previous save")
     func overwriteRemovesStaleFiles() throws {
         let tempDir = try makeTempDirectory()
