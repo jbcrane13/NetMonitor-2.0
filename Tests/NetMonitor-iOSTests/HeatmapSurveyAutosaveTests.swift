@@ -372,7 +372,8 @@ struct HeatmapSurveyAutosaveTests {
 
     /// What a failed replace leaves behind, and whether the draft must survive it.
     enum FailedReplace: CaseIterable {
-        case originalMovedAndRestored, originalMovedAndLost, originalMovedAndPathTaken, originalUntouched, originalGoneUnreported
+        case originalMovedAndRestored, originalMovedAndLost, originalMovedAndPathTaken
+        case originalUntouched, originalGoneUnreported, originalChangedUnreported
 
         var keepsDraft: Bool { self != .originalMovedAndRestored && self != .originalUntouched }
     }
@@ -386,13 +387,15 @@ struct HeatmapSurveyAutosaveTests {
         let failing = HeatmapFileManager(directory: folder) { original, finished in
             draft = finished
             var info: [String: Any] = [:]
-            if outcome != .originalUntouched {
+            if outcome == .originalChangedUnreported {
+                try Data([9]).write(to: original.appendingPathComponent("floorplan.png"))
+            } else if outcome != .originalUntouched {
                 try FileManager.default.moveItem(at: original, to: aside)
             }
             if outcome == .originalMovedAndPathTaken {
                 try Data().write(to: original)
             }
-            if outcome != .originalUntouched, outcome != .originalGoneUnreported {
+            if [.originalMovedAndRestored, .originalMovedAndLost, .originalMovedAndPathTaken].contains(outcome) {
                 info["NSFileOriginalItemLocationKey"] = outcome == .originalMovedAndLost ? aside.appendingPathExtension("gone") : aside
             }
             throw NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: info)

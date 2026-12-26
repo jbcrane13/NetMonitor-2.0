@@ -108,10 +108,10 @@ struct HeatmapFileManager {
                 try swap(file, draft)
             } catch {
                 // Apple: a failed replace can leave the original somewhere else. The draft goes
-                // only if the original is put back, or never left.
+                // only if the original is put back, or the path still holds the bytes we knew.
                 let moved = (error as NSError).userInfo["NSFileOriginalItemLocationKey"] as? URL
                 keepsScratch = moved.map { (try? FileManager.default.moveItem(at: $0, to: file)) == nil }
-                    ?? !FileManager.default.fileExists(atPath: file.path)
+                    ?? (surveyBytes(at: file) != known)
                 throw error
             }
             return (file, written)
