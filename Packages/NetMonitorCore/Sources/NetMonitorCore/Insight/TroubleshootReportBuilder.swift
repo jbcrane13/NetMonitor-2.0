@@ -141,7 +141,11 @@ public enum TroubleshootReportBuilder {
         // The finding's own name stays whole: the dots in "example.com" don't end a sentence.
         let name = top.subject?.lowercased() ?? ""
         let placeholder = "\u{1}"
+        // Advice is skipped a part at a time, so beside it a decimal point still splits.
+        let decimalPoint = isAdvice(tokens(text)) ? "(?!)" : #"(?<=\d)\.(?=\d)"#
         let parts = (name.isEmpty ? text : text.replacingOccurrences(of: name, with: placeholder))
+            // Masked with a letter, so "10.0%" never reads as "0%".
+            .replacingOccurrences(of: decimalPoint, with: "d", options: .regularExpression)
             .components(separatedBy: CharacterSet(charactersIn: ".;!?\n"))
             .flatMap { $0.components(separatedBy: " but ") }
             .map { tokens($0.replacingOccurrences(of: placeholder, with: name)) }
