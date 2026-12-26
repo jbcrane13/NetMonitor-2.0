@@ -474,14 +474,7 @@ extension HeatmapSurveyView {
     }
 
     private func saveSurvey() {
-        guard let project = viewModel.surveyProject else { return }
-        let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-        guard let saveURL = documentsURL?.appendingPathComponent("\(project.name).netmonsurvey") else { return }
-        do {
-            try viewModel.saveProject(to: saveURL)
-        } catch {
-            viewModel.errorMessage = error.localizedDescription
-        }
+        viewModel.autoSave()
     }
 
     private func shareHeatmap() {

@@ -7,7 +7,8 @@ import NetMonitorCore
 
 @MainActor
 private func makeHeatmapVM(service: any HeatmapServiceProtocol = MockHeatmapService()) -> HeatmapSurveyViewModel {
-    HeatmapSurveyViewModel(service: service)
+    // A throwaway folder: every change is saved, and tests must not fill the real Documents.
+    HeatmapSurveyViewModel(service: service, fileManager: throwawayHeatmapFiles())
 }
 
 // MARK: - HeatmapSurveyViewModel Init Tests

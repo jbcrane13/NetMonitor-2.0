@@ -11,6 +11,7 @@ struct HeatmapSidebarSheet: View {
     var onShare: (() -> Void)?
     var onSetup: (() -> Void)?
     @State private var isExpanded = false
+    @State private var confirmsClear = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +41,8 @@ struct HeatmapSidebarSheet: View {
         .glassCard(cornerRadius: 20, padding: 0)
         .padding(.horizontal)
         .padding(.bottom, 8)
+        // Without `.contain` the sheet's identifier replaces each control's own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_sheet_sidebar")
     }
 
@@ -330,7 +333,7 @@ struct HeatmapSidebarSheet: View {
 
             // Clear
             Button {
-                viewModel.clearMeasurements()
+                confirmsClear = true
             } label: {
                 Image(systemName: "trash")
                     .font(.caption.bold())
@@ -338,6 +341,12 @@ struct HeatmapSidebarSheet: View {
             }
             .disabled(viewModel.measurementPoints.isEmpty)
             .accessibilityIdentifier("heatmap_button_clear")
+            .alert("Clear all \(viewModel.measurementPoints.count) points?", isPresented: $confirmsClear) {
+                Button("Clear", role: .destructive) { viewModel.clearMeasurements() }
+                    .accessibilityIdentifier("heatmap_button_confirmClear")
+                Button("Cancel", role: .cancel) {}
+                    .accessibilityIdentifier("heatmap_button_cancelClear")
+            }
 
             // Share
             Button {

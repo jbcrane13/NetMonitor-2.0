@@ -31,16 +31,31 @@ struct SavedSurveyInfo: Identifiable {
 /// no longer mixes survey state with file I/O.
 struct HeatmapFileManager {
     private let projectManager: ProjectSaveLoadManager
+    /// Where surveys are saved: Documents, except in tests.
+    private let directory: URL?
 
-    init(projectManager: ProjectSaveLoadManager = ProjectSaveLoadManager()) {
+    init(
+        projectManager: ProjectSaveLoadManager = ProjectSaveLoadManager(),
+        directory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    ) {
         self.projectManager = projectManager
+        self.directory = directory
     }
 
     // MARK: - Save / Load
 
     func save(project: SurveyProject, to url: URL) throws {
         if url.pathExtension == "netmonsurvey" {
-            try projectManager.save(project: project, to: url)
+            // Written aside and swapped in, so a failed save leaves the old survey. The scratch
+            // folder is outside Documents: the list never shows half a survey.
+            let scratch = try FileManager.default.url(
+                for: .itemReplacementDirectory, in: .userDomainMask,
+                appropriateFor: url.deletingLastPathComponent(), create: true
+            )
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let draft = scratch.appendingPathComponent(url.lastPathComponent)
+            try projectManager.save(project: project, to: draft)
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: draft)
         } else {
             let data = try JSONEncoder().encode(project)
             try data.write(to: url, options: .atomic)
@@ -59,10 +74,24 @@ struct HeatmapFileManager {
     /// Auto-save destination for a project of the given name.
     /// Returns `nil` if the Documents directory is unavailable.
     func autoSaveURL(for projectName: String) -> URL? {
-        FileManager.default
-            .urls(for: .documentDirectory, in: .userDomainMask)
-            .first?
-            .appendingPathComponent("\(projectName).netmonsurvey")
+        directory?.appendingPathComponent("\(projectName).netmonsurvey")
+    }
+
+    /// Whether this is a survey directly in the folder, by whatever path it was reached.
+    func holds(_ url: URL) -> Bool {
+        url.pathExtension == "netmonsurvey"
+            && url.deletingLastPathComponent().resolvingSymlinksInPath().path == directory?.resolvingSymlinksInPath().path
+    }
+
+    /// The first of "name", "name 2", … that no saved survey has.
+    func unusedURL(for name: String) -> URL? {
+        var url = autoSaveURL(for: name)
+        var number = 2
+        while let taken = url, FileManager.default.fileExists(atPath: taken.path) {
+            url = autoSaveURL(for: "\(name) \(number)")
+            number += 1
+        }
+        return url
     }
 
     // MARK: - Enumeration
