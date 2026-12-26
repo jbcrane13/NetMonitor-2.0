@@ -167,7 +167,8 @@ struct TroubleshootReportBuilderTests {
         "Your signal is hardly weak.",
         "Your signal is far from weak.",
         "Your signal isn't really weak.",
-        "The signal is not, in this case, particularly weak."
+        "The signal is not, in this case, particularly weak.",
+        "The test did not find that the Wi-Fi signal was weak."
     ])
     func anAnswerThatCallsAWeakSignalHealthyIsDropped(answer: String) throws {
         #expect(try !report(.slowOrUnstableInternet, Self.weakAndLossy).accepts(answer))
@@ -255,6 +256,96 @@ struct TroubleshootReportBuilderTests {
         // The real model's answer on mini-pro-1 (macOS 27.2).
         #expect(report.accepts("The network check finished without finding any issues. Every check completed within its limits."))
         #expect(!report.accepts("Your Wi-Fi signal is weak."))
+    }
+
+    // MARK: - #699
+
+    static let slowInternet = TroubleshootRules.findings(for: [.speed(downloadMbps: 40, baselineMbps: 200)], completed: true)
+    static let slowDNS = TroubleshootRules.findings(for: [.dns(host: "github.com", milliseconds: 820)], completed: true)
+
+    /// Saved real on-device model answers (Nov 27): "usual" there compares, it doesn't say the speed is usual.
+    @Test(arguments: [
+        "Your internet is slower than usual, with a download speed of 40 Mbps, which is under 25% of the last saved test of 200 Mbps. "
+            + "The next step is to run a speed test again later; if it stays slow, contact your internet provider.",
+        "Your internet is slower than usual, with a download speed of 8 Mbps, which is under 25% of the last saved test speed of 100 Mbps. "
+            + "Run a speed test again later; if it stays slow, contact your internet provider."
+    ])
+    func aSavedSlowInternetAnswerIsShown(answer: String) throws {
+        #expect(try report(.slowOrUnstableInternet, Self.slowInternet).accepts(answer))
+    }
+
+    @Test func slowerThanNormalIsNotCallingDNSNormal() throws {
+        #expect(try report(.slowOrUnstableInternet, Self.slowDNS).accepts("DNS was slower than normal, taking 820 ms to look up github.com."))
+    }
+
+    /// Only the word right after "than" is a comparison; the rest of the sentence is still judged.
+    @Test func aHealthyWordElsewhereAfterThanIsStillADenial() throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowInternet).accepts("Slower than usual, but your speed is fine now."))
+        #expect(try !report(.slowOrUnstableInternet, Self.slowInternet).accepts("Slower than usual earlier, your speed is normal."))
+    }
+
+    /// Good news and negated comparisons stay hidden, as before.
+    @Test(arguments: [
+        "Your internet speed is faster than usual.",
+        "Your internet is no slower than usual.",
+        "Your speed is not slower than normal.",
+        "Your speed isn't any slower than usual."
+    ])
+    func aNegatedOrFasterComparisonIsStillADenial(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowInternet).accepts(answer))
+    }
+
+    /// An all-clear for DNS worded as a comparison nothing reached.
+    @Test(arguments: [
+        "DNS is no worse than normal.",
+        "None of the DNS lookups were slower than normal.",
+        "Neither DNS lookup was slower than normal.",
+        "I don't think DNS is slower than normal.",
+        "DNS can't be slower than normal.",
+        "DNS wasn't any slower than normal.",
+        "The lookup finished without DNS being slower than normal.",
+        "DNS had zero slower-than-normal lookups.",
+        "DNS had 0 slower than normal lookups.",
+        "No DNS lookup was slower than normal.",
+        "Few DNS lookups were slower than normal."
+    ])
+    func anAllClearWordedAsAComparisonIsStillADenial(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowDNS).accepts(answer))
+    }
+
+    /// Only a plain "… is slower than usual" compares; anything more is judged by its healthy word.
+    @Test(arguments: [
+        "DNS is rarely slower than normal.",
+        "DNS being slower than normal isn't the issue.",
+        "I doubt DNS is slower than normal.",
+        "Is DNS slower than normal? No.",
+        "DNS is slower than normal zero times.",
+        "DNS is lower than normal.",
+        "DNS is higher than normal."
+    ])
+    func aComparisonThatIsNotPlainIsStillADenial(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowDNS).accepts(answer))
+    }
+
+    /// What follows a plain comparison can still take it back.
+    @Test(arguments: [
+        "The internet was slower than usual. Nothing is wrong now.",
+        "Your internet is slower than usual but that's not true.",
+        "Your internet is slower than usual. That is false.",
+        "Your internet is slower than usual, which is false.",
+        "Your speed was slower than usual earlier and is normal now."
+    ])
+    func aComparisonTakenBackLaterIsStillADenial(answer: String) throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowInternet).accepts(answer))
+    }
+
+    @Test func aLookupClearedLaterIsStillADenial() throws {
+        #expect(try !report(.slowOrUnstableInternet, Self.slowDNS)
+            .accepts("DNS was slower than normal yesterday, but it worked fine in this test."))
+    }
+
+    @Test func aPlainComparisonAboutTheLookupIsShown() throws {
+        #expect(try report(.slowOrUnstableInternet, Self.slowDNS).accepts("The DNS lookup was slower than normal."))
     }
 
     // MARK: - #698

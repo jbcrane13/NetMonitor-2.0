@@ -127,6 +127,15 @@ public enum TroubleshootReportBuilder {
         }
     }
 
+    /// Comparisons that call a subject worse than the healthy word after "than" (#699). "lower" and
+    /// "higher" are left out: whether they are bad news depends on the subject.
+    static let worseThan: Set<String> = ["slower", "worse", "longer"]
+    /// Before such a comparison these (and any "n't") make it an all-clear: "none were slower than normal".
+    static let comparisonNegators = verdictNegators
+        .union(["none", "neither", "nor", "without", "cannot", "zero", "0", "few", "rarely", "unlikely", "false", "untrue"])
+    /// All that may stand before "is slower than" for it to be a plain comparison.
+    static let comparisonLead: Set<String> = ["your", "the", "internet", "dns", "speed", "connection", "lookup", "lookups"]
+
     /// Words before and after the subject that count as near it.
     static let window = (before: 3, after: 5)
 
@@ -137,6 +146,10 @@ public enum TroubleshootReportBuilder {
     /// subject no problem ("no signal problem"), or names a subject that has a verdict word without
     /// saying it (`verdictWords`). Advice ("check that …", "make sure …") is skipped. For an
     /// all-clear, a part that names a problem denies it.
+    ///
+    /// The healthy word of a plain comparison is not one (#699): "your internet is slower than
+    /// usual", with only `comparisonLead` before the verb, no question, and nothing after "than",
+    /// anywhere in the answer, that negates it or calls something healthy.
     static func denies(_ text: String, top: TroubleshootFinding) -> Bool {
         // The finding's own name stays whole: the dots in "example.com" don't end a sentence.
         let name = top.subject?.lowercased() ?? ""
@@ -144,6 +157,7 @@ public enum TroubleshootReportBuilder {
         // Advice is skipped a part at a time, so beside it a decimal point still splits.
         let decimalPoint = isAdvice(tokens(text)) ? "(?!)" : #"(?<=\d)\.(?=\d)"#
         let parts = (name.isEmpty ? text : text.replacingOccurrences(of: name, with: placeholder))
+            // A decimal point ("-80.5 dBm") doesn't end a sentence (#698).
             // Masked with a letter, so "10.0%" never reads as "0%".
             .replacingOccurrences(of: decimalPoint, with: "d", options: .regularExpression)
             .components(separatedBy: CharacterSet(charactersIn: ".;!?\n"))
@@ -155,6 +169,9 @@ public enum TroubleshootReportBuilder {
         }
         let subjects = subjectWords(for: top).map(tokens)
         let healthy = healthyWords(for: top.kind)
+        // "…, but it worked fine" takes a comparison back (#699).
+        let later = tokens(text).drop { $0 != "than" }.dropFirst(2)
+        let unqualified = !text.contains("?") && !later.contains { healthy.contains($0) || comparisonNegators.contains($0) || $0.hasSuffix("n't") }
         return parts.contains { part in
             guard !isAdvice(part) else { return false }
             let found = occurrences(of: subjects, in: part)
@@ -166,7 +183,12 @@ public enum TroubleshootReportBuilder {
                 let near = Array(part[lower..<upper])
                 for (index, word) in near.enumerated() {
                     let previous = index > 0 ? near[index - 1] : nil
-                    if healthy.contains(word), !(previous.map(negators.contains) ?? false), !negators.contains(word) || top.kind == .gatewayLoss {
+                    // "slower than usual" compares; it doesn't call the speed usual.
+                    let at = lower + index
+                    let compares = unqualified && at > 2 && part[at - 1] == "than" && worseThan.contains(part[at - 2])
+                        && ["is", "are", "was", "were"].contains(part[at - 3]) && part[..<(at - 3)].allSatisfy(comparisonLead.contains)
+                    if !compares, healthy.contains(word), !(previous.map(negators.contains) ?? false),
+                       !negators.contains(word) || top.kind == .gatewayLoss {
                         return true
                     }
                     if negators.contains(word), word != "stopped", index + 1 < near.count {
