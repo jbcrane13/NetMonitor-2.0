@@ -42,7 +42,7 @@ struct CompanionServiceAuthTests {
             return
         }
         #expect(hello == .refusal)
-        #expect(await phone.waitUntilClosed())
+        try #require(await phone.waitUntilReceiveDrained(), "the refusal's final bytes were recorded")
         let bytes = phone.receivedBytes
         #expect(!bytes.isEmpty)
         #expect(bytes.range(of: Data(mac.macName.utf8)) == nil)

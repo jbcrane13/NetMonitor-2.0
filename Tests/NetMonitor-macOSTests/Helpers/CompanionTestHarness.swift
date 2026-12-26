@@ -128,6 +128,7 @@ final class TestCompanionPhone: @unchecked Sendable {
     private let decoder = CompanionFrameDecoder()
     private let inbox = Locked<[CompanionMessage]>([])
     private let raw = Locked(Data())
+    private let receiveDrained = Locked(false)
     private let closed = Locked(false)
     private let ready = Locked<Bool?>(nil)
 
@@ -161,15 +162,18 @@ final class TestCompanionPhone: @unchecked Sendable {
     private func receive() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
+            if let data, !data.isEmpty {
+                raw.with { $0.append(data) }
+            }
             let finished = isComplete || error != nil
             // Request the next chunk only after decoding and enqueuing this one.
             Task {
                 if let data, !data.isEmpty {
-                    raw.with { $0.append(data) }
                     let batch = await decoder.append(data)
                     inbox.with { $0.append(contentsOf: batch.messages) }
                 }
                 if finished {
+                    receiveDrained.with { $0 = true }
                     closed.with { $0 = true }
                 } else {
                     receive()
@@ -238,6 +242,11 @@ final class TestCompanionPhone: @unchecked Sendable {
     /// Drops the link from the phone's end, as a phone that leaves or loses the network does.
     func disconnect() {
         connection.cancel()
+    }
+
+    /// The terminal receive callback has recorded the final bytes and decoded its last chunk.
+    func waitUntilReceiveDrained(timeout: Duration = stallTolerance) async -> Bool {
+        await poll(timeout: timeout) { [receiveDrained] in receiveDrained.with { $0 } }
     }
 
     func waitUntilClosed(timeout: Duration = .seconds(5)) async -> Bool {
