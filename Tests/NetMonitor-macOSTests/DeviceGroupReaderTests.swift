@@ -567,6 +567,12 @@ extension DeviceGroupReaderTests {
         #expect(DevicesView.scope(nil) == .withoutNetwork)
         #expect(LocalDeviceQueries.recentDevices(in: DevicesView.scope(nil), in: context).map(\.id) == [unassigned.id])
         #expect(LocalDeviceQueries.recentDevices(in: DevicesView.scope(home), in: context).map(\.ipAddress) == ["10.0.0.6"])
+
+        let noNetwork = DeviceGroups.listedRowsWithErrors(network: nil, in: context, includingUnassigned: false)
+        let homeNetwork = DeviceGroups.listedRowsWithErrors(network: home, in: context, includingUnassigned: false)
+        #expect(noNetwork.rows.map(\.id) == [unassigned.id])
+        #expect(homeNetwork.rows.map(\.ipAddress) == ["10.0.0.6"])
+        #expect(noNetwork.errors.isEmpty && homeNetwork.errors.isEmpty)
     }
 }
 

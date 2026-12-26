@@ -2,6 +2,7 @@ import Foundation
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
+import os
 
 /// The devices the iPhone's device list and dashboard card show (#583): the network's saved
 /// devices, each with its `PresenceFreshness` and last-seen time, plus the live scan's devices not
@@ -242,7 +243,7 @@ struct SavedDeviceList {
     }
 }
 
-/// The saved rows a list shows (#594), read through ``SavedDeviceList/recentRows(network:in:)``,
+/// The saved rows a list shows (#594), read through the shared Core reader,
 /// which pages by device; a `@Query` can't. Refreshed when the list appears and after every save.
 @MainActor
 @Observable
@@ -250,9 +251,18 @@ final class SavedDeviceRows {
     private(set) var rows: [LocalDevice] = []
     /// False until the first read, so a list doesn't flash "No Devices Found".
     private(set) var isLoaded = false
+    private(set) var loadFailed = false
+    private let reportsFetchErrors: Bool
+
+    init(reportsFetchErrors: Bool = false) { self.reportsFetchErrors = reportsFetchErrors }
 
     func refresh(network: UUID?, in context: ModelContext) {
-        rows = SavedDeviceList.recentRows(network: network, in: context)
+        let result = DeviceGroups.listedRowsWithErrors(network: network, limit: SavedDeviceList.fetchLimit, in: context)
+        rows = result.rows
+        loadFailed = !result.errors.isEmpty
+        for error in result.errors where reportsFetchErrors {
+            Logger.data.error("Devices fetch failed (\(error.domain, privacy: .public) \(error.code))")
+        }
         isLoaded = true
     }
 }

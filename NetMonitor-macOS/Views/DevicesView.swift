@@ -15,6 +15,8 @@ struct DevicesView: View {
     @Environment(\.dismiss) private var dismiss
     /// The network's saved rows, every group complete (#594); lists show `filteredDevices`.
     @State private var devices: [LocalDevice] = []
+    @State private var loadFailed = false
+    private var isIdleAndEmpty: Bool { filteredDevices.isEmpty && pastDeviceCount == 0 && coordinator?.isScanning != true }
 
     /// The selected device's ID: a group's ID or a row's, resolved through `DeviceGroupResolver`
     /// so the detail stays on the device when its primary changes (#594).
@@ -263,14 +265,26 @@ struct DevicesView: View {
 
     private func reloadDevices() {
         // The 500 most recent devices, paged by device, each with all its interfaces (#594).
-        devices = LocalDeviceQueries.recentDevices(in: Self.scope(activeProfileID), in: modelContext).flatMap(\.members)
+        let result = DeviceGroups.listedRowsWithErrors(network: activeProfileID, in: modelContext, includingUnassigned: false)
+        devices = result.rows
+        loadFailed = !result.errors.isEmpty
+        for error in result.errors {
+            Logger.data.error("Devices fetch failed (\(error.domain, privacy: .public) \(error.code))")
+        }
+    }
+
+    private var loadError: some View {
+        CardErrorState(message: "Couldn't load devices", retryAction: reloadDevices)
+            .accessibilityElement(children: .contain).accessibilityLabel("Couldn't load devices").accessibilityIdentifier("devices_error_loadFailed")
     }
 
     // MARK: - Device List
 
     private var deviceList: some View {
         Group {
-            if filteredDevices.isEmpty && pastDeviceCount == 0 && coordinator?.isScanning != true {
+            if loadFailed && isIdleAndEmpty {
+                loadError
+            } else if isIdleAndEmpty {
                 ContentUnavailableView(
                     "No Devices Found",
                     systemImage: "network",
@@ -316,7 +330,9 @@ struct DevicesView: View {
 
     private var proModeFullScreenList: some View {
         Group {
-            if filteredDevices.isEmpty && pastDeviceCount == 0 && coordinator?.isScanning != true {
+            if loadFailed && isIdleAndEmpty {
+                loadError
+            } else if isIdleAndEmpty {
                 ContentUnavailableView(
                     "No Devices Found",
                     systemImage: "network",
@@ -489,6 +505,9 @@ struct DevicesView: View {
                 .padding(.vertical, 2)
                 .background(MacTheme.Colors.chartSurface)
                 .clipShape(Capsule())
+                .opacity(loadFailed && isIdleAndEmpty ? 0 : 1)
+                .accessibilityIdentifier("devices_label_count")
+                .accessibilityHidden(loadFailed && isIdleAndEmpty)
 
             if coordinator?.isScanning == true {
                 ProgressView()
