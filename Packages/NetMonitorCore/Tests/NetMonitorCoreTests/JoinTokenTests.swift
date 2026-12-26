@@ -334,12 +334,7 @@ struct DiscoveryDropTests {
     ) -> DeviceDiscoveryService {
         let generation = clock.generation
         return DeviceDiscoveryService(
-            userDefaults: defaults, joinClock: clock, postScanDeadline: .seconds(45),
-            enrich: { context, accumulator, _ in
-                // Exercise the inventory phase without the app's enrollment reader.
-                let phase = UniFiInventoryPhase(service: FixedInventory(entries: inventory))
-                await phase.execute(context: context, accumulator: accumulator) { _ in }
-            }
+            userDefaults: defaults, joinClock: clock, unifiInventory: FixedInventory(entries: inventory)
         ) { _, _ in
             ScanPipeline(steps: [.init(
                 phases: [FixturePhase(generation: generation, changesPath: changesPath)], concurrent: false
