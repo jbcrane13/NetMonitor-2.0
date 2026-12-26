@@ -28,15 +28,14 @@ struct BrowserStartTests {
             }
         }
 
-        /// Calls a browser handler and returns once the main actor has dealt with it.
+        /// Calls a browser handler and waits until the main actor has dealt with it.
         func deliver(_ callback: () -> Void) async {
-            await withCheckedContinuation { handled in
-                browser?.onCallback = { [weak self] in
-                    self?.browser?.onCallback = nil
-                    handled.resume()
-                }
-                callback()
-            }
+            var handled = false
+            browser?.onCallback = { handled = true }
+            callback()
+            await waitUntil({ handled }, timeout: stallTolerance)
+            browser?.onCallback = nil
+            #expect(handled, "the callback was never handled")
         }
 
         func releaseStarts() {
@@ -49,10 +48,12 @@ struct BrowserStartTests {
 
         phone.browser?.start()
 
-        #expect(phone.fakes[0].started == false, "start() waited for the browser")
         #expect(phone.browser?.isBrowsing == true)
+        await waitUntil({ phone.fakes[0].entered }, timeout: stallTolerance)
+        #expect(phone.fakes[0].ranOnMain == false, "the start ran on the main thread")
+        #expect(phone.fakes[0].started == false)
         phone.releaseStarts()
-        await waitUntil { phone.fakes[0].started }
+        await waitUntil({ phone.fakes[0].started }, timeout: stallTolerance)
         #expect(phone.fakes[0].started)
     }
 
@@ -60,13 +61,13 @@ struct BrowserStartTests {
         let phone = Phone(held: true)
         phone.browser?.start()
         // A stop before the queued start begins means it never starts: wait until it is under way.
-        await waitUntil { phone.fakes[0].entered }
+        await waitUntil({ phone.fakes[0].entered }, timeout: stallTolerance)
         #expect(phone.fakes[0].entered)
 
         phone.browser?.stop()
         phone.releaseStarts()
 
-        await waitUntil { phone.fakes[0].cancelled }
+        await waitUntil({ phone.fakes[0].cancelled }, timeout: stallTolerance)
         #expect(phone.fakes[0].cancelled)
         #expect(phone.browser?.isBrowsing == false)
     }
@@ -74,12 +75,12 @@ struct BrowserStartTests {
     @Test func aRestartDuringASlowStartLeavesOnlyTheNewBrowser() async {
         let phone = Phone(held: true)
         phone.browser?.start()
-        await waitUntil { phone.fakes[0].entered }
+        await waitUntil({ phone.fakes[0].entered }, timeout: stallTolerance)
 
         phone.browser?.start()
         phone.releaseStarts()
 
-        await waitUntil({ phone.fakes[1].started }, timeout: .seconds(5))
+        await waitUntil({ phone.fakes[1].started }, timeout: stallTolerance)
         #expect(phone.fakes[1].started)
         #expect(!phone.fakes[1].cancelled)
         #expect(phone.fakes[0].cancelled)
@@ -88,11 +89,11 @@ struct BrowserStartTests {
     @Test func releasingTheOwnerCancelsItsBrowser() async {
         let phone = Phone()
         phone.browser?.start()
-        await waitUntil { phone.fakes[0].started }
+        await waitUntil({ phone.fakes[0].started }, timeout: stallTolerance)
 
         phone.browser = nil
 
-        await waitUntil { phone.fakes[0].cancelled }
+        await waitUntil({ phone.fakes[0].cancelled }, timeout: stallTolerance)
         #expect(phone.fakes[0].cancelled)
     }
 
@@ -142,21 +143,20 @@ struct BrowserStartTests {
         let wait = Wait()
         var prompt: LocalNetworkPrompt? = LocalNetworkPrompt(makeBrowser: { fake }, delay: { await wait.run() })
         prompt?.ask()
-        #expect(fake.started == false, "ask() waited for the browser")
-
         prompt = nil
-        await waitUntil { fake.entered }
+        await waitUntil({ fake.entered }, timeout: stallTolerance)
         #expect(fake.entered)
+        #expect(fake.ranOnMain == false, "the start ran on the main thread")
         // Lets the main actor run anything due: a delay counted from the tap would begin here.
         await waitUntil({ wait.entered }, timeout: .milliseconds(200))
         #expect(!wait.entered, "the two seconds ran before the start returned")
         fake.release()
 
-        await waitUntil { wait.entered }
+        await waitUntil({ wait.entered }, timeout: stallTolerance)
         #expect(fake.started)
         #expect(!fake.cancelled)
         wait.finish()
-        await waitUntil { fake.cancelled }
+        await waitUntil({ fake.cancelled }, timeout: stallTolerance)
         #expect(fake.cancelled)
     }
 
@@ -173,32 +173,38 @@ struct BrowserStartTests {
 
         #expect(made.count == 1)
         wait.finish()
-        await waitUntil { made[0].cancelled }
+        await waitUntil({ made[0].cancelled }, timeout: stallTolerance)
         prompt.ask()
-        await waitUntil { made.count == 2 }
+        await waitUntil({ made.count == 2 }, timeout: stallTolerance)
         #expect(made.count == 2, "a tap after the first ended asks again")
     }
 }
 
-/// A browser whose start blocks until released, or 2 s, so a start on the main actor can't hang the run.
+/// A browser whose start, when held, blocks until the test releases it. It records the thread it
+/// was started on; on the main thread it doesn't block, as nothing could release it there.
 private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
     private let lock = NSLock()
     private let gate = DispatchSemaphore(value: 0)
     private let held: Bool
+    private var mainThread: Bool?
     private var hasStarted = false
-    private var hasEntered = false
     private var hasCancelled = false
 
     init(held: Bool) {
         self.held = held
     }
 
-    var started: Bool {
-        lock.withLock { hasStarted }
+    var entered: Bool {
+        lock.withLock { mainThread != nil }
     }
 
-    var entered: Bool {
-        lock.withLock { hasEntered }
+    /// Nil until a start began.
+    var ranOnMain: Bool? {
+        lock.withLock { mainThread }
+    }
+
+    var started: Bool {
+        lock.withLock { hasStarted }
     }
 
     var cancelled: Bool {
@@ -210,10 +216,10 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
     }
 
     func start(queue _: DispatchQueue) {
-        lock.withLock { hasEntered = true }
-        if held {
-            _ = gate.wait(timeout: .now() + 2)
-        }
+        let onMain = Thread.isMainThread
+        lock.withLock { mainThread = onMain }
+        // Never finishes unreleased; the long wait only frees the thread if a test forgets.
+        if held, !onMain, gate.wait(timeout: .now() + 120) != .success { return }
         lock.withLock { hasStarted = true }
     }
 
