@@ -30,6 +30,8 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     private static let basePrimaryTimeout: Double = 500
     /// Base timeout for secondary ports (ms).
     private static let baseSecondaryTimeout: Double = 800
+    /// Base timeout for already-known devices (ms).
+    private static let baseListedTimeout: Double = 500
 
     /// Hosts whose latency is read at the same time in the latency pass. A reading includes the
     /// time its connection waits behind the others in flight, so this stays low (#728).
@@ -114,13 +116,16 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         // Enrich already-known devices with latency via lightweight single-port probe
         guard !Task.isCancelled else { return }
         let ipsNeedingLatency = await accumulator.ipsWithoutLatency()
+        var silentAfterShortTry: [String] = []
         if !ipsNeedingLatency.isEmpty {
-            answered += await enrichLatency(
+            let firstTries = await enrichLatency(
                 ips: ipsNeedingLatency,
                 tracker: tracker,
                 accumulator: accumulator,
                 requiredInterfaceType: context.requiredInterfaceType
             )
+            answered += firstTries.answered
+            silentAfterShortTry = firstTries.silentAfterShortTry
         }
 
         // Both steps above run many connections at once, so the figures they published include
@@ -132,6 +137,9 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             requiredInterfaceType: context.requiredInterfaceType,
             onProgress: onProgress
         )
+
+        // Last, so it takes no time from the steps above (#801).
+        await tryAgain(silentAfterShortTry, tracker: tracker, accumulator: accumulator, requiredInterfaceType: context.requiredInterfaceType)
 
         await onProgress(1.0)
     }
@@ -351,26 +359,52 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 extension TCPProbeScanPhase {
     /// Quick single-port probes to measure latency for already-discovered devices
     /// that were found by ARP/Bonjour and skipped during the main probe loop.
+    /// Also returns the silent ones whose timeout had shrunk below the base.
     private func enrichLatency(
         ips: [String],
         tracker: RTTTracker,
         accumulator: ScanAccumulator,
         requiredInterfaceType: NWInterface.InterfaceType?
-    ) async -> [AnsweredHost] {
+    ) async -> (answered: [AnsweredHost], silentAfterShortTry: [String]) {
         let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
         var found: [AnsweredHost] = []
+        var silentAfterShortTry: [String] = []
 
-        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
-            let timeoutMs = await tracker.adaptiveTimeout(base: 500)
-            return await quickLatencyProbe(ip: ip, timeout: .milliseconds(timeoutMs), requiredInterfaceType: requiredInterfaceType)
-        }, onResult: { host in
+        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> (String, Double, AnsweredHost?) in
+            let timeoutMs = await tracker.adaptiveTimeout(base: Self.baseListedTimeout)
+            let host = await quickLatencyProbe(ip: ip, timeout: .milliseconds(timeoutMs), requiredInterfaceType: requiredInterfaceType)
+            return (ip, timeoutMs, host)
+        }, onResult: { ip, timeoutMs, host in
             if let host {
                 found.append(host)
                 await accumulator.setLatency(ip: host.ip, value: host.latency, source: .tcpHandshake)
                 await tracker.recordRTT(host.latency)
+            } else if timeoutMs < Self.baseListedTimeout {
+                silentAfterShortTry.append(ip)
             }
         })
-        return found
+        return (found, silentAfterShortTry)
+    }
+
+    /// Tries once more, with at least the base timeout, the devices that still have no latency:
+    /// fast answers from other devices can shrink the shared timeout below what a slow one needs.
+    private func tryAgain(
+        _ ips: [String],
+        tracker: RTTTracker,
+        accumulator: ScanAccumulator,
+        requiredInterfaceType: NWInterface.InterfaceType?
+    ) async {
+        let withoutLatency = await Set(accumulator.ipsWithoutLatency())
+        let timeout = await Duration.milliseconds(max(Self.baseListedTimeout, tracker.adaptiveTimeout(base: Self.baseListedTimeout)))
+        let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
+        await forEachBounded(ips.filter(withoutLatency.contains), limit: concurrencyLimit, operation: { ip in
+            await quickLatencyProbe(ip: ip, timeout: timeout, requiredInterfaceType: requiredInterfaceType)
+        }, onResult: { host in
+            guard let host else { return }
+            // Checks for a cancel as it writes, so a try that is cut off changes nothing.
+            let device = DiscoveredDevice(ipAddress: host.ip, latency: host.latency, discoveredAt: Date())
+            await accumulator.upsertAnsweredDevices { [device] }
+        })
     }
 
     /// Reads each device's latency again on the port that answered, a few hosts at a time, and
