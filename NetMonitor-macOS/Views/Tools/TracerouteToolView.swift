@@ -185,6 +185,8 @@ struct TracerouteToolView: View {
         errorMessage = nil
 
         tracerouteTask = Task {
+            // Stopped before it started: nothing is sent (#751).
+            guard !Task.isCancelled else { return }
             let stream = await service.trace(
                 host: host.trimmingCharacters(in: .whitespacesAndNewlines),
                 maxHops: maxHops
@@ -193,6 +195,7 @@ struct TracerouteToolView: View {
                 guard !Task.isCancelled else { break }
                 hops.append(hop)
             }
+            guard !Task.isCancelled else { return }
             isRunning = false
         }
     }
@@ -200,7 +203,7 @@ struct TracerouteToolView: View {
     private func stopTraceroute() {
         tracerouteTask?.cancel()
         tracerouteTask = nil
-        Task { await service.stop() }
+        // Cancelling the task ends this trace only; `stop()` could end the next one (#751).
         isRunning = false
     }
 }

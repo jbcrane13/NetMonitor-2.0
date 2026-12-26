@@ -116,18 +116,19 @@ struct GeoTraceViewModelTests {
         #expect(vm.isRunning == false)
     }
 
-    @Test func stopTraceCallsTracerouteServiceStop() async {
-        let tracerouteService = MockTracerouteService()
+    @Test func stopTraceEndsItsStream() async {
+        let tracerouteService = HeldTracerouteService()
         let vm = GeoTraceViewModel(
             tracerouteService: tracerouteService,
             geoLocationService: MockGeoLocationService()
         )
         vm.host = "1.1.1.1"
         vm.startTrace()
+        await waitUntil { tracerouteService.hosts.count == 1 }
         vm.stopTrace()
 
-        await waitUntil { tracerouteService.stopCallCount > 0 }
-        #expect(tracerouteService.stopCallCount >= 1)
+        await waitUntil { tracerouteService.isOver(0) }
+        #expect(tracerouteService.isOver(0))
     }
 
     // MARK: - mapCoordinates

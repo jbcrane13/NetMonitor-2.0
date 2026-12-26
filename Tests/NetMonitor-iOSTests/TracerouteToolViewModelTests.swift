@@ -159,13 +159,14 @@ struct TracerouteToolViewModelErrorTests {
         #expect(vm.errorMessage == nil)
     }
 
-    @Test func stopTraceDuringRunCallsServiceStop() async throws {
-        let mock = MockTracerouteService()
-        let vm = TracerouteToolViewModel(tracerouteService: mock)
+    @Test func stopTraceDuringRunEndsItsStream() async throws {
+        let service = HeldTracerouteService()
+        let vm = TracerouteToolViewModel(tracerouteService: service)
         vm.host = "google.com"
         vm.startTrace()
+        await waitUntil { service.hosts.count == 1 }
         vm.stopTrace()
-        await waitUntil { mock.stopCallCount == 1 }
-        #expect(mock.stopCallCount == 1)
+        await waitUntil { service.isOver(0) }
+        #expect(service.isOver(0))
     }
 }

@@ -202,6 +202,8 @@ struct GeoTraceView: View {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         tracedHost = trimmed
         traceTask = Task {
+            // Stopped before it started: nothing is sent (#751).
+            guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
             for await hop in stream {
                 guard !Task.isCancelled else { break }
@@ -220,6 +222,7 @@ struct GeoTraceView: View {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             isRunning = false
         }
     }
@@ -227,7 +230,7 @@ struct GeoTraceView: View {
     private func stopTrace() {
         traceTask?.cancel()
         traceTask = nil
-        Task { await tracerouteService.stop() }
+        // Cancelling the task ends this trace only; `stop()` could end the next one (#751).
         isRunning = false
     }
 

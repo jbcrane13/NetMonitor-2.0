@@ -49,6 +49,8 @@ enum UITestGeoTrace {
                 for hop in UITestGeoTrace.hops {
                     continuation.yield(hop)
                 }
+                // A "hold" host stays running until it is stopped, so a UI test can stop it (#751).
+                if host.hasPrefix("hold") { return }
                 continuation.finish()
             }
         }
