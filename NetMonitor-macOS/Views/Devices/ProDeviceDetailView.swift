@@ -35,6 +35,7 @@ struct ProDeviceDetailView: View {
     @State private var showPortScanSheet = false
     @State private var wolAction = WakeOnLanAction()
 
+    private let makeBonjourScanner: @MainActor () -> any BonjourDiscoveryServiceProtocol
     @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
 
@@ -44,9 +45,13 @@ struct ProDeviceDetailView: View {
     @State private var isLoadingVendor = false
     @State private var isLoadingHostname = false
 
-    init(device: LocalDevice) {
+    init(
+        device: LocalDevice,
+        makeBonjourScanner: @escaping @MainActor () -> any BonjourDiscoveryServiceProtocol = { BonjourDiscoveryService() }
+    ) {
         _device = Bindable(device)
         _groupRows = DeviceGroupMembers.query(for: device)
+        self.makeBonjourScanner = makeBonjourScanner
     }
 
     var projection: DeviceProjection { DeviceGroupMembers.projection(of: device, rows: groupRows) }
@@ -81,6 +86,7 @@ struct ProDeviceDetailView: View {
         .frame(minWidth: 640, minHeight: 480)
         .macThemedBackground()
         .task { await loadData() }
+        .task { await enrichBonjourServices() }
         // Grouping can change the device's identity, which recreates this view: its draft is
         // saved first (#619).
         .environment(\.commitDeviceDetailEdits) {
@@ -588,7 +594,6 @@ private extension ProDeviceDetailView {
         async let _ = enrichVendor()
         async let _ = enrichHostname()
         async let _ = enrichPorts()
-        async let _ = enrichBonjourServices()
     }
 
     // MARK: - Live Enrichment
@@ -673,14 +678,16 @@ private extension ProDeviceDetailView {
     }
 
     private func enrichBonjourServices() async {
-        guard let bonjourScanner = coordinator?.bonjourScanner, let probe = startProbe() else { return }
+        guard let probe = startProbe(), !Task.isCancelled else { return }
+        // This browse belongs to the page's lookup, independently of any network scan.
+        let bonjourScanner = makeBonjourScanner()
         let (currentMember, memberID, token) = probe
 
         let targetIP = currentMember.ipAddress
         let targetHostname = currentMember.hostname ?? currentMember.resolvedHostname ?? ""
         var found = Set(currentMember.discoveredServices ?? [])
 
-        let stream = await bonjourScanner.discoveryStream(serviceType: nil)
+        let stream = bonjourScanner.discoveryStream(serviceType: nil)
         let browseTask = Task {
             for await service in stream {
                 let matchesIP = service.addresses.contains(targetIP)
@@ -696,7 +703,7 @@ private extension ProDeviceDetailView {
 
         try? await Task.sleep(for: .seconds(4))
         browseTask.cancel()
-        await bonjourScanner.stopDiscovery()
+        bonjourScanner.stopDiscovery()
 
         let services = found.sorted()
         if !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {

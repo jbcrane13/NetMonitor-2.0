@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
+import SwiftUI
 import Synchronization
 import Testing
 @testable import NetMonitor_macOS
@@ -104,8 +106,8 @@ struct BonjourBrowserOwnerTests {
         let browser: BonjourDiscoveryService
         let phases: HeldPhases
         let otherNetwork: NetworkProfile
+        let container: ModelContainer
         private let results: HeldResults?
-        private let container: ModelContainer
         private var scans: [Task<Void, Never>] = []
         private var probe: Task<Bool?, Never>?
 
@@ -407,6 +409,123 @@ struct BonjourBrowserOwnerTests {
             #expect(setup.browser.isDiscovering)
         }
     }
+}
+
+extension BonjourBrowserOwnerTests {
+    @Test func openingAndFinishingProDetailLeavesTheScanBrowsing() async throws {
+        try await withSetup { setup in
+            let coordinator = setup.coordinator
+            try #require(coordinator.rescan(.user(setup.otherNetwork)))
+            _ = try setup.currentScan()
+            try await waitUntil("the scan starts browsing") { setup.phases.at(0)?.isBrowsing == true }
+            let scanBrowse = setup.browser.generation
+            try #require(setup.browser.isDiscovering)
+
+            let row = detailRow(in: setup)
+            let window = showDetail(ProDeviceDetailView(device: row), in: setup)
+            defer { window.close() }
+
+            try await waitUntil("the Pro detail's Bonjour lookup completed and saved its labels") {
+                row.discoveredServices?.filter { $0 == "Alpha" || $0 == "Zulu" } == ["Alpha", "Zulu"]
+            }
+            #expect(setup.browser.generation == scanBrowse, "opening Pro Detail must not replace the scan's browse")
+            #expect(setup.browser.isDiscovering, "finishing Pro Detail must not stop the scan's browse")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func proDetailStopsItsOwnBrowse(closeEarly: Bool) async throws {
+        try await withSetup { setup in
+            try #require(setup.coordinator.rescan(.user(setup.otherNetwork)))
+            _ = try setup.currentScan()
+            try await waitUntil("the scan starts browsing") { setup.phases.at(0)?.isBrowsing == true }
+            let scanBrowse = setup.browser.generation
+            let row = detailRow(in: setup)
+            let detailBrowser = DetailBrowserFixture()
+            let window = showDetail(ProDeviceDetailView(device: row, makeBonjourScanner: { detailBrowser }), in: setup)
+            defer { window.close() }
+
+            try await waitUntil("the detail starts its own browse") { detailBrowser.startedAt != nil }
+            let started = try #require(detailBrowser.startedAt)
+            try #require(detailBrowser.isDiscovering)
+            #expect(setup.browser.isDiscovering)
+            #expect(setup.browser.generation == scanBrowse)
+            if closeEarly {
+                window.contentView = nil
+                window.close()
+            }
+
+            try await waitUntil("the detail stops its browse") { detailBrowser.stoppedAt != nil }
+            #expect(!detailBrowser.isDiscovering)
+            #expect(detailBrowser.stopCount == 1)
+            #expect(setup.browser.isDiscovering)
+            #expect(setup.browser.generation == scanBrowse)
+            if closeEarly {
+                let stopped = try #require(detailBrowser.stoppedAt)
+                #expect(stopped - started < .seconds(4), "closing the page stops the browse before its normal four-second window")
+            } else {
+                #expect(row.discoveredServices == ["Alpha", "Fixture Web (_http._tcp)", "Zulu"])
+            }
+        }
+    }
+
+    private func detailRow(in setup: Setup) -> LocalDevice {
+        let row = LocalDevice(ipAddress: "127.0.0.1", macAddress: "", hostname: "fixture.local", vendor: "Fixture")
+        row.openPorts = [80]
+        // The real enrichment sorts these labels before saving, even without any LAN replies.
+        row.discoveredServices = ["Zulu", "Alpha"]
+        setup.coordinator.modelContext.insert(row)
+        return row
+    }
+
+    private func showDetail(_ detail: ProDeviceDetailView, in setup: Setup) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: detail.environment(setup.coordinator).modelContainer(setup.container))
+        window.orderBack(nil)
+        return window
+    }
+}
+
+@MainActor
+private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
+    let discoveredServices = [
+        BonjourService(name: "Fixture Web", type: "_http._tcp", addresses: ["127.0.0.1"]),
+        BonjourService(name: "Other service", type: "_ssh._tcp", hostName: "different.local")
+    ]
+    private(set) var isDiscovering = false
+    private(set) var startedAt: ContinuousClock.Instant?
+    private(set) var stoppedAt: ContinuousClock.Instant?
+    private(set) var stopCount = 0
+    private var continuation: AsyncStream<BonjourService>.Continuation?
+
+    func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService> {
+        #expect(serviceType == nil, "the detail browses its usual types")
+        startedAt = .now
+        isDiscovering = true
+        let (stream, continuation) = AsyncStream.makeStream(of: BonjourService.self)
+        self.continuation = continuation
+        for service in discoveredServices {
+            continuation.yield(service)
+        }
+        return stream
+    }
+
+    func stopDiscovery() {
+        stopCount += 1
+        stoppedAt = .now
+        isDiscovering = false
+        continuation?.finish()
+        continuation = nil
+    }
+
+    func startDiscovery(serviceType: String?) {
+        Issue.record("The page should use the discovery stream")
+    }
+
+    func resolveService(_ service: BonjourService) async -> BonjourService? { nil }
 }
 
 /// Holds a scan's results by blocking their actor, on a thread of its own.
