@@ -50,9 +50,8 @@ private final class RecordingPortScanner: PortScannerServiceProtocol, @unchecked
 @Suite("Pro detail enrichment (#876)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct ProDeviceDetailEnrichmentTests {
-    @Test(arguments: [nil as String?, ""])
-    func openPageShowsTheHostnameWithoutSavingIt(initialHostname: String?) async throws {
-        let fixture = try makeFixture(hostname: initialHostname)
+    @Test func openPageKeepsAllThreeLookupsAliveAndSavesTheirResults() async throws {
+        let fixture = try makeFixture()
         let lastSeen = fixture.row.lastSeen
         defer {
             fixture.close()
@@ -67,8 +66,7 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(fixture.row.lastLatency == 2)
         #expect(fixture.row.latencyHistory == [2])
         #expect(fixture.row.vendor == "Fixture Maker")
-        #expect(try fixture.savedRow().hostname == initialHostname)
-        try await waitUntil("the hostname lookup appears in the hosted detail") { fixture.containsAccessibleText("fixture-host.local") }
+        #expect(fixture.row.hostname == "fixture-host.local")
         #expect(fixture.row.status == .online)
         #expect(fixture.row.lastSeen == lastSeen)
     }
@@ -159,8 +157,6 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.vendor == nil)
         #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
-        try await waitUntil("the hosted detail shows the moved interface") { fixture.containsAccessibleText("192.0.2.31") }
-        #expect(!fixture.containsAccessibleText("fixture-host.local"))
     }
 
     @Test func aScanFillingEmptyFieldsWinsOverTheInFlightLookups() async throws {
@@ -242,6 +238,35 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(fixture.row.latencyHistory.isEmpty)
     }
 
+    @Test func aHostnameReplyIsDroppedWhenTheRowWasSeenSixteenMinutesAgo() async throws {
+        try await checkHostname(lastSeenMinutesAgo: 16, expected: nil)
+    }
+
+    @Test func aHostnameReplyIsSavedWhenTheRowWasSeenAMinuteAgo() async throws {
+        try await checkHostname(lastSeenMinutesAgo: 1, expected: "fixture-host.local")
+    }
+
+    private func checkHostname(lastSeenMinutesAgo: TimeInterval, expected: String?) async throws {
+        let fixture = try makeFixture()
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("the hostname lookup is in flight") { fixture.lookups.allStarted }
+        let lastSeen = Date().addingTimeInterval(-lastSeenMinutesAgo * 60)
+        fixture.row.lastSeen = lastSeen
+        try fixture.container.mainContext.save()
+        fixture.lookups.release()
+        try await waitUntil("the hostname lookup returned") { fixture.lookups.allReturned }
+
+        let row = try fixture.savedRow()
+        #expect(fixture.lookups.cancelled.isEmpty)
+        #expect(row.status == .online)
+        #expect(row.lastSeen == lastSeen)
+        #expect(row.hostname == expected)
+    }
+
     private struct Fixture {
         let container: ModelContainer
         let window: NSWindow
@@ -258,27 +283,6 @@ struct ProDeviceDetailEnrichmentTests {
         }
 
         @MainActor
-        func containsAccessibleText(_ text: String) -> Bool {
-            guard let root = window.contentView else { return false }
-            root.layoutSubtreeIfNeeded()
-            var pending: [AnyObject] = [window, root]
-            var visited = Set<ObjectIdentifier>()
-            while let node = pending.popLast() {
-                guard visited.insert(ObjectIdentifier(node)).inserted else { continue }
-                if let view = node as? NSView { pending.append(contentsOf: view.subviews) }
-                guard let element = node as? any NSAccessibilityProtocol else { continue }
-                let value = element.accessibilityValue()
-                let parts = [value as? String, (value as? NSAttributedString)?.string, element.accessibilityLabel(), element.accessibilityTitle()]
-                if parts.contains(where: { $0?.contains(text) == true }) { return true }
-                pending.append(contentsOf: (element.accessibilityChildren() ?? []).map { $0 as AnyObject })
-                if element.isAccessibilityElement() == false {
-                    pending.append(contentsOf: NSAccessibility.unignoredChildrenForOnlyChild(from: node).map { $0 as AnyObject })
-                }
-            }
-            return false
-        }
-
-        @MainActor
         func close() {
             window.contentView = nil
             window.close()
@@ -286,14 +290,14 @@ struct ProDeviceDetailEnrichmentTests {
     }
 
     private func makeFixture(
-        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01", hostname: String? = nil
+        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01"
     ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
         let joinClock = NetworkJoinClock.forTests
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
-        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, hostname: hostname, status: status, lastLatency: lastLatency)
-        row.lastSeen = Date(timeIntervalSince1970: 1_700_000_000)
+        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
+        row.lastSeen = .now
         row.openPorts = [80]
         context.insert(row)
         try context.save()

@@ -41,7 +41,6 @@ struct ProDeviceDetailView: View {
     var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
     @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
-    @State private var hostnameReadings: [UUID: String] = [:]
 
     // Enrichment loading states
     @State private var isLoadingLatency = false
@@ -89,7 +88,7 @@ struct ProDeviceDetailView: View {
         }
         .frame(minWidth: 640, minHeight: 480)
         .macThemedBackground()
-        .task(id: projection.current.id) { await loadData() }
+        .task { await loadData() }
         .task { await enrichBonjourServices() }
         // Grouping can change the device's identity, which recreates this view: its draft is
         // saved first (#619).
@@ -340,7 +339,7 @@ private extension ProDeviceDetailView {
                 "MAC Address", current.macAddress.isEmpty ? "—" : current.formattedMacAddress, mono: true, copyable: !current.macAddress.isEmpty
             )
 
-            if let hostname = current.hostname?.isEmpty == false ? current.hostname : hostnameReadings[current.id], !hostname.isEmpty {
+            if let hostname = device.hostname, !hostname.isEmpty {
                 detailRow("Hostname", hostname, mono: true)
             }
             if let resolved = device.resolvedHostname, !resolved.isEmpty {
@@ -587,7 +586,6 @@ private extension ProDeviceDetailView {
     /// Enrichment measures the current interface (#594) and saves on its row: a port or a latency
     /// belongs to the interface it was measured on.
     func loadData() async {
-        hostnameReadings.removeAll()
         let currentMember = projection.current
         // Seed immediately from persisted model so UI is never blank on open
         bonjourServices = currentMember.discoveredServices ?? []
@@ -658,9 +656,11 @@ private extension ProDeviceDetailView {
         isLoadingHostname = true
         defer { isLoadingHostname = false }
 
-        guard let name = await lookupHostname(address.ip), let row = rowToUpdate(memberID, startedWith: token, matching: address),
-              row.status == .online, row.hostname?.isEmpty != false else { return }
-        hostnameReadings[memberID] = name
+        if let name = await lookupHostname(address.ip), let row = rowToUpdate(memberID, startedWith: token, matching: address),
+           row.status == .online, row.hostname?.isEmpty != false, Date().timeIntervalSince(row.lastSeen) <= DeviceGracePolicy().interval {
+            row.hostname = name
+            try? modelContext.save()
+        }
     }
 
     private func enrichPorts() async {
