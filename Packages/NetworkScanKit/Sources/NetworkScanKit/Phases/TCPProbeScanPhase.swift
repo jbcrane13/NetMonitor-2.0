@@ -49,27 +49,37 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         _ interface: NWInterface.InterfaceType?
     ) async -> Double?
 
+    /// One TCP connect of the sweep of unlisted hosts, its wait for a connection slot included.
+    typealias SweepConnect = @Sendable (String, UInt16, Duration, NWInterface.InterfaceType?) async -> PortProbeOutcome
+
     /// How long the latency pass may run.
     private let latencyPassBudget: Duration
+    /// How long the second tries may run.
+    private let secondTriesBudget: Duration
     private let budget: ConnectionBudget
     private let timedConnect: TimedConnect
+    private let sweepConnect: SweepConnect
 
     public init(maxConcurrentHosts: Int = 40) {
         self.init(maxConcurrentHosts: maxConcurrentHosts, timedConnect: Self.singlePortLatencyProbe)
     }
 
     /// Test seam: replaces the timed connect used on already-known devices and in the latency
-    /// pass, the connection budget those connects draw on, and the pass's time budget.
+    /// pass, the connection budget those connects draw on, the time budgets, and the sweep's connect.
     init(
         maxConcurrentHosts: Int = 40,
         latencyPassBudget: Duration = .seconds(10),
+        secondTriesBudget: Duration = .milliseconds(4500),
         budget: ConnectionBudget = .shared,
+        sweepConnect: @escaping SweepConnect = Self.probePort,
         timedConnect: @escaping TimedConnect
     ) {
         self.maxConcurrentHosts = maxConcurrentHosts
         self.latencyPassBudget = latencyPassBudget
+        self.secondTriesBudget = secondTriesBudget
         self.budget = budget
         self.timedConnect = timedConnect
+        self.sweepConnect = sweepConnect
     }
 
     public func execute(
@@ -107,9 +117,11 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         // Enrich already-known devices with latency via lightweight single-port probe
         guard !Task.isCancelled else { return }
         let ipsNeedingLatency = await accumulator.ipsWithoutLatency()
+        var silentAfterShortTry: [String] = []
         if !ipsNeedingLatency.isEmpty {
             answered += await enrichLatency(
                 ips: ipsNeedingLatency,
+                silentAfterShortTry: &silentAfterShortTry,
                 tracker: tracker,
                 accumulator: accumulator,
                 requiredInterfaceType: context.requiredInterfaceType
@@ -125,6 +137,9 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             requiredInterfaceType: context.requiredInterfaceType,
             onProgress: onProgress
         )
+
+        // Last, so it takes no time from the steps above (#801).
+        await tryAgain(silentAfterShortTry, tracker: tracker, accumulator: accumulator, interface: context.requiredInterfaceType)
 
         await onProgress(1.0)
     }
@@ -152,7 +167,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         let started = ContinuousClock.now
 
         await forEachBounded(hostsToProbe, limit: concurrencyLimit, operation: { ip in
-            await Self.probeHost(ip, tracker: tracker, requiredInterfaceType: context.requiredInterfaceType)
+            await Self.probeHost(ip, tracker: tracker) { await sweepConnect($0, $1, $2, context.requiredInterfaceType) }
         }, onResult: { host in
             scannedCount += 1
 
@@ -194,7 +209,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
     private static func probeHost(
         _ ip: String,
         tracker: RTTTracker,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        connect: @escaping @Sendable (String, UInt16, Duration) async -> PortProbeOutcome
     ) async -> AnsweredHost? {
         guard !Task.isCancelled else { return nil }
         let primaryTimeoutMs = await tracker.adaptiveTimeout(base: basePrimaryTimeout)
@@ -204,7 +219,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             timeout: .milliseconds(primaryTimeoutMs),
             maxConcurrentPorts: maxConcurrentPortProbes,
             tracker: tracker,
-            requiredInterfaceType: requiredInterfaceType
+            connect: connect
         )
 
         switch primaryResult {
@@ -223,7 +238,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             timeout: .milliseconds(secondaryTimeoutMs),
             maxConcurrentPorts: maxConcurrentPortProbes,
             tracker: tracker,
-            requiredInterfaceType: requiredInterfaceType
+            connect: connect
         )
 
         if case .reachable(let port, let latency) = secondaryResult {
@@ -239,7 +254,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
         timeout: Duration,
         maxConcurrentPorts: Int,
         tracker: RTTTracker,
-        requiredInterfaceType: NWInterface.InterfaceType?
+        connect: @escaping @Sendable (String, UInt16, Duration) async -> PortProbeOutcome
     ) async -> ProbeGroupResult {
         guard !ports.isEmpty, !Task.isCancelled else { return .allFailed }
 
@@ -251,7 +266,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
             while pending < maxConcurrentPorts, let port = iterator.next() {
                 pending += 1
                 group.addTask {
-                    await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
+                    await (port, connect(ip, port, timeout))
                 }
             }
 
@@ -281,7 +296,7 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
                 if let port = iterator.next() {
                     pending += 1
                     group.addTask {
-                        await (port, probePort(ip: ip, port: port, timeout: timeout, requiredInterfaceType: requiredInterfaceType))
+                        await (port, connect(ip, port, timeout))
                     }
                 }
             }
@@ -344,8 +359,10 @@ public struct TCPProbeScanPhase: ScanPhase, Sendable {
 extension TCPProbeScanPhase {
     /// Quick single-port probes to measure latency for already-discovered devices
     /// that were found by ARP/Bonjour and skipped during the main probe loop.
+    /// Adds the silent ones whose timeout had shrunk below the base to `silentAfterShortTry`.
     private func enrichLatency(
         ips: [String],
+        silentAfterShortTry: inout [String],
         tracker: RTTTracker,
         accumulator: ScanAccumulator,
         requiredInterfaceType: NWInterface.InterfaceType?
@@ -353,17 +370,47 @@ extension TCPProbeScanPhase {
         let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
         var found: [AnsweredHost] = []
 
-        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> AnsweredHost? in
+        await forEachBounded(ips, limit: concurrencyLimit, operation: { ip -> (String, Double, AnsweredHost?) in
             let timeoutMs = await tracker.adaptiveTimeout(base: 500)
-            return await quickLatencyProbe(ip: ip, timeout: .milliseconds(timeoutMs), requiredInterfaceType: requiredInterfaceType)
-        }, onResult: { host in
+            let host = await quickLatencyProbe(ip: ip, timeout: .milliseconds(timeoutMs), requiredInterfaceType: requiredInterfaceType)
+            return (ip, timeoutMs, host)
+        }, onResult: { ip, timeoutMs, host in
             if let host {
                 found.append(host)
                 await accumulator.setLatency(ip: host.ip, value: host.latency, source: .tcpHandshake)
                 await tracker.recordRTT(host.latency)
+            } else if timeoutMs < 500 {
+                silentAfterShortTry.append(ip)
             }
         })
         return found
+    }
+
+    /// Tries once more, with at least the base timeout, the devices that still have no latency: fast answers can
+    /// shrink the shared timeout too far. Ends at a deadline: a try starts only if its whole timeout still fits.
+    private func tryAgain(_ ips: [String], tracker: RTTTracker, accumulator: ScanAccumulator, interface: NWInterface.InterfaceType?) async {
+        let withoutLatency = await Set(accumulator.ipsWithoutLatency())
+        let timeout = await Duration.milliseconds(max(500, tracker.adaptiveTimeout(base: 500)))
+        let concurrencyLimit = ThermalThrottleMonitor.shared.effectiveLimit(from: maxConcurrentHosts)
+        let deadline = ContinuousClock.now + secondTriesBudget
+        let lastStart = deadline - timeout
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let ipsInTime = ips.lazy.filter(withoutLatency.contains).prefix { _ in ContinuousClock.now <= lastStart }
+                await forEachBounded(ipsInTime, limit: concurrencyLimit, operation: { ip in
+                    await quickLatencyProbe(ip: ip, timeout: timeout, lastStart: lastStart, requiredInterfaceType: interface)
+                }, onResult: { host in
+                    guard let host else { return }
+                    let device = DiscoveredDevice(ipAddress: host.ip, latency: host.latency, discoveredAt: Date())
+                    // Checks for a cancel and the deadline as it writes: the cancel can arrive after the deadline.
+                    await accumulator.upsertAnsweredDevices { ContinuousClock.now < deadline ? [device] : [] }
+                })
+            }
+            // Stops the tries still waiting for a connection slot.
+            group.addTask { try? await Task.sleep(until: deadline, clock: .continuous) }
+            await group.next()
+            group.cancelAll()
+        }
     }
 
     /// Reads each device's latency again on the port that answered, a few hosts at a time, and
@@ -462,10 +509,12 @@ extension TCPProbeScanPhase {
     private func quickLatencyProbe(
         ip: String,
         timeout: Duration,
+        lastStart: ContinuousClock.Instant? = nil,
         requiredInterfaceType: NWInterface.InterfaceType?
     ) async -> AnsweredHost? {
         guard !Task.isCancelled, let host = await withConnectionSlot(budget: budget, { () async -> AnsweredHost? in
             await withTaskGroup(of: AnsweredHost?.self, returning: AnsweredHost?.self) { group in
+                if let lastStart, ContinuousClock.now > lastStart { return nil }
                 for port in Self.latencyProbePorts {
                     group.addTask {
                         await timedConnect(ip, port, timeout, requiredInterfaceType)
