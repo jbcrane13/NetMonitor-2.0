@@ -62,8 +62,7 @@ final class NetworkIntelViewModel {
         DNSHealth(latencyMs: dnsLatencyMs)
     }
 
-    /// Makes the runner for one command. Each command gets its own: cancelling a
-    /// `ShellCommandRunner` call terminates whatever that runner started last.
+    /// Makes the runner for one command. Each command gets its own, as the card did.
     private let makeRunner: () -> any CommandRunning
     /// The text of the system's resolver configuration, or nil when it can't be read.
     private let resolverConfiguration: () -> String?

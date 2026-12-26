@@ -117,7 +117,7 @@ struct NetworkIntelViewModelTests {
         #expect(await commands.calls.contains(call))
     }
 
-    /// A shared runner would let a cancelled load terminate a newer load's command.
+    /// As the card did before the move: no load shares a runner with another.
     @Test func everyCommandGetsItsOwnRunner() async {
         let commands = runner()
         var made = 0
