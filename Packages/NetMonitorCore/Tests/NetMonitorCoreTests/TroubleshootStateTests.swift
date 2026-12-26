@@ -662,3 +662,23 @@ struct TroubleshootStateModemLightsTests {
         #expect(state.explanation == nil && state.appSummary == nil)
     }
 }
+
+extension TroubleshootStateTests {
+    /// Any zero in the report, here one in the name that was checked, lets "0.0%" past the number
+    /// check, so the report's own check has to read it as no loss (#698).
+    @Test(arguments: [
+        ("The test showed 0.0% packet loss.", false),
+        ("The test showed 0.00% packet loss.", false),
+        ("Packet loss to your router was 20.0%.", true)
+    ])
+    func aZeroPacketLossIsADenialEvenWhenTheReportHasAZero(answer: String, shown: Bool) async {
+        let probes = MockTroubleshootProbes()
+        probes.lookups["0.example.com"] = 5000
+        probes.pingTimes["192.168.1.1"] = Array(repeating: 4, count: 4)
+        let state = make(probes, insight: FixedAnswerInsightService(answer: answer))
+        await state.choose(.websiteNotLoading)
+        await state.useHost("0.example.com")
+        #expect(state.findings.first?.kind == .gatewayLoss)
+        #expect(state.explanation == (shown ? answer : nil))
+    }
+}

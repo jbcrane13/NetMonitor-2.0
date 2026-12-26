@@ -144,6 +144,8 @@ public enum TroubleshootReportBuilder {
         // Advice is skipped a part at a time, so beside it a decimal point still splits.
         let decimalPoint = isAdvice(tokens(text)) ? "(?!)" : #"(?<=\d)\.(?=\d)"#
         let parts = (name.isEmpty ? text : text.replacingOccurrences(of: name, with: placeholder))
+            // A zero written with decimals is still "0%" to `healthyWords`.
+            .replacingOccurrences(of: #"(?<![\d.])0\.0+(?=%)"#, with: "0", options: .regularExpression)
             // Masked with a letter, so "10.0%" never reads as "0%".
             .replacingOccurrences(of: decimalPoint, with: "d", options: .regularExpression)
             .components(separatedBy: CharacterSet(charactersIn: ".;!?\n"))
