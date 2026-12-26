@@ -420,6 +420,14 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
 // MARK: - BrowseSession
 
+/// One owner's serial queue for starting and cancelling its browsers: a stop can't overtake a
+/// start, and the next browse starts only after the last one was cancelled.
+public struct BrowseLifecycle: Sendable {
+    let queue = DispatchQueue(label: "com.netmonitor.browse.lifecycle")
+
+    public init() {}
+}
+
 /// One browse's browsers, started and cancelled on the control queue; `browsers` is touched only
 /// there. The flag is read before each start, so after a stop at most the start under way finishes,
 /// and the queued cancel ends it.
@@ -428,9 +436,12 @@ public final class BrowseSession: @unchecked Sendable {
     private let isStopped = OSAllocatedUnfairLock(initialState: false)
     private var browsers: [any BonjourBrowsing] = []
 
-    public init(control: DispatchQueue) {
-        // Its own serial queue on the caller's: a stop can't overtake a start, whatever that one is.
-        self.control = DispatchQueue(label: "com.netmonitor.browse.session", target: control)
+    init(control: DispatchQueue) {
+        self.control = control
+    }
+
+    public convenience init(lifecycle: BrowseLifecycle) {
+        self.init(control: lifecycle.queue)
     }
 
     public func start(

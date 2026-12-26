@@ -6,7 +6,7 @@ import Network
 @MainActor final class LocalNetworkPrompt {
     private let makeBrowser: @MainActor () -> any BonjourBrowsing
     private let delay: @Sendable () async -> Void
-    private let control = DispatchQueue(label: "com.netmonitor.localnetworkprompt")
+    private let lifecycle = BrowseLifecycle()
     private var isAsking = false
 
     init(
@@ -25,7 +25,7 @@ import Network
         guard !isAsking else { return }
         isAsking = true
         let browser = makeBrowser()
-        let handle = BrowseHandle(BrowseSession(control: control))
+        let handle = BrowseHandle(BrowseSession(lifecycle: lifecycle))
         handle.session.start([CompanionLink.serviceType], results: .global(qos: .userInitiated), make: { _ in browser }, then: { [weak self, delay] in
             Task { @MainActor [weak self] in
                 await delay()

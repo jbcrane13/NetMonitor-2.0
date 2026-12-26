@@ -20,7 +20,7 @@ import os
     /// What starts and cancels the Bonjour browser. Unit tests replace it, so they don't browse the real network.
     private let makeBrowser: @MainActor (NWBrowser) -> any BonjourBrowsing
     /// Starts and cancels browsers off the main actor: a start waits on the system's Bonjour service (#887).
-    private let control = DispatchQueue(label: "com.netmonitor.macbrowser.control")
+    private let lifecycle = BrowseLifecycle()
     private var browse: BrowseHandle?
     /// Counts stops, so a replaced or stopped browser's callbacks are ignored.
     private var generation = 0
@@ -76,7 +76,7 @@ import os
             }
         }
         let made = makeBrowser(newBrowser)
-        let handle = BrowseHandle(BrowseSession(control: control))
+        let handle = BrowseHandle(BrowseSession(lifecycle: lifecycle))
         handle.session.start([CompanionLink.serviceType], results: queue, make: { _ in made }, then: {})
         browse = handle
     }

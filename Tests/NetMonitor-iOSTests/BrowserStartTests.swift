@@ -23,7 +23,7 @@ struct BrowserStartTests {
             self.held = held
             browser = MacBrowser { [unowned self] real in
                 made.append(real)
-                fakes.append(HeldBrowser(held: held))
+                fakes.append(HeldBrowser(held: held, after: fakes.last))
                 return fakes[fakes.count - 1]
             }
         }
@@ -84,6 +84,7 @@ struct BrowserStartTests {
         #expect(phone.fakes[1].started)
         #expect(!phone.fakes[1].cancelled)
         #expect(phone.fakes[0].cancelled)
+        #expect(phone.fakes[1].followedCancel, "the new browser started before the old one was cancelled")
     }
 
     @Test func releasingTheOwnerCancelsItsBrowser() async {
@@ -189,9 +190,17 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
     private var mainThread: Bool?
     private var hasStarted = false
     private var hasCancelled = false
+    private let previous: HeldBrowser?
+    private var sawPreviousCancelled = false
 
-    init(held: Bool) {
+    init(held: Bool, after previous: HeldBrowser? = nil) {
         self.held = held
+        self.previous = previous
+    }
+
+    /// Whether the previous browser was already cancelled when this one's start ran.
+    var followedCancel: Bool {
+        lock.withLock { sawPreviousCancelled }
     }
 
     var entered: Bool {
@@ -217,7 +226,11 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
 
     func start(queue _: DispatchQueue) {
         let onMain = Thread.isMainThread
-        lock.withLock { mainThread = onMain }
+        let followed = previous?.cancelled ?? false
+        lock.withLock {
+            sawPreviousCancelled = followed
+            mainThread = onMain
+        }
         // Never finishes unreleased; the long wait only frees the thread if a test forgets.
         if held, !onMain, gate.wait(timeout: .now() + 120) != .success { return }
         lock.withLock { hasStarted = true }

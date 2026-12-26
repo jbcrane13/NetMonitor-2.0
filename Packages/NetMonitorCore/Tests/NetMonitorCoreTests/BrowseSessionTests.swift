@@ -3,16 +3,18 @@ import os
 import Testing
 @testable import NetMonitorCore
 
-/// #887: `BrowseSession` is public, so it can't count on its caller's queue being serial.
+/// #887: one owner's sessions share a lifecycle queue, so a new browse waits for the old one's cancel.
 @Suite("Browse session")
 struct BrowseSessionTests {
     private final class FakeBrowser: BonjourBrowsing {
         let gate = DispatchSemaphore(value: 0)
-        let state = OSAllocatedUnfairLock(initialState: (entered: false, cancelled: false, timedOut: false))
+        let state = OSAllocatedUnfairLock(initialState: (entered: false, cancelled: false, timedOut: false, followedCancel: false))
         private let held: Bool
+        private let previous: FakeBrowser?
 
-        init(held: Bool) {
+        init(held: Bool, after previous: FakeBrowser? = nil) {
             self.held = held
+            self.previous = previous
         }
 
         var entered: Bool {
@@ -23,13 +25,21 @@ struct BrowseSessionTests {
             state.withLock { $0.cancelled }
         }
 
+        /// Whether the previous browser was already cancelled when this one's start ran.
+        var followedCancel: Bool {
+            state.withLock { $0.followedCancel }
+        }
+
         /// The watchdog ended a held start the test never released.
         var timedOut: Bool {
             state.withLock { $0.timedOut }
         }
 
         func start(queue _: DispatchQueue) {
-            state.withLock { $0.entered = true }
+            let followed = previous?.cancelled ?? false
+            state.withLock { $0.followedCancel = followed
+            $0.entered = true
+            }
             // The test releases a held start. The watchdog only frees the thread, and says so.
             if held, gate.wait(timeout: .now() + 120) != .success {
                 state.withLock { $0.timedOut = true }
@@ -41,28 +51,29 @@ struct BrowseSessionTests {
         }
     }
 
-    /// The first browser is up and the second's start is held. The first one's cancel is the sign
-    /// that the queued cancel block ran: on a queue that isn't serial it runs at once, misses the
-    /// second browser, and that one is never cancelled.
-    @Test func aStopDuringASlowStartStillCancelsOnAConcurrentQueue() async throws {
-        let up = FakeBrowser(held: false)
-        let slow = FakeBrowser(held: true)
+    /// A restart while the old start is held: the old browser is cancelled before the new one starts.
+    @Test func aNewStartWaitsForTheOldBrowsersCancel() async throws {
+        let old = FakeBrowser(held: true)
         // Frees the start if the test leaves early.
-        defer { slow.gate.signal() }
-        let session = BrowseSession(control: DispatchQueue(label: "test.concurrent", attributes: .concurrent))
-        session.start(["_a._tcp", "_b._tcp"], results: .global(), make: { $0 == "_a._tcp" ? up : slow }, then: {})
-        await waitUntil { slow.entered }
-        try #require(slow.entered)
+        defer { old.gate.signal() }
+        let new = FakeBrowser(held: false, after: old)
+        let lifecycle = BrowseLifecycle()
+        let first = BrowseSession(lifecycle: lifecycle)
+        let second = BrowseSession(lifecycle: lifecycle)
+        first.start(["_a._tcp"], results: .global(), make: { _ in old }, then: {})
+        await waitUntil { old.entered }
+        try #require(old.entered)
 
-        session.stop()
-        await waitUntil(timeout: .seconds(1)) { up.cancelled }
-        try #require(!slow.timedOut, "watchdog timeout: the held start ended without its release")
-        #expect(!up.cancelled, "the cancel block overtook the held start")
-        slow.gate.signal()
+        first.stop()
+        second.start(["_a._tcp"], results: .global(), make: { _ in new }, then: {})
+        old.gate.signal()
 
-        await waitUntil { up.cancelled && slow.cancelled }
-        #expect(up.cancelled)
-        #expect(slow.cancelled)
+        await waitUntil { new.entered && old.cancelled }
+        try #require(!old.timedOut, "watchdog timeout: the held start ended without its release")
+        #expect(new.followedCancel, "the new browser started before the old one was cancelled")
+        #expect(old.cancelled)
+        #expect(!new.cancelled)
+        second.stop()
     }
 
     private func waitUntil(timeout: Duration = .seconds(30), _ condition: @Sendable () -> Bool) async {
