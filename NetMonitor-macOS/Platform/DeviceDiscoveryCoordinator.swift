@@ -203,8 +203,7 @@ final class DeviceDiscoveryCoordinator {
 
     /// - Parameter countsTowardReviewPrompt: `false` for scans the user didn't start here
     ///   (launch scan, companion requests), so they don't trigger the review prompt (#337).
-    // swiftlint:disable:next cyclomatic_complexity
-    func startScan(countsTowardReviewPrompt: Bool = true) {
+    func startScan(countsTowardReviewPrompt: Bool = true) { // swiftlint:disable:this cyclomatic_complexity
         guard !isScanning, !isProbing else { return }
         cancelSuggestions()
         scanRun += 1
