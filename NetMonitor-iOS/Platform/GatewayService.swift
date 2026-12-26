@@ -16,14 +16,17 @@ final class GatewayService: GatewayServiceProtocol {
 
     private let pingService: any PingServiceProtocol
     private let gatewayIPProvider: @Sendable () -> String?
+    private let routedIPProvider: @Sendable () -> String?
     private static let maxHistory = 60
 
     init(
         pingService: any PingServiceProtocol = PingService(),
-        gatewayIPProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectDefaultGateway() }
+        gatewayIPProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectDefaultGateway() },
+        routedIPProvider: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() }
     ) {
         self.pingService = pingService
         self.gatewayIPProvider = gatewayIPProvider
+        self.routedIPProvider = routedIPProvider
     }
 
     func detectGateway() async {
@@ -37,6 +40,8 @@ final class GatewayService: GatewayServiceProtocol {
             gateway = nil
             return
         }
+        // Read with the address, before the probe: Wi-Fi or a VPN can change while it runs.
+        let isAssumed = routedIPProvider() != gatewayIP
 
         let latency = await measureLatency(to: gatewayIP)
 
@@ -51,7 +56,8 @@ final class GatewayService: GatewayServiceProtocol {
             ipAddress: gatewayIP,
             macAddress: nil,
             vendor: nil,
-            latency: latency
+            latency: latency,
+            isAssumed: isAssumed
         )
     }
 
@@ -68,5 +74,19 @@ final class GatewayService: GatewayServiceProtocol {
             }
         }
         return best
+    }
+}
+
+// MARK: - UI-test gateway
+
+extension GatewayService {
+    /// `UITEST_GATEWAY=silent|guessed`: a gateway that never answers (TEST-NET), routed or guessed.
+    static var uiTestFixture: GatewayService? {
+        #if DEBUG
+        guard UITestBootstrap.isUITesting, let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"] else { return nil }
+        return GatewayService(gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { kind == "guessed" ? nil : "192.0.2.1" })
+        #else
+        return nil
+        #endif
     }
 }

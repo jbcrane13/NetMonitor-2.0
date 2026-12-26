@@ -2,6 +2,7 @@ import Testing
 import Foundation
 @testable import NetMonitor_iOS
 import NetMonitorCore
+import os
 
 @MainActor
 struct GatewayServiceTests {
@@ -14,7 +15,7 @@ struct GatewayServiceTests {
     ) -> GatewayService {
         let ping = MockPingService()
         ping.mockResults = pingResults
-        return GatewayService(pingService: ping, gatewayIPProvider: { gatewayIP })
+        return GatewayService(pingService: ping, gatewayIPProvider: { gatewayIP }, routedIPProvider: { gatewayIP })
     }
 
     @Test func latencyHistoryAccumulatesOnDetectGateway() async {
@@ -57,10 +58,55 @@ struct GatewayServiceTests {
 
     @Test func detectGatewayWithNoGatewayDoesNotAddToHistory() async {
         let ping = MockPingService()
-        let svc = GatewayService(pingService: ping, gatewayIPProvider: { nil })
+        let svc = GatewayService(pingService: ping, gatewayIPProvider: { nil }, routedIPProvider: { nil })
 
         await svc.detectGateway()
 
         #expect(svc.latencyHistory.isEmpty)
     }
+
+    /// #783: an address the routing table didn't give is a guess.
+    @Test(arguments: [(String?.some("192.168.1.1"), false), (String?.some("192.168.1.254"), true), (String?.none, true)])
+    func detectGatewaySaysWhenItsAddressIsAGuess(routed: String?, assumed: Bool) async {
+        let svc = GatewayService(
+            pingService: MockPingService(), gatewayIPProvider: { "192.168.1.1" }, routedIPProvider: { routed }
+        )
+
+        await svc.detectGateway()
+
+        #expect(svc.gateway?.isAssumed == assumed)
+    }
+
+    /// #783: the address and whether it's a guess are read together; a route that changes while
+    /// the ping runs doesn't turn a routed address into a guess.
+    @Test func aRouteChangingDuringThePingDoesNotChangeWhatTheAddressWas() async {
+        let route = OSAllocatedUnfairLock(initialState: "192.168.1.1")
+        let svc = GatewayService(
+            pingService: RouteChangingPingService(route: route), gatewayIPProvider: { "192.168.1.1" },
+            routedIPProvider: { route.withLock { $0 } }
+        )
+
+        await svc.detectGateway()
+
+        #expect(route.withLock { $0 } == "10.0.0.1", "the route changed during the ping")
+        #expect(svc.gateway?.isAssumed == false)
+    }
+}
+
+/// Changes the routed gateway while the ping runs.
+private final class RouteChangingPingService: PingServiceProtocol {
+    private let route: OSAllocatedUnfairLock<String>
+
+    init(route: OSAllocatedUnfairLock<String>) {
+        self.route = route
+    }
+
+    func ping(host _: String, count _: Int, timeout _: TimeInterval) async -> AsyncStream<PingResult> {
+        route.withLock { $0 = "10.0.0.1" }
+        return AsyncStream { $0.finish() }
+    }
+
+    func stop() async {}
+
+    func calculateStatistics(_: [PingResult], requestedCount _: Int?) async -> PingStatistics? { nil }
 }

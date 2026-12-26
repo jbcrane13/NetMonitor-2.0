@@ -9,6 +9,7 @@ struct ToolsView: View {
         self.env = env
         _viewModel = State(initialValue: ToolsViewModel(
             deviceDiscoveryService: env.deviceDiscovery,
+            gatewayService: GatewayService.uiTestFixture ?? GatewayService(),
             reviewPrompt: RateAppService.reviewPrompt
         ))
     }
@@ -191,9 +192,10 @@ struct QuickActionsSection: View {
                     if let result = viewModel.lastGatewayResult {
                         Text(result)
                             .font(.caption2)
-                            .foregroundStyle(Theme.Colors.success)
+                            .foregroundStyle(viewModel.isGatewayConfirmed ? Theme.Colors.success : Theme.Colors.warning)
                             .padding(.top, 4)
                             .transition(.opacity)
+                            .accessibilityIdentifier("tools_label_gatewayResult")
                     }
                 }
             }

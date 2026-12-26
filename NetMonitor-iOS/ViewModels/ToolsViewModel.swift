@@ -11,6 +11,8 @@ final class ToolsViewModel {
     private(set) var currentPingResults: [PingResult] = []
     private(set) var currentPortScanResults: [PortScanResult] = []
     private(set) var lastGatewayResult: String?
+    /// The last gateway ping reached an address the routing table gave.
+    private(set) var isGatewayConfirmed = false
 
     /// The network a scan started here is about (#582).
     private let currentNetwork: @MainActor () -> NetworkProfile?
@@ -157,14 +159,17 @@ final class ToolsViewModel {
         await gatewayService.detectGateway()
 
         if let gateway = gatewayService.gateway {
-            let resultText = "\(gateway.ipAddress) • \(gateway.latencyText ?? "Connected")"
-            lastGatewayResult = resultText
+            // #783: a timeout and a guessed address are said, not reported as a connection.
+            let address = gateway.isAssumed ? "\(gateway.ipAddress) (guessed)" : gateway.ipAddress
+            let outcome = gateway.latencyText ?? "No reply"
+            lastGatewayResult = "\(address) • \(outcome)"
+            isGatewayConfirmed = gateway.latency != nil && !gateway.isAssumed
 
             addActivity(
                 tool: "Ping",
                 target: gateway.ipAddress,
-                result: gateway.latencyText ?? "Connected",
-                success: true
+                result: gateway.isAssumed ? "\(outcome) (guessed gateway)" : outcome,
+                success: gateway.latency != nil
             )
 
             // Clear result after 5 seconds
@@ -174,6 +179,7 @@ final class ToolsViewModel {
             }
         } else {
             lastGatewayResult = "No gateway found"
+            isGatewayConfirmed = false
 
             // Clear result after 5 seconds
             Task {

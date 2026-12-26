@@ -381,6 +381,7 @@
 		7D9483D8831B8A58460A4154 /* SSLCertificateMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33FAEC1E8F7808AA442A59FE /* SSLCertificateMonitorView.swift */; };
 		7E74AC88D854662B904F7772 /* SavedDeviceListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64FED9902F5128ED708AAD14 /* SavedDeviceListTests.swift */; };
 		7E7B4E33BEB3E8E721C3FF28 /* DashboardMonitoringBadgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3E0EAA5EDBBF7F5D2E3A4CA /* DashboardMonitoringBadgeTests.swift */; };
+		7EBDA32A3B2668B8FC4D114B /* PingGatewayUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F990385741A4B16523E4EB94 /* PingGatewayUITests.swift */; };
 		7EEA5FF3CC6F754F60C9ED15 /* SecurityReadoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC4BC8C9F15E0F9075B0BAD4 /* SecurityReadoutView.swift */; };
 		7F00E64730D8740119EE9A10 /* NetworkHealthScoreServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF03EF568E16FEB77A94E7B /* NetworkHealthScoreServiceTests.swift */; };
 		7F687E2AC8DF228885E5FCE3 /* NetMonitor_macOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ED30F91ABCADD39A629C18A /* NetMonitor_macOSTests.swift */; };
@@ -1512,6 +1513,7 @@
 		F6D260F565079AC63677DCB7 /* GeneralSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsView.swift; sourceTree = "<group>"; };
 		F84B2379791919EAF70CBFB5 /* MacOSToolOutcomeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacOSToolOutcomeUITests.swift; sourceTree = "<group>"; };
 		F9745FD9482D4F193CBA93FE /* TracerouteToolViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TracerouteToolViewModel.swift; sourceTree = "<group>"; };
+		F990385741A4B16523E4EB94 /* PingGatewayUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PingGatewayUITests.swift; sourceTree = "<group>"; };
 		F9BEAD2E8115A4C29314AF76 /* TargetManagerExtendedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetManagerExtendedTests.swift; sourceTree = "<group>"; };
 		FA1FE76E2FDC78460F33EE00 /* LabelValueRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelValueRow.swift; sourceTree = "<group>"; };
 		FA267E28ED78FF7DAB435732 /* SchemaV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaV2.swift; sourceTree = "<group>"; };
@@ -2419,6 +2421,7 @@
 				9918AEA9A38CB534D5DCB15B /* NetworkMapUITests.swift */,
 				03EFF7191F7CE4A05EB616BE /* NewFeaturesUITests.swift */,
 				30E25954ACBF82046921BA3E /* NotificationTextUITests.swift */,
+				F990385741A4B16523E4EB94 /* PingGatewayUITests.swift */,
 				AC3C86DC4C3ED5C3FB4B4DBB /* PingToolUITests.swift */,
 				35591FEADCA1BEAA52E7477F /* PlainRuleScannedDeviceUITests.swift */,
 				7C63EB63BE088F1E764D320A /* PlainRuleUITests.swift */,
@@ -3764,6 +3767,7 @@
 				383D22C32130B86E421DCD48 /* NetworkMapUITests.swift in Sources */,
 				6CB5EC8FBF227876853694D3 /* NewFeaturesUITests.swift in Sources */,
 				CB722CCFB866BD5DC1E3B088 /* NotificationTextUITests.swift in Sources */,
+				7EBDA32A3B2668B8FC4D114B /* PingGatewayUITests.swift in Sources */,
 				4BF1F7DE0E4B22FB33B7CA9D /* PingToolUITests.swift in Sources */,
 				849083AFF3C77D5E110E71AB /* PlainRuleScannedDeviceUITests.swift in Sources */,
 				8C354C99EF1F481F636ABF94 /* PlainRuleUITestSupport.swift in Sources */,

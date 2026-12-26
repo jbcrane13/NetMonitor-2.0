@@ -134,17 +134,21 @@ public struct GatewayInfo: Sendable, Equatable {
     public let macAddress: String?
     public let vendor: String?
     public let latency: Double?
+    /// The address is a guess from the subnet: the routing table gave no gateway (#783).
+    public let isAssumed: Bool
 
     public init(
         ipAddress: String,
         macAddress: String? = nil,
         vendor: String? = nil,
-        latency: Double? = nil
+        latency: Double? = nil,
+        isAssumed: Bool = false
     ) {
         self.ipAddress = ipAddress
         self.macAddress = macAddress
         self.vendor = vendor
         self.latency = latency
+        self.isAssumed = isAssumed
     }
 
     public var latencyText: String? {
