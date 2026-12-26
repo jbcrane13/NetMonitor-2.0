@@ -522,6 +522,48 @@ extension BonjourBrowserOwnerTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func lateBonjourReplyRespectsNewerAddressOwners(otherIsNewer: Bool) async throws {
+        try await withSetup { setup in
+            let context = setup.coordinator.modelContext
+            let original = detailRow(in: setup)
+            original.networkProfileID = setup.otherNetwork.id
+            original.lastSeen = Date().addingTimeInterval(-60)
+            try context.save()
+
+            let reply = Gate()
+            let browser = DetailBrowserFixture()
+            let window = showDetail(ProDeviceDetailView(device: original, makeBonjourScanner: { browser }), in: setup, holding: reply)
+            defer {
+                reply.open()
+                window.contentView = nil
+                window.close()
+            }
+
+            try await waitUntil("the original row's Bonjour reply is held") { reply.isWaiting }
+            let other = LocalDevice(
+                ipAddress: original.ipAddress, macAddress: "02:00:00:00:00:02",
+                hostname: "scan-host.local", networkProfileID: original.networkProfileID
+            )
+            other.lastSeen = original.lastSeen.addingTimeInterval(otherIsNewer ? 1 : -1)
+            other.discoveredServices = ["Scan label"]
+            context.insert(other)
+            try context.save()
+
+            reply.open()
+            try await waitUntil("the page's browse stopped after the reply") { browser.stopCount == 1 }
+
+            let reader = ModelContext(setup.container)
+            let savedOriginal = try #require(reader.model(for: original.persistentModelID) as? LocalDevice)
+            let savedOther = try #require(reader.model(for: other.persistentModelID) as? LocalDevice)
+            let expectedLabels = otherIsNewer ? ["Zulu", "Alpha"] : ["Alpha", "Fixture Web (_http._tcp)", "Zulu"]
+            #expect(savedOriginal.discoveredServices == expectedLabels)
+            #expect(savedOther.discoveredServices == ["Scan label"])
+            let displayed = DeviceGroupMembers.projection(of: original, rows: [original])
+            #expect(ProDeviceDetailView.displayedBonjourServices(for: displayed) == expectedLabels)
+        }
+    }
+
     enum DetailBrowseCase: CaseIterable {
         case recentlySeen, lastSeenSixteenMinutesAgo, heldBrowserStart, closesWhileStarting, listUpdatedDuringBrowse
         case offline, cached, closesWhileOnline, closesWhileOffline, closesWhileCached

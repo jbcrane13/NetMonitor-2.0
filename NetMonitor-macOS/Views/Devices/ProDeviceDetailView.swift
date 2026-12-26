@@ -621,8 +621,20 @@ private extension ProDeviceDetailView {
         }
     }
 
-    /// A row not seen for this long may have lost its address to another device.
-    private func wasSeenRecently(_ row: LocalDevice) -> Bool { Date().timeIntervalSince(row.lastSeen) <= DeviceGracePolicy().interval }
+    /// Keep the grace window and check whether a newer row on this network holds the address.
+    private func maySaveAddressReading(to row: LocalDevice) -> Bool {
+        let lastSeen = row.lastSeen
+        guard Date().timeIntervalSince(lastSeen) <= DeviceGracePolicy().interval else { return false }
+        // Unassigned rows have no known network on which to compare addresses.
+        guard let networkID = row.networkProfileID else { return true }
+        let id = row.id
+        let address = row.ipAddress
+        var newer = FetchDescriptor<LocalDevice>(predicate: #Predicate {
+            $0.networkProfileID == networkID && $0.ipAddress == address && $0.id != id && $0.lastSeen > lastSeen
+        })
+        newer.fetchLimit = 1
+        return (try? modelContext.fetch(newer))?.isEmpty == true
+    }
 
     private func enrichLatency() async {
         guard let probe = startProbe() else { return }
@@ -660,7 +672,7 @@ private extension ProDeviceDetailView {
         defer { isLoadingHostname = false }
 
         if let name = await lookupHostname(address.ip), let row = rowToUpdate(memberID, startedWith: token, matching: address),
-           row.status == .online, row.hostname?.isEmpty != false, wasSeenRecently(row) {
+           row.status == .online, row.hostname?.isEmpty != false, maySaveAddressReading(to: row) {
             row.hostname = name
             try? modelContext.save()
         }
@@ -676,7 +688,7 @@ private extension ProDeviceDetailView {
         let found = await scanPorts(address.ip)
 
         if !found.isEmpty, let row = rowToUpdate(memberID, startedWith: token, matching: address),
-           row.status == .online, row.openPorts?.isEmpty != false, wasSeenRecently(row) {
+           row.status == .online, row.openPorts?.isEmpty != false, maySaveAddressReading(to: row) {
             row.openPorts = found
             try? modelContext.save()
         }
@@ -695,7 +707,8 @@ private extension ProDeviceDetailView {
 
         await bonjourScanner.browsersStarted()
         let found = await bonjourLookup.labels(in: stream, for: targetIP)
-        if let row = rowToUpdate(memberID, startedWith: token, matching: (targetIP, targetMAC)), row.status == .online, wasSeenRecently(row) {
+        if let row = rowToUpdate(memberID, startedWith: token, matching: (targetIP, targetMAC)),
+           row.status == .online, maySaveAddressReading(to: row) {
             let services = found.union(row.discoveredServices ?? []).sorted()
             guard !services.isEmpty else { return }
             row.discoveredServices = services
