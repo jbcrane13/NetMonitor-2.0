@@ -15,11 +15,18 @@ struct ThirdPartyNoticeTests {
         let pins: [Pin]
     }
 
-    /// A new, dropped or updated package fails here until its notice is checked against it.
-    @Test func thereIsOneNoticeForEveryPinnedPackage() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Package.resolved")
+    /// A new, dropped or updated package fails here until its notice is checked against it. The
+    /// apps resolve from the Xcode workspace's lockfile, `swift test` from the package's own.
+    @Test(arguments: [
+        "Packages/NetMonitorCore/Package.resolved",
+        "NetMonitor-2.0.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+    ])
+    func thereIsOneNoticeForEveryPinnedPackage(lockfile: String) throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 1 ... 5 {
+            root.deleteLastPathComponent()
+        }
+        let file = root.appendingPathComponent(lockfile)
         let pins = try JSONDecoder().decode(Resolved.self, from: Data(contentsOf: file)).pins
         try #require(!pins.isEmpty)
 

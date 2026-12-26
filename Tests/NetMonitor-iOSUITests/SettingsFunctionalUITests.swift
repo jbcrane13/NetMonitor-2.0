@@ -126,8 +126,16 @@ final class SettingsFunctionalUITests: IOSUITestCase {
                       message: "Acknowledgements screen should appear after tapping link")
 
         // #716: the packages the app ships are listed with their notices.
-        requireExists(ui("acknowledgements_item_zipfoundation"), timeout: 5,
-                      message: "ZIPFoundation's notice should be listed")
+        // The row's texts carry its identifier too, so ask for the button.
+        let notice = requireExists(app.buttons["acknowledgements_item_zipfoundation"], timeout: 5,
+                                   message: "ZIPFoundation's notice should be listed")
+        for _ in 0 ..< 5 where !notice.isHittable {
+            app.swipeUp()
+        }
+        notice.tap()
+        let permission = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Permission is hereby granted'"))
+        requireExists(permission.firstMatch, timeout: 5, message: "The full MIT permission text should be shown")
+        app.navigationBars.buttons.firstMatch.tap()
 
         // FUNCTIONAL: verify it has actual content beyond just the title
         let contentTexts = app.staticTexts.matching(
