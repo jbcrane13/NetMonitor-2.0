@@ -611,25 +611,26 @@ private extension ProDeviceDetailView {
 
     /// The row a probe started on, to save its result: only if it still exists and its token is
     /// still current (#628), checked in the block that writes it.
-    private func rowToUpdate(_ id: UUID, startedWith token: JoinToken) -> LocalDevice? {
+    private func rowToUpdate(_ id: UUID, startedWith token: JoinToken, matching address: (ip: String, mac: String)? = nil) -> LocalDevice? {
         guard coordinator?.mayWrite(token) == true else { return nil }
         var descriptor = FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
-        return (try? modelContext.fetch(descriptor))?.first
+        return (try? modelContext.fetch(descriptor))?.first { row in
+            guard let address else { return true }
+            return !Task.isCancelled && row.networkProfileID == token.networkID && (row.ipAddress, row.macAddress) == address
+        }
     }
 
     private func enrichLatency() async {
         guard let probe = startProbe() else { return }
-        let (currentMember, memberID, token) = probe
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingLatency = true
         defer { isLoadingLatency = false }
 
-        guard let result = try? await measureLatency(currentMember.ipAddress), !Task.isCancelled,
-              result.isReachable, let row = rowToUpdate(memberID, startedWith: token), row.status == .online else { return }
+        guard let result = try? await measureLatency(address.ip), result.isReachable,
+              let row = rowToUpdate(memberID, startedWith: token, matching: address), row.status == .online else { return }
 
-        let samples = [result.minLatency, result.avgLatency, result.maxLatency]
-            .filter { $0 > 0 }
-        latencyHistory = samples
+        latencyHistory = [result.minLatency, result.avgLatency, result.maxLatency].filter { $0 > 0 }
 
         row.lastLatency = result.avgLatency
         row.appendLatencySample(result.avgLatency)
@@ -637,14 +638,13 @@ private extension ProDeviceDetailView {
     }
 
     private func enrichVendor() async {
-        guard let probe = startProbe(), !probe.member.macAddress.isEmpty,
-              probe.member.vendor == nil || probe.member.vendor?.isEmpty == true else { return }
-        let (currentMember, memberID, token) = probe
+        guard let probe = startProbe(), !probe.member.macAddress.isEmpty, probe.member.vendor?.isEmpty != false else { return }
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingVendor = true
         defer { isLoadingVendor = false }
 
-        if let vendor = await lookupMaker(currentMember.macAddress), !Task.isCancelled,
-           let row = rowToUpdate(memberID, startedWith: token) {
+        if let vendor = await lookupMaker(address.mac),
+           let row = rowToUpdate(memberID, startedWith: token, matching: address), row.vendor?.isEmpty != false {
             row.vendor = vendor
             try? modelContext.save()
         }
@@ -652,12 +652,12 @@ private extension ProDeviceDetailView {
 
     private func enrichHostname() async {
         guard let probe = startProbe(), probe.member.hostname == nil || probe.member.hostname?.isEmpty == true else { return }
-        let (currentMember, memberID, token) = probe
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingHostname = true
         defer { isLoadingHostname = false }
 
-        if let name = await lookupHostname(currentMember.ipAddress), !Task.isCancelled,
-           let row = rowToUpdate(memberID, startedWith: token), row.status == .online {
+        if let name = await lookupHostname(address.ip),
+           let row = rowToUpdate(memberID, startedWith: token, matching: address), row.status == .online, row.hostname?.isEmpty != false {
             row.hostname = name
             try? modelContext.save()
         }

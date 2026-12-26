@@ -1,9 +1,10 @@
+import Testing
 import AppKit
 import SwiftData
 import SwiftUI
-import Testing
 import Foundation
 import NetMonitorCore
+import NetworkScanKit
 @testable import NetMonitor_macOS
 
 // MARK: - #549: device detail probes the quick scan's ports
@@ -131,12 +132,122 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(fixture.row.hostname == nil)
     }
 
+    @Test func aScanCanMoveTheRowWithoutAcceptingOldAddressReadings() async throws {
+        let fixture = try makeFixture(lastLatency: 42)
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("the old address is being pinged and resolved") { fixture.lookups.allStarted }
+        let moved = DeviceDiscoveryCoordinatorReconcileTests.device("192.0.2.31", nil, mac: fixture.row.macAddress)
+        try #require(fixture.coordinator.reconcileScan([moved], profileID: nil))
+        let reloaded = try fixture.savedRow()
+        try #require(reloaded.ipAddress == "192.0.2.31")
+        try #require(reloaded.status == .online)
+        try #require(reloaded.hostname == nil)
+
+        fixture.lookups.release()
+        try await waitUntil("the old-address lookups returned") { fixture.lookups.allReturned }
+
+        let row = try fixture.savedRow()
+        #expect(row.ipAddress == "192.0.2.31")
+        #expect(row.lastLatency == 42)
+        #expect(row.hostname == nil)
+        #expect(fixture.row.latencyHistory.isEmpty)
+    }
+
+    @Test func aScanFillingEmptyFieldsWinsOverTheInFlightLookups() async throws {
+        let fixture = try makeFixture()
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("the missing maker and hostname are being looked up") { fixture.lookups.allStarted }
+        let observation = DiscoveredDevice(
+            ipAddress: fixture.row.ipAddress, hostname: "scan-host.local", vendor: "Scan Maker",
+            macAddress: fixture.row.macAddress, latency: nil, discoveredAt: .now, source: .local
+        )
+        try #require(fixture.coordinator.reconcileScan([observation], profileID: nil))
+        let reloaded = try fixture.savedRow()
+        try #require(reloaded.hostname == "scan-host.local")
+        try #require(reloaded.vendor == "Scan Maker")
+
+        fixture.lookups.release()
+        try await waitUntil("the late maker and hostname returned") { fixture.lookups.allReturned }
+
+        let row = try fixture.savedRow()
+        #expect(row.hostname == "scan-host.local")
+        #expect(row.vendor == "Scan Maker")
+    }
+
+    @Test(arguments: [false, true])
+    func changingOnlyTheMACRejectsAllReadings(startedWithoutMAC: Bool) async throws {
+        let fixture = try makeFixture(lastLatency: 42, macAddress: startedWithoutMAC ? "" : "02:00:00:00:00:01")
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("lookups for the original MAC state are in flight") {
+            startedWithoutMAC ? fixture.lookups.addressLookupsStarted : fixture.lookups.allStarted
+        }
+        fixture.row.macAddress = "02:00:00:00:00:02"
+        try fixture.container.mainContext.save()
+        fixture.lookups.release()
+        try await waitUntil("the lookups for the original row returned") {
+            startedWithoutMAC ? fixture.lookups.addressLookupsReturned : fixture.lookups.allReturned
+        }
+
+        let row = try fixture.savedRow()
+        #expect(row.macAddress == "02:00:00:00:00:02")
+        #expect(row.lastLatency == 42)
+        #expect(row.hostname == nil)
+        #expect(row.vendor == nil)
+        #expect(fixture.row.latencyHistory.isEmpty)
+    }
+
+    @Test func adoptingALegacyRowRejectsReadingsStartedBeforeTheAdoption() async throws {
+        let fixture = try makeFixture(lastLatency: 42)
+        let profileID = UUID()
+        defer {
+            fixture.close()
+            fixture.lookups.release()
+        }
+
+        try await waitUntil("lookups on the unassigned row are in flight") { fixture.lookups.allStarted }
+        let observation = DeviceDiscoveryCoordinatorReconcileTests.device(fixture.row.ipAddress, nil, mac: fixture.row.macAddress)
+        try #require(fixture.coordinator.reconcileScan([observation], profileID: profileID))
+        let reloaded = try fixture.savedRow()
+        try #require(reloaded.networkProfileID == profileID)
+        try #require(reloaded.status == .online)
+
+        fixture.lookups.release()
+        try await waitUntil("the lookups from before adoption returned") { fixture.lookups.allReturned }
+
+        let row = try fixture.savedRow()
+        #expect(row.networkProfileID == profileID)
+        #expect(row.lastLatency == 42)
+        #expect(row.hostname == nil)
+        #expect(row.vendor == nil)
+        #expect(fixture.row.latencyHistory.isEmpty)
+    }
+
     private struct Fixture {
         let container: ModelContainer
         let window: NSWindow
         let row: LocalDevice
         let lookups: HeldDetailLookups
         let joinClock: NetworkJoinClock
+        let coordinator: DeviceDiscoveryCoordinator
+
+        @MainActor
+        func savedRow() throws -> LocalDevice {
+            let id = row.id
+            let descriptor = FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == id })
+            return try #require(try ModelContext(container).fetch(descriptor).first)
+        }
 
         @MainActor
         func close() {
@@ -145,12 +256,14 @@ struct ProDeviceDetailEnrichmentTests {
         }
     }
 
-    private func makeFixture(status: DeviceStatus = .online, lastLatency: Double? = nil) throws -> Fixture {
+    private func makeFixture(
+        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01"
+    ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
         let joinClock = NetworkJoinClock.forTests
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
-        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: "02:00:00:00:00:01", status: status, lastLatency: lastLatency)
+        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
         row.lastSeen = Date(timeIntervalSince1970: 1_700_000_000)
         row.openPorts = [80]
         context.insert(row)
@@ -167,7 +280,7 @@ struct ProDeviceDetailEnrichmentTests {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: detail.environment(coordinator).modelContainer(container))
         window.orderBack(nil)
-        return Fixture(container: container, window: window, row: row, lookups: lookups, joinClock: joinClock)
+        return Fixture(container: container, window: window, row: row, lookups: lookups, joinClock: joinClock, coordinator: coordinator)
     }
 
     private func waitUntil(
@@ -194,6 +307,8 @@ private final class HeldDetailLookups {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var isReleased = false
 
+    var addressLookupsStarted: Bool { started.contains(.latency) && started.contains(.hostname) }
+    var addressLookupsReturned: Bool { returned.contains(.latency) && returned.contains(.hostname) }
     var allStarted: Bool { started.count == Probe.allCases.count }
     var allReturned: Bool { returned.count == Probe.allCases.count }
     var allCancelled: Bool { cancelled.count == Probe.allCases.count }
