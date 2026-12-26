@@ -228,10 +228,14 @@ struct ShellCommandRunnerTests {
 
     @Test("Cancelling the task ends the command as cancelled", .timeLimit(.minutes(1)))
     func cancellingTheTaskThrowsCancelled() async {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let task = Task {
-            try await ShellCommandRunner().run("/bin/sleep", arguments: ["30"], timeout: 30)
+            try await ShellCommandRunner().run("/bin/sh", arguments: ["-c", "touch \"$1\"; exec /bin/sleep 30", "sh", marker], timeout: 30)
         }
-        try? await Task.sleep(for: .milliseconds(200))
+        while !FileManager.default.fileExists(atPath: marker), !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        try? FileManager.default.removeItem(atPath: marker)
         task.cancel()
 
         await #expect {
@@ -251,6 +255,9 @@ struct ShellCommandRunnerTests {
         let retryStarted = folder.appendingPathComponent("retry.started")
         let runner = ShellCommandRunner()
 
+        let handled = ContinuationTracker()
+        await runner.whenCallbackHandled { _ = handled.tryResume() }
+
         // Ignores the timeout's SIGTERM and stays until released, so it ends after the retry starts.
         // It also ends by itself, should the test fail first: when the folder goes, or after 600 rounds.
         let stubborn = """
@@ -267,7 +274,7 @@ struct ShellCommandRunnerTests {
         try #require(kill(old, 0) == 0, "the timed-out command ended before the retry started")
 
         #expect(FileManager.default.createFile(atPath: release.path, contents: nil))
-        try await waitUntil("the timed-out command never ended") { kill(old, 0) != 0 }
+        try await waitUntil("the timed-out command's exit was never handled") { handled.hasResumed }
         let cancelled = ContinuousClock.now
         await runner.cancel()
 
@@ -337,16 +344,100 @@ extension ShellCommandRunnerTests {
     // MARK: - One run's cancelling leaves the others alone
 
     /// A shell script started in its own task; returns once the script has created its marker.
+    /// Returns once `script` is about to run; `setup` has taken effect by then.
     private func started(
-        _ script: String, on runner: ShellCommandRunner
+        _ script: String, on runner: ShellCommandRunner, timeout: TimeInterval = 30, setup: String = ""
     ) async throws -> Task<CommandOutput, Error> {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let task = Task {
-            try await runner.run("/bin/sh", arguments: ["-c", "touch \"$1\"; \(script)", "sh", marker], timeout: 30)
+            try await runner.run("/bin/sh", arguments: ["-c", "\(setup)touch \"$1\"; \(script)", "sh", marker], timeout: timeout)
         }
         try await waitUntil("the command never started") { FileManager.default.fileExists(atPath: marker) }
         try? FileManager.default.removeItem(atPath: marker)
         return task
+    }
+
+    /// As `started`, but returns once the shell itself has exited (its children may run on).
+    private func startedAndExited(
+        _ script: String, on runner: ShellCommandRunner
+    ) async throws -> Task<CommandOutput, Error> {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let task = Task {
+            try await runner.run("/bin/sh", arguments: ["-c", "echo $$ > \"$1\"; \(script)", "sh", file.path], timeout: 30)
+        }
+        try await waitUntil("the shell never started") { pid(in: file) != nil }
+        let shell = try #require(pid(in: file))
+        try await waitUntil("the shell never exited") { kill(shell, 0) != 0 }
+        try? FileManager.default.removeItem(at: file)
+        return task
+    }
+
+    private func pid(in file: URL) -> pid_t? {
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        return text.hasSuffix("\n") ? pid_t(text.dropLast()) : nil
+    }
+
+    /// The run's exit is handled while the actor is held, so the cancel (by the task, or by the
+    /// runner inside that same hold) lands after the completion claimed the run and before it ends.
+    private func expectCancelledWhileTheActorIsHeld(throughRunner: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let child = folder.appendingPathComponent("child.pid")
+        let release = folder.appendingPathComponent("release").path
+        let runner = ShellCommandRunner()
+        let handled = DispatchSemaphore(value: 0)
+        await runner.whenCallbackHandled { handled.signal() }
+        let script = """
+        echo $$ > "$1"; n=0
+        while [ -d "$3" ] && [ ! -e "$2" ] && [ $n -lt 600 ]; do n=$((n + 1)); /bin/sleep 0.05; done
+        echo out
+        """
+        let run = Task {
+            try await runner.run("/bin/sh", arguments: ["-c", script, "sh", child.path, release, folder.path], timeout: 30)
+        }
+        try await waitUntil("the command never started") { pid(in: child) != nil }
+
+        let arrived = await runner.holdUntil(handled, after: {
+            if !throughRunner {
+                run.cancel()
+            }
+            _ = FileManager.default.createFile(atPath: release, contents: nil)
+        }, thenCancel: throughRunner)
+
+        #expect(arrived, "the command's exit was never handled")
+        await expectCancelled(run)
+    }
+
+    @Test("A task cancel counts while the actor is still busy", .timeLimit(.minutes(1)))
+    func taskCancelCountsBeforeTheActorRunsIt() async throws {
+        try await expectCancelledWhileTheActorIsHeld(throughRunner: false)
+    }
+
+    @Test("A runner cancel after the completion claimed the run counts", .timeLimit(.minutes(1)))
+    func runnerCancelBeforeTheRunEndsCounts() async throws {
+        try await expectCancelledWhileTheActorIsHeld(throughRunner: true)
+    }
+
+    @Test("A runner cancel after the run ended changes nothing", .timeLimit(.minutes(1)))
+    func runnerCancelAfterTheRunChangesNothing() async throws {
+        let runner = ShellCommandRunner()
+        let first = try await runner.run("/bin/echo", arguments: ["one"])
+        await runner.cancel()
+        let second = try await runner.run("/bin/echo", arguments: ["two"])
+
+        #expect(first.stdout == "one\n")
+        #expect(second.stdout == "two\n")
+    }
+
+    @Test("A cancel just before the deadline ends as cancelled", .timeLimit(.minutes(1)))
+    func cancelJustBeforeTheDeadline() async throws {
+        // Ignores SIGTERM, so only the timeout can end the call.
+        let run = try await started("exec /bin/sleep 3", on: ShellCommandRunner(), timeout: 1, setup: "trap '' TERM; ")
+
+        run.cancel()
+
+        await expectCancelled(run)
     }
 
     private func expectCancelled(_ task: Task<CommandOutput, Error>, sourceLocation: SourceLocation = #_sourceLocation) async {
@@ -362,8 +453,7 @@ extension ShellCommandRunnerTests {
         let runner = ShellCommandRunner()
         for _ in 0 ..< 20 {
             // The shell exits at once; its child keeps the pipe open, so the run is still draining.
-            let first = try await started("echo partial; /bin/sleep 5 &", on: runner)
-            try await Task.sleep(for: .milliseconds(100))
+            let first = try await startedAndExited("echo partial; /bin/sleep 5 &", on: runner)
             first.cancel()
             let retry = Task { try await runner.run("/bin/echo", arguments: ["retry"]) }
 
@@ -415,8 +505,7 @@ extension ShellCommandRunnerTests {
     @Test("Cancelling the runner ends a run held open by a child as cancelled", .timeLimit(.minutes(1)))
     func cancellingTheRunnerWithAHeldPipe() async throws {
         let runner = ShellCommandRunner()
-        let run = try await started("/bin/sleep 5 &", on: runner)
-        try await Task.sleep(for: .milliseconds(100))
+        let run = try await startedAndExited("/bin/sleep 5 &", on: runner)
         let start = ContinuousClock.now
 
         await runner.cancel()
@@ -478,8 +567,6 @@ extension ShellCommandRunnerTests {
         #expect(ContinuousClock.now - start < .seconds(10))
     }
 
-    // MARK: not on cd4592f1
-
     @Test("A finished run's cancel action isn't kept", .timeLimit(.minutes(1)))
     func finishedRunKeepsNoCancelAction() async throws {
         let runner = ShellCommandRunner()
@@ -490,13 +577,28 @@ extension ShellCommandRunnerTests {
         #expect(await !runner.holdsRunCancel)
     }
 
-    // MARK: end
-
     private func waitUntil(_ what: Comment, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(condition(), what)
+    }
+}
+
+extension ShellCommandRunner {
+    func whenCallbackHandled(_ handled: @escaping @Sendable () -> Void) {
+        callbackHandled = handled
+    }
+
+    /// In one turn on the actor: runs `after`, waits for a run's exit to be handled, then
+    /// cancels if asked. False if no exit was handled in time.
+    func holdUntil(_ handled: DispatchSemaphore, after start: @Sendable () -> Void, thenCancel: Bool) -> Bool {
+        start()
+        let arrived = handled.wait(timeout: .now() + 20) == .success
+        if thenCancel {
+            cancel()
+        }
+        return arrived
     }
 }

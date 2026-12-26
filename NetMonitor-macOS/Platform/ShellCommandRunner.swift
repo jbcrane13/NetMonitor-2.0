@@ -53,6 +53,8 @@ extension ShellCommandRunner: CommandRunning {}
 actor ShellCommandRunner {
     private var currentProcess: Process?
     private var isCancelled = false
+    /// For tests: a launched `run` handled its command's exit. A run already over calls it last.
+    var callbackHandled: (@Sendable () -> Void)?
     /// Cancels the newest `run`, until it finishes; `flag` tells the runs apart.
     private var currentRun: (flag: ContinuationTracker, cancel: @Sendable () -> Void)?
     var holdsRunCancel: Bool { currentRun != nil }
@@ -91,9 +93,10 @@ actor ShellCommandRunner {
         // This run's own outcome and cancelling: another run on this runner can't touch them.
         let tracker = ContinuationTracker(), cancelled = ContinuationTracker()
         let cancelRun: @Sendable () -> Void = {
-            guard !tracker.hasResumed else { return }
-            // Flag first: output cut off by stop() must never read as a result.
+            // Flag first: output cut off by stop() must never read as a result, and a
+            // completion that claimed the run but hasn't read the flag yet must see it.
             _ = cancelled.tryResume()
+            guard !tracker.hasResumed else { return }
             if process.isRunning {
                 process.terminate()
             }
@@ -110,15 +113,15 @@ actor ShellCommandRunner {
                         process.terminate()
                         output.stop()
                         errors.stop()
-                        await self.forget(cancelled)
-                        continuation.resume(throwing: ToolError.timeout(timeout))
+                        let wasCancelled = await self.finish(cancelled)
+                        continuation.resume(throwing: wasCancelled ? ToolError.cancelled : .timeout(timeout))
                     }
                 }
 
                 // Use terminationHandler (OS-called on a GCD thread) instead of
                 // Task.detached { waitUntilExit() } — the latter blocks a cooperative
                 // thread and causes timeouts under heavy parallel test load.
-                process.terminationHandler = { [weak self] proc in
+                process.terminationHandler = { [weak self, callbackHandled] proc in
                     let duration = Date().timeIntervalSince(startTime)
 
                     Task {
@@ -128,8 +131,8 @@ actor ShellCommandRunner {
                         timeoutTask.cancel()
 
                         if tracker.tryResume() {
-                            await self?.forget(cancelled)
-                            if cancelled.hasResumed {
+                            callbackHandled?()
+                            if await self?.finish(cancelled) ?? cancelled.hasResumed {
                                 continuation.resume(throwing: ToolError.cancelled)
                             } else {
                                 continuation.resume(returning: CommandOutput(
@@ -139,6 +142,8 @@ actor ShellCommandRunner {
                                     duration: duration
                                 ))
                             }
+                        } else {
+                            callbackHandled?()
                         }
                     }
                 }
@@ -165,7 +170,8 @@ actor ShellCommandRunner {
                 }
             }
         } onCancel: {
-            // Through the actor, so it can't land in the middle of the launch.
+            _ = cancelled.tryResume()
+            // Ending the command goes through the actor, so it can't land mid-launch.
             Task { await self.perform(cancelRun) }
         }
     }
@@ -255,10 +261,13 @@ actor ShellCommandRunner {
         action()
     }
 
-    private func forget(_ flag: ContinuationTracker) {
+    /// Ends a run: drops its cancel action and says whether it was cancelled, in one
+    /// step, so `cancel()` either counts for the run or finds it over.
+    private func finish(_ flag: ContinuationTracker) -> Bool {
         if currentRun?.flag === flag {
             currentRun = nil
         }
+        return flag.hasResumed
     }
 
     private func setCurrentProcess(_ process: Process) {
