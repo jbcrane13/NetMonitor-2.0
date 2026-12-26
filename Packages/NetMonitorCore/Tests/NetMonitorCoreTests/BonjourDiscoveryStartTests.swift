@@ -116,18 +116,37 @@ struct BonjourDiscoveryStartTests {
         #expect(browsers.cancelledCount == 1)
     }
 
-    @Test func fastStartsHoldNothingUp() async {
+    @Test func withFastStartsAScanKeepsMainsTiming() async {
         let browsers = FakeBrowsers()
+        let startedAtRun = OSAllocatedUnfairLock(initialState: 0)
+        let discovery = DeviceDiscoveryService(
+            userDefaults: UserDefaults(suiteName: "bonjour-start-\(UUID().uuidString)") ?? .standard,
+            joinClock: NetworkJoinClock(changes: AsyncStream<String>.makeStream().stream), postScanDeadline: .seconds(5),
+            enrich: { _, _, _ in },
+            pipelineFactory: { _, _ in
+                let phase = CountingPhase(runs: startedAtRun, value: { browsers.startedCount })
+                return ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
+            }
+        )
         let bonjour = BonjourDiscoveryService(makeBrowser: browsers.make)
+        discovery.bonjourFactory = { bonjour }
         let before = ContinuousClock.now
 
-        bonjour.startDiscovery()
-        await bonjour.browsersStarted()
+        await discovery.scanNetwork(subnet: "192.0.2")
 
-        // As on main: the first six are up at once, the other twelve 3 s later.
-        #expect(browsers.startedCount >= tier1)
-        await waitUntil { browsers.startedCount == all }
-        #expect(ContinuousClock.now - before >= .seconds(3))
+        // As on main: the pipeline runs once the first six are up, without waiting for the 3 s
+        // group or the 10 s cap.
+        #expect(startedAtRun.withLock { $0 } == tier1)
+        #expect(ContinuousClock.now - before < .seconds(8))
+
+        // And the other twelve follow 3 s after the first six.
+        let browse = BonjourDiscoveryService(makeBrowser: browsers.make)
+        let from = ContinuousClock.now
+        browse.startDiscovery()
+        await waitUntil { browsers.startedCount == tier1 + tier1 + (all - tier1) }
+        #expect(ContinuousClock.now - from >= .seconds(3))
+        #expect(ContinuousClock.now - from < .seconds(10))
+        browse.stopDiscovery()
     }
 
     @Test func aChangeReplacesTheRecordsAndARemovalForgetsTheService() async {
@@ -172,8 +191,9 @@ struct BonjourDiscoveryStartTests {
         bonjour.startDiscovery()
         let done = OSAllocatedUnfairLock(initialState: false)
         let wait = Task {
-            await bonjour.browsersStarted()
+            let cameUp = await bonjour.browsersStarted()
             done.withLock { $0 = true }
+            return cameUp
         }
         try? await Task.sleep(for: .milliseconds(20))
         if end != .capped {
@@ -191,6 +211,33 @@ struct BonjourDiscoveryStartTests {
         await waitUntil { done.withLock { $0 } }
         #expect(done.withLock { $0 })
         browsers.release(holds: 2)
+        #expect(await wait.value == (end == .started))
+    }
+
+    @Test func theCapDoesNotUndoABrowseThatIsUp() async {
+        let browsers = FakeBrowsers()
+        let bonjour = service(browsers, cap: .milliseconds(50))
+        bonjour.startDiscovery()
+        #expect(await bonjour.browsersStarted())
+
+        try? await Task.sleep(for: .milliseconds(150))
+
+        #expect(await bonjour.browsersStarted())
+    }
+
+    @Test func aStopWhileABrowserIsBeingMadeNeverStartsIt() async {
+        let browsers = FakeBrowsers(holdingMake: 1)
+        let bonjour = service(browsers)
+        bonjour.startDiscovery()
+        await waitUntil { browsers.madeCount == 1 }
+
+        bonjour.stopDiscovery()
+        browsers.release()
+        // The next browse starts behind the stopped one on the same queue.
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+
+        #expect(browsers.startedCount == tier1, "only the new browse's browsers")
     }
 
     @Test func theLaterTypesDelayCountsFromWhenTheFirstAreUp() async {
@@ -259,14 +306,17 @@ struct BonjourDiscoveryStartTests {
     }
 }
 
+/// Counts its runs in `runs`, or records `value` there when it runs.
 private struct CountingPhase: ScanPhase {
     let runs: OSAllocatedUnfairLock<Int>
+    var value: (@Sendable () -> Int)?
     let id: ScanPhaseID = .bonjour
     let displayName = "Counting"
     let weight: Double = 1
 
     func execute(context _: ScanContext, accumulator _: ScanAccumulator, onProgress _: @Sendable (Double) async -> Void) async {
-        runs.withLock { $0 += 1 }
+        let recorded = value?()
+        runs.withLock { $0 = recorded ?? $0 + 1 }
     }
 }
 
@@ -278,13 +328,29 @@ private final class FakeBrowsers: @unchecked Sendable {
     private let holding: Set<Int>
     private var started: [FakeBrowser] = []
     private var cancels = 0
+    private let holdingMake: Int?
+    private var made = 0
 
-    init(holding: Set<Int> = []) {
+    init(holding: Set<Int> = [], holdingMake: Int? = nil) {
         self.holding = holding
+        self.holdingMake = holdingMake
     }
 
     var make: BonjourBrowserMaker {
-        { [self] type, report in FakeBrowser(type: type, report: report, owner: self) }
+        { [self] type, report in
+            let number = lock.withLock {
+                made += 1
+                return made
+            }
+            if number == holdingMake {
+                _ = gate.wait(timeout: .now() + 20)
+            }
+            return FakeBrowser(type: type, report: report, owner: self)
+        }
+    }
+
+    var madeCount: Int {
+        lock.withLock { made }
     }
 
     var startedCount: Int {

@@ -48,8 +48,8 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
     private let startCap: Duration
     private let tier2Delay: Duration
     private var browse: BrowseHandle?
-    private var isStarting = false
-    private var startWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var isUp: Bool? = false
+    private var startWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private let queue = DispatchQueue(label: "com.netmonitor.bonjour")
     private let controlQueue = DispatchQueue(label: "com.netmonitor.bonjour.control")
     private var serviceContinuation: AsyncStream<BonjourService>.Continuation?
@@ -135,20 +135,22 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         tearDown()
     }
 
-    /// Returns once the current browse's first browsers have started, or it was stopped or
-    /// replaced, the caller was cancelled, or 10 s passed. Time a browse from here (#886).
-    public func browsersStarted() async {
+    /// Returns once the current browse's first browsers have started (true), or it was stopped or
+    /// replaced, the caller was cancelled, or 10 s passed (false). Time a browse from here (#886).
+    /// A caller that overwrites saved data with what it finds MUST check the result.
+    @discardableResult
+    public func browsersStarted() async -> Bool {
         let id = UUID()
-        await withTaskCancellationHandler {
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { waiter in
-                if isStarting, !Task.isCancelled {
+                if isUp == nil, !Task.isCancelled {
                     startWaiters[id] = waiter
                 } else {
-                    waiter.resume()
+                    waiter.resume(returning: isUp == true && !Task.isCancelled)
                 }
             }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.startWaiters.removeValue(forKey: id)?.resume() }
+            Task { @MainActor [weak self] in self?.startWaiters.removeValue(forKey: id)?.resume(returning: false) }
         }
     }
 
@@ -163,15 +165,15 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
     private func startBrowsing(serviceType: String?, generation gen: UInt64) {
         browse = BrowseHandle(BrowseSession(control: controlQueue))
-        isStarting = true
+        isUp = nil
         capTask = Task { [weak self, startCap] in
             try? await Task.sleep(for: startCap)
-            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            guard !Task.isCancelled, let self, self.generation == gen, self.isUp == nil else { return }
             self.releaseStartWaiters()
         }
         // Tier 1: the highest-yield types first. The timers count from when they're up.
         start(serviceType.map { [$0] } ?? Self.tier1ServiceTypes, generation: gen) { service in
-            service.releaseStartWaiters()
+            service.releaseStartWaiters(up: true)
             if serviceType == nil {
                 service.startTimers(generation: gen)
             }
@@ -213,9 +215,9 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         })
     }
 
-    private func releaseStartWaiters() {
-        isStarting = false
-        startWaiters.values.forEach { $0.resume() }
+    private func releaseStartWaiters(up: Bool = false) {
+        isUp = up
+        startWaiters.values.forEach { $0.resume(returning: up) }
         startWaiters = [:]
     }
 
@@ -275,10 +277,16 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 
     private func handleChanges(_ changes: [BonjourChange]) {
         for change in changes {
-            let (name, type) = (change.name, change.type)
+            let name = change.name
+            let type = change.type
             switch change.kind {
             case .added:
-                let service = BonjourService(name: name, type: type, domain: change.domain, txtRecords: change.txtRecords)
+                let service = BonjourService(
+                    name: name,
+                    type: type,
+                    domain: change.domain,
+                    txtRecords: change.txtRecords
+                )
                 guard !discoveredServices.contains(where: { $0.name == name && $0.type == type }) else {
                     continue
                 }
@@ -287,7 +295,12 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
             case .changed:
                 // TXT records can arrive or change after the service was first seen.
                 if let index = discoveredServices.firstIndex(where: { $0.name == name && $0.type == type }) {
-                    discoveredServices[index] = BonjourService(name: name, type: type, domain: change.domain, txtRecords: change.txtRecords)
+                    discoveredServices[index] = BonjourService(
+                        name: name,
+                        type: type,
+                        domain: change.domain,
+                        txtRecords: change.txtRecords
+                    )
                 }
             case .removed:
                 discoveredServices.removeAll { $0.name == name && $0.type == type }
@@ -406,8 +419,8 @@ private final class BrowseSession: @unchecked Sendable {
     ) {
         control.async {
             for type in types {
-                guard !self.isStopped.withLock({ $0 }) else { return }
                 let browser = make(type)
+                guard !self.isStopped.withLock({ $0 }) else { return }
                 browser.start(queue: results)
                 self.browsers.append(browser)
             }

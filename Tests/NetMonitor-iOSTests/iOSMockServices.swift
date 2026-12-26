@@ -161,6 +161,8 @@ final class MockBonjourDiscoveryService: BonjourDiscoveryServiceProtocol, @unche
     var mockStreamServices: [BonjourService] = []
     /// A browse that is still starting: `browsersStarted()` waits until `finishStart()`.
     var holdsStart = false
+    /// False: the browse never came up.
+    var startSucceeds = true
     private(set) var startWaiters: [CheckedContinuation<Void, Never>] = []
 
     func finishStart() {
@@ -182,10 +184,11 @@ final class MockBonjourDiscoveryService: BonjourDiscoveryServiceProtocol, @unche
         isDiscovering = true
     }
 
-    func browsersStarted() async {
+    func browsersStarted() async -> Bool {
         if holdsStart {
             await withCheckedContinuation { startWaiters.append($0) }
         }
+        return startSucceeds
     }
 
     func stopDiscovery() {

@@ -306,8 +306,8 @@ final class DeviceDetailViewModel {
         // Phase 1: Collect services from stream (up to 10 seconds)
         var collectedServices: [BonjourService] = []
         let stream = bonjourService.discoveryStream(serviceType: nil)
-        await bonjourService.browsersStarted()
-        guard !Task.isCancelled else {
+        // A browse that never came up found out nothing: the saved services stay (#886).
+        guard await bonjourService.browsersStarted(), !Task.isCancelled else {
             bonjourService.stopDiscovery()
             return
         }
