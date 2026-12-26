@@ -308,6 +308,8 @@ enum DNSError: LocalizedError, Sendable {
     case nxdomain(domain: String)
     /// The name exists (or the resolver didn't say otherwise) but has no records of the queried type.
     case noRecords(domain: String, type: DNSRecordType)
+    /// The system resolver's "no such record": it can't say whether the name has none or the server failed (#884).
+    case noAnswer(domain: String, type: DNSRecordType)
     /// Response had the TC bit set and no usable answers were parsed (no EDNS0 is sent, so
     /// larger record sets — e.g. many TXT/CAA — can be truncated over classic UDP/512).
     case truncated(domain: String)
@@ -318,6 +320,7 @@ enum DNSError: LocalizedError, Sendable {
         case .timeout: "DNS query timed out"
         case .nxdomain(let domain): "\(domain) does not exist (NXDOMAIN)"
         case .noRecords(let domain, let type): "No \(type.displayName) records found for \(domain)"
+        case .noAnswer(let domain, let type): "No \(type.displayName) records returned for \(domain). The name may not exist, or the DNS server failed."
         case .truncated(let domain): "Response for \(domain) was truncated; try a different DNS server"
         }
     }
@@ -325,7 +328,7 @@ enum DNSError: LocalizedError, Sendable {
     // periphery:ignore
     var asNetworkError: NetworkError {
         switch self {
-        case .lookupFailed, .nxdomain, .noRecords, .truncated: .dnsLookupFailed
+        case .lookupFailed, .nxdomain, .noRecords, .noAnswer, .truncated: .dnsLookupFailed
         case .timeout: .timeout
         }
     }
@@ -336,7 +339,7 @@ enum DNSError: LocalizedError, Sendable {
     /// distinguishes them precisely via the raw RCODE.
     static func map(errorCode: DNSServiceErrorType, domain: String, type: DNSRecordType) -> DNSError {
         if errorCode == kDNSServiceErr_NoSuchRecord {
-            return .noRecords(domain: domain, type: type)
+            return .noAnswer(domain: domain, type: type)
         } else if errorCode == kDNSServiceErr_NoSuchName {
             return .nxdomain(domain: domain)
         } else if errorCode == kDNSServiceErr_Timeout {

@@ -42,7 +42,7 @@ final class DNSLookupToolViewModel {
             do {
                 let output = try await runner.run(
                     "/usr/bin/dig",
-                    arguments: ["+short", recordType.rawValue, hostname],
+                    arguments: ["+noall", "+answer", "+comments", recordType.rawValue, hostname],
                     timeout: 10
                 )
                 // A lookup dismissed after the runner settled its result writes nothing (#856).
@@ -51,11 +51,20 @@ final class DNSLookupToolViewModel {
                     .components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty && !$0.hasPrefix(";") } // ";" starts dig's own remarks
+                    // Name, TTL, class and type come first; the rest is the record, as `+short` prints it.
+                    .map { String($0.split(maxSplits: 4, whereSeparator: \.isWhitespace).last ?? "") }
 
                 if output.exitCode != 0 {
                     errorMessage = "DNS lookup for \(hostname) failed (dig exit \(output.exitCode))"
                 } else if lines.isEmpty {
-                    errorMessage = "No \(recordType.rawValue) records found for \(hostname)"
+                    // No records: the reply status says why (#884).
+                    errorMessage = switch output.stdout.firstMatch(of: /status: (\w+),/)?.1 {
+                    case "SERVFAIL": "The DNS server couldn't answer (SERVFAIL)."
+                    case "REFUSED": "The DNS server refused the request (REFUSED)."
+                    case "NXDOMAIN": "This name doesn't exist (NXDOMAIN)."
+                    case "NOERROR", nil: "No \(recordType.rawValue) records found for \(hostname)"
+                    case let status?: "DNS lookup for \(hostname) failed (\(status))"
+                    }
                 } else {
                     results = lines
                 }
