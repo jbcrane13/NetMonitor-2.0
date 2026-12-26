@@ -15,7 +15,7 @@ struct GatewayServiceTests {
     ) -> GatewayService {
         let ping = MockPingService()
         ping.mockResults = pingResults
-        return GatewayService(pingService: ping, gatewayIPProvider: { gatewayIP })
+        return GatewayService(pingService: ping, gatewayIPProvider: { gatewayIP }, routedIPProvider: { gatewayIP })
     }
 
     @Test func latencyHistoryAccumulatesOnDetectGateway() async {
@@ -58,7 +58,7 @@ struct GatewayServiceTests {
 
     @Test func detectGatewayWithNoGatewayDoesNotAddToHistory() async {
         let ping = MockPingService()
-        let svc = GatewayService(pingService: ping, gatewayIPProvider: { nil })
+        let svc = GatewayService(pingService: ping, gatewayIPProvider: { nil }, routedIPProvider: { nil })
 
         await svc.detectGateway()
 

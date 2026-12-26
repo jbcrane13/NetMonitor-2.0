@@ -192,7 +192,7 @@ struct QuickActionsSection: View {
                     if let result = viewModel.lastGatewayResult {
                         Text(result)
                             .font(.caption2)
-                            .foregroundStyle(viewModel.lastGatewayConfirmed ? Theme.Colors.success : Theme.Colors.warning)
+                            .foregroundStyle(viewModel.isGatewayConfirmed ? Theme.Colors.success : Theme.Colors.warning)
                             .padding(.top, 4)
                             .transition(.opacity)
                             .accessibilityIdentifier("tools_label_gatewayResult")
