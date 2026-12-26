@@ -11,6 +11,8 @@ struct HeatmapSidebarSheet: View {
     var onShare: (() -> Void)?
     var onSetup: (() -> Void)?
     @State private var isExpanded = false
+    /// The survey Clear was asked about; the question goes away when another is opened.
+    @State private var clearingSurvey: Int?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +42,8 @@ struct HeatmapSidebarSheet: View {
         .glassCard(cornerRadius: 20, padding: 0)
         .padding(.horizontal)
         .padding(.bottom, 8)
+        // Without `.contain` the sheet's identifier replaces each control's own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_sheet_sidebar")
     }
 
@@ -330,7 +334,7 @@ struct HeatmapSidebarSheet: View {
 
             // Clear
             Button {
-                viewModel.clearMeasurements()
+                clearingSurvey = viewModel.surveyNumber
             } label: {
                 Image(systemName: "trash")
                     .font(.caption.bold())
@@ -338,6 +342,19 @@ struct HeatmapSidebarSheet: View {
             }
             .disabled(viewModel.measurementPoints.isEmpty)
             .accessibilityIdentifier("heatmap_button_clear")
+            .alert(
+                "Clear all \(viewModel.measurementPoints.count) points?",
+                isPresented: Binding(
+                    get: { clearingSurvey == viewModel.surveyNumber },
+                    set: { if !$0 { clearingSurvey = nil } }
+                ),
+                presenting: clearingSurvey
+            ) { survey in
+                Button("Clear", role: .destructive) { viewModel.clearMeasurements(surveyNumber: survey) }
+                    .accessibilityIdentifier("heatmap_button_confirmClear")
+                Button("Cancel", role: .cancel) {}
+                    .accessibilityIdentifier("heatmap_button_cancelClear")
+            }
 
             // Share
             Button {

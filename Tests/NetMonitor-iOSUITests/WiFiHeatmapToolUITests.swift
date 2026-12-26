@@ -201,6 +201,44 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         }
     }
 
+    // MARK: - Saving (#908)
+
+    /// Clear asks first, and what was cleared stays cleared after leaving the page.
+    func testClearingAsksFirstAndStaysClearedAfterLeaving() {
+        openSeededHeatmapSurvey()
+        let pointCount = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' pts'")).firstMatch
+        let clear = expandedSidebarClearButton()
+        requireExists(pointCount, message: "The sidebar should count the seeded points")
+        let seeded = pointCount.label
+        XCTAssertNotEqual(seeded, "0 pts", "The seeded survey should have points")
+
+        clear.tap()
+        let question = app.alerts["Clear all \(seeded.dropLast(4)) points?"]
+        requireExists(question, message: "Clear should ask before removing anything")
+        captureScreenshot(named: "Heatmap_ClearAsks")
+        question.buttons["heatmap_button_cancelClear"].firstMatch.tap()
+        XCTAssertEqual(pointCount.label, seeded, "Cancel should keep the points")
+
+        clear.tap()
+        question.buttons["heatmap_button_confirmClear"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["0 pts"].waitForExistence(timeout: 5), "Clear should remove the points")
+
+        app.navigationBars["Wi-Fi Heatmap"].buttons.firstMatch.tap()
+        openSeededHeatmapSurvey()
+        _ = expandedSidebarClearButton()
+        XCTAssertTrue(app.staticTexts["0 pts"].waitForExistence(timeout: 5), "The reopened survey should still be empty")
+        captureScreenshot(named: "Heatmap_ReopenedAfterClear")
+    }
+
+    private func expandedSidebarClearButton() -> XCUIElement {
+        let expand = ui("heatmap_button_expandSidebar")
+        requireExists(expand, message: "The sidebar should be shown with a survey open")
+        expand.tap()
+        let clear = ui("heatmap_button_clear")
+        requireExists(clear, message: "The expanded sidebar should offer Clear")
+        return clear
+    }
+
     // MARK: - Canvas
 
     func testCanvasContainerExists() throws {

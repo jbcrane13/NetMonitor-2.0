@@ -33,7 +33,9 @@ private final class MockCountingInsightService: InsightServiceProtocol, @uncheck
 @MainActor
 struct HeatmapAdvisorViewModelTests {
     private func makeVM(_ insight: MockCountingInsightService) -> HeatmapSurveyViewModel {
-        let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), insightService: insight)
+        let vm = HeatmapSurveyViewModel(
+            service: MockHeatmapService(), fileManager: throwawayHeatmapFiles(), insightService: insight
+        )
         vm.state.setProject(HeatmapAdvisorUITestFixture.project())
         return vm
     }

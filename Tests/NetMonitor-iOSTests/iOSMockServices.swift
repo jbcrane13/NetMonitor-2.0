@@ -395,10 +395,13 @@ final class MockHeatmapService: HeatmapServiceProtocol, @unchecked Sendable {
     private(set) var measureCallCount = 0
     private(set) var activeMeasureCallCount = 0
     private(set) var lastCoordinates: (x: Double, y: Double)?
+    /// Awaited before a passive measurement answers, so a test can hold one.
+    var beforeAnswer: (@Sendable () async -> Void)?
 
     func takeMeasurement(at floorPlanX: Double, floorPlanY: Double) async -> MeasurementPoint {
         measureCallCount += 1
         lastCoordinates = (floorPlanX, floorPlanY)
+        await beforeAnswer?()
         return MeasurementPoint(
             floorPlanX: floorPlanX,
             floorPlanY: floorPlanY,

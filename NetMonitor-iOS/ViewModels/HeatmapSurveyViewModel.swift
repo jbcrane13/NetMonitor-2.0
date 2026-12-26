@@ -68,6 +68,8 @@ final class HeatmapSurveyViewModel {
 
     var heatmapImage: CGImage?
     var isHeatmapGenerated: Bool = false
+    /// The newest render, so a test can wait for it.
+    private(set) var renderTask: Task<Void, Never>?
 
     // MARK: - Canvas
 
@@ -84,7 +86,12 @@ final class HeatmapSurveyViewModel {
 
     var isSaving: Bool = false
     var lastSaveDate: Date?
-    private var measurementsSinceLastSave: Int = 0
+    /// The open survey's own file, nil until it has one.
+    private var surveyFile: URL?
+    /// What that file held when this screen last read or wrote it.
+    private var knownBytes: Data?
+    /// Counts the surveys opened, so work begun on one never lands in the next.
+    private(set) var surveyNumber = 0
 
     // MARK: - Advisor (#455)
 
@@ -224,7 +231,7 @@ final class HeatmapSurveyViewModel {
         )
 
         let project = SurveyProject(name: name, floorPlan: floorPlan)
-        state.setProject(project)
+        open(project)
         floorPlanImage = uiImage
         heatmapImage = nil
         isHeatmapGenerated = false
@@ -240,7 +247,7 @@ final class HeatmapSurveyViewModel {
             origin: .imported
         )
         let project = SurveyProject(name: "Untitled Survey", floorPlan: floorPlan)
-        state.setProject(project)
+        open(project)
         heatmapImage = nil
         isHeatmapGenerated = false
     }
@@ -282,7 +289,7 @@ final class HeatmapSurveyViewModel {
         // calibrationPoints onto the FloorPlan even though the blueprint is
         // calibrated from RoomPlan dimensions. Force the calibrated path
         // explicitly so the state-machine sees a pre-calibrated project.
-        state.setProject(project)
+        open(project)
         state.isCalibrated = true
         state.isCalibrating = false
 
@@ -311,10 +318,12 @@ final class HeatmapSurveyViewModel {
 
     func completeCalibration(distance: Double, isFeet: Bool) {
         state.completeCalibration(distance: distance, isFeet: isFeet)
+        autoSave()
     }
 
     func completeCalibration(withDistance distanceMeters: Double) {
         state.completeCalibration(withDistance: distanceMeters)
+        autoSave()
     }
 
     // MARK: - Survey Control
@@ -371,6 +380,7 @@ final class HeatmapSurveyViewModel {
             state.pendingMeasurementLocation = nil
         }
 
+        let number = surveyNumber
         let point: MeasurementPoint
         if measurementMode == .active {
             point = await heatmapService.takeActiveMeasurement(
@@ -384,8 +394,8 @@ final class HeatmapSurveyViewModel {
             )
         }
 
+        guard number == surveyNumber else { return }
         state.recordMeasurement(point)
-        measurementsSinceLastSave += 1
 
         // Update live display
         currentRSSI = point.rssi
@@ -396,16 +406,14 @@ final class HeatmapSurveyViewModel {
             updateHeatmap()
         }
 
-        // Auto-save every 5 measurements
-        if measurementsSinceLastSave >= 5 {
-            autoSave()
-        }
+        autoSave()
     }
 
     // MARK: - Point Management
 
     func deleteMeasurement(id: UUID) {
         state.deleteMeasurement(id: id)
+        autoSave()
         if isHeatmapGenerated {
             updateHeatmap()
         }
@@ -413,6 +421,7 @@ final class HeatmapSurveyViewModel {
 
     func clearMeasurements() {
         state.clearMeasurements()
+        autoSave()
         heatmapImage = nil
         isHeatmapGenerated = false
     }
@@ -421,6 +430,7 @@ final class HeatmapSurveyViewModel {
 
     func undo() {
         state.undo()
+        autoSave()
         if isHeatmapGenerated {
             updateHeatmap()
         }
@@ -441,13 +451,15 @@ final class HeatmapSurveyViewModel {
         let visualization = state.selectedVisualization
         let colorScheme = state.selectedColorScheme
 
-        Task.detached {
+        let number = surveyNumber
+        renderTask = Task.detached {
             let image = localRenderer.render(
                 points: pointsToRender,
                 visualization: visualization,
                 colorScheme: colorScheme
             )
             await MainActor.run { [weak self] in
+                guard self?.surveyNumber == number else { return }
                 self?.heatmapImage = image
                 self?.isHeatmapGenerated = true
             }
@@ -464,12 +476,14 @@ final class HeatmapSurveyViewModel {
         project.measurementPoints = state.measurementPoints
         try fileManager.save(project: project, to: url)
         lastSaveDate = Date()
-        measurementsSinceLastSave = 0
     }
 
     func loadProject(from url: URL) throws {
+        let file = fileManager.holds(url) ? url : nil
+        // Read before loading: a change in between then counts as someone else's.
+        let bytes = file.flatMap { fileManager.surveyBytes(at: $0) }
         let project = try fileManager.load(from: url)
-        state.setProject(project)
+        open(project, from: file, holding: bytes)
         floorPlanImage = UIImage(data: project.floorPlan.imageData)
         if !state.measurementPoints.isEmpty {
             updateHeatmap()
@@ -477,13 +491,15 @@ final class HeatmapSurveyViewModel {
     }
 
     func autoSave() {
-        guard let project = state.surveyProject,
-              let saveURL = fileManager.autoSaveURL(for: project.name)
-        else { return }
+        guard var project = state.surveyProject else { return }
+        project.measurementPoints = state.measurementPoints
         do {
-            try saveProject(to: saveURL)
+            (surveyFile, knownBytes) = try fileManager.publish(project, to: surveyFile, replacing: knownBytes)
+            lastSaveDate = Date()
         } catch {
-            state.errorMessage = "Auto-save failed: \(error.localizedDescription)"
+            lastSaveDate = nil
+            let reason = (error as? SurveyFileError)?.localizedDescription ?? error.localizedDescription
+            state.errorMessage = "Save failed: \(reason)"
         }
     }
 
@@ -510,5 +526,24 @@ final class HeatmapSurveyViewModel {
     /// Compatibility wrapper for existing call sites and tests.
     func qualityLabel(_ rssi: Int) -> String {
         RSSIQuality(rssi: rssi).label
+    }
+}
+
+// MARK: - One survey at a time (#908)
+
+extension HeatmapSurveyViewModel {
+
+    private func open(_ project: SurveyProject, from file: URL? = nil, holding bytes: Data? = nil) {
+        state.setProject(project)
+        surveyFile = file
+        knownBytes = bytes
+        lastSaveDate = nil
+        surveyNumber += 1
+    }
+
+    /// Clear, asked about one survey.
+    func clearMeasurements(surveyNumber asked: Int) {
+        guard asked == surveyNumber else { return }
+        clearMeasurements()
     }
 }

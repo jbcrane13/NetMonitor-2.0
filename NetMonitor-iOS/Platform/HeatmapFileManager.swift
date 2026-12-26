@@ -31,9 +31,19 @@ struct SavedSurveyInfo: Identifiable {
 /// no longer mixes survey state with file I/O.
 struct HeatmapFileManager {
     private let projectManager: ProjectSaveLoadManager
+    /// Where surveys are saved: Documents, except in tests.
+    private let directory: URL?
+    /// Puts a finished draft in a survey's place; a test stands in a failing one.
+    private let swap: (URL, URL) throws -> Void
 
-    init(projectManager: ProjectSaveLoadManager = ProjectSaveLoadManager()) {
+    init(
+        projectManager: ProjectSaveLoadManager = ProjectSaveLoadManager(),
+        directory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+        swap: @escaping (URL, URL) throws -> Void = { _ = try FileManager.default.replaceItemAt($0, withItemAt: $1) }
+    ) {
+        self.swap = swap
         self.projectManager = projectManager
+        self.directory = directory
     }
 
     // MARK: - Save / Load
@@ -59,10 +69,64 @@ struct HeatmapFileManager {
     /// Auto-save destination for a project of the given name.
     /// Returns `nil` if the Documents directory is unavailable.
     func autoSaveURL(for projectName: String) -> URL? {
-        FileManager.default
-            .urls(for: .documentDirectory, in: .userDomainMask)
-            .first?
-            .appendingPathComponent("\(projectName).netmonsurvey")
+        directory?.appendingPathComponent("\(projectName.replacingOccurrences(of: "/", with: "-")).netmonsurvey")
+    }
+
+    /// Whether this is a survey directly in the folder, by whatever path it was reached.
+    func holds(_ url: URL) -> Bool {
+        url.pathExtension == "netmonsurvey"
+            && url.deletingLastPathComponent().resolvingSymlinksInPath().path == directory?.resolvingSymlinksInPath().path
+    }
+
+    /// What a survey on disk holds, to tell whether it is still the one this screen knows.
+    func surveyBytes(at url: URL) -> Data? {
+        guard let survey = try? Data(contentsOf: url.appendingPathComponent("survey.json")),
+              let floorPlan = try? Data(contentsOf: url.appendingPathComponent("floorplan.png"))
+        else { return nil }
+        return survey + floorPlan
+    }
+
+    /// Writes aside, so a failed save leaves the old survey and the list never shows half of one. Then
+    /// replaces `file` only if it still holds the `known` bytes, or moves to a name nothing has.
+    func publish(_ project: SurveyProject, to file: URL?, replacing known: Data?) throws -> (url: URL, bytes: Data?) {
+        guard var target = file ?? autoSaveURL(for: project.name) else { throw HeatmapError.saveFailed }
+        let scratch = try FileManager.default.url(
+            for: .itemReplacementDirectory, in: .userDomainMask,
+            appropriateFor: target.deletingLastPathComponent(), create: true
+        )
+        var keepsScratch = false
+        defer {
+            if !keepsScratch {
+                try? FileManager.default.removeItem(at: scratch)
+            }
+        }
+        let draft = scratch.appendingPathComponent(target.lastPathComponent)
+        try projectManager.save(project: project, to: draft)
+        let written = surveyBytes(at: draft)
+        if let file, let known, surveyBytes(at: file) == known {
+            do {
+                try swap(file, draft)
+            } catch {
+                // Apple: a failed replace can leave the original somewhere else. The draft goes
+                // only if the original is put back, or the path still holds the bytes we knew.
+                let moved = (error as NSError).userInfo["NSFileOriginalItemLocationKey"] as? URL
+                keepsScratch = moved.map { (try? FileManager.default.moveItem(at: $0, to: file)) == nil }
+                    ?? (surveyBytes(at: file) != known)
+                throw error
+            }
+            return (file, written)
+        }
+        for number in 2 ... 101 {
+            do {
+                // Unlike a replace, a move fails when the name is taken.
+                try FileManager.default.moveItem(at: draft, to: target)
+                return (target, written)
+            } catch CocoaError.fileWriteFileExists {
+                guard let next = autoSaveURL(for: "\(project.name) \(number)") else { throw HeatmapError.saveFailed }
+                target = next
+            }
+        }
+        throw HeatmapError.saveFailed
     }
 
     // MARK: - Enumeration
