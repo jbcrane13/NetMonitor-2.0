@@ -199,7 +199,9 @@ struct CompanionServiceModelRequestTests {
         let phoneA = CompanionIdentity(), phoneB = CompanionIdentity()
         let release = AsyncGate()
         let outcomes = Locked<[UUID: Bool]>([:])
-        let mac = try await TestMac.start(paired: [phoneA.pin, phoneB.pin], limits: .init(), listenerTimeout: stallTolerance) { message, _ in
+        let mac = try await TestMac.start(
+            paired: [phoneA.pin, phoneB.pin], limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance
+        ) { message, _ in
             guard case .insightRequest(let payload) = message else { return nil }
             await release.wait()
             let wasCancelled = Task.isCancelled

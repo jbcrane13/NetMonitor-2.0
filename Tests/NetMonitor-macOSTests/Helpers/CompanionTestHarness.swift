@@ -32,6 +32,9 @@ actor AsyncGate {
 
 /// A Mac companion service on a free loopback port with in-memory credentials.
 final class TestMac: @unchecked Sendable {
+    /// Keep the server's authentication window longer than the test's stall allowance.
+    static let stallTolerantLimits = CompanionService.Limits(authDeadline: stallTolerance + .seconds(10))
+
     let service: CompanionService
     let pin: Data
     let macID: UUID
@@ -158,18 +161,19 @@ final class TestCompanionPhone: @unchecked Sendable {
     private func receive() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
-            if let data, !data.isEmpty {
-                raw.with { $0.append(data) }
-                let decoder = decoder, inbox = inbox
-                Task {
+            let finished = isComplete || error != nil
+            // Request the next chunk only after decoding and enqueuing this one.
+            Task {
+                if let data, !data.isEmpty {
+                    raw.with { $0.append(data) }
                     let batch = await decoder.append(data)
                     inbox.with { $0.append(contentsOf: batch.messages) }
                 }
-            }
-            if isComplete || error != nil {
-                closed.with { $0 = true }
-            } else {
-                receive()
+                if finished {
+                    closed.with { $0 = true }
+                } else {
+                    receive()
+                }
             }
         }
     }

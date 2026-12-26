@@ -71,7 +71,7 @@ struct CompanionServiceAuthTests {
     @Test("A removed phone's live link closes, and on reconnect it is refused")
     func revokedPhone() async throws {
         let identity = CompanionIdentity()
-        let mac = try await TestMac.start(paired: [identity.pin], limits: .init(), listenerTimeout: stallTolerance)
+        let mac = try await TestMac.start(paired: [identity.pin], limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let phone = TestCompanionPhone(identity: identity, macPin: mac.pin, port: mac.port)
         try await phone.startAndRequireHello(.paired)
@@ -128,7 +128,7 @@ struct CompanionServiceAuthTests {
 
     @Test("Pairing with the QR: proofs both ways, the same code, both confirmations, then the phone is paired")
     func pairingRoundTrip() async throws {
-        let mac = try await TestMac.start(limits: .init(), listenerTimeout: stallTolerance)
+        let mac = try await TestMac.start(limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let offer = try #require(await mac.service.openPairingWindow())
         let phoneIdentity = CompanionIdentity()
@@ -211,7 +211,7 @@ struct CompanionServiceAuthTests {
     func rejectedPairing() async throws {
         for failsStorage in [false, true] {
             let backing = InMemoryCompanionSecretStore()
-            let mac = try await TestMac.start(backing: backing, limits: .init(), listenerTimeout: stallTolerance)
+            let mac = try await TestMac.start(backing: backing, limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance)
             defer { mac.stop() }
             let offer = try #require(await mac.service.openPairingWindow())
             let identity = CompanionIdentity()
@@ -243,7 +243,7 @@ struct CompanionServiceAuthTests {
 
     @Test("Once one phone has proved the secret, the window's other connections close and a second request gets nothing")
     func secondPairingRefused() async throws {
-        let mac = try await TestMac.start(limits: .init(), listenerTimeout: stallTolerance)
+        let mac = try await TestMac.start(limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance)
         defer { mac.stop() }
         let offer = try #require(await mac.service.openPairingWindow())
         let first = TestCompanionPhone(identity: CompanionIdentity(), macPin: offer.invitation.macPin, port: mac.port)
@@ -325,7 +325,7 @@ struct CompanionServiceLimitsTests {
     @Test("A model request held back across a revoke never reaches the handler")
     func deferredWorkAfterRevoke() async throws {
         let identity = CompanionIdentity()
-        let mac = try await TestMac.start(paired: [identity.pin], limits: .init(), listenerTimeout: stallTolerance)
+        let mac = try await TestMac.start(paired: [identity.pin], limits: TestMac.stallTolerantLimits, listenerTimeout: stallTolerance)
         let release = AsyncGate()
         defer {
             Task { await release.open() }
