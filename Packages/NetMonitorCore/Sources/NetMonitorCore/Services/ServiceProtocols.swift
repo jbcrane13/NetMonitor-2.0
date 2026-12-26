@@ -237,6 +237,7 @@ public protocol BonjourDiscoveryServiceProtocol: AnyObject, Sendable {
     /// A caller that overwrites saved data with what it finds MUST check the result.
     @discardableResult
     @MainActor func browsersStarted() async -> Bool
+    @MainActor var isBrowseUsable: Bool { get }
     func resolveService(_ service: BonjourService) async -> BonjourService?
 }
 

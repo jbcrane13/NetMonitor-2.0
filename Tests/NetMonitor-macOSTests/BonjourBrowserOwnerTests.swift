@@ -499,6 +499,7 @@ extension BonjourBrowserOwnerTests {
 
 @MainActor
 private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
+    let isBrowseUsable = true
     let discoveredServices = [
         BonjourService(name: "Fixture Web", type: "_http._tcp", addresses: ["127.0.0.1"]),
         BonjourService(name: "Other service", type: "_ssh._tcp", hostName: "different.local")

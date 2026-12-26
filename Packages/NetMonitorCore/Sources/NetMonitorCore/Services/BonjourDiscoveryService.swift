@@ -13,7 +13,7 @@ extension NWBrowser: BonjourBrowsing {}
 
 /// What a browser reports about one service.
 struct BonjourChange: Sendable {
-    enum Kind: Sendable { case added, changed, removed }
+    enum Kind: Sendable { case added, changed, removed, ready, unready }
     let kind: Kind
     let name: String
     let type: String
@@ -31,6 +31,7 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
         Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "BonjourDiscoveryService")
     public private(set) var discoveredServices: [BonjourService] = []
     public private(set) var isDiscovering: Bool = false
+    public var isBrowseUsable: Bool { true }
 
     // MARK: - Private state
 
@@ -304,8 +305,14 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
                 }
             case .removed:
                 discoveredServices.removeAll { $0.name == name && $0.type == type }
+            case .ready, .unready:
+                break
             }
         }
+    }
+
+    nonisolated static func kind(of state: NWBrowser.State) -> BonjourChange.Kind? {
+        nil
     }
 
     nonisolated private static func change(_ change: NWBrowser.Result.Change) -> BonjourChange? {

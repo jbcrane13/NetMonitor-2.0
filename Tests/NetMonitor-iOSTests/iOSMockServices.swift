@@ -154,6 +154,7 @@ final class MockPortScannerService: PortScannerServiceProtocol, @unchecked Senda
 
 @MainActor
 final class MockBonjourDiscoveryService: BonjourDiscoveryServiceProtocol, @unchecked Sendable {
+    var isBrowseUsable = true
     var discoveredServices: [BonjourService] = []
     var isDiscovering: Bool = false
     var startCallCount = 0
