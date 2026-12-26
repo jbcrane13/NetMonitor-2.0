@@ -32,9 +32,11 @@ struct DeviceDetailBrowseStateTests {
         }
 
         /// Starts a lookup and returns once its first six browsers have started.
-        func lookUp() async -> Task<Void, Never> {
+        func lookUp() async throws -> Task<Void, Never> {
             let lookup = Task { await viewModel.discoverServices() }
             await waitUntil({ browsers.started.count >= 6 }, timeout: .seconds(5))
+            // waitUntil returns on timeout too: without browsers, nothing below would be exercised.
+            try #require(browsers.started.count >= 6)
             return lookup
         }
     }
@@ -46,7 +48,7 @@ struct DeviceDetailBrowseStateTests {
     ])
     func savedServicesGoOnlyWhenTheBrowseWasUsable(states: [BonjourChange.Kind], clears: Bool) async throws {
         let page = try Page()
-        let lookup = await page.lookUp()
+        let lookup = try await page.lookUp()
 
         for state in states {
             page.browsers.reportAll(state)
@@ -58,7 +60,7 @@ struct DeviceDetailBrowseStateTests {
 
     @Test func aServiceFoundBeforeEveryBrowserWaitsIsNotSaved() async throws {
         let page = try Page()
-        let lookup = await page.lookUp()
+        let lookup = try await page.lookUp()
 
         page.browsers.reportAll(.ready)
         page.browsers.find("nm-test-897")
@@ -69,23 +71,22 @@ struct DeviceDetailBrowseStateTests {
         #expect(page.viewModel.device?.discoveredServices == Self.saved)
     }
 
-    /// #894: the second tap used to replace the first browse, whose early end then cleared the list.
+    /// #894: a second call used to replace the first browse, whose early end then cleared the list.
     @Test func aSecondTapWhileALookupRunsLeavesItAlone() async throws {
         let page = try Page()
-        let first = await page.lookUp()
+        let first = try await page.lookUp()
         page.browsers.reportAll(.ready)
 
-        let second = Task { await page.viewModel.discoverServices() }
-        try await Task.sleep(for: .milliseconds(500))
+        // Returns while the first lookup still runs.
+        await page.viewModel.discoverServices()
 
         #expect(page.browsers.started.count == 6, "no second browse")
         #expect(page.browsers.cancelled == 0, "the first browse was stopped")
         #expect(page.viewModel.isDiscovering)
         #expect(page.viewModel.device?.discoveredServices == Self.saved)
-        page.browsers.reportAll(.unready)
         await first.value
-        await second.value
-        #expect(page.viewModel.device?.discoveredServices == Self.saved)
+        // The first lookup's result, nothing found by a ready browse, is saved.
+        #expect(page.viewModel.device?.discoveredServices == [])
     }
 }
 
