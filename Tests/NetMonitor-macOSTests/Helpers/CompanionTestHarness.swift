@@ -4,6 +4,10 @@ import NetMonitorCore
 import Testing
 @testable import NetMonitor_macOS
 
+/// A bounded wait for a test condition on a stalled CI runner (#860, #871, #886).
+/// A passing wait returns as soon as the condition holds.
+let stallTolerance: Duration = .seconds(30)
+
 /// Loopback harness for the companion service tests (#590): a Mac on a free port with in-memory
 /// credentials, a TLS phone, and small helpers.
 
@@ -28,6 +32,9 @@ actor AsyncGate {
 
 /// A Mac companion service on a free loopback port with in-memory credentials.
 final class TestMac: @unchecked Sendable {
+    /// Keep the server's authentication window longer than the test's stall allowance.
+    static let stallTolerantLimits = CompanionService.Limits(authDeadline: stallTolerance + .seconds(10))
+
     let service: CompanionService
     let pin: Data
     let macID: UUID
@@ -64,6 +71,7 @@ final class TestMac: @unchecked Sendable {
         backing: InMemoryCompanionSecretStore = InMemoryCompanionSecretStore(),
         limits: CompanionService.Limits = CompanionService.Limits(authDeadline: .milliseconds(800), pairingDeadline: .seconds(20)),
         handlerPause: AsyncGate? = nil,
+        listenerTimeout: Duration = .seconds(5),
         reply: (@Sendable (CompanionMessage, CompanionAuthorization) async -> CompanionMessage?)? = nil
     ) async throws -> TestMac {
         let phones = pins.map { PairedPhone(pin: $0, name: "Phone", pairedAt: Date()) }
@@ -84,7 +92,7 @@ final class TestMac: @unchecked Sendable {
             }
             return await reply?(message, authorization)
         })
-        let port = try #require(await poll { await service.listeningPort.flatMap { $0 == 0 ? nil : $0 } })
+        let port = try #require(await poll(timeout: listenerTimeout) { await service.listeningPort.flatMap { $0 == 0 ? nil : $0 } })
         return TestMac(
             service: service, credentials: credentials, port: port, handled: handled, events: events, tokenAfterPause: tokenAfterPause
         )
@@ -120,6 +128,7 @@ final class TestCompanionPhone: @unchecked Sendable {
     private let decoder = CompanionFrameDecoder()
     private let inbox = Locked<[CompanionMessage]>([])
     private let raw = Locked(Data())
+    private let receiveDrained = Locked(false)
     private let closed = Locked(false)
     private let ready = Locked<Bool?>(nil)
 
@@ -131,7 +140,7 @@ final class TestCompanionPhone: @unchecked Sendable {
         connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: parameters)
     }
 
-    func start() async {
+    func start(timeout: Duration = .seconds(5)) async {
         let ready = ready, closed = closed
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -147,7 +156,7 @@ final class TestCompanionPhone: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        _ = await poll { ready.with { $0 } }
+        _ = await poll(timeout: timeout) { ready.with { $0 } }
     }
 
     private func receive() {
@@ -155,16 +164,20 @@ final class TestCompanionPhone: @unchecked Sendable {
             guard let self else { return }
             if let data, !data.isEmpty {
                 raw.with { $0.append(data) }
-                let decoder = decoder, inbox = inbox
-                Task {
+            }
+            let finished = isComplete || error != nil
+            // Request the next chunk only after decoding and enqueuing this one.
+            Task {
+                if let data, !data.isEmpty {
                     let batch = await decoder.append(data)
                     inbox.with { $0.append(contentsOf: batch.messages) }
                 }
-            }
-            if isComplete || error != nil {
-                closed.with { $0 = true }
-            } else {
-                receive()
+                if finished {
+                    receiveDrained.with { $0 = true }
+                    closed.with { $0 = true }
+                } else {
+                    receive()
+                }
             }
         }
     }
@@ -197,6 +210,16 @@ final class TestCompanionPhone: @unchecked Sendable {
         )))
     }
 
+    @discardableResult
+    func startAndRequireHello(_ mode: ServerHelloPayload.Mode) async throws -> ServerHelloPayload {
+        await start(timeout: stallTolerance)
+        let message = await firstMessage(timeout: stallTolerance)
+        let hello: ServerHelloPayload? = if case .serverHello(let payload)? = message { payload } else { nil }
+        let payload = try #require(hello, "expected a server hello")
+        try #require(payload.mode == mode)
+        return payload
+    }
+
     func firstMessage(timeout: Duration = .seconds(5)) async -> CompanionMessage? {
         await nextMessage(timeout: timeout)
     }
@@ -219,6 +242,11 @@ final class TestCompanionPhone: @unchecked Sendable {
     /// Drops the link from the phone's end, as a phone that leaves or loses the network does.
     func disconnect() {
         connection.cancel()
+    }
+
+    /// The terminal receive callback has recorded the final bytes and decoded its last chunk.
+    func waitUntilReceiveDrained(timeout: Duration = stallTolerance) async -> Bool {
+        await poll(timeout: timeout) { [receiveDrained] in receiveDrained.with { $0 } }
     }
 
     func waitUntilClosed(timeout: Duration = .seconds(5)) async -> Bool {
