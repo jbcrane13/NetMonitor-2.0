@@ -36,6 +36,9 @@ struct ProDeviceDetailView: View {
     @State private var wolAction = WakeOnLanAction()
 
     private let makeBonjourScanner: @MainActor () -> any BonjourDiscoveryServiceProtocol
+    var measureLatency: @MainActor (String) async throws -> ShellPingResult = { try await ShellPingService().ping(host: $0, count: 5, timeout: 3) }
+    var lookupMaker: @MainActor (String) async -> String? = { await MACVendorLookupService().lookupVendorEnhanced(macAddress: $0) }
+    var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
     @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
 
@@ -590,10 +593,10 @@ private extension ProDeviceDetailView {
         latencyHistory = (coordinator?.progressiveLatency[currentMember.id] ?? currentMember.lastLatency).map { [$0] } ?? []
 
         // Run all enrichment in parallel
-        async let _ = enrichLatency()
-        async let _ = enrichVendor()
-        async let _ = enrichHostname()
+        async let latency: Void = enrichLatency()
+        async let maker: Void = enrichVendor()
         async let _ = enrichPorts()
+        _ = await (enrichHostname(), latency, maker)
     }
 
     // MARK: - Live Enrichment
@@ -621,15 +624,15 @@ private extension ProDeviceDetailView {
         isLoadingLatency = true
         defer { isLoadingLatency = false }
 
-        let pingService = ShellPingService()
-        guard let result = try? await pingService.ping(host: currentMember.ipAddress, count: 5, timeout: 3),
-              result.isReachable, let row = rowToUpdate(memberID, startedWith: token) else { return }
+        guard let result = try? await measureLatency(currentMember.ipAddress), !Task.isCancelled,
+              result.isReachable, let row = rowToUpdate(memberID, startedWith: token), row.status == .online else { return }
 
         let samples = [result.minLatency, result.avgLatency, result.maxLatency]
             .filter { $0 > 0 }
         latencyHistory = samples
 
-        row.updateLatency(result.avgLatency)
+        row.lastLatency = result.avgLatency
+        row.appendLatencySample(result.avgLatency)
         try? modelContext.save()
     }
 
@@ -640,8 +643,7 @@ private extension ProDeviceDetailView {
         isLoadingVendor = true
         defer { isLoadingVendor = false }
 
-        let service = MACVendorLookupService()
-        if let vendor = await service.lookupVendorEnhanced(macAddress: currentMember.macAddress),
+        if let vendor = await lookupMaker(currentMember.macAddress), !Task.isCancelled,
            let row = rowToUpdate(memberID, startedWith: token) {
             row.vendor = vendor
             try? modelContext.save()
@@ -654,9 +656,8 @@ private extension ProDeviceDetailView {
         isLoadingHostname = true
         defer { isLoadingHostname = false }
 
-        let resolver = ShellDeviceNameResolver()
-        if let name = await resolver.resolveName(for: currentMember.ipAddress),
-           let row = rowToUpdate(memberID, startedWith: token) {
+        if let name = await lookupHostname(currentMember.ipAddress), !Task.isCancelled,
+           let row = rowToUpdate(memberID, startedWith: token), row.status == .online {
             row.hostname = name
             try? modelContext.save()
         }
