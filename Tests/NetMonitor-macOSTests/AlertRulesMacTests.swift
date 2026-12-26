@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import SwiftData
 import Testing
 @preconcurrency import UserNotifications
 @testable import NetMonitor_macOS
@@ -19,7 +20,7 @@ private func makeDefaults() -> (UserDefaults, String) {
 @Suite("AlertRuleStore (#394)")
 @MainActor
 struct AlertRuleStoreTests {
-    @Test func rulesPersistAcrossInstances() {
+    @Test func rulesPersistAcrossInstances() throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AlertRuleStore(defaults: defaults)
@@ -30,7 +31,8 @@ struct AlertRuleStoreTests {
 
         #expect(AlertRuleStore(defaults: defaults).rules == [rule])
 
-        store.delete(id: rule.id)
+        let container = try DeviceGroupReaderTests().makeContainer()
+        store.delete(id: rule.id, pruningLinksIn: container.mainContext)
         #expect(AlertRuleStore(defaults: defaults).rules.isEmpty)
     }
 

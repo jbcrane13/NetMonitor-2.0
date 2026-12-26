@@ -47,11 +47,11 @@ final class AlertRuleStore {
         pruneLinks(in: context)
     }
 
-    func delete(id: UUID) {
+    /// Removes a rule, then drops the target links no rule names any more, as an edit does: a rule
+    /// left on any interface of a device keeps that device's links (#690).
+    func delete(id: UUID, pruningLinksIn context: ModelContext) {
         mutate { $0.removeAll { $0.id == id } }
-        // A link exists for a rule's device; with no rule left on it, the target stops following it.
-        let named = Set(rules.compactMap(\.conditions.deviceID))
-        setLinks(targetDevices().filter { UUID(uuidString: $0.value).map(named.contains) ?? false })
+        pruneLinks(in: context)
     }
 
     /// The device (`LocalDevice.id`) monitoring target `target` checks, when a rule linked them.

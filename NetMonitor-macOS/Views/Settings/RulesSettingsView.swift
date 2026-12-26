@@ -78,7 +78,7 @@ private struct RulesForm: View {
                             store.update(updated)
                         },
                         onEdit: { editing = rule },
-                        onDelete: { store.delete(id: rule.id) }
+                        onDelete: { store.delete(id: rule.id, pruningLinksIn: modelContext) }
                     )
                 }
                 Button("Add Rule…") {
