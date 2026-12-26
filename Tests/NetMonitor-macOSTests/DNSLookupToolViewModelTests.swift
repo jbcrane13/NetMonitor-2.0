@@ -88,4 +88,32 @@ struct DNSLookupToolViewModelTests {
         #expect(tool.results.isEmpty)
         #expect(tool.errorMessage == nil)
     }
+
+    // MARK: - A failed lookup is not an answer (#856)
+
+    @Test func aFailedDigShowsAnErrorNotItsOutput() async {
+        let output = MockCommandRunner.output(";; connection timed out; no servers could be reached\n", exitCode: 9)
+        let tool = viewModel(MockCommandRunner([dig: output]))
+
+        await tool.lookup(hostname: "example.com", recordType: .a)?.value
+
+        #expect(tool.results.isEmpty)
+        #expect(tool.errorMessage == "DNS lookup for example.com failed (dig exit 9)")
+    }
+
+    @Test func aFailedDigThatPrintsNothingIsNotNoRecords() async {
+        let tool = viewModel(MockCommandRunner([dig: MockCommandRunner.output("", exitCode: 10)]))
+
+        await tool.lookup(hostname: "a..com", recordType: .a)?.value
+
+        #expect(tool.errorMessage == "DNS lookup for a..com failed (dig exit 10)")
+    }
+
+    @Test func digsCommentLinesAreNotRecords() async {
+        let tool = viewModel(commands(answering: ";; Truncated, retrying in TCP mode.\n192.0.2.1\n"))
+
+        await tool.lookup(hostname: "example.com", recordType: .a)?.value
+
+        #expect(tool.results == ["192.0.2.1"])
+    }
 }

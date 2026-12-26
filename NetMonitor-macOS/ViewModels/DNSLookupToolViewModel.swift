@@ -48,9 +48,11 @@ final class DNSLookupToolViewModel {
                 let lines = output.stdout
                     .components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty }
+                    .filter { !$0.isEmpty && !$0.hasPrefix(";") } // ";" starts dig's own remarks
 
-                if lines.isEmpty {
+                if output.exitCode != 0 {
+                    errorMessage = "DNS lookup for \(hostname) failed (dig exit \(output.exitCode))"
+                } else if lines.isEmpty {
                     errorMessage = "No \(recordType.rawValue) records found for \(hostname)"
                 } else {
                     results = lines
