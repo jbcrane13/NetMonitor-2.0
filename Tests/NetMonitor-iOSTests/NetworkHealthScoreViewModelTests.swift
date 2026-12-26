@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Synchronization
 @testable import NetMonitor_iOS
 import NetMonitorCore
 
@@ -29,9 +30,19 @@ private final class MockNetworkHealthScoreService: NetworkHealthScoreServiceProt
     }
 }
 
-private final class SlowNetworkHealthScoreService: NetworkHealthScoreServiceProtocol, @unchecked Sendable {
-    var mockScore = NetworkHealthScore(score: 85, grade: "B", latencyMs: 25, packetLoss: 0.02, details: [:])
-    var calculateCallCount = 0
+/// Holds every calculation until `release()`, and notes a cancelled one.
+private final class HeldNetworkHealthScoreService: NetworkHealthScoreServiceProtocol, Sendable {
+    private struct State {
+        var calculateCallCount = 0
+        var wasCancelled = false
+        var isReleased = false
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Mutex(State())
+
+    var calculateCallCount: Int { state.withLock { $0.calculateCallCount } }
+    var wasCancelled: Bool { state.withLock { $0.wasCancelled } }
 
     func update(
         latencyMs: Double?,
@@ -43,9 +54,32 @@ private final class SlowNetworkHealthScoreService: NetworkHealthScoreServiceProt
     ) {}
 
     func calculateScore() async -> NetworkHealthScore {
-        calculateCallCount += 1
-        try? await Task.sleep(for: .milliseconds(200))
-        return mockScore
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let isReleased = state.withLock { state in
+                    state.calculateCallCount += 1
+                    if !state.isReleased {
+                        state.waiting.append(continuation)
+                    }
+                    return state.isReleased
+                }
+                if isReleased {
+                    continuation.resume()
+                }
+            }
+        } onCancel: {
+            state.withLock { $0.wasCancelled = true }
+        }
+        return NetworkHealthScore(score: 85, grade: "B", latencyMs: 25, packetLoss: 0.02, details: [:])
+    }
+
+    func release() {
+        let waiting = state.withLock { state in
+            state.isReleased = true
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        waiting.forEach { $0.resume() }
     }
 }
 
@@ -150,66 +184,76 @@ struct NetworkHealthScoreViewModelRefreshTests {
         )
     }
 
+    /// Refreshes and waits for the end: `lastUpdated` is set in the turn that finishes a refresh, so
+    /// everything else it sets is there too.
+    private func finishRefresh(_ vm: NetworkHealthScoreViewModel) async throws {
+        vm.refresh()
+        await waitUntil({ vm.lastUpdated != nil }, timeout: stallTolerance)
+        try #require(vm.lastUpdated != nil, "the refresh finished")
+    }
+
     @Test func refreshSetsLastUpdated() async throws {
         let vm = makeVM()
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.lastUpdated != nil)
     }
 
     @Test func refreshSetsCurrentScore() async throws {
         let score = NetworkHealthScore(score: 72, grade: "C", latencyMs: 80, packetLoss: 0.1, details: [:])
         let vm = makeVM(score: score)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.currentScore?.score == 72)
         #expect(vm.currentScore?.grade == "C")
     }
 
     @Test func refreshIsNotReentrant() async throws {
-        // Use a slow service so isCalculating stays true long enough for the guard to fire
-        let slowService = SlowNetworkHealthScoreService()
+        // Held, so the first refresh is still running when the second is asked for.
+        let service = HeldNetworkHealthScoreService()
+        defer { service.release() }
         let vm = NetworkHealthScoreViewModel(
-            service: slowService,
+            service: service,
             pingService: MockPingServiceForHealth(),
             networkMonitor: MockNetworkMonitor()
         )
         vm.refresh()
-        await waitUntil { vm.isCalculating == true }  // task has started
-        vm.refresh()  // guard fires — isCalculating is true → no-op
-        await waitUntil { vm.isCalculating == false }
-        #expect(slowService.calculateCallCount == 1)
+        await waitUntil({ service.calculateCallCount == 1 }, timeout: stallTolerance)
+        try #require(service.calculateCallCount == 1)
+        try #require(vm.isCalculating)
+        vm.refresh()
+        // A second refresh that was let in has cancelled the first by the time `refresh()` returns.
+        #expect(!service.wasCancelled)
+
+        service.release()
+        await waitUntil({ vm.lastUpdated != nil }, timeout: stallTolerance)
+        #expect(vm.lastUpdated != nil)
+        #expect(service.calculateCallCount == 1)
     }
 
     @Test func gradeTextAfterRefresh() async throws {
         let score = NetworkHealthScore(score: 90, grade: "A", latencyMs: 10, packetLoss: 0.0, details: [:])
         let vm = makeVM(score: score)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.gradeText == "A")
     }
 
     @Test func scoreValueAfterRefresh() async throws {
         let score = NetworkHealthScore(score: 55, grade: "D", latencyMs: 200, packetLoss: 0.15, details: [:])
         let vm = makeVM(score: score)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.scoreValue == 55)
     }
 
     @Test func latencyTextAfterRefresh() async throws {
         let score = NetworkHealthScore(score: 80, grade: "B", latencyMs: 42, packetLoss: 0.01, details: [:])
         let vm = makeVM(score: score)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.latencyText == "42 ms")
     }
 
     @Test func packetLossTextAfterRefresh() async throws {
         let score = NetworkHealthScore(score: 75, grade: "C", latencyMs: 30, packetLoss: 0.05, details: [:])
         let vm = makeVM(score: score)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.packetLossText == "5%")
     }
 
@@ -220,15 +264,13 @@ struct NetworkHealthScoreViewModelRefreshTests {
             PingResult(sequence: 3, host: "8.8.8.8", ttl: 64, time: 0.0, isTimeout: true),
         ]
         let vm = makeVM(pingResults: results)
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.currentScore != nil)
     }
 
     @Test func isCalculatingFalseAfterRefreshCompletes() async throws {
         let vm = makeVM()
-        vm.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        try await finishRefresh(vm)
         #expect(vm.isCalculating == false)
     }
 }

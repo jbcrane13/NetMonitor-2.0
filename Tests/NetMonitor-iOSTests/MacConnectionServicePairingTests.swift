@@ -20,6 +20,9 @@ struct MacConnectionServicePairingTests {
             networkProfileManager: Self.noNetworkProfiles(),
             macStore: store,
             defaults: defaults ?? Self.freshDefaults(),
+            // Longer than any wait here: a hung attempt also ends as failed, and must not pass for
+            // the refusal a test waits for (#860).
+            helloTimeout: .seconds(120),
             // Never started, so no test browses the real network.
             browser: MacBrowser(startBrowser: { _, _ in onBrowse() })
         )
@@ -47,19 +50,25 @@ struct MacConnectionServicePairingTests {
         return mac
     }
 
-    private func waitForComparing(_ service: MacConnectionService) async -> String? {
-        await waitUntil({
-            if case .comparing = service.pairingState {
-                true
-            } else {
-                false
-            }
-        }, timeout: .seconds(5))
+    /// The comparison code. Stops the test if pairing ended, or never got that far.
+    private func waitForComparing(_ service: MacConnectionService) async throws -> String {
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        var shown: String?
         if case .comparing(let code, _) = service.pairingState {
-            return code
+            shown = code
         }
-        Issue.record("expected comparing, got \(service.pairingState)")
-        return nil
+        return try #require(shown, "expected comparing, got \(service.pairingState)")
+    }
+
+    /// Stops the test if pairing failed, the Mac refused the link, or it never came up.
+    private func waitForPairedLink(_ service: MacConnectionService) async throws {
+        await waitUntil({
+            service.connectionState.isConnected || isFailed(service) || service.linkProblem != nil
+        }, timeout: stallTolerance)
+        try #require(
+            service.connectionState.isConnected,
+            "expected a paired link, got \(service.pairingState), \(String(describing: service.linkProblem))"
+        )
     }
 
     private func isFailed(_ service: MacConnectionService) -> Bool {
@@ -73,9 +82,9 @@ struct MacConnectionServicePairingTests {
     private func pair(_ service: MacConnectionService, with fake: FakeCompanionMac, code: CompanionPairingCode) async throws -> DiscoveredMac {
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        _ = await waitForComparing(service)
+        _ = try await waitForComparing(service)
         service.confirmComparison(true)
-        await waitUntil({ service.connectionState.isConnected }, timeout: .seconds(6))
+        try await waitForPairedLink(service)
         return mac
     }
 
@@ -90,14 +99,14 @@ struct MacConnectionServicePairingTests {
         let mac = try await start(fake, in: service)
 
         service.pair(code: code, with: mac)
-        let shown = try #require(await waitForComparing(service))
+        let shown = try await waitForComparing(service)
         #expect(shown.count == 7)
         #expect(try store.load() == nil)
 
         service.confirmComparison(true)
         #expect(service.pairingState == .waitingForMac(code: shown, macName: "Test Mac"))
         #expect(try store.load() == nil)
-        await waitUntil({ service.connectionState.isConnected }, timeout: .seconds(5))
+        try await waitForPairedLink(service)
         #expect(service.pairingState == .paired(macName: "Test Mac"))
         let record = try #require(try store.load())
         #expect(record.macPin == fake.identity.pin)
@@ -113,10 +122,10 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let port = try await fake.start()
         service.pair(with: fake.invitation(port: port))
-        _ = await waitForComparing(service)
+        _ = try await waitForComparing(service)
         #expect(try store.load() == nil)
         service.confirmComparison(true)
-        await waitUntil({ service.connectionState.isConnected }, timeout: .seconds(6))
+        try await waitForPairedLink(service)
         #expect(try store.load()?.macPin == fake.identity.pin)
     }
 
@@ -131,7 +140,8 @@ struct MacConnectionServicePairingTests {
             macID: real.macID, macName: real.macName, macPin: CompanionIdentity().pin, secret: real.secret, host: real.host, port: real.port
         )
         service.pair(with: forged)
-        await waitUntil({ isFailed(service) }, timeout: .seconds(5))
+        // A forged key that was accepted would go on to comparing.
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
         #expect(isFailed(service))
         #expect(try store.load() == nil)
         #expect(!service.connectionState.isConnected)
@@ -163,7 +173,7 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: .random(), with: mac)
-        await waitUntil({ isFailed(service) }, timeout: .seconds(5))
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
         #expect(isFailed(service))
         #expect(try store.load() == nil)
     }
@@ -176,9 +186,10 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        _ = await waitForComparing(service)
+        // The Mac can say no before the phone has answered, or before this sees the code (#860).
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
         service.confirmComparison(true)
-        await waitUntil({ service.pairingState == .failed("Cancelled on the Mac.") }, timeout: .seconds(5))
+        await waitUntil({ isFailed(service) || service.pairingState == .paired(macName: "Test Mac") }, timeout: stallTolerance)
         #expect(service.pairingState == .failed("Cancelled on the Mac."))
         #expect(try store.load() == nil)
     }
@@ -191,10 +202,10 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        _ = await waitForComparing(service)
+        _ = try await waitForComparing(service)
         service.confirmComparison(false)
         #expect(isFailed(service))
-        await waitUntil({ fake.received.contains("verdict:false") }, timeout: .seconds(3))
+        await waitUntil({ fake.received.contains("verdict:false") }, timeout: stallTolerance)
         #expect(fake.received.contains("verdict:false"))
         #expect(try store.load() == nil)
         #expect(service.pairedMac == nil)
@@ -210,7 +221,7 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        await waitUntil({ isFailed(service) }, timeout: .seconds(5))
+        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
         #expect(service.pairingState == .failed("The Mac's answer didn't match what it promised. Nothing was paired."))
         #expect(try store.load() == nil)
     }
@@ -243,7 +254,7 @@ struct MacConnectionServicePairingTests {
         let (reloaded, _) = makeService(backing)
         try reloaded.addDiscoveredMacForTesting(mac, endpoint: #require(service.endpointForTesting(mac)))
         reloaded.connect(to: mac)
-        await waitUntil({ reloaded.linkProblem == .notRecognized }, timeout: .seconds(5))
+        await waitUntil({ reloaded.linkProblem != nil || reloaded.connectionState.isConnected }, timeout: stallTolerance)
         #expect(reloaded.linkProblem == .notRecognized)
         let attempts = fake.connectionCount
         // An absence check: a refused phone must not come back.
@@ -271,7 +282,7 @@ struct MacConnectionServicePairingTests {
         )
         let mac = try await start(fake, in: service)
         service.connect(to: mac)
-        await waitUntil({ fake.connectionCount >= 2 }, timeout: .seconds(6))
+        await waitUntil({ fake.connectionCount >= 2 || service.linkProblem != nil }, timeout: stallTolerance)
         #expect(fake.connectionCount >= 2)
         #expect(service.linkProblem == nil)
         #expect(service.pairedMac != nil)
@@ -308,7 +319,7 @@ struct MacConnectionServicePairingTests {
         #expect(service.pairedMac == nil)
         #expect(service.forgetError == nil)
         #expect(!service.connectionState.isConnected)
-        await waitUntil({ fake.received.contains("unpair") }, timeout: .seconds(3))
+        await waitUntil({ fake.received.contains("unpair") }, timeout: stallTolerance)
         #expect(fake.received.contains("unpair"))
     }
 
@@ -394,6 +405,26 @@ struct MacConnectionServicePairingTests {
         #expect(try phones.all() == [phone])
         try phones.remove(pin: phone.pin)
         #expect(try phones.all().isEmpty)
+    }
+}
+
+/// The fake Mac itself.
+@Suite("FakeCompanionMac")
+struct FakeCompanionMacTests {
+    @Test("A fake Mac whose listener fails at startup says so at once")
+    func fakeMacThatCannotListen() async throws {
+        let first = try FakeCompanionMac()
+        defer { first.stop() }
+        let second = try await FakeCompanionMac(port: first.start())
+        defer { second.stop() }
+        let started = ContinuousClock.now
+        await #expect {
+            _ = try await second.start()
+        } throws: { error in
+            guard case FakeCompanionMac.FakeMacError.notReady(let message) = error else { return false }
+            return message.hasPrefix("The fake Mac's listener didn't start: failed")
+        }
+        #expect(ContinuousClock.now - started < stallTolerance)
     }
 }
 

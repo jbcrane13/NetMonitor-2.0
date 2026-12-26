@@ -5,6 +5,11 @@ import NetworkScanKit
 
 // MARK: - Test Waiting Helper
 
+/// How long a test waits for a result that normally takes milliseconds. A CI runner can stall for
+/// several seconds: 8 s on Dec 25 failed a 5 s wait after the app had done its part (#860). A wait
+/// ends as soon as its condition holds, so passing tests take no longer.
+let stallTolerance: Duration = .seconds(30)
+
 /// Polls `condition` every 10 ms until it returns `true` or `timeout` elapses.
 ///
 /// Use instead of `Task.sleep(for: .milliseconds(N))` when waiting for ViewModel
