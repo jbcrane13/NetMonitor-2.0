@@ -48,6 +48,9 @@ struct BrowserStartTests {
     @Test func aStopDuringASlowStartCancelsOnceItReturns() async {
         let phone = Phone(held: true)
         phone.browser?.start()
+        // A stop before the queued start begins means it never starts: wait until it is under way.
+        await waitUntil { phone.fakes[0].entered }
+        #expect(phone.fakes[0].entered)
 
         phone.browser?.stop()
         phone.releaseStarts()
@@ -60,6 +63,7 @@ struct BrowserStartTests {
     @Test func aRestartDuringASlowStartLeavesOnlyTheNewBrowser() async {
         let phone = Phone(held: true)
         phone.browser?.start()
+        await waitUntil { phone.fakes[0].entered }
 
         phone.browser?.start()
         phone.releaseStarts()
@@ -67,7 +71,7 @@ struct BrowserStartTests {
         await waitUntil({ phone.fakes[1].started }, timeout: .seconds(5))
         #expect(phone.fakes[1].started)
         #expect(!phone.fakes[1].cancelled)
-        #expect(!phone.fakes[0].started || phone.fakes[0].cancelled)
+        #expect(phone.fakes[0].cancelled)
     }
 
     @Test func releasingTheOwnerCancelsItsBrowser() async {
@@ -170,6 +174,7 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
     private let gate = DispatchSemaphore(value: 0)
     private let held: Bool
     private var hasStarted = false
+    private var hasEntered = false
     private var hasCancelled = false
 
     init(held: Bool) {
@@ -178,6 +183,10 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
 
     var started: Bool {
         lock.withLock { hasStarted }
+    }
+
+    var entered: Bool {
+        lock.withLock { hasEntered }
     }
 
     var cancelled: Bool {
@@ -189,6 +198,7 @@ private final class HeldBrowser: BonjourBrowsing, @unchecked Sendable {
     }
 
     func start(queue _: DispatchQueue) {
+        lock.withLock { hasEntered = true }
         if held {
             _ = gate.wait(timeout: .now() + 2)
         }

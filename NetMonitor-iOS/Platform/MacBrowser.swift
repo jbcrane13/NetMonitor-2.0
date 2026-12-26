@@ -17,7 +17,11 @@ import os
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "MacBrowser")
     /// What starts and cancels the Bonjour browser. Unit tests replace it, so they don't browse the real network.
     private let makeBrowser: @MainActor (NWBrowser) -> any BonjourBrowsing
-    private var browsing: (any BonjourBrowsing)?
+    /// Starts and cancels browsers off the main actor: a start waits on the system's Bonjour service (#887).
+    private let control = DispatchQueue(label: "com.netmonitor.macbrowser.control")
+    private var browse: BrowseHandle?
+    /// Counts stops, so a replaced or stopped browser's callbacks are ignored.
+    private var generation = 0
 
     init(makeBrowser: @escaping @MainActor (NWBrowser) -> any BonjourBrowsing = { $0 }) {
         self.makeBrowser = makeBrowser
@@ -39,10 +43,11 @@ import os
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
         let newBrowser = NWBrowser(for: descriptor, using: parameters)
+        let generation = generation
 
         newBrowser.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.generation == generation else { return }
                 switch state {
                 case .ready:
                     Self.logger.info("NWBrowser ready — scanning for \(CompanionLink.serviceType, privacy: .public)")
@@ -62,17 +67,19 @@ import os
         }
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor [weak self] in
-                self?.handle(results)
+                guard let self, self.generation == generation else { return }
+                self.handle(results)
             }
         }
         let made = makeBrowser(newBrowser)
-        made.start(queue: queue)
-        browsing = made
+        let handle = BrowseHandle(BrowseSession(control: control))
+        handle.session.start([CompanionLink.serviceType], results: queue, make: { _ in made }, then: {})
+        browse = handle
     }
 
     func stop() {
-        browsing?.cancel()
-        browsing = nil
+        generation += 1
+        browse = nil
         isBrowsing = false
     }
 

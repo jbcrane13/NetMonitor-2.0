@@ -6,6 +6,8 @@ import Network
 @MainActor final class LocalNetworkPrompt {
     private let makeBrowser: @MainActor () -> any BonjourBrowsing
     private let delay: @Sendable () async -> Void
+    private let control = DispatchQueue(label: "com.netmonitor.localnetworkprompt")
+    private var isAsking = false
 
     init(
         makeBrowser: @escaping @MainActor () -> any BonjourBrowsing = {
@@ -17,12 +19,20 @@ import Network
         self.delay = delay
     }
 
+    /// Once asked, the browse always starts, off the main actor, and is cancelled `delay` after
+    /// its start returned, whether or not the page is still there. A tap meanwhile does nothing.
     func ask() {
+        guard !isAsking else { return }
+        isAsking = true
         let browser = makeBrowser()
-        browser.start(queue: .global(qos: .userInitiated))
-        Task { [delay] in
-            await delay()
-            browser.cancel()
-        }
+        let handle = BrowseHandle(BrowseSession(control: control))
+        handle.session.start(["_netmon._tcp"], results: .global(qos: .userInitiated), make: { _ in browser }, then: { [weak self, delay] in
+            Task { @MainActor [weak self] in
+                await delay()
+                // Releasing the handle cancels the browse, so it is held until here.
+                withExtendedLifetime(handle) {}
+                self?.isAsking = false
+            }
+        })
     }
 }
