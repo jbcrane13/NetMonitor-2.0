@@ -188,7 +188,7 @@ struct TracerouteToolView: View {
             // Stopped before it started: nothing is sent (#751).
             guard !Task.isCancelled else { return }
             let stream = await service.trace(
-                host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                host: tracedHost,
                 maxHops: maxHops
             )
             for await hop in stream {

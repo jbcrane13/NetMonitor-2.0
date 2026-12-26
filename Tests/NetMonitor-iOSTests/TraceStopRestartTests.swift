@@ -31,6 +31,12 @@ final class HeldTracerouteService: TracerouteServiceProtocol {
         gate = nil
     }
 
+    /// Lets a held trace return and ends every stream, also when a test leaves early.
+    func tearDown() {
+        release()
+        streams.forEach { $0.finish() }
+    }
+
     /// The real service stops every trace under way.
     func stop() async {
         streams.forEach { $0.finish() }
@@ -72,6 +78,7 @@ struct TracerouteStopRestartTests {
 
     @Test func aStoppedTraceLeavesTheNextOneRunning() async throws {
         service.holdsFirst = true
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         try await require(1, tracesOn: service)
@@ -90,9 +97,17 @@ struct TracerouteStopRestartTests {
         #expect(service.isOver(0))
         #expect(!service.isOver(1))
         #expect(log.entries.map(\.target) == ["first.example"])
+
+        service.streams[1].finish()
+        await waitUntil { !vm.isRunning }
+        #expect(!vm.isRunning)
+        #expect(vm.hops.map(\.hopNumber) == [1])
+        #expect(log.entries.map(\.target) == ["second.example", "first.example"])
+        #expect(log.entries.first?.result == "1 hops")
     }
 
     @Test func aStopAfterTwoHopsLogsThatTraceOnce() async throws {
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         try await require(1, tracesOn: service)
@@ -115,6 +130,7 @@ struct TracerouteStopRestartTests {
     }
 
     @Test func aTraceStoppedBeforeItStartsSendsNothing() async throws {
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         vm.stopTrace()
@@ -127,7 +143,18 @@ struct TracerouteStopRestartTests {
         #expect(service.hosts == ["second.example"])
     }
 
+    @Test func aHostEditedBeforeTheTraceRunsIsNotProbed() async throws {
+        defer { service.tearDown() }
+        let vm = makeVM()
+        vm.startTrace()
+        vm.host = "typed-next.example"
+        try await require(1, tracesOn: service)
+
+        #expect(service.hosts == ["first.example"])
+    }
+
     @Test func aFinishedTraceLogsTheHostItStartedWith() async throws {
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         try await require(1, tracesOn: service)
@@ -154,6 +181,7 @@ struct GeoTraceStopRestartTests {
 
     @Test func aStoppedTraceLeavesTheNextOneRunning() async throws {
         service.holdsFirst = true
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         try await require(1, tracesOn: service)
@@ -172,9 +200,17 @@ struct GeoTraceStopRestartTests {
         #expect(service.isOver(0))
         #expect(!service.isOver(1))
         #expect(log.entries.map(\.target) == ["first.example"])
+
+        service.streams[1].finish()
+        await waitUntil { !vm.isRunning }
+        #expect(!vm.isRunning)
+        #expect(vm.hops.map(\.hop.hopNumber) == [1])
+        #expect(log.entries.map(\.target) == ["second.example", "first.example"])
+        #expect(log.entries.first?.result == "1 hops")
     }
 
     @Test func aStopAfterTwoHopsLogsThatTraceOnce() async throws {
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         try await require(1, tracesOn: service)
@@ -197,6 +233,7 @@ struct GeoTraceStopRestartTests {
     }
 
     @Test func aTraceStoppedBeforeItStartsSendsNothing() async throws {
+        defer { service.tearDown() }
         let vm = makeVM()
         vm.startTrace()
         vm.stopTrace()
@@ -207,5 +244,15 @@ struct GeoTraceStopRestartTests {
         await waitUntil { vm.hops.count == 1 }
 
         #expect(service.hosts == ["second.example"])
+    }
+
+    @Test func aHostEditedBeforeTheTraceRunsIsNotProbed() async throws {
+        defer { service.tearDown() }
+        let vm = makeVM()
+        vm.startTrace()
+        vm.host = "typed-next.example"
+        try await require(1, tracesOn: service)
+
+        #expect(service.hosts == ["first.example"])
     }
 }

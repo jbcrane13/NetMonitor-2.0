@@ -82,7 +82,7 @@ final class TracerouteToolViewModel {
             // Stopped before it started: nothing is sent.
             guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(
-                host: host.trimmingCharacters(in: .whitespaces),
+                host: tracedHost,
                 maxHops: maxHops,
                 timeout: nil
             )
