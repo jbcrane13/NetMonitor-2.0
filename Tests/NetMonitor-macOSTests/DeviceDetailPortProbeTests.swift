@@ -50,8 +50,9 @@ private final class RecordingPortScanner: PortScannerServiceProtocol, @unchecked
 @Suite("Pro detail enrichment (#876)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct ProDeviceDetailEnrichmentTests {
-    @Test func openPageKeepsAllThreeLookupsAliveAndSavesTheirResults() async throws {
-        let fixture = try makeFixture()
+    @Test(arguments: [nil as String?, ""])
+    func openPageShowsTheHostnameWithoutSavingIt(initialHostname: String?) async throws {
+        let fixture = try makeFixture(hostname: initialHostname)
         let lastSeen = fixture.row.lastSeen
         defer {
             fixture.close()
@@ -66,7 +67,8 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(fixture.row.lastLatency == 2)
         #expect(fixture.row.latencyHistory == [2])
         #expect(fixture.row.vendor == "Fixture Maker")
-        #expect(fixture.row.hostname == "fixture-host.local")
+        #expect(try fixture.savedRow().hostname == initialHostname)
+        try await waitUntil("the hostname lookup appears in the hosted detail") { fixture.containsAccessibleText("fixture-host.local") }
         #expect(fixture.row.status == .online)
         #expect(fixture.row.lastSeen == lastSeen)
     }
@@ -154,7 +156,11 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.ipAddress == "192.0.2.31")
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
+        #expect(row.vendor == nil)
+        #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
+        try await waitUntil("the hosted detail shows the moved interface") { fixture.containsAccessibleText("192.0.2.31") }
+        #expect(!fixture.containsAccessibleText("fixture-host.local"))
     }
 
     @Test func aScanFillingEmptyFieldsWinsOverTheInFlightLookups() async throws {
@@ -205,6 +211,7 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
         #expect(row.vendor == nil)
+        #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
     }
 
@@ -231,6 +238,7 @@ struct ProDeviceDetailEnrichmentTests {
         #expect(row.lastLatency == 42)
         #expect(row.hostname == nil)
         #expect(row.vendor == nil)
+        #expect(fixture.lookups.cancelled.isEmpty)
         #expect(fixture.row.latencyHistory.isEmpty)
     }
 
@@ -250,6 +258,27 @@ struct ProDeviceDetailEnrichmentTests {
         }
 
         @MainActor
+        func containsAccessibleText(_ text: String) -> Bool {
+            guard let root = window.contentView else { return false }
+            root.layoutSubtreeIfNeeded()
+            var pending: [AnyObject] = [window, root]
+            var visited = Set<ObjectIdentifier>()
+            while let node = pending.popLast() {
+                guard visited.insert(ObjectIdentifier(node)).inserted else { continue }
+                if let view = node as? NSView { pending.append(contentsOf: view.subviews) }
+                guard let element = node as? any NSAccessibilityProtocol else { continue }
+                let value = element.accessibilityValue()
+                let parts = [value as? String, (value as? NSAttributedString)?.string, element.accessibilityLabel(), element.accessibilityTitle()]
+                if parts.contains(where: { $0?.contains(text) == true }) { return true }
+                pending.append(contentsOf: (element.accessibilityChildren() ?? []).map { $0 as AnyObject })
+                if element.isAccessibilityElement() == false {
+                    pending.append(contentsOf: NSAccessibility.unignoredChildrenForOnlyChild(from: node).map { $0 as AnyObject })
+                }
+            }
+            return false
+        }
+
+        @MainActor
         func close() {
             window.contentView = nil
             window.close()
@@ -257,13 +286,13 @@ struct ProDeviceDetailEnrichmentTests {
     }
 
     private func makeFixture(
-        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01"
+        status: DeviceStatus = .online, lastLatency: Double? = nil, macAddress: String = "02:00:00:00:00:01", hostname: String? = nil
     ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
         let joinClock = NetworkJoinClock.forTests
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
-        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
+        let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, hostname: hostname, status: status, lastLatency: lastLatency)
         row.lastSeen = Date(timeIntervalSince1970: 1_700_000_000)
         row.openPorts = [80]
         context.insert(row)
