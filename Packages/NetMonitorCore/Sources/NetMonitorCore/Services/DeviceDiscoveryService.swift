@@ -391,7 +391,8 @@ extension DeviceDiscoveryService {
     }
 
     /// Whether the last completed scan's token is still current (#628): a caller stamps "last
-    /// scanned" or counts a scan only then. False before any scan has completed.
+    /// scanned" or counts a scan only then. False before any scan has completed, and after a
+    /// scan was refused for want of a local network (#777).
     public var lastScanIsCurrent: Bool {
         !lastScanLackedNetwork && joinClock.isCurrent(completedScanToken)
     }

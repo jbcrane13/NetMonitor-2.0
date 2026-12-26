@@ -111,9 +111,9 @@ struct NoLocalNetworkScanTests {
         mac.neverAnswers = true
         let service = try makeService(mac: mac) {}
         service.localInterfaces = { [] }
-        // A broken deadline fails instead of hanging the suite.
+        // Just above the service's 2 s send deadline: a later return fails instead of hanging.
         let watchdog = Task {
-            guard await (try? Task.sleep(for: .seconds(10))) != nil else { return }
+            guard await (try? Task.sleep(for: .seconds(3))) != nil else { return }
             Issue.record("The scan waited for a Mac that never answers")
             mac.release()
         }

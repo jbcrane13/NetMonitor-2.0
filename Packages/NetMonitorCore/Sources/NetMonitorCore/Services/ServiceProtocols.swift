@@ -172,7 +172,7 @@ public protocol DeviceDiscoveryServiceProtocol: AnyObject, Sendable {
     /// after a scan so a dropped scan leaves no trace (no "last scanned", no count).
     @MainActor var droppedScanCount: Int { get }
     /// Whether the last completed scan's token is still current (#628); a caller stamps "last
-    /// scanned" or counts a scan only then.
+    /// scanned" or counts a scan only then. False too after a scan was refused (#777).
     @MainActor var lastScanIsCurrent: Bool { get }
     /// Whether the last scan asked for was refused because there is no local network (#777).
     @MainActor var lastScanLackedNetwork: Bool { get }
