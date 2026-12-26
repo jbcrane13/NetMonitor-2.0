@@ -217,4 +217,117 @@ struct AskPresenceFilterTests {
         #expect(answer.devices.map(\.id) == [Fix.nas.id, Fix.printer.id])
         #expect(answer.freshness == snapshot.freshnessNote)
     }
+
+    private static let timelineBullets = """
+    - 2026-11-28 9:55 AM: Scan Complete — 5 devices found
+    - 2026-11-26 6:45 AM: Device Left: Ring Doorbell
+    - 2026-11-25 7:10 AM: Gateway Changed: 192.168.1.254
+    - 2026-11-25 7:09 AM: Connected via Wi-Fi
+    - 2026-11-25 7:02 AM: Network Disconnected
+    - 2026-11-24 6:30 PM: Device Left: Ring Doorbell
+    - 2026-11-23 9:00 AM: Device Joined: Brother HL-L2350DW
+    """
+
+    private static let remainingTimeline = [
+        "- 2026-11-26 6:45 AM: Device Left: Ring Doorbell",
+        "- 2026-11-25 7:10 AM: Gateway Changed: 192.168.1.254",
+        "- 2026-11-24 6:30 PM: Device Left: Ring Doorbell",
+        "- 2026-11-23 9:00 AM: Device Joined: Brother HL-L2350DW"
+    ].joined(separator: " ")
+
+    private static let scanEvent = NetworkEvent(
+        type: .scanComplete, timestamp: Fix.date(28, 9, 55), title: "Scan Complete — 5 devices found"
+    )
+
+    @Test(arguments: [
+        ("Seven events in the last 30 days:", "Some events in the last 30 days:"),
+        ("7 events in the last 30 days:", "Some events in the last 30 days:"),
+        ("1,234 events in the last 30 days:", "Some events in the last 30 days:"),
+        ("There were seven events in the last 30 days:", nil),
+        ("The last 7 events:", nil),
+        ("Nine events in the last 30 days, newest 7:", nil),
+        ("Events in the last 30 days:", "Events in the last 30 days:"),
+        ("Events since 2026-11-25:", "Events since 2026-11-25:"),
+        ("30 days of network events:", "30 days of network events:"),
+        ("Events in the last 7 days:", "Events in the last 7 days:")
+    ] as [(String, String?)])
+    func aShortenedTimelineDoesNotClaimItsOriginalCount(heading: String, expectedHeading: String?) {
+        let answer = "\(heading)\n\(Self.timelineBullets)"
+        let expected = [expectedHeading, Self.remainingTimeline].compactMap { $0 }.joined(separator: " ")
+        #expect(AskPresenceFilter.filtered(answer, outputs: []) == expected)
+    }
+
+    @Test func aSubsetHeadingRetainsItsScope() {
+        let answer = "Two of your devices had spikes:\n- The NAS was online.\n- Kitchen iPad"
+        #expect(AskPresenceFilter.filtered(answer, outputs: []) == "Some of your devices had spikes: - Kitchen iPad")
+    }
+
+    @Test func screeningOneListLeavesAnotherListsHeadingAlone() {
+        let answer = "One printer:\n* Brother HL-L2350DW\nTwo events:\n• Connected via Wi-Fi\n• Gateway Changed"
+        #expect(AskPresenceFilter.filtered(answer, outputs: []) == "One printer: * Brother HL-L2350DW Some events: • Gateway Changed")
+    }
+
+    @Test func theShortenedTimelineIsShownWithItsDatesAndCitations() async {
+        let events = [
+            Self.scanEvent,
+            NetworkEvent(type: .deviceLeft, timestamp: Fix.date(26, 6, 45), title: "Device Left: Ring Doorbell"),
+            NetworkEvent(type: .gatewayChange, timestamp: Fix.date(25, 7, 10), title: "Gateway Changed: 192.168.1.254"),
+            NetworkEvent(type: .connectivityChange, timestamp: Fix.date(25, 7, 9), title: "Connected via Wi-Fi"),
+            NetworkEvent(type: .connectivityChange, timestamp: Fix.date(25, 7, 2), title: "Network Disconnected"),
+            NetworkEvent(type: .deviceLeft, timestamp: Fix.date(24, 18, 30), title: "Device Left: Ring Doorbell"),
+            NetworkEvent(type: .deviceJoined, timestamp: Fix.date(23, 9), title: "Device Joined: Brother HL-L2350DW")
+        ]
+        let snapshot = AskSnapshot(devices: [], events: events, lastScan: nil, now: Fix.date(28), calendar: Fix.calendar)
+        let answer = await ask("What changed on the network this week?", calls: [.events(range: "last30Days", type: "any")],
+                               answer: "Seven events in the last 30 days:\n\(Self.timelineBullets)", snapshot: snapshot)
+        #expect(answer.shownText == "Some events in the last 30 days: \(Self.remainingTimeline)")
+        #expect(answer.events.map(\.id) == events.map(\.id))
+    }
+
+    @Test(arguments: ["One event in the last 30 days:", "Events in the last 30 days:"])
+    func aListWithNoRemainingItemsUsesTheExistingFallback(heading: String) async {
+        let snapshot = AskSnapshot(devices: [], events: [Self.scanEvent], lastScan: nil, now: Fix.date(28), calendar: Fix.calendar)
+        let answer = await ask("What changed on the network this week?", calls: [.events(range: "last30Days", type: "any")],
+                               answer: "\(heading)\n- 2026-11-28 9:55 AM: Scan Complete — 5 devices found", snapshot: snapshot)
+        #expect(answer.text == nil)
+        #expect(answer.shownText == AskNetwork.fallback)
+        #expect(answer.events.map(\.id) == [Self.scanEvent.id])
+    }
+
+    @Test(arguments: ["", "."])
+    func aDigitCountAfterEarlierTextUsesLowercaseSome(punctuation: String) async {
+        let events = [
+            NetworkEvent(type: .deviceLeft, timestamp: Fix.date(26, 6, 45), title: "Device Left: Ring Doorbell"),
+            NetworkEvent(type: .connectivityChange, timestamp: Fix.date(25, 7, 2), title: "Network Disconnected"),
+            NetworkEvent(type: .gatewayChange, timestamp: Fix.date(25, 6, 45), title: "Gateway Changed: 192.168.1.254")
+        ]
+        let snapshot = AskSnapshot(devices: [], events: events, lastScan: nil, now: Fix.date(28), calendar: Fix.calendar)
+        let earlier = "- 2026-11-26 6:45 AM: Device Left: Ring Doorbell\(punctuation)"
+        let remaining = "- 2026-11-25 6:45 AM: Gateway Changed: 192.168.1.254"
+        let answer = await ask("What changed on the network this week?", calls: [.events(range: "last30Days", type: "any")],
+                               answer: "\(earlier)\n2 events:\n- 2026-11-25 7:02 AM: Network Disconnected\n\(remaining)", snapshot: snapshot)
+        #expect(answer.shownText == "\(earlier) some events: \(remaining)")
+    }
+
+    @Test(arguments: ["iPhone", "eero", "nas.local"])
+    func droppingACountDoesNotRecaseAName(name: String) {
+        let answer = "Two \(name) events:\n- Network Disconnected\n- Gateway Changed"
+        #expect(AskPresenceFilter.filtered(answer, outputs: []) == "Some \(name) events: - Gateway Changed")
+    }
+
+    @Test func aMidSentenceCapitalIsAlreadyRejectedWithTheOriginalSpelledCount() throws {
+        let snapshot = AskSnapshot(devices: [], events: [], lastScan: nil, now: Fix.date(28), calendar: Fix.calendar)
+        var record = AskRecord()
+        record.outputs = ["7 events in the last 30 days:\n\(Self.timelineBullets)"]
+        let question = "What changed on the network this week?"
+        let mainText = "Earlier details Seven events in the last 30 days: \(Self.remainingTimeline)"
+        let lowercaseControl = "Earlier details seven events in the last 30 days: \(Self.remainingTimeline)"
+        #expect(AskAnswerCheck.accepts(lowercaseControl, question: question, record: record, snapshot: snapshot))
+        #expect(!AskAnswerCheck.accepts(mainText, question: question, record: record, snapshot: snapshot))
+
+        let raw = "Earlier details\nSeven events in the last 30 days:\n\(Self.timelineBullets)"
+        let filtered = try #require(AskPresenceFilter.filtered(raw, outputs: record.outputs))
+        #expect(filtered == "Earlier details Some events in the last 30 days: \(Self.remainingTimeline)")
+        #expect(!AskAnswerCheck.accepts(filtered, question: question, record: record, snapshot: snapshot))
+    }
 }
