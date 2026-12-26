@@ -422,6 +422,8 @@ extension BonjourBrowserOwnerTests {
             try #require(setup.browser.isDiscovering)
 
             let row = detailRow(in: setup)
+            // Use the real default browser here to verify the page owns it independently.
+            // The browser sends only Bonjour (mDNS) queries and opens no connection to a device.
             let window = showDetail(ProDeviceDetailView(device: row), in: setup)
             defer { window.close() }
 
