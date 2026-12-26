@@ -365,7 +365,7 @@ final class DeviceDiscoveryCoordinator {
     @discardableResult
     func rescan(_ reason: ScanReason) -> Bool {
         // A scan the user asked for starts a new replacement chain (#628).
-        if case .user = reason {
+        if case .user(let asked) = reason, !lacksNetwork(for: asked) {
             replacementScans.reset()
         }
         // Identification first (#645): a scan now would save nothing, and one runs once it's done.
@@ -387,6 +387,10 @@ final class DeviceDiscoveryCoordinator {
             return false
         }
         switch decision {
+        case .replace(let profile) where lacksNetwork(for: profile):
+            // Refused before the running scan is stopped (#926).
+            Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): not connected to a local network")
+            return false
         case .ignore:
             let why = isScanning ? "a scan is already running" : "not connected to a local network"
             Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): \(why, privacy: .public)")
@@ -411,10 +415,20 @@ final class DeviceDiscoveryCoordinator {
         return true
     }
 
-    /// Whether a scan of `profile` (nil: the current network) has nothing to run on (#914, #926): no
-    /// local network, and the network wasn't added by hand.
+    /// The notice goes when a local network is back (#926). No scan starts by itself on the same one:
+    /// the network-change monitor reports only a different network.
+    func recheckLackedNetwork() {
+        if NetworkUtilities.hasLocalNetwork(localInterfaces()) { scanLackedNetwork = false }
+    }
+
+    /// Whether a scan of `profile` (nil: the current network) has nothing to run on (#914, #926): the
+    /// network was detected automatically, there is no local network, and its own interface isn't up
+    /// (a VPN's is, #915).
     private func lacksNetwork(for profile: NetworkProfile?) -> Bool {
-        (profile ?? networkProfile)?.discoveryMethod != .manual && !NetworkUtilities.hasLocalNetwork(localInterfaces())
+        let target = profile ?? networkProfile
+        let up = localInterfaces().filter { !$0.address.hasPrefix("169.254.") }
+        return (target?.discoveryMethod ?? .auto) == .auto && !NetworkUtilities.hasLocalNetwork(up)
+            && !up.contains { $0.name == target?.interfaceName }
     }
 
     func scanNetwork(_ profile: NetworkProfile, countsTowardReviewPrompt: Bool = true) {
