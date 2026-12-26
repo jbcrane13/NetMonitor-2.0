@@ -52,7 +52,8 @@ final class NetworkIntelViewModel {
         }
     }
 
-    private(set) var counts = ConnectionCounts()
+    /// Nil when unknown: netstat printed nothing, or has never been read (#855).
+    private(set) var counts: ConnectionCounts?
     private(set) var dnsLatencyMs: Double?
     private(set) var dnsResolver = "—"
     private(set) var recentEvents: [NetEvent] = []
@@ -78,8 +79,20 @@ final class NetworkIntelViewModel {
     }
 
     func update() async {
-        await updateConnections()
-        await measureDNS()
+        let dns = await measureDNS()
+        let netstat = await readNetstat()
+
+        // Nothing suspends from here on, so the readings and their events reach the card together (#855).
+        dnsLatencyMs = dns.latencyMs
+        dnsResolver = dns.resolver ?? dnsResolver
+        // Rows count whatever the exit code. A netstat that failed with none leaves the last counts.
+        if let netstat {
+            if !netstat.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                counts = Self.connectionCounts(netstat: netstat.stdout)
+            } else if netstat.exitCode == 0 {
+                counts = nil
+            }
+        }
 
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
@@ -89,12 +102,8 @@ final class NetworkIntelViewModel {
 
     // MARK: - Connections
 
-    private func updateConnections() async {
-        // A failed netstat leaves the last counts on the card.
-        guard let result = try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5) else {
-            return
-        }
-        counts = Self.connectionCounts(netstat: result.stdout)
+    private func readNetstat() async -> CommandOutput? {
+        try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5)
     }
 
     static func connectionCounts(netstat output: String) -> ConnectionCounts {
@@ -118,11 +127,11 @@ final class NetworkIntelViewModel {
 
     // MARK: - DNS
 
-    private func measureDNS() async {
-        if let line = resolverConfiguration()?.components(separatedBy: .newlines)
-            .first(where: { $0.hasPrefix("nameserver") }) {
-            dnsResolver = line.replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
-        }
+    /// The resolver, read just before the lookup, and the time the lookup took, or nil when it failed.
+    private func measureDNS() async -> (resolver: String?, latencyMs: Double?) {
+        let resolver = resolverConfiguration()?.components(separatedBy: .newlines)
+            .first(where: { $0.hasPrefix("nameserver") })?
+            .replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
 
         // Timed through dig: CFHostStartInfoResolution is synchronous and can hang indefinitely.
         let start = ContinuousClock.now
@@ -131,16 +140,16 @@ final class NetworkIntelViewModel {
             arguments: ["+time=2", "+tries=1", "+short", "apple.com"],
             timeout: 3
         )) != nil else {
-            dnsLatencyMs = nil
-            return
+            return (resolver, nil)
         }
         let elapsed = ContinuousClock.now - start
-        dnsLatencyMs = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        return (resolver, Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
     }
 
     // MARK: - Events
 
-    static func events(counts: ConnectionCounts, dnsLatencyMs: Double?, time: String) -> [NetEvent] {
+    static func events(counts known: ConnectionCounts?, dnsLatencyMs: Double?, time: String) -> [NetEvent] {
+        let counts = known ?? ConnectionCounts()
         var events: [NetEvent] = []
 
         if counts.established > 50 {
@@ -155,7 +164,9 @@ final class NetworkIntelViewModel {
             events.append(NetEvent(icon: "exclamationmark.circle", text: "DNS latency elevated: \(Int(ms))ms", time: time, severity: .warning))
         }
 
-        if events.isEmpty {
+        if known == nil {
+            events.append(NetEvent(icon: "questionmark.circle", text: "Connection counts unavailable", time: time, severity: .neutral))
+        } else if events.isEmpty {
             events.append(NetEvent(icon: "checkmark.shield", text: "All systems nominal", time: time, severity: .success))
         }
 
