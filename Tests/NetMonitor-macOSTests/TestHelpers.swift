@@ -1,7 +1,20 @@
 import AppKit
 import Foundation
+import SwiftData
 
 // MARK: - Shared Test Helpers
+
+/// Keeps the stores of pages the tests put in a window until the test host quits, as the app keeps its own.
+/// SwiftData can still be listening for a closed page when the next test saves, and a context holds its
+/// store only weakly. On macOS 26, a save after the store was gone stopped the whole test host (#900).
+@MainActor
+enum HostedPageStores {
+    private static var kept: [ModelContainer] = []
+
+    static func keep(_ store: ModelContainer) {
+        kept.append(store)
+    }
+}
 
 /// Creates a minimal valid PNG image data for testing.
 /// Used across multiple heatmap test suites to create floor plan image data.
