@@ -27,10 +27,6 @@ public struct ThirdPartyNotice: Identifiable, Sendable {
 
     public static let all = [
         ThirdPartyNotice(
-            id: "sentry-cocoa", name: "Sentry", version: "9.35.0", license: "MIT and third-party licenses",
-            copyright: "Copyright (c) 2015 Sentry", files: ["Sentry", "Sentry-ThirdParty"]
-        ),
-        ThirdPartyNotice(
             id: "zipfoundation", name: "ZIPFoundation", version: "0.9.21", license: "MIT License",
             copyright: "Copyright (c) 2017-2026 Thomas Zoechling (https://www.peakstep.com)", files: ["ZIPFoundation"]
         )

@@ -40,10 +40,6 @@ struct ThirdPartyNoticeTests {
         ("zipfoundation", [
             "Copyright (c) 2017-2026 Thomas Zoechling (https://www.peakstep.com)",
             "The above copyright notice and this permission notice shall be included"
-        ]),
-        ("sentry-cocoa", [
-            "Copyright (c) 2015 Sentry", "Copyright (c) 2012 Karl Stenerud", "Copyright (c) 2019 YANDEX LLC",
-            "Copyright (c) 2013, Facebook, Inc.", "APPLE PUBLIC SOURCE LICENSE"
         ])
     ])
     func theFullTextIsBundled(id: String, lines: [String]) throws {

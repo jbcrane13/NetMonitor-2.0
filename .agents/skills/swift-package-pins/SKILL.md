@@ -15,4 +15,6 @@ When reviewing or making a Swift package upgrade:
 
 ## Validation exercise
 
-Compare the two `sentry-cocoa` pins before accepting a package-only bump. A fixture with package version `9.30.0` and workspace version `9.10.0` must be reported as an app-version mismatch even when standalone package resolution succeeds. On 2026-10-06, `bash scripts/setup-worktree.sh` in a clean isolated worktree resolved the Xcode project to Sentry `9.10.0`, confirming the boundary described in [PR #369's review](https://github.com/jbcrane13/NetMonitor-2.0/pull/369#discussion_r4181664025). This is skill evidence, not a build or test result for the proposed dependency upgrade.
+For a dependency pinned to different versions in the package and workspace lockfiles, report the version each build would use, even when standalone package resolution succeeds. A package pin at `9.30.0` and a workspace pin at `9.10.0` are an app-version mismatch.
+
+On 2026-10-06, `bash scripts/setup-worktree.sh` in a clean isolated worktree resolved the Xcode project to Sentry `9.10.0`, confirming the boundary described in [PR #369's review](https://github.com/jbcrane13/NetMonitor-2.0/pull/369#discussion_r4181664025). The example package, `sentry-cocoa`, was removed in #661.

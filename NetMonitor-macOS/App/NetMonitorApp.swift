@@ -161,16 +161,6 @@ struct NetMonitorApp: App {
 
     @MainActor
     private func setupServices() async {
-        // Initialize Sentry error tracking
-        if !isUITesting,
-           let sentryDSN = ProcessInfo.processInfo.environment["SENTRY_DSN"],
-           !sentryDSN.isEmpty {
-            ObservabilityService.shared.configure(
-                dsn: sentryDSN,
-                environment: "production"
-            )
-        }
-
         let context = Self.sharedModelContainer.mainContext
 
         if isUITesting {
