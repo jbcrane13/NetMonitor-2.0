@@ -36,11 +36,11 @@ struct ProDeviceDetailView: View {
     @State private var wolAction = WakeOnLanAction()
 
     private let makeBonjourScanner: @MainActor () -> any BonjourDiscoveryServiceProtocol
+    var bonjourLookup = BonjourDetailLookup()
     var measureLatency: @MainActor (String) async throws -> ShellPingResult = { try await ShellPingService().ping(host: $0, count: 5, timeout: 3) }
     var lookupMaker: @MainActor (String) async -> String? = { await MACVendorLookupService().lookupVendorEnhanced(macAddress: $0) }
     var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
     var scanPorts: @MainActor (String) async -> [Int] = { await ProDeviceDetailView.probeOpenPorts(on: $0) }
-    @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
 
     // Enrichment loading states
@@ -59,6 +59,7 @@ struct ProDeviceDetailView: View {
     }
 
     var projection: DeviceProjection { DeviceGroupMembers.projection(of: device, rows: groupRows) }
+    static func displayedBonjourServices(for device: DeviceProjection) -> [String]? { device.current.discoveredServices }
 
     // MARK: - Body
 
@@ -449,7 +450,7 @@ private extension ProDeviceDetailView {
                     .foregroundStyle(MacTheme.Colors.labelTertiary)
             }
 
-            if !bonjourServices.isEmpty {
+            if let bonjourServices = Self.displayedBonjourServices(for: projection), !bonjourServices.isEmpty {
                 Divider().padding(.vertical, 2)
 
                 Text("BONJOUR SERVICES")
@@ -589,8 +590,6 @@ private extension ProDeviceDetailView {
     /// belongs to the interface it was measured on.
     func loadData() async {
         let currentMember = projection.current
-        // Seed immediately from persisted model so UI is never blank on open
-        bonjourServices = currentMember.discoveredServices ?? []
         // A running scan's latency is shown before it saves (#628).
         latencyHistory = (coordinator?.progressiveLatency[currentMember.id] ?? currentMember.lastLatency).map { [$0] } ?? []
 
@@ -690,31 +689,15 @@ private extension ProDeviceDetailView {
         let (currentMember, memberID, token) = probe
 
         let targetIP = currentMember.ipAddress
-        let targetHostname = currentMember.hostname ?? currentMember.resolvedHostname ?? ""
-        var found = Set(currentMember.discoveredServices ?? [])
-
+        let targetMAC = currentMember.macAddress
         let stream = bonjourScanner.discoveryStream(serviceType: nil)
-        let browseTask = Task {
-            for await service in stream {
-                let matchesIP = service.addresses.contains(targetIP)
-                let matchesHost = !targetHostname.isEmpty &&
-                    (service.hostName?.localizedCaseInsensitiveContains(targetHostname) == true ||
-                     targetHostname.localizedCaseInsensitiveContains(service.hostName ?? "") == true)
-                if matchesIP || matchesHost {
-                    let label = service.name.isEmpty ? service.type : "\(service.name) (\(service.type))"
-                    found.insert(label)
-                }
-            }
-        }
+        defer { bonjourScanner.stopDiscovery() }
 
         await bonjourScanner.browsersStarted()
-        try? await Task.sleep(for: .seconds(4))
-        browseTask.cancel()
-        bonjourScanner.stopDiscovery()
-
-        let services = found.sorted()
-        if !services.isEmpty, let row = rowToUpdate(memberID, startedWith: token) {
-            bonjourServices = services
+        let found = await bonjourLookup.labels(in: stream, for: targetIP)
+        if let row = rowToUpdate(memberID, startedWith: token, matching: (targetIP, targetMAC)), row.status == .online, wasSeenRecently(row) {
+            let services = found.union(row.discoveredServices ?? []).sorted()
+            guard !services.isEmpty else { return }
             row.discoveredServices = services
             try? modelContext.save()
         }
