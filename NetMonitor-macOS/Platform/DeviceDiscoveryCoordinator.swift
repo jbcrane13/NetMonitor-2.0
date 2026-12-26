@@ -45,6 +45,9 @@ final class DeviceDiscoveryCoordinator {
     /// (#449). Nil, the default, turns suggestions off: only the app passes one, so tests
     /// never reach the real model.
     let suggester: DeviceSuggester?
+    /// Whether the last scan the user asked for was refused for want of a local network (#926).
+    /// The scan controls say so until a scan starts.
+    private(set) var scanLackedNetwork = false
     /// The suggestion pass started by the last completed scan. Cancelled when a scan starts or
     /// stops and before rows are deleted, so it never writes to a deleted row.
     private(set) var suggestionTask: Task<Void, Never>?
@@ -212,6 +215,7 @@ final class DeviceDiscoveryCoordinator {
         cancelSuggestions()
         scanRun += 1
         let run = scanRun
+        scanLackedNetwork = false
         isScanning = true
         scanProgress = 0.0
         didMergeAtEnrichmentTransition = false
@@ -376,6 +380,12 @@ final class DeviceDiscoveryCoordinator {
         )
         let counts = reason.countsTowardReviewPrompt
         let name = reason.logLabel
+        // Refused before anything changes (#926): only a scan the user asked for says so.
+        if case .start(let profile) = decision, lacksNetwork(for: profile) {
+            Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): not connected to a local network")
+            if case .user = reason { scanLackedNetwork = true }
+            return false
+        }
         switch decision {
         case .ignore:
             let why = isScanning ? "a scan is already running" : "not connected to a local network"
@@ -399,6 +409,12 @@ final class DeviceDiscoveryCoordinator {
             scanNetwork(profile, countsTowardReviewPrompt: counts)
         }
         return true
+    }
+
+    /// Whether a scan of `profile` (nil: the current network) has nothing to run on (#914, #926): no
+    /// local network, and the network wasn't added by hand.
+    private func lacksNetwork(for profile: NetworkProfile?) -> Bool {
+        (profile ?? networkProfile)?.discoveryMethod != .manual && !NetworkUtilities.hasLocalNetwork(localInterfaces())
     }
 
     func scanNetwork(_ profile: NetworkProfile, countsTowardReviewPrompt: Bool = true) {
@@ -712,6 +728,7 @@ final class DeviceDiscoveryCoordinator {
 
     func makeScanContext() -> ScanContext? {
         if let profile = networkProfile {
+            guard !lacksNetwork(for: profile) else { return nil }
             let hosts = profile.network.hostAddresses(limit: Self.maxHostsPerScan)
             let localIP = NetworkUtilities.detectLocalIPAddress(interface: profile.interfaceName)
             return ScanContext(

@@ -155,6 +155,12 @@ struct NetworkDevicesPanel: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
+            if coordinator?.scanLackedNetwork == true {
+                NoLocalNetworkNotice(identifier: "networkDevicesPanel_label_noLocalNetwork")
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+
             // Which network is this? (#645): answered in the full Devices view.
             if let identity = coordinator?.identity {
                 NetworkIdentityBanner(identity: identity, screen: "dashboard", networkID: networkProfileID) { showFullDevicesView = true }
