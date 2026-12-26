@@ -1,3 +1,5 @@
+// swiftlint:disable file_length
+// Keep the connection, pairing, and heartbeat lifecycle together.
 import Foundation
 import NetMonitorCore
 import Network
@@ -52,6 +54,13 @@ final class MacConnectionService: MacConnectionServiceProtocol {
     private var connection: NWConnection?
     private let queue = DispatchQueue(label: "com.netmonitor.macconnection", qos: .userInitiated)
     private var heartbeatTask: Task<Void, Never>?
+    private var heartbeatStarted: ContinuousClock.Instant?
+    var heartbeatPause: @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(MacConnectionService.heartbeatInterval)) }
+    var heartbeatTime: @MainActor () -> (wall: Date, uptime: ContinuousClock.Instant) = { (Date(), .now) }
+    var sendContent: @MainActor (NWConnection, Data, NWConnection.SendCompletion) -> Void = { connection, data, completion in
+        connection.send(content: data, completion: completion)
+    }
+
     private var reconnectTask: Task<Void, Never>?
     private var frameDecoder = CompanionFrameDecoder()
     private var connectionGeneration = UUID()
@@ -227,6 +236,7 @@ extension MacConnectionService {
     private func tearDownLink() {
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        heartbeatStarted = nil
         connectedMacName = nil
         // The Mac's device list stays for display, but is no longer evidence of presence (#598).
         lastDeviceListReceivedAt = nil
@@ -452,12 +462,11 @@ extension MacConnectionService {
 extension MacConnectionService {
     private func startHeartbeat(generation: UUID) {
         heartbeatTask?.cancel()
-        heartbeatTask = Task { [weak self] in
+        heartbeatTask = Task { [weak self, heartbeatPause] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(Self.heartbeatInterval))
+                await heartbeatPause()
                 guard !Task.isCancelled, let self else { break }
-                await self.sendHeartbeat()
-                let stillAlive = self.checkLinkLiveness(generation: generation)
+                let stillAlive = self.tickHeartbeat(generation: generation)
                 if !stillAlive {
                     break
                 }
@@ -473,16 +482,23 @@ extension MacConnectionService {
         await sendMessage(message)
     }
 
-    /// Checks whether the companion link is still alive after a heartbeat send. If it has gone
-    /// stale (no inbound message within `heartbeatInterval * missedBeatsBeforeStale`), tears down
-    /// the connection so the existing `scheduleReconnect` path takes over. Returns whether the
-    /// heartbeat loop should keep running.
-    private func checkLinkLiveness(generation: UUID) -> Bool {
+    /// A tick checks both directions without waiting for the previous heartbeat to finish.
+    private func tickHeartbeat(generation: UUID) -> Bool {
         guard connectionGeneration == generation else { return false }
-        guard linkSession.isAlive(now: Date()) else {
-            Self.logger.warning("Companion link stale — no messages received recently, reconnecting")
+        let (wall, uptime) = heartbeatTime()
+        let staleAfter = linkSession.heartbeatInterval * Double(linkSession.missedBeatsBeforeStale)
+        guard linkSession.isAlive(now: wall), heartbeatStarted.map({ uptime - $0 < .seconds(staleAfter) }) ?? true else {
+            Self.logger.warning("Companion link stale — receive or heartbeat send timed out")
             connection?.cancel()
             return false
+        }
+        if heartbeatStarted == nil {
+            heartbeatStarted = uptime
+            Task {
+                guard connectionGeneration == generation, heartbeatStarted == uptime else { return }
+                await sendHeartbeat()
+                if connectionGeneration == generation, heartbeatStarted == uptime { heartbeatStarted = nil }
+            }
         }
         return true
     }
@@ -708,7 +724,7 @@ extension MacConnectionService {
         do {
             let data = try message.encodeLengthPrefixed()
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                conn.send(content: data, completion: .contentProcessed { error in
+                sendContent(conn, data, .contentProcessed { error in
                     if let error {
                         continuation.resume(throwing: error)
                     } else {
@@ -742,7 +758,7 @@ extension MacConnectionService {
         let batch = await frameDecoder.append(data)
         for message in batch.messages {
             handleLinkMessage(message)
-            linkSession.recordReceived(at: Date())
+            linkSession.recordReceived(at: heartbeatTime().wall)
         }
     }
 
