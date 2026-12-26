@@ -33,6 +33,16 @@ struct AcknowledgementsView: View {
                     description: "Data persistence framework for storing app data."
                 )
 
+                ForEach(ThirdPartyNotice.all) { notice in
+                    NavigationLink {
+                        LicenseTextView(notice: notice)
+                    } label: {
+                        AcknowledgementItem(name: notice.name, license: notice.license, description: notice.copyright)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("acknowledgements_item_\(notice.name.lowercased())")
+                }
+
                 Text("Special Thanks")
                     .font(.headline)
                     .foregroundStyle(Theme.Colors.textPrimary)
@@ -47,6 +57,29 @@ struct AcknowledgementsView: View {
         .navigationTitle("Acknowledgements")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("screen_acknowledgements")
+    }
+}
+
+/// A package's full licence notice (#716).
+private struct LicenseTextView: View {
+    let notice: ThirdPartyNotice
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(notice.paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                    Text(paragraph)
+                        .font(.caption)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding()
+        }
+        .themedBackground()
+        .navigationTitle(notice.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("screen_license_\(notice.id)")
     }
 }
 

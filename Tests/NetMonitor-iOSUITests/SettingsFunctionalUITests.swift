@@ -125,6 +125,10 @@ final class SettingsFunctionalUITests: IOSUITestCase {
         requireExists(app.navigationBars["Acknowledgements"], timeout: 5,
                       message: "Acknowledgements screen should appear after tapping link")
 
+        // #716: the packages the app ships are listed with their notices.
+        requireExists(ui("acknowledgements_item_zipfoundation"), timeout: 5,
+                      message: "ZIPFoundation's notice should be listed")
+
         // FUNCTIONAL: verify it has actual content beyond just the title
         let contentTexts = app.staticTexts.matching(
             NSPredicate(format: "label != '' AND label != 'Acknowledgements'")
