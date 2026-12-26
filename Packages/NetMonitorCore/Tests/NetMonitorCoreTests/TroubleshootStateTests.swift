@@ -669,6 +669,8 @@ extension TroubleshootStateTests {
     @Test(arguments: [
         ("The test showed 0.0% packet loss.", false),
         ("The test showed 0.00% packet loss.", false),
+        // Beside advice the decimal point still splits the sentence, so the first half is judged.
+        ("Packet loss was negligible at 0.0%, so check the router.", false),
         ("Packet loss to your router was 20.0%.", true)
     ])
     func aZeroPacketLossIsADenialEvenWhenTheReportHasAZero(answer: String, shown: Bool) async {
