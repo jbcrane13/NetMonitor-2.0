@@ -298,7 +298,7 @@ final class DeviceDetailViewModel {
 
     /// Discover Bonjour services at ``probeAddress``; they are saved on the member probed.
     func discoverServices() async {
-        guard let (device, deviceIP) = probedMember, let token = probeToken else { return }
+        guard !isDiscovering, let (device, deviceIP) = probedMember, let token = probeToken else { return }
         let rowID = device.id
         isDiscovering = true
         defer { isDiscovering = false }
@@ -321,6 +321,8 @@ final class DeviceDetailViewModel {
             collectedServices.append(service)
         }
         timeoutTask.cancel()
+        // A waiting or failed browse (Local Network refused) may have missed some: save nothing (#897).
+        guard bonjourService.isBrowseUsable else { return }
 
         // Phase 2: Resolve and match services (bounded concurrency)
         var discoveredServiceNames: [String] = []
