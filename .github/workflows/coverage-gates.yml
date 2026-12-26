@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   coverage:
     # macos-26 for an iOS 26 / macOS 26 SDK: the app uses iOS 26 APIs, and Xcode 16.4 on
@@ -14,6 +17,9 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      - name: Mark coverage job start
+        run: touch "$RUNNER_TEMP/coverage-start"
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -71,3 +77,25 @@ jobs:
             build/coverage/NetMonitor-macOS-coverage.json
             build/coverage/NetMonitorCore-coverage.json
             build/coverage/NetworkScanKit-coverage.json
+
+      - name: Wait for crash reports on failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          start="$RUNNER_TEMP/coverage-start"
+          deadline=$((SECONDS + 60))
+          until [[ -n "$(find "$reports" -maxdepth 1 -type f -name '*.ips' -newer "$start" -print -quit 2>/dev/null)" ]] ||
+            (( SECONDS >= deadline )); do
+            sleep 1
+          done
+
+      - name: Upload crash reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-crash-reports
+          path: ~/Library/Logs/DiagnosticReports/*.ips
+          retention-days: 7
+          if-no-files-found: ignore
