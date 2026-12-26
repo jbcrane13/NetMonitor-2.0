@@ -1,6 +1,5 @@
 import SwiftUI
 import CoreLocation
-import Network
 import UserNotifications
 
 struct OnboardingView: View {
@@ -123,8 +122,7 @@ private struct LocationAccessPage: View {
 // MARK: - Network Access Page
 
 private struct NetworkAccessPage: View {
-    // Retained so the Bonjour browse triggers and sustains the local network prompt
-    @State private var browser: NWBrowser?
+    @State private var prompt = LocalNetworkPrompt()
 
     var body: some View {
         OnboardingPageView(
@@ -136,17 +134,7 @@ private struct NetworkAccessPage: View {
                 label: "Allow Access",
                 accessibilityID: "onboarding_button_allowNetwork"
             ) {
-                // NWBrowser for Bonjour triggers the local network permission prompt
-                let nwBrowser = NWBrowser(
-                    for: .bonjour(type: "_netmon._tcp", domain: nil),
-                    using: .tcp
-                )
-                browser = nwBrowser
-                nwBrowser.start(queue: .global(qos: .userInitiated))
-                Task<Void, Never> {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    nwBrowser.cancel()
-                }
+                prompt.ask()
             }
         )
     }

@@ -10,17 +10,23 @@ import os
     private(set) var isBrowsing = false
     /// Told when the Bonjour browser fails.
     var onFailure: ((String) -> Void)?
+    /// Told once a browser's callback has been handled or ignored: tests wait for it.
+    var onCallback: (() -> Void)?
 
     /// Maps DiscoveredMac.id → NWEndpoint for connection lookups
     private var endpoints: [String: NWEndpoint] = [:]
-    private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "com.netmonitor.macbrowser", qos: .userInitiated)
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "MacBrowser")
-    /// Starts the Bonjour browser. Unit tests replace it, so they don't browse the real network.
-    private let startBrowser: @MainActor (NWBrowser, DispatchQueue) -> Void
+    /// What starts and cancels the Bonjour browser. Unit tests replace it, so they don't browse the real network.
+    private let makeBrowser: @MainActor (NWBrowser) -> any BonjourBrowsing
+    /// Starts and cancels browsers off the main actor: a start waits on the system's Bonjour service (#887).
+    private let lifecycle = BrowseLifecycle()
+    private var browse: BrowseHandle?
+    /// Counts stops, so a replaced or stopped browser's callbacks are ignored.
+    private var generation = 0
 
-    init(startBrowser: @escaping @MainActor (NWBrowser, DispatchQueue) -> Void = { $0.start(queue: $1) }) {
-        self.startBrowser = startBrowser
+    init(makeBrowser: @escaping @MainActor (NWBrowser) -> any BonjourBrowsing = { $0 }) {
+        self.makeBrowser = makeBrowser
     }
 
     func start() {
@@ -39,10 +45,12 @@ import os
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
         let newBrowser = NWBrowser(for: descriptor, using: parameters)
+        let generation = generation
 
         newBrowser.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                defer { self?.onCallback?() }
+                guard let self, self.generation == generation else { return }
                 switch state {
                 case .ready:
                     Self.logger.info("NWBrowser ready — scanning for \(CompanionLink.serviceType, privacy: .public)")
@@ -62,16 +70,20 @@ import os
         }
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor [weak self] in
-                self?.handle(results)
+                defer { self?.onCallback?() }
+                guard let self, self.generation == generation else { return }
+                self.handle(results)
             }
         }
-        startBrowser(newBrowser, queue)
-        browser = newBrowser
+        let made = makeBrowser(newBrowser)
+        let handle = BrowseHandle(BrowseSession(lifecycle: lifecycle))
+        handle.session.start([CompanionLink.serviceType], results: queue, make: { _ in made }, then: {})
+        browse = handle
     }
 
     func stop() {
-        browser?.cancel()
-        browser = nil
+        generation += 1
+        browse = nil
         isBrowsing = false
     }
 
