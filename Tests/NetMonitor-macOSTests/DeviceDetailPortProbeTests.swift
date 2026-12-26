@@ -346,6 +346,7 @@ struct ProDeviceDetailEnrichmentTests {
     ) throws -> Fixture {
         let stores = DeviceDiscoveryCoordinatorReconcileTests()
         let (container, context) = try stores.makeStore()
+        HostedPageStores.keep(container)
         let joinClock = NetworkJoinClock.forTests
         let coordinator = stores.makeCoordinator(context, clock: TestClock(.now), joinClock: joinClock)
         let row = LocalDevice(ipAddress: "192.0.2.30", macAddress: macAddress, status: status, lastLatency: lastLatency)
@@ -372,7 +373,7 @@ struct ProDeviceDetailEnrichmentTests {
     private func waitUntil(
         _ description: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + stallTolerance
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

@@ -447,7 +447,7 @@ extension BonjourBrowserOwnerTests {
             let window = showDetail(ProDeviceDetailView(device: row, makeBonjourScanner: { detailBrowser }), in: setup)
             defer { window.close() }
 
-            try await waitUntil("the detail starts its own browse") { detailBrowser.startedAt != nil }
+            try await waitUntil("the detail starts its own browse", timeout: stallTolerance) { detailBrowser.startedAt != nil }
             let started = try #require(detailBrowser.startedAt)
             try #require(detailBrowser.isDiscovering)
             #expect(setup.browser.isDiscovering)
@@ -487,6 +487,7 @@ extension BonjourBrowserOwnerTests {
         }
         detail.lookupMaker = { _ in nil }
         detail.lookupHostname = { _ in nil }
+        HostedPageStores.keep(setup.container)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false
         )
