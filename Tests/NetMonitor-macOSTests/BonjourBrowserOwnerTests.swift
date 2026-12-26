@@ -1,3 +1,4 @@
+import Testing
 import AppKit
 import Foundation
 import NetMonitorCore
@@ -5,7 +6,6 @@ import NetworkScanKit
 import SwiftData
 import SwiftUI
 import Synchronization
-import Testing
 @testable import NetMonitor_macOS
 
 /// #842: scans and identification probes share one Bonjour browser, and each stops only the browse
@@ -56,6 +56,8 @@ struct BonjourBrowserOwnerTests {
     final class Gate {
         private var isOpen = false
         private var waiter: CheckedContinuation<Void, Never>?
+
+        var isWaiting: Bool { waiter != nil }
 
         func wait() async {
             guard !isOpen else { return }
@@ -174,7 +176,11 @@ struct BonjourBrowserOwnerTests {
     }
 
     private func makeSetup(holding results: HeldResults?, finding service: BonjourServiceInfo?) throws -> Setup {
-        let (container, context) = try DeviceDiscoveryCoordinatorReconcileTests().makeStore()
+        // A grouped detail also hosts the Interfaces card's query for monitoring targets.
+        let schema = Schema([LocalDevice.self, NetworkTarget.self, TargetMeasurement.self])
+        let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let context = container.mainContext
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.168.1.10",
             network: NetworkUtilities.IPv4Network(
@@ -471,8 +477,53 @@ extension BonjourBrowserOwnerTests {
         }
     }
 
+    @Test func detailDisplaysTheCurrentInterfaceAfterTheOriginalBrowseSaves() async throws {
+        try await withSetup { setup in
+            let context = setup.coordinator.modelContext
+            let original = detailRow(in: setup)
+            original.deviceGroupID = UUID()
+            original.groupPrimaryID = original.id
+            let newer = LocalDevice(ipAddress: "127.0.0.10", macAddress: "", hostname: "other-interface.local")
+            newer.deviceGroupID = original.deviceGroupID
+            newer.groupPrimaryID = original.id
+            newer.lastSeen = original.lastSeen.addingTimeInterval(-60)
+            newer.openPorts = [443]
+            newer.discoveredServices = ["Other interface label"]
+            context.insert(newer)
+            try context.save()
+
+            let browser = DetailBrowserFixture()
+            let reply = Gate()
+            let window = showDetail(ProDeviceDetailView(device: original, makeBonjourScanner: { browser }), in: setup, holding: reply)
+            defer {
+                reply.open()
+                window.close()
+            }
+
+            try await waitUntil("the original interface's Bonjour resolve is held") { reply.isWaiting }
+            let before = DeviceGroupMembers.projection(of: original, rows: [original, newer])
+            #expect(before.current.id == original.id)
+            #expect(ProDeviceDetailView.displayedBonjourServices(for: before) == ["Zulu", "Alpha"])
+
+            newer.lastSeen = original.lastSeen.addingTimeInterval(1)
+            try context.save()
+            reply.open()
+            try await waitUntil("the original browse stopped after saving") { browser.stopCount == 1 }
+
+            let reader = ModelContext(setup.container)
+            let savedOriginal = try #require(reader.model(for: original.persistentModelID) as? LocalDevice)
+            let savedNewer = try #require(reader.model(for: newer.persistentModelID) as? LocalDevice)
+            #expect(savedOriginal.discoveredServices == ["Alpha", "Fixture Web (_http._tcp)", "Zulu"])
+            let after = DeviceGroupMembers.projection(of: savedOriginal, rows: [savedOriginal, savedNewer])
+            #expect(after.primary.id == original.id)
+            #expect(after.current.id == newer.id)
+            #expect(after.current.openPorts == [443])
+            #expect(ProDeviceDetailView.displayedBonjourServices(for: after) == ["Other interface label"])
+        }
+    }
+
     enum DetailBrowseCase: CaseIterable {
-        case recentlySeen, lastSeenSixteenMinutesAgo, heldBrowserStart
+        case recentlySeen, lastSeenSixteenMinutesAgo, heldBrowserStart, closesWhileStarting, listUpdatedDuringBrowse
         case offline, cached, closesWhileOnline, closesWhileOffline, closesWhileCached
 
         var status: DeviceStatus {
@@ -483,7 +534,7 @@ extension BonjourBrowserOwnerTests {
             }
         }
 
-        var closesEarly: Bool { [.closesWhileOnline, .closesWhileOffline, .closesWhileCached].contains(self) }
+        var closesEarly: Bool { [.closesWhileOnline, .closesWhileOffline, .closesWhileCached, .closesWhileStarting].contains(self) }
     }
 
     @Test(arguments: DetailBrowseCase.allCases)
@@ -498,9 +549,11 @@ extension BonjourBrowserOwnerTests {
             let browser = DetailBrowserFixture(services: [
                 BonjourService(name: "Fixture Web", type: "_http._tcp"),
                 BonjourService(name: "Unrelated", type: "_ssh._tcp", hostName: "fixture.local", addresses: ["127.0.0.10"])
-            ], holdStart: scenario == .heldBrowserStart)
-            let window = showDetail(ProDeviceDetailView(device: row, makeBonjourScanner: { browser }), in: setup)
+            ], holdStart: [.heldBrowserStart, .closesWhileStarting].contains(scenario))
+            let reply = scenario == .listUpdatedDuringBrowse ? Gate() : nil
+            let window = showDetail(ProDeviceDetailView(device: row, makeBonjourScanner: { browser }), in: setup, holding: reply)
             defer {
+                reply?.open()
                 browser.finishStarting()
                 window.close()
             }
@@ -514,19 +567,39 @@ extension BonjourBrowserOwnerTests {
                 #expect(browser.stopCount == 0, "the lookup window must not expire while the browser is starting")
                 browser.finishStarting()
             }
-            if scenario.closesEarly {
-                row.discoveredServices = ["Refreshed during browse"]
+            if scenario == .closesWhileStarting {
+                try await waitUntil("the page is waiting for browser start") { browser.isWaitingForStart }
+            }
+            if let reply {
+                try await waitUntil("the page is waiting for a Bonjour resolution") { reply.isWaiting }
+            }
+            let refreshedDuringBrowse = scenario == .closesWhileStarting
+                ? ["Zulu refreshed label", "Alpha refreshed label"] : ["Refreshed during browse"]
+            if scenario.closesEarly || scenario == .listUpdatedDuringBrowse {
+                row.discoveredServices = refreshedDuringBrowse
                 try setup.coordinator.modelContext.save()
+            }
+            if scenario.closesEarly {
                 window.contentView = nil
                 window.close()
             }
+            reply?.open()
             try await waitUntil("the detail stops browsing") { browser.stopCount == 1 }
+            #expect(!browser.isDiscovering)
 
             switch scenario {
             case .closesWhileOnline, .closesWhileOffline, .closesWhileCached:
-                #expect(row.discoveredServices == ["Refreshed during browse"])
+                #expect(row.discoveredServices == refreshedDuringBrowse)
+            case .closesWhileStarting:
+                let reader = ModelContext(setup.container)
+                let saved = try #require(reader.model(for: row.persistentModelID) as? LocalDevice)
+                #expect(saved.discoveredServices == refreshedDuringBrowse)
             case .recentlySeen, .heldBrowserStart:
                 #expect(row.discoveredServices == ["Alpha", "Fixture Web (_http._tcp)", "Zulu"])
+            case .listUpdatedDuringBrowse:
+                let reader = ModelContext(setup.container)
+                let saved = try #require(reader.model(for: row.persistentModelID) as? LocalDevice)
+                #expect(saved.discoveredServices == ["Fixture Web (_http._tcp)", "Refreshed during browse"])
             case .offline, .cached, .lastSeenSixteenMinutesAgo:
                 #expect(row.discoveredServices == ["Zulu", "Alpha"])
             }
@@ -544,7 +617,7 @@ extension BonjourBrowserOwnerTests {
         return row
     }
 
-    private func showDetail(_ detail: ProDeviceDetailView, in setup: Setup) -> NSWindow {
+    private func showDetail(_ detail: ProDeviceDetailView, in setup: Setup, holding reply: Gate? = nil) -> NSWindow {
         var detail = detail
         detail.measureLatency = { _ in
             ShellPingResult(transmitted: 5, received: 0, packetLoss: 100, minLatency: 0, avgLatency: 0, maxLatency: 0, stddevLatency: 0)
@@ -552,7 +625,9 @@ extension BonjourBrowserOwnerTests {
         detail.lookupMaker = { _ in nil }
         detail.lookupHostname = { _ in nil }
         detail.bonjourLookup.ipv4Addresses = { service in
-            service.name == "Fixture Web" ? ["127.0.0.1"] : service.addresses
+            guard service.name == "Fixture Web" else { return service.addresses }
+            await reply?.wait()
+            return ["127.0.0.1"]
         }
         HostedPageStores.keep(setup.container)
         let window = NSWindow(
@@ -586,6 +661,7 @@ private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
     private(set) var startedAt: ContinuousClock.Instant?
     private(set) var stoppedAt: ContinuousClock.Instant?
     private(set) var stopCount = 0
+    private(set) var isWaitingForStart = false
     private var continuation: AsyncStream<BonjourService>.Continuation?
 
     func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService> {
@@ -599,8 +675,15 @@ private final class DetailBrowserFixture: BonjourDiscoveryServiceProtocol {
     }
 
     func browsersStarted() async -> Bool {
-        await startGate?.wait()
-        return isDiscovering
+        guard let startGate else { return isDiscovering }
+        isWaitingForStart = true
+        await withTaskCancellationHandler {
+            await startGate.wait()
+        } onCancel: {
+            Task { @MainActor in startGate.open() }
+        }
+        isWaitingForStart = false
+        return isDiscovering && !Task.isCancelled
     }
 
     func finishStarting() {
