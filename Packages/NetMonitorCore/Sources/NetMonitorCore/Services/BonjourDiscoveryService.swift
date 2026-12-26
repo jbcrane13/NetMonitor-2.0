@@ -4,7 +4,7 @@ import NetworkScanKit
 import os
 
 /// One browser as the service drives it: an `NWBrowser` in the app.
-protocol BonjourBrowsing: Sendable {
+public protocol BonjourBrowsing: Sendable {
     func start(queue: DispatchQueue)
     func cancel()
 }
@@ -423,16 +423,16 @@ public final class BonjourDiscoveryService: BonjourDiscoveryServiceProtocol {
 /// One browse's browsers, started and cancelled on the control queue; `browsers` is touched only
 /// there. The flag is read before each start, so after a stop at most the start under way finishes,
 /// and the queued cancel ends it.
-private final class BrowseSession: @unchecked Sendable {
+public final class BrowseSession: @unchecked Sendable {
     private let control: DispatchQueue
     private let isStopped = OSAllocatedUnfairLock(initialState: false)
     private var browsers: [any BonjourBrowsing] = []
 
-    init(control: DispatchQueue) {
+    public init(control: DispatchQueue) {
         self.control = control
     }
 
-    func start(
+    public func start(
         _ types: [String], results: DispatchQueue,
         make: @escaping @Sendable (String) -> any BonjourBrowsing, then: @escaping @Sendable () -> Void
     ) {
@@ -457,10 +457,10 @@ private final class BrowseSession: @unchecked Sendable {
 }
 
 /// Stops its session when the service lets go of it.
-private final class BrowseHandle: Sendable {
-    let session: BrowseSession
+public final class BrowseHandle: Sendable {
+    public let session: BrowseSession
 
-    init(_ session: BrowseSession) {
+    public init(_ session: BrowseSession) {
         self.session = session
     }
 

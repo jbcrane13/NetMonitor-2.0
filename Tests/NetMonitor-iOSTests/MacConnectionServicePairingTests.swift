@@ -24,7 +24,10 @@ struct MacConnectionServicePairingTests {
             // the refusal a test waits for (#860).
             helloTimeout: .seconds(120),
             // Never started, so no test browses the real network.
-            browser: MacBrowser(startBrowser: { _, _ in onBrowse() })
+            browser: MacBrowser(makeBrowser: { _ in
+                onBrowse()
+                return IdleBrowser()
+            })
         )
         return (service, store)
     }
@@ -464,4 +467,9 @@ struct PhonePairingControllerTests {
         #expect(controller.state == .failed("Couldn't reach the Mac, or it didn't accept the code. Check the code and try again."))
         #expect(!controller.isActive)
     }
+}
+
+private struct IdleBrowser: BonjourBrowsing {
+    func start(queue _: DispatchQueue) {}
+    func cancel() {}
 }

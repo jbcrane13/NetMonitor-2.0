@@ -13,14 +13,14 @@ import os
 
     /// Maps DiscoveredMac.id → NWEndpoint for connection lookups
     private var endpoints: [String: NWEndpoint] = [:]
-    private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "com.netmonitor.macbrowser", qos: .userInitiated)
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.blakemiller.netmonitor", category: "MacBrowser")
-    /// Starts the Bonjour browser. Unit tests replace it, so they don't browse the real network.
-    private let startBrowser: @MainActor (NWBrowser, DispatchQueue) -> Void
+    /// What starts and cancels the Bonjour browser. Unit tests replace it, so they don't browse the real network.
+    private let makeBrowser: @MainActor (NWBrowser) -> any BonjourBrowsing
+    private var browsing: (any BonjourBrowsing)?
 
-    init(startBrowser: @escaping @MainActor (NWBrowser, DispatchQueue) -> Void = { $0.start(queue: $1) }) {
-        self.startBrowser = startBrowser
+    init(makeBrowser: @escaping @MainActor (NWBrowser) -> any BonjourBrowsing = { $0 }) {
+        self.makeBrowser = makeBrowser
     }
 
     func start() {
@@ -65,13 +65,14 @@ import os
                 self?.handle(results)
             }
         }
-        startBrowser(newBrowser, queue)
-        browser = newBrowser
+        let made = makeBrowser(newBrowser)
+        made.start(queue: queue)
+        browsing = made
     }
 
     func stop() {
-        browser?.cancel()
-        browser = nil
+        browsing?.cancel()
+        browsing = nil
         isBrowsing = false
     }
 
