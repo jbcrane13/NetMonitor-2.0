@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   coverage:
     # macos-26 for an iOS 26 / macOS 26 SDK: the app uses iOS 26 APIs, and Xcode 16.4 on
@@ -71,3 +74,12 @@ jobs:
             build/coverage/NetMonitor-macOS-coverage.json
             build/coverage/NetMonitorCore-coverage.json
             build/coverage/NetworkScanKit-coverage.json
+
+      - name: Upload crash reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-crash-reports
+          path: ~/Library/Logs/DiagnosticReports/*.ips
+          retention-days: 7
+          if-no-files-found: ignore
