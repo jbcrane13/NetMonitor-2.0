@@ -454,4 +454,18 @@ The `.prefix(while:)` trims the null terminator; `.map { UInt8(bitPattern:) }` r
 
 ---
 
+## ADR-023: Remove the Sentry integration
+
+**Date:** 2026-12-26
+**Status:** Accepted
+**Decision:** Remove Sentry from both apps and NetMonitorCore (#661). Remove the unused observability wrapper and startup hooks.
+
+**Context:** Blake decided on 2026-11-30 to drop the SDK. Both apps linked it, but neither shipped a configured DSN, so shipping it added binary size and dependency maintenance without providing crash reports.
+
+**Consequences:**
+- Both apps ship without the Sentry SDK. This change adds no telemetry or replacement crash-reporting service.
+- The package and workspace pins and the in-app third-party notices reflect the remaining dependencies.
+
+---
+
 *To add a new ADR: append with the next number, include date, status, decision, context, and consequences. Reference the GitHub issue if applicable.*
