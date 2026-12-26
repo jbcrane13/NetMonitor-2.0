@@ -393,6 +393,21 @@ struct TroubleshootStateTests {
         #expect(state.explanation == Self.answer)
     }
 
+    /// The report's own check reads "0.0%" as no denial (#698); the number check before it
+    /// refuses a zero the app never gave, so nothing reaches the screen.
+    @Test(arguments: [
+        ("The test showed 0.0% packet loss.", false),
+        ("Packet loss to your router was 20.0%.", true)
+    ])
+    func aZeroPacketLossAnswerIsNotShown(answer: String, shown: Bool) async {
+        let probes = MockTroubleshootProbes()
+        probes.pingTimes["192.168.1.1"] = Array(repeating: 4, count: 8)
+        let state = make(probes, insight: FixedAnswerInsightService(answer: answer))
+        await state.choose(.slowOrUnstableInternet)
+        #expect(state.findings.first?.kind == .gatewayLoss)
+        #expect(state.explanation == (shown ? answer : nil))
+    }
+
     @Test func anAnswerAboutTheWrongCauseIsDropped() async {
         let probes = MockTroubleshootProbes()
         probes.readings = [WiFiReading(rssi: -80, noise: -92)]
