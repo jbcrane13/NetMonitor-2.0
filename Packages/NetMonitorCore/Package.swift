@@ -34,7 +34,7 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation")
             ],
             path: "Sources/NetMonitorCore",
-            resources: [.copy("Resources/oui.tsv")],
+            resources: [.copy("Resources/Licenses"), .copy("Resources/oui.tsv")],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

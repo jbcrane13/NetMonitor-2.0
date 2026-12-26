@@ -15,6 +15,8 @@ struct GeneralSettingsView: View {
     @AppStorage("netmonitor.general.showInMenuBar") private var showInMenuBar = true
     @AppStorage("netmonitor.general.showInDock") private var showInDock = true
 
+    @State private var showsAcknowledgements = false
+
     var body: some View {
         Form {
             SwiftUI.Section {
@@ -75,6 +77,11 @@ struct GeneralSettingsView: View {
                     }
                     .accessibilityIdentifier("settings_button_writeReview")
                 }
+
+                Button("Acknowledgements…") {
+                    showsAcknowledgements = true
+                }
+                .accessibilityIdentifier("settings_button_acknowledgements")
             } header: {
                 Text("About")
             }
@@ -82,6 +89,9 @@ struct GeneralSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .navigationTitle("General")
+        .sheet(isPresented: $showsAcknowledgements) {
+            AcknowledgementsSheet()
+        }
     }
 
     private func updateLaunchAtLogin(_ enabled: Bool) {
