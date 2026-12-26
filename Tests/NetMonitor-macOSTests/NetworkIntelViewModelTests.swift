@@ -120,6 +120,18 @@ struct NetworkIntelViewModelTests {
         #expect(card.recentEvents.map(\.severity) == [.neutral])
     }
 
+    @MainActor private final class Reached {
+        var value = false
+    }
+
+    /// Bounded, so a command that is never reached fails the test instead of stalling the run.
+    private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     /// Holds one command until `hold` ends, and says when it got there.
     private struct HeldCommand: CommandRunning {
         let commands: MockCommandRunner
@@ -127,11 +139,11 @@ struct NetworkIntelViewModelTests {
         /// How long `dig` takes to answer.
         var digDelay = Duration.zero
         let hold: AsyncStream<Void>
-        let reached: AsyncStream<Void>.Continuation
+        let reached: Reached
 
         func run(_ executable: String, arguments: [String], timeout: TimeInterval) async throws -> CommandOutput {
             if executable == held {
-                reached.yield()
+                await MainActor.run { reached.value = true }
                 for await _ in hold {}
             }
             if executable == "/usr/bin/dig" {
@@ -142,20 +154,20 @@ struct NetworkIntelViewModelTests {
     }
 
     /// The tiles and the event change together, however long the DNS lookup takes (#855).
-    @Test func unknownCountsNeverShowBesideNominal() async {
+    @Test func unknownCountsNeverShowBesideNominal() async throws {
         let commands = runner(netstat: connections, digAnswers: false)
         let (hold, letGo) = AsyncStream<Void>.makeStream()
-        let (reached, reach) = AsyncStream<Void>.makeStream()
+        let reached = Reached()
+        defer { letGo.finish() }
         var current: any CommandRunning = commands
         let card = NetworkIntelViewModel(makeRunner: { current }, resolverConfiguration: { nil })
         await card.update()
 
         await commands.answer(netstat, with: MockCommandRunner.output(""))
-        current = HeldCommand(commands: commands, held: dig, hold: hold, reached: reach)
+        current = HeldCommand(commands: commands, held: dig, hold: hold, reached: reached)
         let refresh = Task { await card.update() }
-        for await _ in reached {
-            break
-        }
+        await waitUntil { reached.value }
+        try #require(reached.value)
 
         let saysUnknown = card.recentEvents.map(\.text) == ["Connection counts unavailable"]
         #expect((card.counts == nil) == saysUnknown)
@@ -166,22 +178,22 @@ struct NetworkIntelViewModelTests {
     }
 
     /// A raised DNS time never shows beside the older "nominal" while netstat is still running (#855).
-    @Test func aRaisedDNSTimeNeverShowsBesideNominal() async {
+    @Test func aRaisedDNSTimeNeverShowsBesideNominal() async throws {
         let commands = runner(netstat: connections, digAnswers: false)
         let (hold, letGo) = AsyncStream<Void>.makeStream()
-        let (reached, reach) = AsyncStream<Void>.makeStream()
+        let reached = Reached()
+        defer { letGo.finish() }
         var current: any CommandRunning = commands
         let card = NetworkIntelViewModel(makeRunner: { current }, resolverConfiguration: { nil })
         await card.update()
 
         await commands.answer(dig, with: MockCommandRunner.output("198.51.100.1\n"))
         current = HeldCommand(
-            commands: commands, held: netstat, digDelay: .milliseconds(80), hold: hold, reached: reach
+            commands: commands, held: netstat, digDelay: .milliseconds(80), hold: hold, reached: reached
         )
         let refresh = Task { await card.update() }
-        for await _ in reached {
-            break
-        }
+        await waitUntil { reached.value }
+        try #require(reached.value)
 
         let warns = card.recentEvents.contains { $0.text.hasPrefix("DNS latency elevated") }
         #expect(((card.dnsLatencyMs ?? 0) > 50) == warns)
@@ -214,17 +226,17 @@ struct NetworkIntelViewModelTests {
     }
 
     /// The card names the resolver that was timed, not one set while netstat ran (#855).
-    @Test func theResolverShownIsTheOneThatWasTimed() async {
+    @Test func theResolverShownIsTheOneThatWasTimed() async throws {
         let commands = runner(netstat: connections)
         let (hold, letGo) = AsyncStream<Void>.makeStream()
-        let (reached, reach) = AsyncStream<Void>.makeStream()
+        let reached = Reached()
+        defer { letGo.finish() }
         var configuration = "nameserver 192.0.2.1"
-        let held = HeldCommand(commands: commands, held: netstat, hold: hold, reached: reach)
+        let held = HeldCommand(commands: commands, held: netstat, hold: hold, reached: reached)
         let card = NetworkIntelViewModel(makeRunner: { held }, resolverConfiguration: { configuration })
         let refresh = Task { await card.update() }
-        for await _ in reached {
-            break
-        }
+        await waitUntil { reached.value }
+        try #require(reached.value)
 
         configuration = "nameserver 192.0.2.2"
         letGo.finish()
