@@ -190,6 +190,49 @@ struct NetworkIntelViewModelTests {
         #expect(card.recentEvents.contains { $0.text.hasPrefix("DNS latency elevated") })
     }
 
+    /// Rows count even when netstat exits with an error, as before.
+    @Test func rowsFromANetstatThatExitedWithAnErrorAreCounted() async {
+        let commands = runner()
+        await commands.answer(netstat, with: MockCommandRunner.output(connections, exitCode: 1))
+        let card = viewModel(commands, resolver: nil)
+
+        await card.update()
+
+        #expect(card.counts == .init(active: 6, established: 2, listening: 0, timeWait: 1))
+    }
+
+    /// Nothing printed and an error exit is a failure, not an empty table (#855).
+    @Test func aNetstatThatExitsWithAnErrorAndNoRowsKeepsTheLastCounts() async {
+        let commands = runner(netstat: connections)
+        let card = viewModel(commands, resolver: nil)
+        await card.update()
+
+        await commands.answer(netstat, with: MockCommandRunner.output("", exitCode: 1))
+        await card.update()
+
+        #expect(card.counts == .init(active: 6, established: 2, listening: 0, timeWait: 1))
+    }
+
+    /// The card names the resolver that was timed, not one set while netstat ran (#855).
+    @Test func theResolverShownIsTheOneThatWasTimed() async {
+        let commands = runner(netstat: connections)
+        let (hold, letGo) = AsyncStream<Void>.makeStream()
+        let (reached, reach) = AsyncStream<Void>.makeStream()
+        var configuration = "nameserver 192.0.2.1"
+        let held = HeldCommand(commands: commands, held: netstat, hold: hold, reached: reach)
+        let card = NetworkIntelViewModel(makeRunner: { held }, resolverConfiguration: { configuration })
+        let refresh = Task { await card.update() }
+        for await _ in reached {
+            break
+        }
+
+        configuration = "nameserver 192.0.2.2"
+        letGo.finish()
+        await refresh.value
+
+        #expect(card.dnsResolver == "192.0.2.1")
+    }
+
     /// Headers and no connections is a real zero.
     @Test func aNetstatWithNoConnectionsCountsZero() async {
         let card = viewModel(runner(netstat: "Active Internet connections\nProto Recv-Q Send-Q  Local Address\n", digAnswers: false), resolver: nil)

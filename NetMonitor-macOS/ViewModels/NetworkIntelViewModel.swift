@@ -79,19 +79,19 @@ final class NetworkIntelViewModel {
     }
 
     func update() async {
-        let latency = await measureDNS()
+        let dns = await measureDNS()
         let netstat = await readNetstat()
 
         // Nothing suspends from here on, so the readings and their events reach the card together (#855).
-        dnsLatencyMs = latency
-        if let line = resolverConfiguration()?.components(separatedBy: .newlines)
-            .first(where: { $0.hasPrefix("nameserver") }) {
-            dnsResolver = line.replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
-        }
-        // A failed netstat leaves the last counts on the card.
+        dnsLatencyMs = dns.latencyMs
+        dnsResolver = dns.resolver ?? dnsResolver
+        // Rows count whatever the exit code. A netstat that failed with none leaves the last counts.
         if let netstat {
-            let isEmpty = netstat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            counts = isEmpty ? nil : Self.connectionCounts(netstat: netstat)
+            if !netstat.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                counts = Self.connectionCounts(netstat: netstat.stdout)
+            } else if netstat.exitCode == 0 {
+                counts = nil
+            }
         }
 
         let formatter = DateFormatter()
@@ -102,8 +102,8 @@ final class NetworkIntelViewModel {
 
     // MARK: - Connections
 
-    private func readNetstat() async -> String? {
-        try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5).stdout
+    private func readNetstat() async -> CommandOutput? {
+        try? await makeRunner().run("/usr/sbin/netstat", arguments: ["-a", "-n", "-p", "tcp"], timeout: 5)
     }
 
     static func connectionCounts(netstat output: String) -> ConnectionCounts {
@@ -127,8 +127,12 @@ final class NetworkIntelViewModel {
 
     // MARK: - DNS
 
-    /// The time one lookup took, or nil when it failed.
-    private func measureDNS() async -> Double? {
+    /// The resolver, read just before the lookup, and the time the lookup took, or nil when it failed.
+    private func measureDNS() async -> (resolver: String?, latencyMs: Double?) {
+        let resolver = resolverConfiguration()?.components(separatedBy: .newlines)
+            .first(where: { $0.hasPrefix("nameserver") })?
+            .replacingOccurrences(of: "nameserver ", with: "").trimmingCharacters(in: .whitespaces)
+
         // Timed through dig: CFHostStartInfoResolution is synchronous and can hang indefinitely.
         let start = ContinuousClock.now
         guard await (try? makeRunner().run(
@@ -136,10 +140,10 @@ final class NetworkIntelViewModel {
             arguments: ["+time=2", "+tries=1", "+short", "apple.com"],
             timeout: 3
         )) != nil else {
-            return nil
+            return (resolver, nil)
         }
         let elapsed = ContinuousClock.now - start
-        return Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        return (resolver, Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
     }
 
     // MARK: - Events
