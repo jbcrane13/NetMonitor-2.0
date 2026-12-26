@@ -63,4 +63,16 @@ struct GatewayServiceTests {
 
         #expect(svc.latencyHistory.isEmpty)
     }
+
+    /// #783: an address the routing table didn't give is a guess.
+    @Test(arguments: [(String?.some("192.168.1.1"), false), (String?.some("192.168.1.254"), true), (String?.none, true)])
+    func detectGatewaySaysWhenItsAddressIsAGuess(routed: String?, assumed: Bool) async {
+        let svc = GatewayService(
+            pingService: MockPingService(), gatewayIPProvider: { "192.168.1.1" }, routedIPProvider: { routed }
+        )
+
+        await svc.detectGateway()
+
+        #expect(svc.gateway?.isAssumed == assumed)
+    }
 }

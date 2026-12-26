@@ -13,7 +13,8 @@ struct ToolsViewModelTests {
         dnsLookupService: MockDNSLookupService = MockDNSLookupService(),
         wakeOnLANService: MockWakeOnLANService = MockWakeOnLANService(),
         deviceDiscovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService(),
-        gatewayService: MockGatewayService = MockGatewayService()
+        gatewayService: MockGatewayService = MockGatewayService(),
+        activityLog: ToolActivityLog = .shared
     ) -> ToolsViewModel {
         ToolsViewModel(
             pingService: pingService,
@@ -21,7 +22,8 @@ struct ToolsViewModelTests {
             dnsLookupService: dnsLookupService,
             wakeOnLANService: wakeOnLANService,
             deviceDiscoveryService: deviceDiscovery,
-            gatewayService: gatewayService
+            gatewayService: gatewayService,
+            activityLog: activityLog
         )
     }
 
@@ -208,6 +210,29 @@ struct ToolsViewModelTests {
         await vm.pingGateway()
         #expect(vm.lastGatewayResult != nil)
         #expect(vm.lastGatewayResult?.contains("192.168.1.1") == true)
+    }
+
+    /// #783: each outcome is reported as what it is, on screen and in Recent Activity.
+    @Test(arguments: [
+        (GatewayInfo(ipAddress: "192.168.1.1", latency: 4), "192.168.1.1 • 4 ms", "4 ms", true),
+        (GatewayInfo(ipAddress: "192.168.1.1"), "192.168.1.1 • No reply", "No reply", false),
+        (
+            GatewayInfo(ipAddress: "192.168.1.1", latency: 4, isAssumed: true),
+            "192.168.1.1 (guessed) • 4 ms", "4 ms (guessed gateway)", true
+        ),
+        (
+            GatewayInfo(ipAddress: "192.168.1.1", isAssumed: true),
+            "192.168.1.1 (guessed) • No reply", "No reply (guessed gateway)", false
+        )
+    ])
+    func pingGatewayReportsTheOutcome(gateway: GatewayInfo, shown: String, logged: String, success: Bool) async {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = gateway
+        let vm = makeVM(gatewayService: gatewayService, activityLog: ToolActivityLog())
+        await vm.pingGateway()
+        #expect(vm.lastGatewayResult == shown)
+        #expect(vm.recentResults.map(\.result) == [logged])
+        #expect(vm.recentResults.map(\.success) == [success])
     }
 
     @Test func pingGatewaySetsNoGatewayMessageWhenNoneFound() async {
