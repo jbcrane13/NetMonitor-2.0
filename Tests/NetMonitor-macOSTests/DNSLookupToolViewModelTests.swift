@@ -1,3 +1,4 @@
+import Foundation
 import NetMonitorCore
 import Testing
 @testable import NetMonitor_macOS
@@ -115,5 +116,48 @@ struct DNSLookupToolViewModelTests {
         await tool.lookup(hostname: "example.com", recordType: .a)?.value
 
         #expect(tool.results == ["192.0.2.1"])
+    }
+
+    // MARK: - A dismissed lookup writes nothing (#856)
+
+    @Test(arguments: [true, false])
+    func aDismissedLookupLeavesTheStateAlone(succeeds: Bool) async {
+        let held = HeldRunner(output: succeeds ? MockCommandRunner.output("192.0.2.1\n") : nil)
+        let tool = DNSLookupToolViewModel(makeRunner: { held })
+        let task = tool.lookup(hostname: "example.com", recordType: .a)
+
+        tool.cancel()
+        await held.deliver()
+        await task?.value
+
+        #expect(tool.results.isEmpty)
+        #expect(tool.errorMessage == nil)
+        #expect(!tool.isRunning)
+    }
+}
+
+/// Holds its answer until `deliver()`, whether or not the caller was cancelled: the runner
+/// has already decided on a result by the time the view is dismissed. Nil output throws.
+private actor HeldRunner: CommandRunning {
+    private let output: CommandOutput?
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var delivered = false
+
+    init(output: CommandOutput?) {
+        self.output = output
+    }
+
+    func run(_ executable: String, arguments _: [String], timeout _: TimeInterval) async throws -> CommandOutput {
+        if !delivered {
+            await withCheckedContinuation { waiter = $0 }
+        }
+        guard let output else { throw ToolError.commandNotFound(executable) }
+        return output
+    }
+
+    func deliver() {
+        delivered = true
+        waiter?.resume()
+        waiter = nil
     }
 }

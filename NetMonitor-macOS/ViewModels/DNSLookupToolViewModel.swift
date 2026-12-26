@@ -45,6 +45,8 @@ final class DNSLookupToolViewModel {
                     arguments: ["+short", recordType.rawValue, hostname],
                     timeout: 10
                 )
+                // A lookup dismissed after the runner settled its result writes nothing (#856).
+                guard !Task.isCancelled else { return }
                 let lines = output.stdout
                     .components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -58,6 +60,7 @@ final class DNSLookupToolViewModel {
                     results = lines
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
             isRunning = false
@@ -68,6 +71,7 @@ final class DNSLookupToolViewModel {
     func cancel() {
         lookupTask?.cancel()
         lookupTask = nil
+        isRunning = false
     }
 
     func clear() {
