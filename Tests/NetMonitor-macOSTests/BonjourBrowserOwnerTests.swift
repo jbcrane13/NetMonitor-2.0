@@ -481,6 +481,12 @@ extension BonjourBrowserOwnerTests {
     }
 
     private func showDetail(_ detail: ProDeviceDetailView, in setup: Setup) -> NSWindow {
+        var detail = detail
+        detail.measureLatency = { _ in
+            ShellPingResult(transmitted: 5, received: 0, packetLoss: 100, minLatency: 0, avgLatency: 0, maxLatency: 0, stddevLatency: 0)
+        }
+        detail.lookupMaker = { _ in nil }
+        detail.lookupHostname = { _ in nil }
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false
         )

@@ -36,6 +36,9 @@ struct ProDeviceDetailView: View {
     @State private var wolAction = WakeOnLanAction()
 
     private let makeBonjourScanner: @MainActor () -> any BonjourDiscoveryServiceProtocol
+    var measureLatency: @MainActor (String) async throws -> ShellPingResult = { try await ShellPingService().ping(host: $0, count: 5, timeout: 3) }
+    var lookupMaker: @MainActor (String) async -> String? = { await MACVendorLookupService().lookupVendorEnhanced(macAddress: $0) }
+    var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
     @State private var bonjourServices: [String] = []
     @State private var latencyHistory: [Double] = []
 
@@ -590,10 +593,10 @@ private extension ProDeviceDetailView {
         latencyHistory = (coordinator?.progressiveLatency[currentMember.id] ?? currentMember.lastLatency).map { [$0] } ?? []
 
         // Run all enrichment in parallel
-        async let _ = enrichLatency()
-        async let _ = enrichVendor()
-        async let _ = enrichHostname()
+        async let latency: Void = enrichLatency()
+        async let maker: Void = enrichVendor()
         async let _ = enrichPorts()
+        _ = await (enrichHostname(), latency, maker)
     }
 
     // MARK: - Live Enrichment
@@ -608,41 +611,40 @@ private extension ProDeviceDetailView {
 
     /// The row a probe started on, to save its result: only if it still exists and its token is
     /// still current (#628), checked in the block that writes it.
-    private func rowToUpdate(_ id: UUID, startedWith token: JoinToken) -> LocalDevice? {
+    private func rowToUpdate(_ id: UUID, startedWith token: JoinToken, matching address: (ip: String, mac: String)? = nil) -> LocalDevice? {
         guard coordinator?.mayWrite(token) == true else { return nil }
         var descriptor = FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
-        return (try? modelContext.fetch(descriptor))?.first
+        return (try? modelContext.fetch(descriptor))?.first { row in
+            guard let address else { return true }
+            return !Task.isCancelled && row.networkProfileID == token.networkID && (row.ipAddress, row.macAddress) == address
+        }
     }
 
     private func enrichLatency() async {
         guard let probe = startProbe() else { return }
-        let (currentMember, memberID, token) = probe
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingLatency = true
         defer { isLoadingLatency = false }
 
-        let pingService = ShellPingService()
-        guard let result = try? await pingService.ping(host: currentMember.ipAddress, count: 5, timeout: 3),
-              result.isReachable, let row = rowToUpdate(memberID, startedWith: token) else { return }
+        guard let result = try? await measureLatency(address.ip), result.isReachable,
+              let row = rowToUpdate(memberID, startedWith: token, matching: address), row.status == .online else { return }
 
-        let samples = [result.minLatency, result.avgLatency, result.maxLatency]
-            .filter { $0 > 0 }
-        latencyHistory = samples
+        latencyHistory = [result.minLatency, result.avgLatency, result.maxLatency].filter { $0 > 0 }
 
-        row.updateLatency(result.avgLatency)
+        row.lastLatency = result.avgLatency
+        row.appendLatencySample(result.avgLatency)
         try? modelContext.save()
     }
 
     private func enrichVendor() async {
-        guard let probe = startProbe(), !probe.member.macAddress.isEmpty,
-              probe.member.vendor == nil || probe.member.vendor?.isEmpty == true else { return }
-        let (currentMember, memberID, token) = probe
+        guard let probe = startProbe(), !probe.member.macAddress.isEmpty, probe.member.vendor?.isEmpty != false else { return }
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingVendor = true
         defer { isLoadingVendor = false }
 
-        let service = MACVendorLookupService()
-        if let vendor = await service.lookupVendorEnhanced(macAddress: currentMember.macAddress),
-           let row = rowToUpdate(memberID, startedWith: token) {
+        if let vendor = await lookupMaker(address.mac),
+           let row = rowToUpdate(memberID, startedWith: token, matching: address), row.vendor?.isEmpty != false {
             row.vendor = vendor
             try? modelContext.save()
         }
@@ -650,13 +652,12 @@ private extension ProDeviceDetailView {
 
     private func enrichHostname() async {
         guard let probe = startProbe(), probe.member.hostname == nil || probe.member.hostname?.isEmpty == true else { return }
-        let (currentMember, memberID, token) = probe
+        let (memberID, token, address) = (probe.id, probe.token, (ip: probe.member.ipAddress, mac: probe.member.macAddress))
         isLoadingHostname = true
         defer { isLoadingHostname = false }
 
-        let resolver = ShellDeviceNameResolver()
-        if let name = await resolver.resolveName(for: currentMember.ipAddress),
-           let row = rowToUpdate(memberID, startedWith: token) {
+        if let name = await lookupHostname(address.ip), let row = rowToUpdate(memberID, startedWith: token, matching: address),
+           row.status == .online, row.hostname?.isEmpty != false, Date().timeIntervalSince(row.lastSeen) <= DeviceGracePolicy().interval {
             row.hostname = name
             try? modelContext.save()
         }
