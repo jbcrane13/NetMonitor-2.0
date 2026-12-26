@@ -120,11 +120,12 @@ struct WiFiHeatmapViewModelSaveLoadTests {
         #expect(pending == nil)
         #expect(vm.surveyProject?.name == "Twice")
 
-        // The user works on, then opens the same file again: it is handled again.
+        // The user works on, then opens the same file again and doesn't save (#680): it is handled again.
         vm.measurementPoints = []
         pending = url
         vm.openPendingFile(&pending)
         #expect(pending == nil)
+        vm.answerReplacement(replace: true)
         #expect(vm.measurementPoints.map(\.rssi) == [-55])
 
         // Nothing pending: nothing reloads from disk.

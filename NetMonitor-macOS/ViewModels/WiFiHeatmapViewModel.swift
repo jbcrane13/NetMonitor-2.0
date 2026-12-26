@@ -54,6 +54,19 @@ final class WiFiHeatmapViewModel {
     var showPhotoPicker: Bool = false
     var isHeatmapGenerated: Bool = false
 
+    /// The survey as last written, opened or imported.
+    private var savedSurvey: SurveyProject?
+    /// Opens what the user picked, once they answer for the survey's unsaved work. `file` is nil for a photo.
+    private(set) var waitingReplacement: (file: URL?, open: @MainActor () throws -> Void)?
+    /// Counts what the user asked to open: the newest wins.
+    private(set) var requestNumber = 0
+    /// Whether the project's save panel is up. What arrives waits for it, even when nothing is unsaved.
+    var isSaving = false { didSet { openIfNothingUnsaved() } }
+    /// Counts the surveys shown: a measurement or render that ends under a later one is dropped.
+    private var surveyNumber = 0
+    /// The heatmap being drawn.
+    private(set) var renderTask: Task<Void, Never>?
+
     // MARK: - Advisor (#455)
 
     /// The advisor in the Analyze sidebar: key points about the finished survey and the
@@ -81,14 +94,13 @@ final class WiFiHeatmapViewModel {
         setupEngine()
         // A UI test's finished survey opens on the Analyze sidebar, where the advisor shows (#455).
         if let seededSurvey {
-            state.setProject(seededSurvey)
+            try? replaceSurvey(with: seededSurvey)
             sidebarMode = .analyze
             generateHeatmap()
         }
     }
 
-    private func setupEngine() {
-        let wifiService = MacWiFiInfoService()
+    func setupEngine(wifiService: any WiFiInfoServiceProtocol = MacWiFiInfoService()) {
         let speedService = SpeedTestService()
         let pingService = PingService()
         wifiEngine = WiFiMeasurementEngine(
@@ -272,6 +284,7 @@ final class WiFiHeatmapViewModel {
 
     func takeMeasurement(at normalizedPoint: CGPoint) async {
         guard state.surveyProject != nil, !state.isMeasuring else { return }
+        let measured = surveyNumber
         state.isMeasuring = true
         state.pendingMeasurementLocation = normalizedPoint
         defer {
@@ -292,6 +305,7 @@ final class WiFiHeatmapViewModel {
             ) ?? MeasurementPoint(floorPlanX: normalizedPoint.x, floorPlanY: normalizedPoint.y, rssiUnavailable: true)
         }
 
+        guard measured == surveyNumber else { return }
         state.recordMeasurement(point)
     }
 
@@ -309,14 +323,16 @@ final class WiFiHeatmapViewModel {
         let localRenderer = HeatmapRenderer(configuration: config)
         let visualization = state.selectedVisualization
         let scheme = state.selectedColorScheme
+        let rendered = surveyNumber
 
-        Task.detached {
+        renderTask = Task.detached {
             let image = localRenderer.render(
                 points: pointsToRender,
                 visualization: visualization,
                 colorScheme: scheme
             )
             await MainActor.run { [weak self] in
+                guard self?.surveyNumber == rendered else { return }
                 self?.heatmapCGImage = image
                 self?.isHeatmapGenerated = true
             }
@@ -345,9 +361,7 @@ final class WiFiHeatmapViewModel {
             name: url.deletingPathExtension().lastPathComponent,
             floorPlan: floorPlan
         )
-        state.setProject(project)
-        heatmapCGImage = nil
-        isHeatmapGenerated = false
+        try replaceSurvey(with: project)
     }
 
     func importFloorPlan(imageData: Data, name: String) throws {
@@ -366,9 +380,7 @@ final class WiFiHeatmapViewModel {
         )
 
         let project = SurveyProject(name: name, floorPlan: floorPlan)
-        state.setProject(project)
-        heatmapCGImage = nil
-        isHeatmapGenerated = false
+        try replaceSurvey(with: project)
     }
 
     // MARK: - Blueprint Import
@@ -397,12 +409,9 @@ final class WiFiHeatmapViewModel {
         // floorPlanFromBlueprint doesn't stamp calibrationPoints onto the
         // FloorPlan, so state.setProject would treat this as needing
         // calibration. Force the calibrated path explicitly.
-        state.setProject(project)
+        try replaceSurvey(with: project)
         state.isCalibrated = true
         state.isCalibrating = false
-
-        heatmapCGImage = nil
-        isHeatmapGenerated = false
     }
 
     // MARK: - Calibration
@@ -447,17 +456,21 @@ final class WiFiHeatmapViewModel {
 
     // MARK: - Project Save/Load
 
-    func saveProject(to url: URL) throws {
-        guard var project = state.surveyProject else { return }
-        project.measurementPoints = state.measurementPoints
+    func saveProject(to url: URL, arriving: URL? = nil) throws {
+        guard let project = currentSurvey else { return }
+        let opening = [waitingReplacement?.file, arriving].compactMap { $0?.resolvingSymlinksInPath().path }
+        if opening.contains(where: { $0.caseInsensitiveCompare(url.resolvingSymlinksInPath().path) == .orderedSame }) {
+            throw HeatmapError.savingOverFileBeingOpened
+        }
         let manager = ProjectSaveLoadManager()
         try manager.save(project: project, to: url)
+        savedSurvey = project
     }
 
     func loadProject(from url: URL) throws {
         let manager = ProjectSaveLoadManager()
         let project = try manager.load(from: url)
-        state.setProject(project)
+        try replaceSurvey(with: project)
         if !state.measurementPoints.isEmpty {
             generateHeatmap()
         }
@@ -482,17 +495,79 @@ extension WiFiHeatmapViewModel {
     func openPendingFile(_ pending: inout URL?) {
         guard let url = pending else { return }
         pending = nil
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
+        open(url, with: openFile)
+    }
+}
+
+// MARK: - Replacing the survey (#680)
+
+extension WiFiHeatmapViewModel {
+    private var currentSurvey: SurveyProject? {
+        var survey = state.surveyProject
+        survey?.measurementPoints = state.measurementPoints
+        return survey
+    }
+
+    /// Whether the survey differs from its file, or from the floor plan it started as.
+    var hasUnsavedChanges: Bool { currentSurvey != savedSurvey }
+
+    /// Opens `url` in place of the survey. The file is read only then, so it may have gone by the answer.
+    func open(_ url: URL, with load: @escaping @MainActor (URL) throws -> Void) {
+        replaceAfterAsking(file: url) {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
+            try load(url)
         }
+    }
+
+    /// A photo loads slowly. It counts as asked for when picked, so anything asked for since wins.
+    func importPhoto(_ load: @MainActor () async throws -> Data?) async {
+        requestNumber += 1
+        let picked = requestNumber
+        waitingReplacement = nil
+        guard let data = try? await load(), picked == requestNumber else { return }
+        replaceAfterAsking { try self.importFloorPlan(imageData: data, name: "Photo Import") }
+    }
+
+    /// Runs `replacement` now, or after the user's answer when the survey has unsaved work.
+    private func replaceAfterAsking(file: URL? = nil, _ replacement: @escaping @MainActor () throws -> Void) {
+        requestNumber += 1
+        waitingReplacement = (file, replacement)
+        openIfNothingUnsaved()
+    }
+
+    private func openIfNothingUnsaved() {
+        if !isSaving, errorMessage == nil, !hasUnsavedChanges { answerReplacement(replace: true) }
+    }
+
+    /// A replacement that fails to load reports the error and leaves the survey alone.
+    func answerReplacement(replace: Bool) {
+        let replacement = waitingReplacement?.open
+        waitingReplacement = nil
+        guard replace else { return }
         do {
-            try openFile(from: url)
+            try replacement?()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func replaceSurvey(with project: SurveyProject) throws {
+        guard NSImage(data: project.floorPlan.imageData)?.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil
+        else { throw HeatmapError.invalidImage }
+        surveyNumber += 1
+        // Not `stopSurvey()`, which renders the old survey's heatmap.
+        state.isSurveying = false
+        stopContinuousScanTimer()
+        state.pendingMeasurementLocation = nil
+        state.setProject(project)
+        savedSurvey = project
+        heatmapCGImage = nil
+        isHeatmapGenerated = false
     }
 }
 
@@ -502,12 +577,14 @@ enum HeatmapError: Error, LocalizedError {
     case invalidImage
     case noFloorPlan
     case saveFailed
+    case savingOverFileBeingOpened
 
     var errorDescription: String? {
         switch self {
         case .invalidImage: "Invalid image format"
         case .noFloorPlan: "No floor plan loaded"
         case .saveFailed: "Failed to save project"
+        case .savingOverFileBeingOpened: "That's the file you're opening. Save this survey under another name."
         }
     }
 }
