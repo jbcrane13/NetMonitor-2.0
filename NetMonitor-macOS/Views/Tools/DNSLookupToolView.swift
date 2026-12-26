@@ -12,8 +12,10 @@ struct DNSLookupToolView: View {
     @Environment(\.appAccentColor) private var accentColor
     @State private var hostname = ""
     @State private var recordType: DNSRecordType = .a
-    @State private var viewModel = DNSLookupToolViewModel()
+    @State private var viewModel: DNSLookupToolViewModel
     @AppStorage("netmonitor.lastUsedTarget") private var lastUsedTarget: String = ""
+
+    init(viewModel: DNSLookupToolViewModel = .init()) { _viewModel = State(initialValue: viewModel) }
 
     var body: some View {
         ToolSheetContainer(
@@ -84,6 +86,7 @@ struct DNSLookupToolView: View {
                         Text(error)
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.red)
+                            .accessibilityIdentifier("dns_label_error")
                     }
                 }
             }

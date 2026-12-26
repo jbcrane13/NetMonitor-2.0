@@ -19,12 +19,13 @@ struct DNSLookupToolViewModelTests {
     }
 
     @Test func asksDigForTheTypeAndListsItsLines() async {
-        let commands = commands(answering: "  10 mail.example.com. \n\n20 backup.example.com.\n")
+        let commands = commands(answering: "  example.com.\t60\tIN\tMX\t10 mail.example.com. \n\nexample.com.\t60\tIN\tMX\t20 backup.example.com.\n")
         let tool = viewModel(commands)
 
         await tool.lookup(hostname: "example.com", recordType: .mx)?.value
 
-        let call = MockCommandRunner.Call(executable: dig, arguments: ["+short", "MX", "example.com"], timeout: 10)
+        let format = ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline", "+noqr"]
+        let call = MockCommandRunner.Call(executable: dig, arguments: format + ["MX", "example.com"], timeout: 10)
         #expect(await commands.calls == [call])
         #expect(tool.results == ["10 mail.example.com.", "20 backup.example.com."])
         #expect(tool.errorMessage == nil)
