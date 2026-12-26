@@ -115,8 +115,8 @@ struct MacConnectionHeartbeatTests {
             mac.stop()
         }
 
-        func holdFirstHeartbeat() async throws {
-            try await clock.tick()
+        func holdFirstHeartbeat(after seconds: Int = 0) async throws {
+            try await clock.tick(after: seconds)
             await waitUntil({ transport.heartbeatCount == 1 }, timeout: stallTolerance)
             try #require(transport.pending.count == 1)
         }
@@ -172,7 +172,9 @@ struct MacConnectionHeartbeatTests {
     func heldHeartbeatExpires(_ inbound: Inbound) async throws {
         let fixture = try await connected()
         defer { fixture.finish() }
-        try await fixture.holdFirstHeartbeat()
+        // On a silent link, the send starts one interval after the last inbound frame.
+        try await fixture.holdFirstHeartbeat(after: inbound == .silent ? 15 : 0)
+        let sendStartedAt = fixture.clock.uptime
 
         if inbound == .active {
             fixture.clock.wall.addTimeInterval(44)
@@ -180,7 +182,10 @@ struct MacConnectionHeartbeatTests {
             fixture.clock.wall.addTimeInterval(-44)
         }
         let triesBefore = fixture.service.linkSessionForTesting.reconnectAttempt
-        try await fixture.clock.tick(after: 45)
+        try await fixture.clock.tick(after: inbound == .silent ? 30 : 45)
+        if inbound == .silent {
+            #expect(fixture.clock.uptime - sendStartedAt == .seconds(30))
+        }
         await waitUntil({
             fixture.transport.pendingConnectionsCancelled && fixture.service.linkSessionForTesting.reconnectAttempt > triesBefore
         }, timeout: stallTolerance)
@@ -200,9 +205,20 @@ struct MacConnectionHeartbeatTests {
         #expect(fixture.clock.pauseCount > pauses)
         #expect(fixture.service.connectionState.isConnected)
         #expect(fixture.transport.heartbeatCount == 1)
-        #expect(fixture.transport.pending.count == 1)
-        try #require(!fixture.transport.pending.isEmpty)
-        fixture.transport.pending.removeFirst().completion(nil)
+        try #require(fixture.transport.pending.count == 1)
+        let first = fixture.transport.pending.removeFirst()
+        first.completion(nil)
+        // Let the resumed send process its completion on the main queue before the next tick.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        try await fixture.clock.tick(after: 15)
+        await waitUntil({ fixture.transport.heartbeatCount == 2 }, timeout: stallTolerance)
+        #expect(fixture.transport.heartbeatCount == 2)
+        let second = try #require(fixture.transport.pending.first)
+        #expect(second.connection === first.connection)
+        #expect(fixture.service.connectionState.isConnected)
     }
 
     @Test("Teardown releases held scan and refresh sends, and an old heartbeat cannot clear the new link's send")

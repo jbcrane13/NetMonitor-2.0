@@ -1,3 +1,5 @@
+// swiftlint:disable file_length
+// Keep the connection, pairing, and heartbeat lifecycle together.
 import Foundation
 import NetMonitorCore
 import Network
