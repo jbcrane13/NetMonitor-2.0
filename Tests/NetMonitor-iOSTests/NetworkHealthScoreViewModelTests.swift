@@ -30,14 +30,19 @@ private final class MockNetworkHealthScoreService: NetworkHealthScoreServiceProt
     }
 }
 
-/// Holds every calculation until `release()`.
+/// Holds every calculation until `release()`, and notes a cancelled one.
 private final class HeldNetworkHealthScoreService: NetworkHealthScoreServiceProtocol, Sendable {
     private struct State {
+        var calculateCallCount = 0
+        var wasCancelled = false
         var isReleased = false
         var waiting: [CheckedContinuation<Void, Never>] = []
     }
 
     private let state = Mutex(State())
+
+    var calculateCallCount: Int { state.withLock { $0.calculateCallCount } }
+    var wasCancelled: Bool { state.withLock { $0.wasCancelled } }
 
     func update(
         latencyMs: Double?,
@@ -49,16 +54,21 @@ private final class HeldNetworkHealthScoreService: NetworkHealthScoreServiceProt
     ) {}
 
     func calculateScore() async -> NetworkHealthScore {
-        await withCheckedContinuation { continuation in
-            let isReleased = state.withLock { state in
-                if !state.isReleased {
-                    state.waiting.append(continuation)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let isReleased = state.withLock { state in
+                    state.calculateCallCount += 1
+                    if !state.isReleased {
+                        state.waiting.append(continuation)
+                    }
+                    return state.isReleased
                 }
-                return state.isReleased
+                if isReleased {
+                    continuation.resume()
+                }
             }
-            if isReleased {
-                continuation.resume()
-            }
+        } onCancel: {
+            state.withLock { $0.wasCancelled = true }
         }
         return NetworkHealthScore(score: 85, grade: "B", latencyMs: 25, packetLoss: 0.02, details: [:])
     }
@@ -200,29 +210,23 @@ struct NetworkHealthScoreViewModelRefreshTests {
         // Held, so the first refresh is still running when the second is asked for.
         let service = HeldNetworkHealthScoreService()
         defer { service.release() }
-        // Every refresh reads the current network once, in its first main-actor turn.
-        var started = 0
         let vm = NetworkHealthScoreViewModel(
             service: service,
             pingService: MockPingServiceForHealth(),
-            networkMonitor: MockNetworkMonitor(),
-            currentNetworkProfileID: {
-                started += 1
-                return nil
-            }
+            networkMonitor: MockNetworkMonitor()
         )
         vm.refresh()
-        await waitUntil({ started == 1 }, timeout: stallTolerance)
+        await waitUntil({ service.calculateCallCount == 1 }, timeout: stallTolerance)
+        try #require(service.calculateCallCount == 1)
         try #require(vm.isCalculating)
         vm.refresh()
-        // The main actor runs its work in order, so a second refresh would start before this does.
-        await Task { @MainActor in }.value
-        #expect(started == 1)
+        // A second refresh that was let in has cancelled the first by the time `refresh()` returns.
+        #expect(!service.wasCancelled)
 
         service.release()
         await waitUntil({ vm.lastUpdated != nil }, timeout: stallTolerance)
         #expect(vm.lastUpdated != nil)
-        #expect(started == 1)
+        #expect(service.calculateCallCount == 1)
     }
 
     @Test func gradeTextAfterRefresh() async throws {

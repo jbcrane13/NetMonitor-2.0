@@ -408,6 +408,26 @@ struct MacConnectionServicePairingTests {
     }
 }
 
+/// The fake Mac itself.
+@Suite("FakeCompanionMac")
+struct FakeCompanionMacTests {
+    @Test("A fake Mac whose listener fails at startup says so at once")
+    func fakeMacThatCannotListen() async throws {
+        let first = try FakeCompanionMac()
+        defer { first.stop() }
+        let second = try await FakeCompanionMac(port: first.start())
+        defer { second.stop() }
+        let started = ContinuousClock.now
+        await #expect {
+            _ = try await second.start()
+        } throws: { error in
+            guard case FakeCompanionMac.FakeMacError.notReady(let message) = error else { return false }
+            return message.hasPrefix("The fake Mac's listener didn't start: failed")
+        }
+        #expect(ContinuousClock.now - started < stallTolerance)
+    }
+}
+
 /// The phone's pairing steps without sockets (#590).
 @Suite("PhonePairingController")
 @MainActor
