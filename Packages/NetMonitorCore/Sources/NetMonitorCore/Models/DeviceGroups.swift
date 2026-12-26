@@ -148,9 +148,17 @@ public enum DeviceGroups {
 
     @MainActor
     public static func listedRows(network: UUID?, limit: Int, in context: ModelContext) -> [LocalDevice] {
-        let scopes: [DeviceScope] = (network.map { [.network($0)] } ?? []) + [.withoutNetwork]
-        let devices = scopes.flatMap { (try? recentDevices(in: $0, limit: limit, in: context)) ?? [] }
-        return devices.sorted { $0.lastSeen > $1.lastSeen }.prefix(limit).flatMap(\.members)
+        listedRowsWithErrors(network: network, limit: limit, in: context).rows
+    }
+
+    public static func listedRowsWithErrors(
+        network: UUID?, limit: Int = listedRowLimit, in context: ModelContext, includingUnassigned: Bool = true
+    ) -> (rows: [LocalDevice], errors: [NSError]) {
+        let scopes: [DeviceScope] = network.map { [.network($0)] + (includingUnassigned ? [.withoutNetwork] : []) } ?? [.withoutNetwork]
+        let reads = scopes.map { scope in Result { try recentDevices(in: scope, limit: limit, in: context) } }
+        let devices = reads.flatMap { (try? $0.get()) ?? [] }
+        let ordered = includingUnassigned ? devices.sorted { $0.lastSeen > $1.lastSeen } : devices
+        return (ordered.prefix(limit).flatMap(\.members), reads.compactMap { if case .failure(let error) = $0 { error as NSError } else { nil } })
     }
 
     /// The `limit` most recently seen devices in `scope`, each with all its members, most recent
