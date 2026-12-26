@@ -20,12 +20,12 @@ public extension AskSnapshot {
 enum AskPresenceFilter {
     /// The sentences left, or nil when none are.
     static func filtered(_ text: String, outputs: [String]) -> String? {
-        var kept: [String] = []
+        let parts = sentences(in: text).map { (text: $0, isListItem: $0.first.map { "-•*".contains($0) } == true) }
+        var kept: [Int: String] = [:]
         // A list ("- name, type, address") under a dropped heading ("… answered the last scan:")
         // still says what the heading said, so it goes with it.
         var droppingList = false
-        for sentence in sentences(in: text) {
-            let isListItem = sentence.hasPrefix("-") || sentence.hasPrefix("•") || sentence.hasPrefix("*")
+        for (index, (sentence, isListItem)) in parts.enumerated() {
             if droppingList && isListItem {
                 continue
             }
@@ -34,10 +34,26 @@ enum AskPresenceFilter {
                 droppingList = sentence.hasSuffix(":")
                 continue
             }
-            kept.append(sentence)
+            kept[index] = sentence
         }
-        let joined = kept.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        for (index, heading) in parts.enumerated() where !heading.isListItem && heading.text.hasSuffix(":") && kept[index] != nil {
+            let bullets = parts.indices.dropFirst(index + 1).prefix { parts[$0].isListItem }
+            guard bullets.contains(where: { kept[$0] == nil }) else { continue }
+            let atStart = !parts.indices.prefix(index).contains { kept[$0] != nil }
+            kept[index] = bullets.contains { kept[$0] != nil } ? shortenedHeading(heading.text, bulletCount: bullets.count, atStart: atStart) : nil
+        }
+        let joined = parts.indices.compactMap { kept[$0] }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
+    }
+
+    private static func shortenedHeading(_ heading: String, bulletCount: Int, atStart: Bool) -> String? {
+        let timeQuantity = #"(?i)\S+(?=\s+(?:second|minute|hour|day|week|month|year)s?\b)"#
+        let countable = heading.replacingOccurrences(of: timeQuantity, with: "_", options: .regularExpression)
+        let tokens = countable.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters).lowercased() }
+        let counts = tokens.map { Int($0.replacingOccurrences(of: ",", with: "")) ?? InsightGrounding.spelled[$0] }
+        if counts.isEmpty || counts[0] == nil { return counts.contains(bulletCount) ? nil : heading }
+        guard tokens.count > 1, !counts.dropFirst().contains(bulletCount) else { return nil }
+        return (atStart || heading.first?.isUppercase == true ? "Some" : "some") + heading.drop(while: { !$0.isWhitespace })
     }
 
     static func sentences(in text: String) -> [String] {
