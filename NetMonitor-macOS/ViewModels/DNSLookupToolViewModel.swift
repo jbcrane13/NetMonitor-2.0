@@ -42,7 +42,8 @@ final class DNSLookupToolViewModel {
             do {
                 let output = try await runner.run(
                     "/usr/bin/dig",
-                    arguments: ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline", recordType.rawValue, hostname],
+                    arguments: ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline", "+noqr",
+                                recordType.rawValue, hostname],
                     timeout: 10
                 )
                 // A lookup dismissed after the runner settled its result writes nothing (#856).
@@ -57,8 +58,8 @@ final class DNSLookupToolViewModel {
                 if output.exitCode != 0 {
                     errorMessage = "DNS lookup for \(hostname) failed (dig exit \(output.exitCode))"
                 } else if lines.isEmpty {
-                    // No records: the reply status says why (#884).
-                    errorMessage = switch output.stdout.firstMatch(of: /status: (\w+),/)?.1 {
+                    // No records: the reply status says why (#884), the last one if `dig` printed several.
+                    errorMessage = switch output.stdout.matches(of: /status: (\w+),/).last?.1 {
                     case "SERVFAIL": "The DNS server couldn't answer (SERVFAIL)."
                     case "REFUSED": "The DNS server refused the request (REFUSED)."
                     case "NXDOMAIN": "This name doesn't exist (NXDOMAIN)."

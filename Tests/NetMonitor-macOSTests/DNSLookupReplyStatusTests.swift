@@ -19,7 +19,7 @@ struct DNSLookupReplyStatusTests {
     private let host = "host.example.test"
 
     /// Every part of the answer lines is pinned, whatever the user's `~/.digrc` says.
-    private let format = ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline"]
+    private let format = ["+noall", "+answer", "+comments", "+noshort", "+ttlid", "+class", "+nomultiline", "+noqr"]
 
     private func runner(_ reply: DigReply) -> MockCommandRunner {
         MockCommandRunner([dig: MockCommandRunner.output(reply.full)])
@@ -41,6 +41,7 @@ struct DNSLookupReplyStatusTests {
     @Test(arguments: [
         (DigReplies.servfail, "The DNS server couldn't answer (SERVFAIL)."),
         (DigReplies.refused, "The DNS server refused the request (REFUSED)."),
+        (DigReplies.refusedAfterTheQuery, "The DNS server refused the request (REFUSED)."),
         (DigReplies.nxdomain, "This name doesn't exist (NXDOMAIN)."),
         (DigReplies.notimp, "DNS lookup for host.example.test failed (NOTIMP)"),
         (DigReplies.noAnswers, "No A records found for host.example.test")

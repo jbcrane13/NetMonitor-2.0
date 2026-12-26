@@ -185,6 +185,24 @@ enum DigReplies {
 
         """#
     )
+    /// Refused, with `+qr` in `~/.digrc`: the outgoing query's header comes first.
+    static let refusedAfterTheQuery = DigReply(
+        type: .a,
+        short: "",
+        full: #"""
+        ;; Sending:
+        ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 41203
+        ;; flags: rd ad; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
+
+        ;; OPT PSEUDOSECTION:
+        ; EDNS: version: 0, flags:; udp: 4096
+        ;; Got answer:
+        ;; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 41203
+        ;; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0
+
+
+        """#
+    )
     static let servfail = DigReply(
         type: .a,
         short: #"""
