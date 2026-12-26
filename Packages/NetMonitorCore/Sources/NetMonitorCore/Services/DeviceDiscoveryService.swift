@@ -32,6 +32,10 @@ public final class DeviceDiscoveryService: DeviceDiscoveryServiceProtocol {
     public var onScanDropped: (@MainActor (NetworkProfile?) -> Void)?
     /// Scans dropped so far because the path changed while they ran (#628).
     public private(set) var droppedScanCount = 0
+    /// Whether the last scan asked for was refused because there is no local network (#777).
+    public private(set) var lastScanLackedNetwork = false
+    /// For tests: the interfaces that decision reads.
+    var localInterfaces: () -> [NetworkUtilities.InterfaceIPv4] = NetworkUtilities.upInterfaceIPv4s
     /// The token `discoveredDevices` was observed under (#628): the running or last scan's, a list
     /// cached this launch keeps its scan's, and one loaded from disk is `.unverified`. A device-row
     /// write from the list checks it (`NetworkJoinClock.isCurrent`) right before it writes.
@@ -207,14 +211,26 @@ extension DeviceDiscoveryService {
 
     private func startScan(subnet: String?, profile: NetworkProfile?) async {
         guard scanAttempt == nil else { return }
+        // #777: with nothing to scan, probe no guessed subnet and leave the last scan as it was.
+        if profile == nil, (subnet ?? "").isEmpty, !NetworkUtilities.hasLocalNetwork(localInterfaces()) {
+            // An up-to-date Mac rescans and sends its list, over a VPN home too.
+            if macConnectionService?.connectionState.isConnected == true {
+                _ = await sendScanCommand(.scanDevices)
+            }
+            // Set after the wait, so a scan started during it can't change what this caller reads.
+            lastScanLackedNetwork = true
+            return
+        }
         let attempt = ScanAttempt()
         scanAttempt = attempt
+        lastScanLackedNetwork = false
         isScanning = true
         let task = Task {
             await self.performScan(subnet: subnet, profile: profile, attempt: attempt)
         }
         scanTask = task
         await task.value
+        lastScanLackedNetwork = false
     }
 
     private func performScan(subnet: String?, profile: NetworkProfile?, attempt: ScanAttempt) async {
@@ -375,9 +391,10 @@ extension DeviceDiscoveryService {
     }
 
     /// Whether the last completed scan's token is still current (#628): a caller stamps "last
-    /// scanned" or counts a scan only then. False before any scan has completed.
+    /// scanned" or counts a scan only then. False before any scan has completed, and after a
+    /// scan was refused for want of a local network (#777).
     public var lastScanIsCurrent: Bool {
-        joinClock.isCurrent(completedScanToken)
+        !lastScanLackedNetwork && joinClock.isCurrent(completedScanToken)
     }
 
     /// Retracts the scan published under `token` when its token went stale before it was saved

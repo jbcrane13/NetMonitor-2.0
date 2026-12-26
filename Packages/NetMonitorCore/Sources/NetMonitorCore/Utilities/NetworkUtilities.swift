@@ -178,6 +178,27 @@ public enum NetworkUtilities {
         return nil
     }
 
+    typealias InterfaceIPv4 = (name: String, address: String)
+
+    /// The IPv4 addresses of the interfaces that are up.
+    static func upInterfaceIPv4s() -> [InterfaceIPv4] {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+        return sequence(first: firstAddr, next: { $0.pointee.ifa_next }).compactMap { ptr in
+            guard ptr.pointee.ifa_flags & UInt32(IFF_UP) != 0, let address = ptr.pointee.ifa_addr,
+                  address.pointee.sa_family == UInt8(AF_INET) else { return nil }
+            let value = UInt32(bigEndian: UnsafeRawPointer(address).load(as: sockaddr_in.self).sin_addr.s_addr)
+            return (String(cString: ptr.pointee.ifa_name), uint32ToIPv4(value))
+        }
+    }
+
+    /// Whether a wired, Wi-Fi or hotspot interface (en*, bridge*) has an address it was given.
+    /// Cellular, VPN and self-assigned 169.254 addresses don't count (#777).
+    static func hasLocalNetwork(_ interfaces: [InterfaceIPv4]) -> Bool {
+        interfaces.contains { ($0.name.hasPrefix("en") || $0.name.hasPrefix("bridge")) && !$0.address.hasPrefix("169.254.") }
+    }
+
     /// Detects the subnet prefix string (e.g., "192.168.1") for a given interface.
     public static func detectSubnet(interface: String = "en0") -> String? {
         guard let ip = detectLocalIPAddress(interface: interface) else { return nil }

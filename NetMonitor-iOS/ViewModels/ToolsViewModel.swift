@@ -143,6 +143,10 @@ final class ToolsViewModel {
         // The current network, so the devices are saved and listed under its ID (#582).
         let dropped = deviceDiscoveryService.droppedScanCount
         await deviceDiscoveryService.scanNetwork(profile: currentNetwork())
+        if deviceDiscoveryService.lastScanLackedNetwork {
+            addActivity(tool: "Network Scan", target: "Local Network", result: "No local network", success: false)
+            return
+        }
         // A scan dropped at publish or after it leaves no trace (#628).
         guard deviceDiscoveryService.droppedScanCount == dropped, deviceDiscoveryService.lastScanIsCurrent else { return }
 

@@ -201,6 +201,23 @@ struct ToolsViewModelTests {
         }
     }
 
+    /// #777: the user tapped Scan, so the refusal is said; the old list is not logged as a new scan.
+    @Test func aScanWithNoLocalNetworkIsLoggedAsNothingScanned() async throws {
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanLackedNetwork = true
+        discovery.lastScanIsCurrent = false
+        let log = ToolActivityLog()
+        let defaults = try #require(UserDefaults(suiteName: "tools-nonetwork-\(UUID().uuidString)"))
+        let vm = ToolsViewModel(
+            deviceDiscoveryService: discovery, activityLog: log,
+            reviewPrompt: ReviewPromptPolicy(defaults: defaults, requestReview: { false }), currentNetwork: { nil }
+        )
+        await vm.runNetworkScan()
+        #expect(log.entries.map(\.result) == ["No local network"])
+        #expect(log.entries.map(\.success) == [false])
+        #expect(defaults.integer(forKey: "reviewPrompt_completedScanCount") == 0)
+    }
+
     // MARK: - pingGateway
 
     @Test func pingGatewaySetsLastResultWhenGatewayFound() async {
