@@ -212,8 +212,15 @@ extension DeviceDiscoveryService {
     private func startScan(subnet: String?, profile: NetworkProfile?) async {
         guard scanAttempt == nil else { return }
         // #777: with nothing to scan, probe no guessed subnet and leave the last scan as it was.
-        lastScanLackedNetwork = profile == nil && (subnet ?? "").isEmpty && !NetworkUtilities.hasLocalNetwork(localInterfaces())
-        guard !lastScanLackedNetwork else { return }
+        if profile == nil, (subnet ?? "").isEmpty, !NetworkUtilities.hasLocalNetwork(localInterfaces()) {
+            // An up-to-date Mac rescans and sends its list, over a VPN home too.
+            if macConnectionService?.connectionState.isConnected == true {
+                _ = await sendScanCommand(.scanDevices)
+            }
+            // Set after the wait, so a scan started during it can't change what this caller reads.
+            lastScanLackedNetwork = true
+            return
+        }
         let attempt = ScanAttempt()
         scanAttempt = attempt
         isScanning = true
@@ -222,6 +229,7 @@ extension DeviceDiscoveryService {
         }
         scanTask = task
         await task.value
+        lastScanLackedNetwork = false
     }
 
     private func performScan(subnet: String?, profile: NetworkProfile?, attempt: ScanAttempt) async {

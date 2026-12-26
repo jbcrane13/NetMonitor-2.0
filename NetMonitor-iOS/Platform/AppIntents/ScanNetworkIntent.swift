@@ -30,7 +30,7 @@ struct ScanNetworkIntent: AppIntent {
     /// What the intent says: the count, or that a dropped scan saved nothing (#628).
     static func message(count: Int, dropped: Bool, lackedNetwork: Bool = false) -> String {
         if lackedNetwork {
-            return "No local network, so nothing was scanned."
+            return "No local network, so this device didn't scan."
         }
         if dropped {
             return "The network changed during the scan, so nothing was saved. Try again."

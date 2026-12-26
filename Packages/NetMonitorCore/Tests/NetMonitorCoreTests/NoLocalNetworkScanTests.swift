@@ -19,8 +19,11 @@ struct NoLocalNetworkScanTests {
         }
     }
 
-    private final class ConnectedMac: MacConnectionServiceProtocol {
-        let connectionState: MacConnectionState = .connected
+    private final class FixtureMac: MacConnectionServiceProtocol {
+        var connectionState: MacConnectionState = .connected
+        /// A Mac that never answers: `send` returns only when `release` is called.
+        var neverAnswers = false
+        private(set) var release: CheckedContinuation<Void, Never>?
         let lastDeviceList: DeviceListPayload? = DeviceListPayload(devices: [])
         let connectedMacName: String? = nil
         let isBrowsing = false
@@ -29,10 +32,13 @@ struct NoLocalNetworkScanTests {
 
         func send(command: CommandPayload) async {
             commands.append(command.action)
+            if neverAnswers {
+                await withCheckedContinuation { release = $0 }
+            }
         }
     }
 
-    private func makeService(mac: ConnectedMac? = nil, probed: @escaping @MainActor () -> Void) throws -> DeviceDiscoveryService {
+    private func makeService(mac: FixtureMac? = nil, probed: @escaping @MainActor () -> Void) throws -> DeviceDiscoveryService {
         let suite = "NoLocalNetworkScanTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         return DeviceDiscoveryService(
@@ -49,7 +55,7 @@ struct NoLocalNetworkScanTests {
     }
 
     @Test func aScanWithNoLocalNetworkProbesNothingAndKeepsTheLastScan() async throws {
-        let mac = ConnectedMac()
+        let mac = FixtureMac()
         var pipelines = 0
         let service = try makeService(mac: mac) { pipelines += 1 }
         service.localInterfaces = { [(name: "en0", address: "192.0.2.1")] }
@@ -65,12 +71,45 @@ struct NoLocalNetworkScanTests {
 
         #expect(service.lastScanLackedNetwork)
         #expect(pipelines == 1, "nothing was probed")
-        #expect(mac.commands == commands, "the Mac was not asked to scan")
+        #expect(mac.commands == commands + [.scanDevices], "the Mac is asked once")
         #expect(service.lastScanDate == date)
         #expect(service.completedScanDevices.map(\.ipAddress) == devices.map(\.ipAddress))
         #expect(service.discoveredDevices.map(\.ipAddress) == devices.map(\.ipAddress))
         #expect(!service.lastScanIsCurrent, "a caller counts no scan")
         #expect(!service.isScanning)
+    }
+
+    @Test func aMacThatIsNotConnectedIsSentNothing() async throws {
+        let mac = FixtureMac()
+        mac.connectionState = .disconnected
+        var pipelines = 0
+        let service = try makeService(mac: mac) { pipelines += 1 }
+        service.localInterfaces = { [] }
+
+        await service.scanNetwork(profile: nil)
+
+        #expect(service.lastScanLackedNetwork && pipelines == 0)
+        #expect(mac.commands.isEmpty)
+    }
+
+    @Test func aMacThatNeverAnswersDoesNotHoldTheReturn() async throws {
+        let mac = FixtureMac()
+        mac.neverAnswers = true
+        let service = try makeService(mac: mac) {}
+        service.localInterfaces = { [] }
+        // A broken deadline fails instead of hanging the suite.
+        let watchdog = Task {
+            guard await (try? Task.sleep(for: .seconds(10))) != nil else { return }
+            Issue.record("The scan waited for a Mac that never answers")
+            mac.release?.resume()
+        }
+
+        await service.scanNetwork(profile: nil)
+        watchdog.cancel()
+
+        #expect(service.lastScanLackedNetwork)
+        #expect(mac.commands == [.scanDevices])
+        mac.release?.resume()
     }
 
     @Test func aWiredAddressWithNothingOnEn0StillScans() async throws {
