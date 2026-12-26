@@ -52,11 +52,12 @@ struct DNSLookupReplyStatusTests {
         #expect(tool.errorMessage == message)
     }
 
-    /// The tool as a user sees it: the last name is filled in, Lookup is pressed, the message is read.
+    /// The tool as a user sees it: the name is typed, Lookup is pressed, the message is read.
     @Test func lookupOnScreenSaysTheServerRefused() async throws {
         let key = "netmonitor.lastUsedTarget"
         let saved = UserDefaults.standard.string(forKey: key)
-        UserDefaults.standard.set(host, forKey: key)
+        // Nothing is filled in for the user.
+        UserDefaults.standard.set("", forKey: key)
         readTextAsAccessibility(true)
         let commands = runner(DigReplies.refused)
         let hosted = HostedWindow()
@@ -67,12 +68,18 @@ struct DNSLookupReplyStatusTests {
         }
         hosted.show(DNSLookupToolView(viewModel: DNSLookupToolViewModel(makeRunner: { commands })))
 
-        // Lookup is disabled until the name is in the field.
-        try await HostedWindow.waitUntil("the name is filled in") { hosted.text("dns_textfield_hostname") == host }
+        try await HostedWindow.waitUntil("the name field is on screen") { hosted.textField != nil }
+        hosted.type(host)
+        // Lookup stays disabled until the typed name has reached the view.
+        try await HostedWindow.waitUntil("Lookup is enabled") {
+            hosted.element("dns_button_lookup")?.value(forKey: "accessibilityEnabled") as? Bool == true
+        }
         _ = hosted.element("dns_button_lookup")?.perform(NSSelectorFromString("accessibilityPerformPress"))
         try await HostedWindow.waitUntil("the refusal is on screen") { hosted.text("dns_label_error") != nil }
 
         #expect(hosted.text("dns_label_error") == "The DNS server refused the request (REFUSED).")
+        let asked = ["+noall", "+answer", "+comments", "A", host]
+        #expect(await commands.calls.first?.arguments == asked)
     }
 
     /// SwiftUI builds its plain texts' accessibility elements only when an assistive client asks; this
@@ -85,6 +92,22 @@ struct DNSLookupReplyStatusTests {
 }
 
 extension HostedWindow {
+    fileprivate var textField: NSTextField? {
+        func find(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable {
+                return field
+            }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
+    }
+
+    /// Clicks into the field and types, through the field editor as the keyboard does.
+    fileprivate func type(_ words: String) {
+        window.makeFirstResponder(textField)
+        (window.firstResponder as? NSTextView)?.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
     fileprivate func element(_ identifier: String) -> NSObject? {
         var queue: [Any] = [window]
         var visited = Set<ObjectIdentifier>()

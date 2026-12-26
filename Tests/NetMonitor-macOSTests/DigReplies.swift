@@ -166,6 +166,25 @@ enum DigReplies {
 
         """#
     )
+    static let srv = DigReply(
+        type: .srv,
+        short: #"""
+        10 5 5060 sip.example.test.
+        20 0 5061 sip2.example.test.
+
+        """#,
+        full: #"""
+        ;; Got answer:
+        ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 12734
+        ;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 0
+
+        ;; ANSWER SECTION:
+        host.example.test.	60	IN	SRV	10 5 5060 sip.example.test.
+        host.example.test.	60	IN	SRV	20 0 5061 sip2.example.test.
+
+
+        """#
+    )
     static let servfail = DigReply(
         type: .a,
         short: #"""
@@ -234,5 +253,5 @@ enum DigReplies {
         """#
     )
 
-    static let withRecords = [ipv4, aaaa, mx, txt, cnameChain, soa, ns, ptr, caa]
+    static let withRecords = [ipv4, aaaa, mx, txt, cnameChain, soa, ns, ptr, caa, srv]
 }

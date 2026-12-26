@@ -220,7 +220,7 @@ public final class DNSLookupService: DNSLookupServiceProtocol {
             Task {
                 guard await resumeState.tryResume() else { return }
                 if records.isEmpty {
-                    cont.resume(throwing: DNSError.noRecords(domain: domain, type: type))
+                    cont.resume(throwing: DNSError.noAnswer(domain: domain, type: type))
                 } else {
                     cont.resume(returning: records)
                 }
