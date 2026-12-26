@@ -1,0 +1,317 @@
+import AppKit
+import Foundation
+@testable import NetMonitorCore
+import NetworkScanKit
+import SwiftData
+import SwiftUI
+import Testing
+@testable import NetMonitor_macOS
+
+/// What an offline scan would still hear: one stray device, so a scan that runs counts the rest as missed.
+private struct StrayAnswerPhase: ScanPhase, Sendable {
+    let id: ScanPhaseID = "offlineStray"
+    let displayName = "Stray"
+    let weight: Double = 1.0
+    func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+        await accumulator.upsert(DiscoveredDevice(
+            ipAddress: "10.20.0.99", hostname: "stray", vendor: nil, macAddress: "AC:DE:48:00:00:99",
+            latency: 1, discoveredAt: Date(), source: .local
+        ))
+    }
+}
+
+/// The interfaces a test turns off and on.
+@MainActor
+private final class Interfaces {
+    var up: [NetworkUtilities.InterfaceIPv4] = []
+    /// How often the coordinator has read them.
+    var reads = 0
+    /// Keeps the test's store alive: the coordinator holds only its context.
+    var store: ModelContainer?
+}
+
+/// SwiftUI gives plain text an accessibility element only for an assistive client; this asks
+/// for them in the test process alone.
+@MainActor
+private func readTextAsAccessibility(_ isOn: Bool) {
+    NSApplication.shared.perform(
+        NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: isOn as NSNumber, with: "AXEnhancedUserInterface"
+    )
+}
+
+/// #926: with no local network, a network that was detected automatically isn't scanned.
+@Suite("Offline scan refusal (#926)", .serialized)
+@MainActor
+struct ScanOfflineRefusalTests {
+    private let interfaces = Interfaces()
+    private let clock = TestClock(Date(timeIntervalSince1970: 1_790_000_000))
+
+    private func make(on interface: String = "en1") throws -> (DeviceDiscoveryCoordinator, NetworkProfileManager, NetworkProfile) {
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: 0x0A14_0000, broadcastAddress: 0x0A14_00FF, interfaceAddress: 0x0A14_0005, netmask: 0xFFFF_FF00
+        )
+        let home = NetworkProfile(interfaceName: interface, ipAddress: "10.20.0.5", network: network, connectionType: .ethernet)
+        let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [home] })
+        let schema = Schema([LocalDevice.self])
+        let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        interfaces.store = container
+        let coordinator = DeviceDiscoveryCoordinator(
+            modelContext: container.mainContext,
+            bonjourScanner: BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() }),
+            networkProfileManager: manager,
+            localInterfaces: { [interfaces] in
+                MainActor.assumeIsolated {
+                    interfaces.reads += 1
+                    return interfaces.up
+                }
+            },
+            pipelineFactory: { _ in ScanPipeline(steps: [ScanPipeline.Step(phases: [StrayAnswerPhase()], concurrent: false)]) },
+            portChecker: { _, _, _ in false },
+            scanHistory: .forTesting(),
+            clock: { [clock] in clock.now },
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
+        )
+        let saved = try #require(manager.profiles.first { $0.discoveryMethod == .auto })
+        return (coordinator, manager, saved)
+    }
+
+    @Test func aUsersScanOfADetectedNetworkIsRefusedAndSaid() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+
+        #expect(!coordinator.rescan(.user(home)))
+        #expect(!coordinator.isScanning)
+        #expect(coordinator.scanLackedNetwork)
+    }
+
+    @Test func automaticScansAreRefusedWithoutAWord() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+
+        for reason in [ScanReason.launch, .periodic, .menuBar, .companion, .identified, .networkChanged, .replacement(manual: nil)] {
+            #expect(!coordinator.rescan(reason), "\(reason.logLabel)")
+        }
+        #expect(!coordinator.startScan())
+        coordinator.scanNetwork(home)
+        #expect(!coordinator.isScanning)
+        #expect(!coordinator.scanLackedNetwork)
+    }
+
+    @Test func threeOfflineScansOverFifteenMinutesLeaveDevicesAsTheyWere() async throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        coordinator.reconcileScan(
+            [DeviceDiscoveryCoordinatorReconcileTests.device("10.20.0.2", "nas", mac: "AC:DE:48:00:00:02", latency: 4)],
+            profileID: home.id
+        )
+        let seen = clock.now
+
+        for _ in 0..<3 {
+            clock.advance(minutes: 8)
+            coordinator.rescan(.periodic)
+            coordinator.rescan(.user(home))
+            try await HostedWindow.waitUntil("the scan ends") { !coordinator.isScanning }
+        }
+
+        let row = try #require(coordinator.discoveredDevices.first { $0.ipAddress == "10.20.0.2" })
+        #expect(coordinator.discoveredDevices.count == 1)
+        #expect(row.status == .online)
+        #expect(row.lastSeen == seen)
+        #expect(coordinator.lastScanTime(for: home.id) == seen)
+    }
+
+    /// A LAN, and a Mac with only a VPN (#915): each clears the notice when its interface is back.
+    @Test(arguments: ["en1", "utun4"])
+    func scanOnDevicesShowsTheNoticeUntilTheNetworkIsBack(interface: String) async throws {
+        let (coordinator, _, _) = try make(on: interface)
+        defer { coordinator.stopScan() }
+        let store = try #require(interfaces.store)
+        readTextAsAccessibility(true)
+        defer { readTextAsAccessibility(false) }
+        let hosted = HostedWindow()
+        defer { hosted.close() }
+        hosted.show(NavigationStack { DevicesView() }.environment(coordinator).modelContainer(store))
+        let identifier = "devices_label_noLocalNetwork"
+
+        try await HostedWindow.waitUntil("Scan is on screen") { hosted.shows("devices_button_scan") }
+        #expect(!hosted.shows(identifier))
+        hosted.press("devices_button_scan")
+        try await HostedWindow.waitUntil("the notice is on screen") { hosted.shows(identifier) }
+        hosted.savePicture("926-devices-offline-\(interface)")
+        interfaces.up = [(interface, "10.20.0.5")]
+
+        try await HostedWindow.waitUntil("the notice goes without a scan") { !hosted.shows(identifier) }
+        #expect(!coordinator.isScanning)
+    }
+
+    @Test func theRecheckStopsWithTheNoticeAndNeverScans() async throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        let store = try #require(interfaces.store)
+        let identifier = "devices_label_noLocalNetwork"
+        readTextAsAccessibility(true)
+        defer { readTextAsAccessibility(false) }
+        let hosted = HostedWindow()
+        defer { hosted.close() }
+        coordinator.rescan(.user(home))
+        hosted.show(NavigationStack { DevicesView() }.environment(coordinator).modelContainer(store))
+        try await HostedWindow.waitUntil("the notice is on screen") { hosted.shows(identifier) }
+        let shown = interfaces.reads
+        try await HostedWindow.waitUntil("it rechecks while shown") { interfaces.reads > shown }
+
+        interfaces.up = [("en1", "10.20.0.5")]
+        try await HostedWindow.waitUntil("the notice goes") { !hosted.shows(identifier) }
+        var reads = interfaces.reads
+        // Two rechecks' time: nothing is left to read them.
+        try await Task.sleep(for: .seconds(5))
+        #expect(interfaces.reads == reads)
+        #expect(!coordinator.isScanning)
+
+        interfaces.up = []
+        coordinator.rescan(.user(home))
+        try await HostedWindow.waitUntil("the notice is back") { hosted.shows(identifier) }
+        hosted.close()
+        reads = interfaces.reads
+        try await Task.sleep(for: .seconds(5))
+        #expect(interfaces.reads == reads)
+        #expect(coordinator.scanLackedNetwork)
+        #expect(!coordinator.isScanning)
+    }
+
+    @Test func aRefusedScanLeavesAWaitingReplacementAlone() async throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        var replaced = false
+        coordinator.replacementScans.scanDropped {
+            replaced = true
+            return true
+        }
+
+        #expect(!coordinator.rescan(.user(home)))
+
+        try await HostedWindow.waitUntil("the replacement still runs") { replaced }
+    }
+
+    /// The recheck is for the network that was refused, not the one scanned last.
+    @Test func theNoticeStaysAfterAnEarlierScanOfANetworkAddedByHand() throws {
+        let (coordinator, manager, home) = try make()
+        defer { coordinator.stopScan() }
+        let office = try #require(manager.addProfile(gateway: "10.30.0.1", subnet: "10.30.0.0/24", name: "Office"))
+        #expect(coordinator.rescan(.user(office)))
+        coordinator.stopScan()
+        #expect(!coordinator.rescan(.user(home)))
+
+        coordinator.recheckLackedNetwork()
+
+        #expect(coordinator.scanLackedNetwork)
+    }
+
+    @Test func anAcceptedScanForgetsTheRefusedNetwork() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        coordinator.rescan(.user(home))
+        #expect(coordinator.refusedTarget?.id == home.id)
+
+        interfaces.up = [("en1", "10.20.0.5")]
+        coordinator.rescan(.user(home))
+
+        #expect(coordinator.refusedTarget == nil)
+    }
+
+    @Test func aNetworkAddedByHandStillScans() throws {
+        let (coordinator, manager, _) = try make()
+        defer { coordinator.stopScan() }
+        let office = try #require(manager.addProfile(gateway: "10.30.0.1", subnet: "10.30.0.0/24", name: "Office"))
+
+        #expect(coordinator.rescan(.user(office)))
+        #expect(coordinator.isScanning)
+        #expect(!coordinator.scanLackedNetwork)
+    }
+
+    @Test func aCompanionNetworkStillScans() throws {
+        let (coordinator, manager, _) = try make()
+        defer { coordinator.stopScan() }
+        let paired = try #require(manager.upsertCompanionProfile(gateway: "10.40.0.1", subnet: "10.40.0.0/24", name: "Paired"))
+        #expect(paired.discoveryMethod == .companion)
+
+        #expect(coordinator.rescan(.user(paired)))
+        #expect(coordinator.isScanning)
+        #expect(!coordinator.scanLackedNetwork)
+    }
+
+    /// #915: a Mac with only a VPN up does what it did before.
+    @Test func aVPNOnlyMacScansItsNetwork() throws {
+        let (coordinator, _, tunnel) = try make(on: "utun4")
+        defer { coordinator.stopScan() }
+        interfaces.up = [("utun4", "10.20.0.5")]
+
+        #expect(coordinator.rescan(.user(tunnel)))
+        #expect(coordinator.isScanning)
+        #expect(!coordinator.scanLackedNetwork)
+    }
+
+    @Test func aNetworkChangeWithNoNetworkLeavesTheRunningScanAlone() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        interfaces.up = [("en1", "10.20.0.5")]
+        #expect(coordinator.rescan(.user(home)))
+        interfaces.up = []
+
+        #expect(!coordinator.rescan(.networkChanged))
+        #expect(coordinator.isScanning)
+    }
+
+    @Test func backOnlineScanWorks() throws {
+        let (coordinator, _, home) = try make()
+        defer { coordinator.stopScan() }
+        coordinator.rescan(.user(home))
+
+        interfaces.up = [("en1", "10.20.0.5")]
+
+        #expect(coordinator.rescan(.user(home)))
+        #expect(coordinator.isScanning)
+        #expect(!coordinator.scanLackedNetwork)
+    }
+}
+
+extension HostedWindow {
+    /// Whether anything in the window, toolbar included, has this accessibility identifier.
+    fileprivate func shows(_ identifier: String) -> Bool {
+        element(identifier) != nil
+    }
+
+    /// Presses the control with this accessibility identifier, as an assistive client would.
+    fileprivate func press(_ identifier: String) {
+        _ = element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
+    }
+
+    private func element(_ identifier: String) -> NSObject? {
+        var queue: [Any] = [window]
+        var visited = Set<ObjectIdentifier>()
+        while let next = queue.popLast() {
+            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
+            func value(_ name: String) -> Any? {
+                let selector = NSSelectorFromString(name)
+                return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+            }
+            if value("accessibilityIdentifier") as? String == identifier {
+                return object
+            }
+            queue += value("accessibilityChildren") as? [Any] ?? []
+            queue += (object as? NSView)?.subviews ?? []
+        }
+        return nil
+    }
+
+    /// This window alone, title bar and toolbar included, as a PNG in the test's temporary directory.
+    fileprivate func savePicture(_ name: String) {
+        guard let frame = window.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+        else { return }
+        frame.cacheDisplay(in: frame.bounds, to: bitmap)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
+        print("PICTURE \(url.path)")
+    }
+}

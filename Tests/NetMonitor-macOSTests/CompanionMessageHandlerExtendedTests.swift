@@ -13,7 +13,8 @@ struct CompanionMessageHandlerExtendedTests {
 
     // swiftlint:disable large_tuple
     private func makeFixture(
-        activeProfiles: @escaping @Sendable () -> [NetworkProfile] = { [] }
+        activeProfiles: @escaping @Sendable () -> [NetworkProfile] = { [] },
+        localInterfaces: @escaping () -> [NetworkUtilities.InterfaceIPv4] = { [] }
     ) throws -> (
         ModelContainer,
         ModelContext,
@@ -38,7 +39,7 @@ struct CompanionMessageHandlerExtendedTests {
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() }),
             networkProfileManager: networkProfileManager,
-            localInterfaces: { [] },
+            localInterfaces: localInterfaces,
             // Empty pipeline: `.scanDevices` must not start a real LAN scan from a unit test (#309).
             pipelineFactory: { _ in ScanPipeline(steps: []) },
             scanHistory: .forTesting(),
@@ -132,7 +133,9 @@ struct CompanionMessageHandlerExtendedTests {
             ),
             connectionType: .wifi
         )
-        let (container, _, handler, deviceDiscovery, _) = try makeFixture(activeProfiles: { [local] })
+        let (container, _, handler, deviceDiscovery, _) = try makeFixture(
+            activeProfiles: { [local] }, localInterfaces: { [("en0", "192.168.1.10")] }
+        )
         defer { withExtendedLifetime(container) {} }
         defer { deviceDiscovery.stopScan() }
 

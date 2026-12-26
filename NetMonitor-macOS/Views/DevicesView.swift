@@ -590,6 +590,10 @@ struct DevicesView: View {
             Divider()
                 .frame(height: 18)
 
+            if coordinator?.scanLackedNetwork == true {
+                NoLocalNetworkNotice(identifier: "devices_label_noLocalNetwork") { coordinator?.recheckLackedNetwork() }
+            }
+
             // Scan button
             Button {
                 coordinator?.rescan(.user(selectedNetwork))
