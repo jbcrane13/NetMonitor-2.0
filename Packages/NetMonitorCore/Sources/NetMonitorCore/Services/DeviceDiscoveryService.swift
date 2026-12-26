@@ -223,6 +223,7 @@ extension DeviceDiscoveryService {
         }
         let attempt = ScanAttempt()
         scanAttempt = attempt
+        lastScanLackedNetwork = false
         isScanning = true
         let task = Task {
             await self.performScan(subnet: subnet, profile: profile, attempt: attempt)

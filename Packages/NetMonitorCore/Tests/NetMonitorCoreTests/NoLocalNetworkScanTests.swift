@@ -10,8 +10,13 @@ struct NoLocalNetworkScanTests {
         let id: ScanPhaseID = .arp
         let displayName = "Fixture scan"
         let weight = 1.0
+        /// The phase stays running until this stream ends.
+        var hold: AsyncStream<Void>?
 
         func execute(context _: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+            if let hold {
+                for await _ in hold {}
+            }
             await accumulator.upsert(DiscoveredDevice(
                 ipAddress: "192.0.2.20", hostname: nil, vendor: nil, macAddress: nil, latency: nil, discoveredAt: Date(), source: .local
             ))
@@ -23,22 +28,31 @@ struct NoLocalNetworkScanTests {
         var connectionState: MacConnectionState = .connected
         /// A Mac that never answers: `send` returns only when `release` is called.
         var neverAnswers = false
-        private(set) var release: CheckedContinuation<Void, Never>?
+        private var held: CheckedContinuation<Void, Never>?
         let lastDeviceList: DeviceListPayload? = DeviceListPayload(devices: [])
         let connectedMacName: String? = nil
         let isBrowsing = false
         let discoveredMacs: [DiscoveredMac] = []
         private(set) var commands: [CommandAction] = []
 
+        /// Lets a held `send` return. Safe to call twice: a continuation resumed twice traps.
+        func release() {
+            let waiting = held
+            held = nil
+            waiting?.resume()
+        }
+
         func send(command: CommandPayload) async {
             commands.append(command.action)
             if neverAnswers {
-                await withCheckedContinuation { release = $0 }
+                await withCheckedContinuation { held = $0 }
             }
         }
     }
 
-    private func makeService(mac: FixtureMac? = nil, probed: @escaping @MainActor () -> Void) throws -> DeviceDiscoveryService {
+    private func makeService(
+        mac: FixtureMac? = nil, hold: AsyncStream<Void>? = nil, probed: @escaping @MainActor () -> Void
+    ) throws -> DeviceDiscoveryService {
         let suite = "NoLocalNetworkScanTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         return DeviceDiscoveryService(
@@ -49,7 +63,7 @@ struct NoLocalNetworkScanTests {
             enrich: { _, _, _ in },
             pipelineFactory: { _, _ in
                 probed()
-                return ScanPipeline(steps: [.init(phases: [FixturePhase()], concurrent: false)])
+                return ScanPipeline(steps: [.init(phases: [FixturePhase(hold: hold)], concurrent: false)])
             }
         )
     }
@@ -101,7 +115,7 @@ struct NoLocalNetworkScanTests {
         let watchdog = Task {
             guard await (try? Task.sleep(for: .seconds(10))) != nil else { return }
             Issue.record("The scan waited for a Mac that never answers")
-            mac.release?.resume()
+            mac.release()
         }
 
         await service.scanNetwork(profile: nil)
@@ -109,7 +123,28 @@ struct NoLocalNetworkScanTests {
 
         #expect(service.lastScanLackedNetwork)
         #expect(mac.commands == [.scanDevices])
-        mac.release?.resume()
+        mac.release()
+    }
+
+    /// A request made while a scan runs returns at once; it must not report the earlier refusal.
+    @Test func aRefusalIsNotReportedWhileALaterScanRuns() async throws {
+        let (hold, letGo) = AsyncStream<Void>.makeStream()
+        let service = try makeService(hold: hold) {}
+        service.localInterfaces = { [] }
+        await service.scanNetwork(profile: nil)
+        #expect(service.lastScanLackedNetwork)
+
+        service.localInterfaces = { [(name: "en0", address: "192.0.2.1")] }
+        let scan = Task { await service.scanNetwork(profile: nil) }
+        while !service.isScanning {
+            await Task.yield()
+        }
+        await service.scanNetwork(profile: nil)
+
+        #expect(service.isScanning)
+        #expect(!service.lastScanLackedNetwork)
+        letGo.finish()
+        await scan.value
     }
 
     @Test func aWiredAddressWithNothingOnEn0StillScans() async throws {
