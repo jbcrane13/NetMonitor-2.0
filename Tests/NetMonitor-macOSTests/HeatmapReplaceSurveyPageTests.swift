@@ -75,8 +75,8 @@ struct HeatmapReplaceSurveyPageTests {
         try await HostedWindow.waitUntil("the user's survey") { page.window.canvas?.measurementPoints.count == 2 }
         let point = try #require(page.window.canvas?.measurementPoints.first)
         page.window.canvas?.onPointDelete?(point.id)
-        // SwiftUI ignores a second file that comes in the same frame as the first (#911).
         try await HostedWindow.waitUntil("the point goes") { page.window.canvas?.measurementPoints.count == 1 }
+        try await page.waitForNextFrame()
         let waiting = try files.saved()
         let before = try [files.contents(of: own), files.contents(of: waiting)]
         page.savePanel.answer = { waiting }
@@ -117,6 +117,7 @@ struct HeatmapReplaceSurveyPageTests {
             return arriving
         }
 
+        try await page.waitForNextFrame()
         page.window.pressCommand("s")
         try await HostedWindow.waitUntil("the reason") { page.window.dialogTexts.contains { $0.contains("the file you're opening") } }
         #expect(try [files.contents(of: own), files.contents(of: arriving)] == before, "both files are untouched")
@@ -140,6 +141,7 @@ struct HeatmapReplaceSurveyPageTests {
 
         page.finder.url = try files.saved()
         try await HostedWindow.waitUntil("the question") { page.window.isAsking }
+        try await page.waitForNextFrame()
         #expect(page.window.pressInDialog("Save…"))
         try await HostedWindow.waitUntil("the save panel closes") { page.savePanel.timesClosed == 1 }
         #expect(!page.savePanel.wasCovered)
@@ -208,6 +210,7 @@ struct HeatmapReplaceSurveyPageTests {
 
         page.finder.url = try files.saved()
         try await HostedWindow.waitUntil("the question") { page.window.isAsking }
+        try await page.waitForNextFrame()
         page.finder.url = try files.saved(points: [-60])
         try await HostedWindow.waitUntil("the second file is taken") { page.finder.url == nil }
         #expect(page.window.pressInDialog("Don't Save"))
@@ -245,6 +248,7 @@ struct HeatmapReplaceSurveyPageTests {
         page.window.canvas?.onTap?(CGPoint(x: 0.9, y: 0.5))
         try await HostedWindow.waitUntil("the calibration sheet") { page.window.window.attachedSheet != nil }
 
+        try await page.waitForNextFrame()
         page.finder.url = try files.saved(points: [-60])
         try await HostedWindow.waitUntil("the file is taken") { page.finder.url == nil }
         #expect(page.window.canvas?.measurementPoints.isEmpty == true)
@@ -296,6 +300,9 @@ private final class MockSavePanel {
 private struct HostedHeatmap {
     @Observable final class Finder {
         var url: URL?
+        /// Changes to ask the page for a new frame.
+        var tick = 0
+        @ObservationIgnored var ticksSeen = 0
     }
 
     private struct Page: View {
@@ -304,6 +311,7 @@ private struct HostedHeatmap {
         let chooseSaveURL: @MainActor (NSSavePanel) -> URL?
         var body: some View {
             WiFiHeatmapView(pendingSurveyURL: $finder.url, viewModel: model, chooseSaveURL: chooseSaveURL)
+                .onChange(of: finder.tick) { finder.ticksSeen += 1 }
         }
     }
 
@@ -325,6 +333,20 @@ private struct HostedHeatmap {
 
     func close() {
         window.close()
+    }
+
+    /// Waits for a frame after the one in which the page took Finder's last file. SwiftUI ignores a second file that
+    /// comes in the same frame (#911), so every test that sends two waits here in between. A redraw isn't enough:
+    /// one frame can hold several. But an `onChange` runs once per frame, so its second run is in a later one.
+    func waitForNextFrame() async throws {
+        try await HostedWindow.waitUntil("the file is taken") { finder.url == nil }
+        let seen = finder.ticksSeen
+        try await HostedWindow.waitUntil("a later frame") {
+            if finder.ticksSeen < seen + 2 {
+                finder.tick += 1
+            }
+            return finder.ticksSeen >= seen + 2
+        }
     }
 
     /// Deletes a point on the plan. Returns the points left.
