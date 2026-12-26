@@ -27,6 +27,7 @@ final class DeviceRecordUpdaterTests {
     func makeStore() throws -> (ModelContainer, ModelContext) {
         let schema = Schema([LocalDevice.self, MonitoringTarget.self, ToolResult.self, SpeedTestResult.self, PairedMac.self])
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        HostedPageStores.keep(container)
         return (container, container.mainContext)
     }
 

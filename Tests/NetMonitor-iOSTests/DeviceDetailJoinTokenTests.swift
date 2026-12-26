@@ -40,6 +40,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let saved = LocalDevice(ipAddress: "192.168.1.30", macAddress: "", hostname: "nas", networkProfileID: network)
@@ -79,6 +80,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let saved = LocalDevice(ipAddress: "192.168.1.30", macAddress: "", hostname: "nas", networkProfileID: network)
@@ -108,6 +110,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let join = NetworkJoinClock.forTests
@@ -131,6 +134,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let local = UUID()
         let manual = UUID()
@@ -150,6 +154,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let discovery = MockDeviceDiscoveryService()
@@ -166,6 +171,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let join = NetworkJoinClock.forTests
@@ -185,6 +191,7 @@ extension DeviceDetailViewModelTests {
         let schema = Schema([LocalDevice.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
+        HostedPageStores.keep(container)
         let context = container.mainContext
         let network = UUID()
         let saved = LocalDevice(ipAddress: "192.168.1.30", macAddress: "", hostname: "nas", networkProfileID: network)

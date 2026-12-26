@@ -24,6 +24,7 @@ final class DeviceEventConsumerTests {
     init() throws {
         let schema = AppModelStore.schema
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        HostedPageStores.keep(container)
         listener = EventListenerService(eventService: timeline, discoveryService: MockDeviceDiscoveryService(), dispatcher: dispatcher)
         listener.start()
     }
