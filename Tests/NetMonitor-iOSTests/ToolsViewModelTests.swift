@@ -214,18 +214,18 @@ struct ToolsViewModelTests {
 
     /// #783: each outcome is reported as what it is, on screen and in Recent Activity.
     @Test(arguments: [
-        (GatewayInfo(ipAddress: "192.168.1.1", latency: 4), "192.168.1.1 • 4 ms", "4 ms", true),
-        (GatewayInfo(ipAddress: "192.168.1.1"), "192.168.1.1 • No reply", "No reply", false),
+        (GatewayInfo(ipAddress: "192.168.1.1", latency: 4), "192.168.1.1 • 4 ms", "4 ms", true, true),
+        (GatewayInfo(ipAddress: "192.168.1.1"), "192.168.1.1 • No reply", "No reply", false, false),
         (
             GatewayInfo(ipAddress: "192.168.1.1", latency: 4, isAssumed: true),
-            "192.168.1.1 (guessed) • 4 ms", "4 ms (guessed gateway)", true
+            "192.168.1.1 (guessed) • 4 ms", "4 ms (guessed gateway)", true, false
         ),
         (
             GatewayInfo(ipAddress: "192.168.1.1", isAssumed: true),
-            "192.168.1.1 (guessed) • No reply", "No reply (guessed gateway)", false
+            "192.168.1.1 (guessed) • No reply", "No reply (guessed gateway)", false, false
         )
     ])
-    func pingGatewayReportsTheOutcome(gateway: GatewayInfo, shown: String, logged: String, success: Bool) async {
+    func pingGatewayReportsTheOutcome(gateway: GatewayInfo, shown: String, logged: String, success: Bool, confirmed: Bool) async {
         let gatewayService = MockGatewayService()
         gatewayService.gateway = gateway
         let vm = makeVM(gatewayService: gatewayService, activityLog: ToolActivityLog())
@@ -233,6 +233,7 @@ struct ToolsViewModelTests {
         #expect(vm.lastGatewayResult == shown)
         #expect(vm.recentResults.map(\.result) == [logged])
         #expect(vm.recentResults.map(\.success) == [success])
+        #expect(vm.isGatewayConfirmed == confirmed)
     }
 
     @Test func pingGatewaySetsNoGatewayMessageWhenNoneFound() async {
