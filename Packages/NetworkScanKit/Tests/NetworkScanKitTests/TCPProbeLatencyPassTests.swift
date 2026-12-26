@@ -317,7 +317,7 @@ struct TCPProbeLatencyPassTests {
 // MARK: - Test helpers
 
 /// Polls `condition` until it holds, for 10 s at most, and returns whether it did.
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
+func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(10)
     while ContinuousClock.now < deadline {
         if await condition() { return true }
@@ -332,7 +332,7 @@ private actor Flag {
     func set() { isSet = true }
 }
 
-private actor Counter {
+actor Counter {
     private(set) var value = 0
 
     func increment() -> Int {
@@ -342,7 +342,7 @@ private actor Counter {
 }
 
 /// Takes a connection slot and keeps it until told to let go.
-private actor SlotHolder {
+actor SlotHolder {
     private let budget: ConnectionBudget
     private var task: Task<Void, Never>?
     private(set) var isHolding = false
