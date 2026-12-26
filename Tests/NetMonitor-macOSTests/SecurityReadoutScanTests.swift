@@ -134,7 +134,8 @@ private struct ScanFixture {
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in
                 ScanPipeline(steps: [
                     ScanPipeline.Step(phases: [CameraPhase(found: found, cached: cached)], concurrent: false),

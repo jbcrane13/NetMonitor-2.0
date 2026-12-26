@@ -1,9 +1,9 @@
-import Foundation
-import SwiftData
 import Testing
-import NetMonitorCore
-@testable import NetMonitor_macOS
+import Foundation
 import NetworkScanKit
+import SwiftData
+@testable import NetMonitor_macOS
+@testable import NetMonitorCore
 
 @Suite(.serialized)
 @MainActor
@@ -13,7 +13,7 @@ struct CompanionMessageHandlerExtendedTests {
 
     // swiftlint:disable large_tuple
     private func makeFixture(
-        activeProfiles: @escaping @Sendable () -> [NetworkProfile] = NetworkProfileManager.detectActiveProfiles
+        activeProfiles: @escaping @Sendable () -> [NetworkProfile] = { [] }
     ) throws -> (
         ModelContainer,
         ModelContext,
@@ -32,12 +32,13 @@ struct CompanionMessageHandlerExtendedTests {
         let container = try ModelContainer(for: schema, configurations: [config])
         let context = container.mainContext
 
-        let networkProfileManager = NetworkProfileManager(activeProfilesProvider: activeProfiles)
+        let networkProfileManager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: activeProfiles)
         let monitoringSession = MonitoringSession(modelContext: context)
         let deviceDiscovery = DeviceDiscoveryCoordinator(
             modelContext: context,
-            bonjourScanner: BonjourDiscoveryService(),
+            bonjourScanner: BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() }),
             networkProfileManager: networkProfileManager,
+            localInterfaces: { [] },
             // Empty pipeline: `.scanDevices` must not start a real LAN scan from a unit test (#309).
             pipelineFactory: { _ in ScanPipeline(steps: []) },
             scanHistory: .forTesting(),
@@ -156,7 +157,9 @@ struct CompanionMessageHandlerExtendedTests {
             return
         }
         #expect(payload.success == false)
+        #expect(payload.result == "Not connected to a local network")
         #expect(!deviceDiscovery.isScanning)
+        #expect(deviceDiscovery.scanTask == nil)
     }
 
     @Test func refreshDevicesCommandReturnsDeviceList() async throws {

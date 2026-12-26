@@ -57,6 +57,7 @@ final class DeviceDiscoveryCoordinator {
     private let nameResolver: ShellDeviceNameResolver
     private let macVendorService: MACVendorLookupService
     let networkProfileManager: NetworkProfileManager
+    private let localInterfaces: () -> [NetworkUtilities.InterfaceIPv4]
 
     /// Builds the `ScanEngine` pipeline for a scan from every dependency a phase might need
     /// (E9). Defaulted to the production `ScanPipeline.standard` (real ARP/Bonjour discovery
@@ -144,6 +145,7 @@ final class DeviceDiscoveryCoordinator {
         nameResolver: ShellDeviceNameResolver = ShellDeviceNameResolver(),
         macVendorService: MACVendorLookupService = MACVendorLookupService(),
         networkProfileManager: NetworkProfileManager,
+        localInterfaces: @escaping () -> [NetworkUtilities.InterfaceIPv4] = NetworkUtilities.upInterfaceIPv4s,
         pipelineFactory: @escaping @Sendable (ScanPipelineInputs) -> ScanPipeline = { inputs in
             ScanPipeline.standard(
                 bonjourServiceProvider: inputs.bonjourServiceProvider,
@@ -178,6 +180,7 @@ final class DeviceDiscoveryCoordinator {
         self.nameResolver = nameResolver
         self.macVendorService = macVendorService
         self.networkProfileManager = networkProfileManager
+        self.localInterfaces = localInterfaces
         self.pipelineFactory = pipelineFactory
         portProber = portChecker.map(PortProbe.from) ?? PortProbe.probe
         self.pingRunner = pingRunner
@@ -203,8 +206,9 @@ final class DeviceDiscoveryCoordinator {
 
     /// - Parameter countsTowardReviewPrompt: `false` for scans the user didn't start here
     ///   (launch scan, companion requests), so they don't trigger the review prompt (#337).
-    func startScan(countsTowardReviewPrompt: Bool = true) { // swiftlint:disable:this cyclomatic_complexity
-        guard !isScanning, !isProbing else { return }
+    @discardableResult
+    func startScan(countsTowardReviewPrompt: Bool = true) -> Bool { // swiftlint:disable:this cyclomatic_complexity
+        guard !isScanning, !isProbing, let context = makeScanContext() else { return false }
         cancelSuggestions()
         scanRun += 1
         let run = scanRun
@@ -223,7 +227,6 @@ final class DeviceDiscoveryCoordinator {
         let token = joinClock.token(for: networkProfileManager.localProfile?.id == profileID ? profileID : nil)
         loadPersistedDevices(for: profileID)
 
-        let context = makeScanContext()
         let bonjourScannerRef = bonjourScanner
 
         scanTask = Task {
@@ -302,6 +305,7 @@ final class DeviceDiscoveryCoordinator {
                 Logger.discovery.error("Scan error: \(error, privacy: .public)")
             }
         }
+        return true
     }
 
     /// Saves the scan's time, device count and whether the gateway answered on its profile.
@@ -378,12 +382,14 @@ final class DeviceDiscoveryCoordinator {
             Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): \(why, privacy: .public)")
             return false
         case .start(let profile):
+            if profile == nil, !startScan(countsTowardReviewPrompt: counts) {
+                Logger.discovery.notice("Scan skipped (\(name, privacy: .public)): not connected to a local network")
+                return false
+            }
             noteScanStarting(profile)
             Logger.discovery.notice("Scan started (\(name, privacy: .public))")
             if let profile {
                 scanNetwork(profile, countsTowardReviewPrompt: counts)
-            } else {
-                startScan(countsTowardReviewPrompt: counts)
             }
         case .replace(let profile):
             // A scan of the old network would only probe addresses that aren't there any more (#359).
@@ -704,7 +710,7 @@ final class DeviceDiscoveryCoordinator {
         ))
     }
 
-    func makeScanContext() -> ScanContext {
+    func makeScanContext() -> ScanContext? {
         if let profile = networkProfile {
             let hosts = profile.network.hostAddresses(limit: Self.maxHostsPerScan)
             let localIP = NetworkUtilities.detectLocalIPAddress(interface: profile.interfaceName)
@@ -715,6 +721,8 @@ final class DeviceDiscoveryCoordinator {
                 requiredInterfaceType: nil
             )
         }
+
+        guard NetworkUtilities.hasLocalNetwork(localInterfaces()) else { return nil }
 
         // No active profile yet (e.g. first launch before profile detection completes) —
         // fall back the same way iOS `makeScanTarget(subnet: nil)` does, but pick the

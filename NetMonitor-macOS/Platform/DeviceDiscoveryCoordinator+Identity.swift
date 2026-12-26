@@ -130,7 +130,7 @@ extension DeviceDiscoveryCoordinator {
         defer { endProbeRun(run) }
         // One user of the Bonjour browser at a time: let a running scan finish first.
         await scanTask?.value
-        guard !Task.isCancelled, run == probeRun else { return nil }
+        guard !Task.isCancelled, run == probeRun, let context = makeScanContext() else { return nil }
         // Names come from Bonjour as in a scan: on macOS 27 there are no MACs, so the gateway's name is
         // the only anchor.
         bonjourScanner.startDiscovery()
@@ -148,7 +148,6 @@ extension DeviceDiscoveryCoordinator {
             let phases = step.phases.filter { $0.id != .unifiInventory }
             return phases.isEmpty ? nil : ScanPipeline.Step(phases: phases, concurrent: step.concurrent)
         })
-        let context = makeScanContext()
         let devices = await ScanEngine().scan(pipeline: pipeline, context: context) { _, _ in }
         guard !Task.isCancelled, let gateway = gatewayIP() else { return nil }
         let observed = devices.filter { !$0.isCached }.map {

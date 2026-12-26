@@ -151,6 +151,7 @@ struct DeviceDiscoveryCoordinatorJoinTokenTests {
             modelContext: context,
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
             pipelineFactory: { _ in ScanPipeline(steps: [ScanPipeline.Step(phases: [PathChangePhase(generation: generation)], concurrent: false)]) },
             portChecker: { _, _, _ in false },
             reviewPrompt: ReviewPromptPolicy(defaults: defaults, requestReview: { false }),
