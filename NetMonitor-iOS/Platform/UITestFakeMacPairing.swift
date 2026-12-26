@@ -112,6 +112,10 @@ final class FakeCompanionMac: Sendable {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+        // The last sleep can end after the deadline, with the listener ready by then.
+        if case .ready = listener.state, let port = listener.port?.rawValue {
+            return port
+        }
         throw FakeMacError.notReady("The fake Mac's listener didn't start: \(listener.state)")
     }
 
