@@ -96,9 +96,7 @@ extension ScanReconcilerTests {
             }
             events.continuation.finish()
             guard ready == true else {
-                scan.cancel()
-                clock.advance(to: clock.start + .seconds(31))
-                await scan.value
+                await stop(scan, on: clock)
                 try #require(ready == true, "the early result is buffered and the slow one is in flight")
                 return []
             }
@@ -116,8 +114,22 @@ extension ScanReconcilerTests {
             }
             clock.advance(to: clock.start + .seconds(27))
         }
-        await scan.value
+        // Virtual time stands still from here, so a scan that waits for a later moment never ends.
+        let finished = await ends(scan)
+        if !finished { await stop(scan, on: clock) }
+        try #require(finished, "the scan ended once its last answer was in")
         return await accumulator.sortedSnapshot()
+    }
+
+    private func ends(_ scan: Task<Void, Never>) async -> Bool {
+        await AsyncDeadline.run(for: .seconds(5)) { await scan.value } != nil
+    }
+
+    /// Ends a scan that didn't end by itself: the clock passes every deadline it can wait for.
+    private func stop(_ scan: Task<Void, Never>, on clock: BonjourCoverageClock) async {
+        scan.cancel()
+        clock.advance(to: clock.start + .seconds(60))
+        if await !ends(scan) { Issue.record("the cancelled scan is still running") }
     }
 }
 

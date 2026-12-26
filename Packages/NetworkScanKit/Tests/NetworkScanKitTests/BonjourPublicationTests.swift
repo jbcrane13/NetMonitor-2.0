@@ -39,7 +39,7 @@ struct BonjourPublicationTests {
             Issue.record("the first answer did not reach the buffer")
         }
         await checkpoint.release()
-        await scan.value
+        await finishes(scan)
         if ready { #expect(await accumulator.snapshot().first?.hostname == "First") }
     }
 
@@ -55,7 +55,7 @@ struct BonjourPublicationTests {
         }
         scan.cancel()
         await entry.release()
-        await scan.value
+        await finishes(scan)
         #expect(calls.withLock { $0 } == 0)
     }
 
@@ -63,57 +63,58 @@ struct BonjourPublicationTests {
     func phaseCheckpointReadsCurrentBufferAtAdmission() async {
         let clock = BonjourTestClock()
         let timing = clock.timing
-        let executor = CheckpointTurnExecutor()
+        let executor = TurnWaitExecutor()
         let late = HeldBonjourReply()
         let earlyBuffered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let actorEntered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let checkpointWaits = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let lateBuffered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let releaseActor = DispatchSemaphore(value: 0)
         let releaseLatePublish = DispatchSemaphore(value: 0)
-        let clockReadsAfterLateReply = Mutex<Int?>(nil)
+        let scanTask = Mutex<Int?>(nil)
+        let lateReplied = Mutex(false)
         let gatedTiming = BonjourScanPhase.Timing(workBudget: timing.workBudget, now: {
-            let lateWasBuffered = clockReadsAfterLateReply.withLock {
-                guard let reads = $0 else { return false }
-                $0 = reads + 1
-                // The deadline worker checks the time when the reply arrives. The caller next
-                // checks it after appending that reply and just before requesting publication.
-                return reads == 1
-            }
-            if lateWasBuffered {
+            // After the late reply, the scan's own task next reads the clock once it has buffered
+            // that reply and before it publishes. Every other reader is a lookup's own task.
+            if Self.currentTask == scanTask.withLock({ $0 }), lateReplied.withLock({ replied in
+                defer { replied = false }
+                return replied
+            }) {
                 lateBuffered.continuation.yield(())
                 _ = releaseLatePublish.wait(timeout: .now() + .seconds(6))
             }
             return timing.now()
         }, sleep: { instant in
             try await timing.sleep(instant)
-            if clock.isCheckpointDeadline(instant) { executor.markCheckpointWake() }
+            if clock.isCheckpointDeadline(instant) { executor.signalWhenThisJobStops(checkpointWaits.continuation) }
         })
         let phase = makeOfflinePhase(services: services(["Early", "Late"]), resolver: { service in
             if service.name == "Late" {
                 await late.wait()
-                clockReadsAfterLateReply.withLock { $0 = 0 }
+                lateReplied.withLock { $0 = true }
                 return BonjourResolution(hostTarget: lateIP, port: 80)
             }
             return BonjourResolution(hostTarget: earlyIP, port: 80)
         }, timing: gatedTiming)
         let accumulator = ScanAccumulator()
         let scan = Task(executorPreference: executor) {
+            scanTask.withLock { $0 = Self.currentTask }
             await phase.execute(context: context, accumulator: accumulator) { value in
                 if value > 0.3, value < 0.8 { earlyBuffered.continuation.yield(()) }
             }
         }
         let earlyReady = await signals(1, from: earlyBuffered.stream)
-        let blocker = Task {
+        let blocker = Task(executorPreference: executor) {
             await holdTurn(on: accumulator, entered: actorEntered.continuation, until: releaseActor, timeout: .seconds(8))
         }
         let actorHeld = await signals(1, from: actorEntered.stream)
         clock.expireBudget()
-        let checkpointQueued = await signals(1, from: executor.checkpointSubmitted.stream)
+        let checkpointQueued = await signals(1, from: checkpointWaits.stream)
         clock.advance(by: .seconds(10))
         await late.release()
         let lateReady = await signals(1, from: lateBuffered.stream)
         releaseActor.signal()
-        let heldUntilReleased = await blocker.value
+        let heldUntilReleased = await finishes(blocker, "the task holding the accumulator") == true
         if earlyReady, actorHeld, checkpointQueued, lateReady, heldUntilReleased {
             #expect(await published(earlyIP, in: accumulator))
             #expect(await accumulator.sortedSnapshot().map(\.ipAddress) == [earlyIP, lateIP],
@@ -123,7 +124,7 @@ struct BonjourPublicationTests {
             Issue.record("could not stage the checkpoint before the late reply while the accumulator was busy")
         }
         releaseLatePublish.signal()
-        await scan.value
+        await finishes(scan)
     }
 
     @Test("Replaying the same list preserves its hostname, model, and claims")
@@ -143,26 +144,30 @@ struct BonjourPublicationTests {
     @Test("A publish awaiting its actor turn writes nothing if cancelled before admission")
     func cancelledBeforePublishTurnWritesNothing() async {
         let accumulator = ScanAccumulator()
+        let executor = TurnWaitExecutor()
         let occupied = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let submitted = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let waitsForTurn = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let release = DispatchSemaphore(value: 0)
-        let blocker = Task { await holdTurn(on: accumulator, entered: occupied.continuation, until: release) }
-        let ready = await signals(1, from: occupied.stream)
-        #expect(ready)
+        let blocker = Task(executorPreference: executor) {
+            await holdTurn(on: accumulator, entered: occupied.continuation, until: release, timeout: .seconds(8))
+        }
+        #expect(await signals(1, from: occupied.stream))
         let device = observation("First", model: "Mac13,1")
         let reads = Mutex(0)
-        let waiting = Task {
-            submitted.continuation.yield(())
+        let publish = Task(executorPreference: executor) {
+            executor.signalWhenThisJobStops(waitsForTurn.continuation)
             await accumulator.upsertAnsweredDevices {
                 reads.withLock { $0 += 1 }
                 return [device]
             }
         }
-        #expect(await signals(1, from: submitted.stream))
-        waiting.cancel()
+        // The publish call has been made and has stopped at the occupied accumulator. Cancelling
+        // any earlier would also pass if the caller, not the accumulator, checked cancellation.
+        #expect(await signals(1, from: waitsForTurn.stream))
+        publish.cancel()
         release.signal()
-        #expect(await blocker.value)
-        await waiting.value
+        #expect(await finishes(blocker, "the task holding the accumulator") == true, "the accumulator stayed occupied until the cancel")
+        await finishes(publish, "the cancelled publish")
         #expect(reads.withLock { $0 } == 0)
         #expect(await accumulator.isEmpty)
     }
@@ -255,7 +260,7 @@ struct BonjourPublicationTests {
         scan.cancel()
         await late.release()
         await held.release()
-        await scan.value
+        await finishes(scan)
         if ready { #expect(await accumulator.sortedSnapshot().first?.modelName == "Mac16,10") }
     }
 
@@ -287,25 +292,19 @@ struct BonjourPublicationTests {
                 return BonjourResolution(hostTarget: heldIP, port: 80)
             }
         }, timing: clock.timing)
-        let engine = ScanEngine(phaseTimeout: .seconds(4))
+        let engine = ScanEngine(phaseTimeout: .milliseconds(50))
         let accumulator = engine.accumulator
-        let pipeline = ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
         let earlyBuffered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let onProgress: @Sendable (Double) async -> Void = { progress in
-            if progress > 0.3, progress < 0.6 { earlyBuffered.continuation.yield(()) }
-        }
         let scan = Task {
-            if engineTimesOut {
-                return await engine.scan(pipeline: pipeline, context: context) { progress, _ in await onProgress(progress) }
+            await phase.execute(context: context, accumulator: accumulator) { progress in
+                if progress > 0.3, progress < 0.6 { earlyBuffered.continuation.yield(()) }
             }
-            await phase.execute(context: context, accumulator: accumulator, onProgress: onProgress)
-            return await accumulator.sortedSnapshot()
         }
         guard await signals(2, from: started.stream), await signals(1, from: earlyBuffered.stream) else {
             scan.cancel()
             await late.release()
             await held.release()
-            _ = await scan.value
+            await finishes(scan)
             Issue.record("the early answer and both pending resolvers never became ready")
             return
         }
@@ -316,18 +315,23 @@ struct BonjourPublicationTests {
         await late.release()
         #expect(await published(lateIP, in: accumulator), "the late reply is visible before the scan ends")
 
-        // The virtual phase clock stays below its hard deadline. Only the real engine timer
-        // (or explicit cancellation in the other case) can end the scan while Held waits.
-        if !engineTimesOut { scan.cancel() }
-        let observedCancellation = await signals(1, from: cancelled.stream, within: .seconds(6))
-        #expect(observedCancellation, "the engine timeout or explicit cancel reached the held resolver")
-        if !observedCancellation { scan.cancel() }
-        let snapshot = await AsyncDeadline.run(for: .seconds(3)) { await scan.value }
-        #expect(snapshot?.map(\.ipAddress) == [earlyIP, lateIP])
-        if snapshot == nil { scan.cancel() }
+        // The virtual phase clock stays below its hard deadline, so only the engine's timeout, or the
+        // explicit cancel in the other case, can end the phase while Held waits. The engine's timer is
+        // real: it starts here, with both replies visible, so a slow host can't make it go off early.
+        if engineTimesOut {
+            let pipeline = ScanPipeline(steps: [.init(phases: [RunningPhase(run: scan)], concurrent: false)])
+            let snapshot = await AsyncDeadline.run(for: .seconds(5)) {
+                await engine.scan(pipeline: pipeline, context: context) { _, _ in }
+            }
+            #expect(snapshot?.map(\.ipAddress) == [earlyIP, lateIP], "the engine moves on with both devices")
+        } else {
+            scan.cancel()
+        }
+        #expect(await signals(1, from: cancelled.stream), "the engine timeout or explicit cancel reached the held resolver")
+        await finishes(scan, "the interrupted phase, with a resolver still held,")
+        #expect(await accumulator.sortedSnapshot().map(\.ipAddress) == [earlyIP, lateIP])
         await held.release()
         #expect(await signals(1, from: returned.stream))
-        _ = await scan.value
         #expect(await accumulator.sortedSnapshot().map(\.ipAddress) == [earlyIP, lateIP])
     }
 
@@ -377,6 +381,24 @@ struct BonjourPublicationTests {
 }
 
 extension BonjourPublicationTests {
+    /// Waits for a task that should be ending. A held reply ignores cancellation, so the wait has a
+    /// limit of its own, and the test fails instead of hanging.
+    @discardableResult
+    private func finishes<Value: Sendable>(
+        _ task: Task<Value, Never>, _ name: String = "the scan", sourceLocation: SourceLocation = #_sourceLocation
+    ) async -> Value? {
+        let value = await AsyncDeadline.run(for: .seconds(5)) { await task.value }
+        if value == nil {
+            task.cancel()
+            Issue.record("\(name) did not finish", sourceLocation: sourceLocation)
+        }
+        return value
+    }
+
+    private static var currentTask: Int? {
+        withUnsafeCurrentTask { $0?.hashValue }
+    }
+
     @Test("A published buffer lets an empty reply refill the resolver while the accumulator is busy")
     func emptyReplyRefillsWithAccumulatorBusy() async {
         let clock = BonjourTestClock()
@@ -417,7 +439,7 @@ extension BonjourPublicationTests {
 
         let entered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let releaseActor = DispatchSemaphore(value: 0)
-        let blocker = Task {
+        let blocker = Task(executorPreference: TurnWaitExecutor()) {
             await holdTurn(on: accumulator, entered: entered.continuation, until: releaseActor, timeout: .seconds(8))
         }
         let actorHeld = await signals(1, from: entered.stream)
@@ -430,10 +452,10 @@ extension BonjourPublicationTests {
         }
         scan.cancel()
         releaseActor.signal()
-        #expect(await blocker.value)
+        #expect(await finishes(blocker, "the task holding the accumulator") == true)
         await empty.release()
         await held.release()
-        await scan.value
+        await finishes(scan)
     }
 
     @Test("The last address before cutoff survives interruption with and without a delayed checkpoint", arguments: [false, true])
@@ -479,7 +501,7 @@ extension BonjourPublicationTests {
         await checkpoint.release()
         await empty.release()
         await held.release()
-        await scan.value
+        await finishes(scan)
         #expect(await accumulator.snapshot().map(\.ipAddress) == [earlyIP])
     }
 
@@ -523,31 +545,42 @@ extension BonjourPublicationTests {
 
         scan.cancel()
         await held.release()
-        await scan.value
+        await finishes(scan)
         #expect(await accumulator.snapshot().map(\.ipAddress) == [lateIP])
     }
 }
 
-// Observe the checkpoint's actual suspension at the occupied accumulator. Checking
-// only that its clock woke would leave a race with the snapshot read before the call.
-private final class CheckpointTurnExecutor: TaskExecutor, Sendable {
-    let checkpointSubmitted = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let queue = DispatchQueue(label: "Bonjour checkpoint test", attributes: .concurrent)
-    private let marker = UUID().uuidString
+/// A phase that is already running. The engine waits for it, and its cancellation passes on.
+private struct RunningPhase: ScanPhase {
+    let run: Task<Void, Never>
+    let id: ScanPhaseID = .bonjour
+    let displayName = "Running"
+    let weight = 1.0
 
-    func markCheckpointWake() {
-        Thread.current.threadDictionary[marker] = true
+    func execute(context _: ScanContext, accumulator _: ScanAccumulator, onProgress _: @Sendable (Double) async -> Void) async {
+        await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+    }
+}
+
+/// Tells a test that a task has stopped to wait, here for the occupied accumulator. A signal sent just
+/// before the call would leave a race with whatever the caller still does first. Its threads are its
+/// own, so a test can block one without taking a thread from Swift's shared pool.
+private final class TurnWaitExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "BonjourPublicationTests.executor", attributes: .concurrent)
+    private let key = UUID().uuidString
+
+    /// Signals once the job calling this has stopped running.
+    func signalWhenThisJobStops(_ signal: AsyncStream<Void>.Continuation) {
+        Thread.current.threadDictionary[key] = signal
     }
 
     func enqueue(_ job: consuming ExecutorJob) {
-        let pending = UnownedJob(job)
+        let job = UnownedJob(job)
         queue.async { [self] in
-            let thread = Thread.current
-            pending.runSynchronously(on: asUnownedTaskExecutor())
-            if thread.threadDictionary[marker] as? Bool == true {
-                thread.threadDictionary.removeObject(forKey: marker)
-                checkpointSubmitted.continuation.yield(())
-            }
+            job.runSynchronously(on: asUnownedTaskExecutor())
+            let signal = Thread.current.threadDictionary[key] as? AsyncStream<Void>.Continuation
+            Thread.current.threadDictionary.removeObject(forKey: key)
+            signal?.yield(())
         }
     }
 }
