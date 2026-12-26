@@ -18,6 +18,7 @@ Seven settings panels presented in the macOS Settings window (`Settings` scene).
 | `CompanionSettingsView.swift` | iOS companion service toggle, port config, "Answer model requests from iPhone" (`settings_toggle_answersInsight`, on by default: explanations and summaries #457, typed rules and symptoms #586), paired iPhones with Remove… (#590) |
 | `CompanionPairingSheet.swift` | Pair iPhone… (#590): one-time QR and typed code, then the comparison code to confirm |
 | `DataSettingsView.swift` | Retention period, export format, clear history |
+| `AcknowledgementsSheet.swift` | Licence notices of the shipped packages (#716), opened from General → About; the list is `ThirdPartyNotice` in NetMonitorCore |
 
 ## For AI Agents
 
