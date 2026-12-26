@@ -192,7 +192,7 @@ struct BonjourDiscoveryStartTests {
     ]
 
     @Test(arguments: states)
-    func aBrowseIsUsableOnlyWhileABrowserIsReady(reports: [Int: [BonjourChange.Kind]], usable: Bool) async {
+    func aBrowseIsUsableOnlyWhileABrowserIsReady(reports: [Int: [BonjourChange.Kind]], usable: Bool) async throws {
         let browsers = FakeBrowsers()
         let bonjour = service(browsers)
         bonjour.startDiscovery()
@@ -206,8 +206,28 @@ struct BonjourDiscoveryStartTests {
         // A marker behind them, so every report above has been handled.
         browsers.find("marker", on: 2)
         await waitUntil { !bonjour.discoveredServices.isEmpty }
+        // waitUntil returns on timeout too: without the marker, no report has been seen.
+        try #require(!bonjour.discoveredServices.isEmpty)
 
         #expect(bonjour.isBrowseUsable == usable)
+    }
+
+    @Test func aReplacedBrowsesLateReadyDoesNotCount() async throws {
+        let browsers = FakeBrowsers()
+        let bonjour = service(browsers)
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+        let replaced = browsers.startedCount
+        bonjour.startDiscovery()
+        await bonjour.browsersStarted()
+        try #require(browsers.startedCount > replaced)
+
+        browsers.report(.ready, "", on: 0)
+        browsers.find("marker", on: replaced)
+        await waitUntil { !bonjour.discoveredServices.isEmpty }
+        try #require(!bonjour.discoveredServices.isEmpty)
+
+        #expect(!bonjour.isBrowseUsable)
     }
 
     @Test func theAnswerOutlivesTheStopAndTheNextBrowseStartsWithout() async {
