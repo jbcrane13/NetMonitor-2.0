@@ -127,7 +127,7 @@ struct NetworkIntelCard: View {
     private func color(for severity: NetworkIntelViewModel.NetEvent.Severity) -> Color {
         switch severity {
         case .warning: MacTheme.Colors.warning
-        case .neutral: .secondary
+        case .neutral: MacTheme.Colors.labelSecondary
         case .success: MacTheme.Colors.success
         }
     }
