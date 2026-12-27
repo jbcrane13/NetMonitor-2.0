@@ -18,26 +18,30 @@ enum DataExporter {
         try Data().write(to: file)
         let handle = try FileHandle(forWritingTo: file)
         defer { try? handle.close() }
-        try writeDevicesAndTargets(from: ModelContext(container), to: handle)
-        try writeMeasurements(from: container, to: handle)
+        let (rows, targets) = try await devicesAndTargets(in: container)
+        try handle.write(contentsOf: rows)
+        try writeMeasurements(from: container, targets: targets, to: handle)
         try Data(contentsOf: file, options: .mappedIfSafe).write(to: destination, options: .atomic)
     }
 
-    private static func writeDevicesAndTargets(from context: ModelContext, to handle: FileHandle) throws {
+    /// On the main actor, where every delete happens, so none lands between a fetch and the reads of its rows.
+    @MainActor
+    private static func devicesAndTargets(in container: ModelContainer) throws -> (Data, Set<UUID>) {
+        let context = ModelContext(container)
         let devices = try DeviceGroups.project(context.fetch(FetchDescriptor<LocalDevice>(sortBy: [SortDescriptor(\.firstSeen)])))
         guard let rows = DeviceExport.csv(devices, includingNotes: true) else { throw CocoaError(.fileWriteUnknown) }
-        try handle.write(contentsOf: rows)
         let formatter = ISO8601DateFormatter()
         var csv = "\nid,name,host,port,protocol,checkInterval,timeout,isEnabled,createdAt\n"
-        for target in try context.fetch(FetchDescriptor<NetworkTarget>(sortBy: [SortDescriptor(\.createdAt)])) {
+        let targets = try context.fetch(FetchDescriptor<NetworkTarget>(sortBy: [SortDescriptor(\.createdAt)]))
+        for target in targets {
             csv += "\(target.id),\(DeviceExport.csvEscape(target.name)),\(DeviceExport.csvEscape(target.host)),"
             csv += "\(target.port.map { String($0) } ?? ""),\(DeviceExport.csvEscape(target.targetProtocol.rawValue)),"
             csv += "\(target.checkInterval),\(target.timeout),\(target.isEnabled),\(formatter.string(from: target.createdAt))\n"
         }
-        try handle.write(contentsOf: Data(csv.utf8))
+        return (rows + Data(csv.utf8), Set(targets.map(\.id)))
     }
 
-    private static func writeMeasurements(from container: ModelContainer, to handle: FileHandle) throws {
+    private static func writeMeasurements(from container: ModelContainer, targets: Set<UUID>, to handle: FileHandle) throws {
         try handle.write(contentsOf: Data("\ntargetID,targetName,timestamp,latencyMs,isReachable,errorMessage\n".utf8))
         let formatter = ISO8601DateFormatter()
         var next = try firstTimestamp(from: .distantPast, in: ModelContext(container))
@@ -61,7 +65,8 @@ enum DataExporter {
                     let context = ModelContext(container)
                     let batch = try context.fetch(rows)
                     var csv = ""
-                    for row in batch {
+                    // A target added since the target section was written isn't in the file, so its rows aren't either.
+                    for row in batch where row.target.map({ targets.contains($0.id) }) ?? true {
                         csv += "\(row.target?.id.uuidString ?? ""),\(DeviceExport.csvEscape(row.target?.name ?? "")),"
                         csv += "\(formatter.string(from: row.timestamp)),\(row.latency.map { String($0) } ?? ""),"
                         csv += "\(row.isReachable),\(DeviceExport.csvEscape(row.errorMessage ?? ""))\n"

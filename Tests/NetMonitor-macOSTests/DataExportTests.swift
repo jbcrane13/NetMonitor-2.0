@@ -183,6 +183,67 @@ struct DataExportTests {
         #expect(try ModelContext(store.container).fetchCount(FetchDescriptor<NetworkTarget>()) == 1)
     }
 
+    /// Devices are deleted on the main actor, so the export reads them there: while the test holds it,
+    /// no device has been read, and one deleted then is simply not in the file.
+    @Test func devicesAreReadWhereTheyAreDeleted() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let context = store.container.mainContext
+        let device = LocalDevice(ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40", notes: "gone before the read")
+        context.insert(device)
+        try context.save()
+        let destination = store.folder.appending(path: "export.csv")
+
+        let container = store.container
+        let export = Task.detached { try await DataExporter.export(container, to: destination) }
+        usleep(1_000_000)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        context.delete(device)
+        try context.save()
+        try await export.value
+
+        #expect(try !String(contentsOf: destination, encoding: .utf8).contains("gone before the read"))
+    }
+
+    /// "Monitor" in a device's details adds a target while an export runs in the Settings window.
+    @Test func aTargetAddedMidExportLeavesNoRowWithoutItsTarget() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        try store.addTarget()
+        let context = store.container.mainContext
+        let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
+        target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+        try context.save()
+        // Enough rows that the export is still writing them when the new target arrives.
+        try store.sql("""
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99999)
+        INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+        SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, m.ZTIMESTAMP + n.i, n.i, randomblob(16)
+        FROM n, ZTARGETMEASUREMENT m;
+        UPDATE Z_PRIMARYKEY SET Z_MAX = 100000 WHERE Z_NAME = 'TargetMeasurement';
+        """)
+        let destination = store.folder.appending(path: "export.csv")
+
+        let container = store.container
+        let export = Task.detached { try await DataExporter.export(container, to: destination) }
+        try await HostedWindow.waitUntil("measurements are being written") { !store.leftovers().isEmpty }
+        try await HostedWindow.waitUntil("the target section is written") { store.temporaryExportHolds("targetID,targetName,") }
+        let late = NetworkTarget(name: "Late", host: "192.168.77.2", targetProtocol: .icmp)
+        context.insert(late)
+        late.measurements.append(TargetMeasurement(timestamp: start + 200_000, latency: 7, isReachable: true))
+        try context.save()
+        #expect(!FileManager.default.fileExists(atPath: destination.path), "the export ended before the target was added")
+        try await export.value
+
+        let file = try String(contentsOf: destination, encoding: .utf8)
+        let targets = try #require(file.components(separatedBy: "\nid,name,").last?.components(separatedBy: "\ntargetID,").first)
+        let listed = Set(targets.split(separator: "\n").dropFirst().compactMap { $0.split(separator: ",").first })
+        let block = try #require(file.components(separatedBy: "errorMessage\n").last)
+        let used = Set(block.split(separator: "\n").compactMap { $0.split(separator: ",").first })
+        #expect(used.subtracting(listed).isEmpty)
+        #expect(listed.count == 1)
+    }
+
     // MARK: - The page
 
     @Test func theButtonSavesTheFileWhereThePanelSays() async throws {
@@ -403,6 +464,13 @@ private struct Store {
         let destination = folder.appending(path: "export.csv")
         try await DataExporter.export(container, to: destination)
         return try String(contentsOf: destination, encoding: .utf8)
+    }
+
+    func temporaryExportHolds(_ text: String) -> Bool {
+        leftovers().contains { name in
+            let file = FileManager.default.temporaryDirectory.appending(path: name)
+            return (try? String(contentsOf: file, encoding: .utf8))?.contains(text) == true
+        }
     }
 
     /// Temporary export files holding this store's target; the folder is shared with other processes.
