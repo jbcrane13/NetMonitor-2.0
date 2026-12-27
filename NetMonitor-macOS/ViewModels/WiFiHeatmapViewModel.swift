@@ -46,8 +46,6 @@ final class WiFiHeatmapViewModel {
     var continuousScanInterval: Double = 3.0
     private(set) var liveCursorLocation: CGPoint?
     private var continuousScanTask: Task<Void, Never>?
-    /// Counts the times the page went: a measurement that ends after one is dropped (#708).
-    private var leaveCount = 0
 
     // MARK: - Canvas (macOS-only)
 
@@ -210,7 +208,6 @@ final class WiFiHeatmapViewModel {
         stopSignalPolling()
         continuousScanTask?.cancel()
         liveCursorLocation = nil
-        leaveCount += 1
     }
 
     // MARK: - Signal Polling
@@ -292,7 +289,6 @@ final class WiFiHeatmapViewModel {
     func takeMeasurement(at normalizedPoint: CGPoint) async {
         guard state.surveyProject != nil, !state.isMeasuring else { return }
         let measured = surveyNumber
-        let left = leaveCount
         state.isMeasuring = true
         state.pendingMeasurementLocation = normalizedPoint
         defer {
@@ -313,7 +309,7 @@ final class WiFiHeatmapViewModel {
             ) ?? MeasurementPoint(floorPlanX: normalizedPoint.x, floorPlanY: normalizedPoint.y, rssiUnavailable: true)
         }
 
-        guard measured == surveyNumber, left == leaveCount else { return }
+        guard measured == surveyNumber else { return }
         state.recordMeasurement(point)
     }
 
