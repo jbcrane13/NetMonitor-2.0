@@ -48,6 +48,10 @@ struct HeatmapCanvasRepresentable: NSViewRepresentable {
         nsView.onHover = onHover
         nsView.needsDisplay = true
     }
+
+    static func dismantleNSView(_ nsView: HeatmapCanvasNS, coordinator: ()) {
+        nsView.stopPulseAnimation()
+    }
 }
 
 // MARK: - HeatmapCanvasNS
