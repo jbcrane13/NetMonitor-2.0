@@ -238,6 +238,33 @@ struct NetworkUtilitiesTests {
     }
 }
 
+// MARK: - Default route (#974)
+
+/// A made-up routing message each, never the real table.
+struct DefaultRouteTests {
+    private func router(_ address: String, netmask: [UInt8]) -> String? {
+        let message = LinkFixtures.routeMessage(
+            flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: address, netmask: netmask
+        )
+        return message.withUnsafeBytes { bytes in
+            bytes.baseAddress.flatMap {
+                NetworkUtilities.defaultGateway(
+                    fromRouteMessage: $0, messageLength: bytes.count, headerSize: NetworkUtilities.routeMessageHeaderSize
+                )
+            }
+        }
+    }
+
+    @Test func theDefaultRouteGivesItsRouter() {
+        #expect(router("192.0.2.1", netmask: [0, 0, 0, 0]) == "192.0.2.1")
+    }
+
+    /// OpenVPN takes all traffic with `0/1` and `128/1`, and leaves the default route in place.
+    @Test func aVPNsHalfOfTheInternetIsNotTheDefaultRoute() {
+        #expect(router("198.51.100.1", netmask: [5, 0, 0, 0, 0x80]) == nil)
+    }
+}
+
 // MARK: - IPv4Network Extended Tests
 
 struct IPv4NetworkExtendedTests {

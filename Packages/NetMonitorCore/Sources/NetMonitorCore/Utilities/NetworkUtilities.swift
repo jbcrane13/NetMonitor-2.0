@@ -262,7 +262,7 @@ public enum NetworkUtilities {
         return nil
     }
 
-    private static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int) -> String? {
+    static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int) -> String? {
         let hdr = base.load(as: RouteMsgHdr.self)
 
         guard hdr.rtm_flags & kRTF_UP != 0,
@@ -281,6 +281,10 @@ public enum NetworkUtilities {
         guard saOff + MemoryLayout<sockaddr_in>.size <= messageLength else { return nil }
         let gateway = (base + saOff).load(as: sockaddr_in.self)
         guard gateway.sin_family == sa_family_t(AF_INET) else { return nil }
+
+        // A VPN's `0/1` also starts at 0.0.0.0; only the default route's netmask is empty.
+        saOff += (max(Int(gateway.sin_len), MemoryLayout<sockaddr_in>.size) + 3) & ~3
+        if hdr.rtm_addrs & kRTA_NETMASK != 0, saOff < messageLength, base.load(fromByteOffset: saOff, as: UInt8.self) != 0 { return nil }
 
         return ipv4String(from: gateway.sin_addr)
     }
