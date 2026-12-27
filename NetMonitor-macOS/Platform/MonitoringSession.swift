@@ -359,9 +359,11 @@ final class MonitoringSession {
     func pruneOldMeasurements(
         eventService: any NetworkEventServiceProtocol = NetworkEventService.shared,
         healthHistory: HealthScoreHistoryStore = .shared,
-        now: Date = Date()
+        now: Date = Date(),
+        exportStatus: DataExportStatus = .shared
     ) {
-        guard let cutoffDate = HistoryRetention.current(in: defaults).cutoff(now: now) else { return }
+        // An export reads the history window by window; the next hourly run or launch prunes it.
+        guard !exportStatus.isRunning, let cutoffDate = HistoryRetention.current(in: defaults).cutoff(now: now) else { return }
         let descriptor = FetchDescriptor<TargetMeasurement>(
             predicate: #Predicate { $0.timestamp < cutoffDate }
         )
