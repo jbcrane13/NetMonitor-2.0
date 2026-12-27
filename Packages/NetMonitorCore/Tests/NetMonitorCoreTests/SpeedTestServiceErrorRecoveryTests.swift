@@ -20,17 +20,13 @@ extension GlobalMockURLProtocolSuites {
     @MainActor
     struct SpeedTestServiceErrorRecoveryTests {
 
-        init() { MockURLProtocol.requestHandler = nil }
-
         // MARK: - Cancellation vs non-cancellation error handling
 
         /// When a test is cancelled (CancellationError), the service must NOT set
         /// errorMessage — cancellation is a user-initiated action, not a failure.
         @Test("CancellationError does NOT set errorMessage")
         func cancellationErrorDoesNotSetErrorMessage() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -42,7 +38,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             let testTask = Task<Void, Never> {
@@ -73,18 +69,16 @@ extension GlobalMockURLProtocolSuites {
         /// `NetworkError.serverError`.
         @Test("Non-cancellation error DOES set errorMessage")
         func nonCancellationErrorSetsErrorMessage() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             // Make all requests via the injected session fail
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
 
             let stub = try await LoopbackSpeedTestServer(status: 429)
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             await #expect(throws: NetworkError.self) {
@@ -151,9 +145,7 @@ extension GlobalMockURLProtocolSuites {
         /// start of the next startTest() invocation.
         @Test("stopTest resets operational state; reset() clears measured values on next run")
         func stopTestResetsState() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -165,7 +157,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             _ = try await service.startTest()
@@ -197,9 +189,7 @@ extension GlobalMockURLProtocolSuites {
         /// or leave the service in an inconsistent state.
         @Test("Rapid stopTest/startTest cycle doesn't crash")
         func rapidStopStartCycleDoesntCrash() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -211,7 +201,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             // First start
@@ -256,11 +246,9 @@ extension GlobalMockURLProtocolSuites {
         /// failures must not corrupt earlier results.
         @Test("Error in download phase doesn't corrupt latency result")
         func downloadErrorDoesntCorruptLatencyResult() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             // Latency phase succeeds (injected session returns 200)
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -273,7 +261,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer(status: 429)
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             await #expect(throws: NetworkError.self) {

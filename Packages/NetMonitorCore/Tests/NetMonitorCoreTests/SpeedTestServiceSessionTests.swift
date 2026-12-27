@@ -17,8 +17,6 @@ extension GlobalMockURLProtocolSuites {
     @MainActor
     struct SpeedTestServiceSessionTests {
 
-        init() { MockURLProtocol.requestHandler = nil }
-
         // MARK: - Session injection
 
         @Test("init(session:) accepts a custom URLSession for testing")
@@ -40,11 +38,9 @@ extension GlobalMockURLProtocolSuites {
 
         @Test("Injected session returning valid response measures latency")
         func injectedSessionMeasuresLatency() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             // Stub a fast response to simulate latency measurement
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -59,7 +55,7 @@ extension GlobalMockURLProtocolSuites {
             // requests without answering them, so each stream makes just one.
             let stub = try await LoopbackSpeedTestServer(isAnswering: false)
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)
 
             _ = try await service.startTest()
@@ -75,11 +71,9 @@ extension GlobalMockURLProtocolSuites {
 
         @Test("Network failure in latency phase sets latency to 0, not a crash")
         func networkFailureInLatencyPhaseHandled() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             // All network requests fail
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
@@ -87,7 +81,7 @@ extension GlobalMockURLProtocolSuites {
             // Records without answering, as in injectedSessionMeasuresLatency.
             let stub = try await LoopbackSpeedTestServer(isAnswering: false)
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub, transferWindow: SpeedTestService.requestWindow)
 
             // A failed probe is skipped, not thrown: the run goes on to download and upload.
@@ -102,17 +96,15 @@ extension GlobalMockURLProtocolSuites {
 
         @Test("Timeout in latency phase results in 0 latency, not hanging")
         func timeoutInLatencyPhaseHandled() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 throw URLError(.timedOut)
             }
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             _ = try await service.startTest()
@@ -124,10 +116,8 @@ extension GlobalMockURLProtocolSuites {
 
         @Test("errorMessage is set when startTest throws non-cancellation error")
         func errorMessageSetOnNonCancellationError() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 throw URLError(.notConnectedToInternet)
             }
@@ -135,7 +125,7 @@ extension GlobalMockURLProtocolSuites {
             // The download is refused (429) on every request, so the run throws.
             let stub = try await LoopbackSpeedTestServer(status: 429)
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             await #expect(throws: NetworkError.self) {
@@ -151,10 +141,8 @@ extension GlobalMockURLProtocolSuites {
 
         @Test("stopTest during running test leaves service in consistent state")
         func stopTestDuringRunLeavesConsistentState() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             // Respond with data so latency measurement can proceed
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: 200,
@@ -166,7 +154,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             let testTask = Task {
@@ -215,8 +203,6 @@ extension GlobalMockURLProtocolSuites {
     @MainActor
     struct SpeedTestServiceLatencyEdgeCaseTests {
 
-        init() { MockURLProtocol.requestHandler = nil }
-
         // MARK: - Partial latency failure
 
         /// When exactly 1 of 3 latency probes fails (throws), the average latency must be
@@ -227,8 +213,6 @@ extension GlobalMockURLProtocolSuites {
         /// loop iteration count (3).
         @Test("1 of 3 latency probes failing still produces a non-zero average latency")
         func oneOfThreeLatencyProbesFailingProducesNonZeroLatency() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             var callCount = 0
             // First request fails; second and third succeed.
             let session = MockURLProtocol.makeSession { request in
@@ -265,8 +249,6 @@ extension GlobalMockURLProtocolSuites {
         /// the first 2 successful probes.
         @Test("Last latency probe failing still produces non-zero average latency")
         func lastLatencyProbeFailingProducesNonZeroLatency() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             var callCount = 0
             // First two succeed; third fails.
             let session = MockURLProtocol.makeSession { request in
@@ -302,10 +284,8 @@ extension GlobalMockURLProtocolSuites {
         /// but it must never be negative or unset after successful probes).
         @Test("Jitter is non-negative when all 3 latency probes succeed")
         func jitterIsNonNegativeWhenAllProbesSucceed() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -318,7 +298,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             let result = try await service.startTest()
@@ -335,8 +315,6 @@ extension GlobalMockURLProtocolSuites {
         /// remain 0 (the if times.count >= 2 guard in measureLatency prevents the diff loop).
         @Test("Jitter is 0 when only 1 latency probe succeeds (no consecutive pairs)")
         func jitterIsZeroWithOnlyOneSample() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             var callCount = 0
             // Only the first request succeeds; second and third fail.
             let session = MockURLProtocol.makeSession { request in
@@ -376,8 +354,6 @@ extension GlobalMockURLProtocolSuites {
         /// Verifying this prevents stale error state from persisting across test restarts.
         @Test("errorMessage is cleared at the start of a new startTest() call (reset path)")
         func errorMessageClearedAtStartOfNewRun() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let session = MockURLProtocol.makeSession { request in
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -474,17 +450,13 @@ extension GlobalMockURLProtocolSuites {
     @MainActor
     struct SpeedTestService2xxRegressionTests {
 
-        init() { MockURLProtocol.requestHandler = nil }
-
         /// Latency phase must succeed when the server returns 201 (Created) instead of 200.
         /// (The latency phase doesn't filter by status code — it accepts any non-throwing
         ///  response — so this test confirms no regression was accidentally introduced there.)
         @Test("Latency phase succeeds with HTTP 201 response")
         func latencyPhaseSucceedsWith201() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -497,7 +469,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             _ = try await service.startTest()
@@ -510,10 +482,8 @@ extension GlobalMockURLProtocolSuites {
         /// Latency phase must succeed when the server returns 206 (Partial Content).
         @Test("Latency phase succeeds with HTTP 206 response")
         func latencyPhaseSucceedsWith206() async throws {
-            defer { MockURLProtocol.requestHandler = nil }
-
             let probes = RequestLog()
-            MockURLProtocol.requestHandler = { request in
+            let session = MockURLProtocol.makeSession { request in
                 probes.record(request)
                 let response = HTTPURLResponse(
                     url: request.url!,
@@ -526,7 +496,7 @@ extension GlobalMockURLProtocolSuites {
 
             let stub = try await LoopbackSpeedTestServer()
             defer { stub.stop() }
-            let service = SpeedTestService(session: MockURLProtocol.makeSession())
+            let service = SpeedTestService(session: session)
             service.useLoopback(stub)
 
             _ = try await service.startTest()
