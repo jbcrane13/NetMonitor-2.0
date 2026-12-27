@@ -150,32 +150,10 @@ enum DataExportService {
         case .json:
             return exportDevicesJSON(DeviceGroups.project(devices))
         case .csv:
-            return exportDevicesCSV(DeviceGroups.project(devices))
+            return DeviceExport.csv(DeviceGroups.project(devices))
         case .pdf:
             return nil
         }
-    }
-
-    /// The `hostname` and `vendor` columns keep what they held before friendly names and
-    /// announced makers moved to their own fields (ADR-022): the hostname, else the friendly
-    /// name; the MAC-prefix maker, else the announced or guessed maker. The primary's first, then
-    /// the other members'.
-    private static func exportedHostname(_ device: DeviceProjection) -> String {
-        ([device.primary] + device.members).flatMap { [$0.hostname, $0.friendlyName] }.compactMap { $0 }.first { !$0.isEmpty } ?? ""
-    }
-
-    private static func exportedVendor(_ device: DeviceProjection) -> String {
-        ([device.primary] + device.members).flatMap { [$0.vendor, $0.manufacturer] }.compactMap { $0 }.first { !$0.isEmpty } ?? ""
-    }
-
-    /// The best member's saved status: online, else cached, else the primary's.
-    private static func status(_ device: DeviceProjection) -> DeviceStatus {
-        let statuses = device.members.map(\.status)
-        return statuses.contains(.online) ? .online : statuses.contains(.cached) ? .cached : device.primary.status
-    }
-
-    private static func firstSeen(_ device: DeviceProjection) -> Date {
-        device.members.map(\.firstSeen).min() ?? device.primary.firstSeen
     }
 
     private static func exportDevicesJSON(_ devices: [DeviceProjection]) -> Data? {
@@ -186,14 +164,14 @@ enum DataExportService {
                 "id": device.id.uuidString,
                 "ipAddress": current.ipAddress,
                 "macAddress": current.macAddress,
-                "hostname": exportedHostname(device),
-                "vendor": exportedVendor(device),
+                "hostname": DeviceExport.hostname(device),
+                "vendor": DeviceExport.vendor(device),
                 "deviceType": primary.deviceType.rawValue,
                 "customName": primary.customName ?? "",
-                "status": status(device).rawValue,
+                "status": DeviceExport.status(device).rawValue,
                 "lastLatency": current.lastLatency.map { String($0) } ?? "",
                 "isGateway": String(device.members.contains(where: \.isGateway)),
-                "firstSeen": formatter.string(from: firstSeen(device)),
+                "firstSeen": formatter.string(from: DeviceExport.firstSeen(device)),
                 "lastSeen": formatter.string(from: device.lastSeen)
             ]
             // Only a device with several interfaces lists them, so a device of one row exports as before.
@@ -213,36 +191,10 @@ enum DataExportService {
         return try? JSONSerialization.data(withJSONObject: items, options: [.prettyPrinted, .sortedKeys])
     }
 
-    /// One line per device; the last column lists every interface's address, the current first.
-    private static func exportDevicesCSV(_ devices: [DeviceProjection]) -> Data? {
-        var csv = "id,ipAddress,macAddress,hostname,vendor,deviceType,customName,status,lastLatency,isGateway,firstSeen,lastSeen,addresses\n"
-        let formatter = ISO8601DateFormatter()
-        for device in devices {
-            let primary = device.primary, current = device.current
-            csv += "\(csvEscape(device.id.uuidString)),\(csvEscape(current.ipAddress)),\(csvEscape(current.macAddress)),"
-            csv += "\(csvEscape(exportedHostname(device))),\(csvEscape(exportedVendor(device))),\(csvEscape(primary.deviceType.rawValue)),"
-            csv += "\(csvEscape(primary.customName ?? "")),\(csvEscape(status(device).rawValue)),"
-            csv += "\(current.lastLatency.map { String($0) } ?? ""),\(device.members.contains(where: \.isGateway)),"
-            csv += "\(csvEscape(formatter.string(from: firstSeen(device)))),\(csvEscape(formatter.string(from: device.lastSeen))),"
-            csv += "\(csvEscape(device.members.map(\.ipAddress).joined(separator: " ")))\n"
-        }
-        return csv.data(using: .utf8)
-    }
-
     // MARK: - Helpers
 
-    /// Quotes a CSV cell, and neutralizes one a spreadsheet would read as a formula: names and
-    /// makers come from devices on the network, so a leading `=`, `+`, `-`, `@`, tab or carriage
-    /// return gets an apostrophe in front (OWASP CSV injection).
     static func csvEscape(_ value: String) -> String {
-        var value = value
-        if let first = value.first, ["=", "+", "-", "@", "\t", "\r"].contains(first) {
-            value = "'" + value
-        }
-        if value.contains(",") || value.contains("\"") || value.contains("\n") {
-            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
-        }
-        return value
+        DeviceExport.csvEscape(value)
     }
 
     static func writeToTempFile(data: Data, name: String, ext: String) -> URL? {
