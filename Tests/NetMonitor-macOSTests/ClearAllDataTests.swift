@@ -13,83 +13,115 @@ import Testing
 struct ClearAllDataTests {
     /// The control: with nothing measured, the same press empties the store.
     @Test func clearEmptiesAStoreWithNoMeasurements() async throws {
-        let page = try Page()
-        defer { page.close() }
-        try await page.clear()
-        try await page.expectLeft(.cleared)
+        try await withPage { page in
+            try await page.clear()
+            try await page.expectLeft(.cleared)
+        }
     }
 
     /// One measurement with its target and one with none; the connectivity history stays.
     @Test func clearEmptiesAStoreWithMeasurements() async throws {
-        let page = try Page(measurements: 1, unattached: 1)
-        defer { page.close() }
-        try await page.clear()
-        try await page.expectLeft(.cleared)
-        // What Clear forgets outside the store, it forgets where the page was told to.
-        #expect(page.keptOutsideTheStore.isEmpty)
+        try await withPage(measurements: 1, unattached: 1) { page in
+            try await page.clear()
+            try await page.expectLeft(.cleared)
+            // What Clear forgets outside the store, it forgets where the page was told to.
+            #expect(page.keptOutsideTheStore.isEmpty)
+        }
     }
 
     @Test func clearStopsMonitoringAndForgetsItsResults() async throws {
-        let page = try Page()
-        defer { page.close() }
-        let session = page.session
-        try await page.startMonitoring()
+        try await withPage { page in
+            let session = page.session
+            try await page.startMonitoring()
 
-        try await page.clear()
+            try await page.clear()
 
-        try await page.expectLeft(.cleared)
-        #expect(!session.isMonitoring)
-        #expect(session.latestResults.isEmpty)
-        #expect(session.recentLatencies.isEmpty)
+            try await page.expectLeft(.cleared)
+            #expect(!session.isMonitoring)
+            #expect(session.latestResults.isEmpty)
+            #expect(session.recentLatencies.isEmpty)
+        }
     }
 
     /// The devices' table is gone, so the clear fails after the targets have been deleted.
     @Test func aFailedClearSaysSoAndForgetsItsResults() async throws {
-        let page = try Page()
-        defer { page.close() }
-        try await page.startMonitoring()
-        try page.sql("DROP TABLE ZLOCALDEVICE")
+        try await withPage { page in
+            try await page.startMonitoring()
+            let target = try #require(ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).first).id
+            page.ruleStore.link(target: target, to: UUID())
+            try page.sql("DROP TABLE ZLOCALDEVICE")
 
-        try await page.clear()
+            try await page.clear()
 
-        try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
-        #expect(page.hosted.dialogTexts.contains("The clear did not finish."))
-        #expect(try ModelContext(page.container).fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
-        #expect(!page.session.isMonitoring)
-        #expect(page.session.latestResults.isEmpty)
-        #expect(page.session.recentLatencies.isEmpty)
-        page.picture("clear-failed")
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(page.hosted.dialogTexts.contains("The clear did not finish."))
+            #expect(try ModelContext(page.container).fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+            #expect(!page.session.isMonitoring)
+            #expect(page.session.latestResults.isEmpty)
+            #expect(page.session.recentLatencies.isEmpty)
+            #expect(page.ruleStore.device(forTarget: target) == nil, "the deleted target keeps its device link")
+            page.picture("clear-failed")
+        }
     }
 
     /// All of Clear runs on the main thread, so its longest hold is what the user sits through.
     @Test(arguments: [(100_000, Duration.milliseconds(500)), (500_000, .seconds(2))])
     func clearHoldsTheMainThreadWithinTheLimit(rows: Int, limit: Duration) async throws {
-        let page = try Page(measurements: 1)
-        defer { page.close() }
-        try page.sql("""
-        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(rows - 1))
-        INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
-        SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, n.i * 6.0, 4.5, randomblob(16) FROM n, ZTARGETMEASUREMENT m;
-        UPDATE Z_PRIMARYKEY SET Z_MAX = \(rows) WHERE Z_NAME = 'TargetMeasurement';
-        """)
-        try #require(try page.left().measurements == rows)
+        try await withPage(measurements: 1) { page in
+            try page.sql("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(rows - 1))
+            INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+            SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, n.i * 6.0, 4.5, randomblob(16) FROM n, ZTARGETMEASUREMENT m;
+            UPDATE Z_PRIMARYKEY SET Z_MAX = \(rows) WHERE Z_NAME = 'TargetMeasurement';
+            """)
+            try #require(try page.left().measurements == rows)
 
-        try await page.askToClear()
-        let heartbeat = Heartbeat()
-        defer { heartbeat.stop() }
-        // Not before the first timestamp is taken, or the hold could go unmeasured.
-        try await HostedWindow.waitUntil("the heartbeat is beating") { heartbeat.beats > 0 }
-        try page.confirmClear()
-        try await HostedWindow.waitUntil("the dialog is gone") { page.hosted.window.attachedSheet == nil }
-        try await page.expectLeft(.cleared)
-        // A beat after the clear, so that its hold is in `worst`.
-        let beats = heartbeat.beats
-        try await HostedWindow.waitUntil("another beat") { heartbeat.beats > beats }
-        let worst = heartbeat.worst
+            try await page.askToClear()
+            let heartbeat = Heartbeat()
+            defer { heartbeat.stop() }
+            // Not before the first timestamp is taken, or the hold could go unmeasured.
+            try await HostedWindow.waitUntil("the heartbeat is beating") { heartbeat.beats > 0 }
+            try page.confirmClear()
+            try await HostedWindow.waitUntil("the dialog is gone") { page.hosted.window.attachedSheet == nil }
+            try await page.expectLeft(.cleared)
+            // A beat after the clear, so that its hold is in `worst`.
+            let beats = heartbeat.beats
+            try await HostedWindow.waitUntil("another beat") { heartbeat.beats > beats }
+            let worst = heartbeat.worst
 
-        print("CLEAR \(rows) rows held the main thread \(worst)")
-        #expect(worst < limit)
+            print("CLEAR \(rows) rows held the main thread \(worst)")
+            #expect(worst < limit)
+        }
     }
+}
+
+/// Runs `body` on a page over a fresh store, then lets the page go before its folder is deleted.
+@MainActor
+private func withPage(measurements: Int = 0, unattached: Int = 0, _ body: (Page) async throws -> Void) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ClearAllDataTests-\(UUID().uuidString)")
+    weak var held: ModelContainer?
+    let result: Result<Void, any Error>
+    do {
+        let page = try Page(in: folder, measurements: measurements, unattached: unattached)
+        held = page.container
+        do {
+            try await body(page)
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        await page.close()
+    }
+    for _ in 0..<100 where held != nil {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    // A store deleted while it is open is reported by SQLite; one still held stays for the system to clear.
+    if held == nil {
+        try? FileManager.default.removeItem(at: folder)
+    } else {
+        print("KEPT \(folder.lastPathComponent)")
+    }
+    try result.get()
 }
 
 private struct Left: Equatable, CustomStringConvertible {
@@ -147,12 +179,13 @@ private final class Page {
     let container: ModelContainer
     /// Monitoring over the context the page deletes from, as in the app.
     let session: MonitoringSession
+    let ruleStore: AlertRuleStore
     private let folder: URL
     private let stub = AnsweringService()
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
 
-    init(measurements: Int = 0, unattached: Int = 0) throws {
-        folder = FileManager.default.temporaryDirectory.appending(path: suite)
+    init(in folder: URL, measurements: Int, unattached: Int) throws {
+        self.folder = folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let launch = try MacPersistence.makeOutcome(storeURL: folder.appending(path: "rows.store"), inMemory: false)
         try #require(!launch.isDegraded)
@@ -176,6 +209,7 @@ private final class Page {
         session = MonitoringSession(
             modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
         )
+        ruleStore = AlertRuleStore(defaults: defaults)
         for key in Self.keys {
             defaults.set(Data(), forKey: key)
         }
@@ -185,17 +219,20 @@ private final class Page {
 
         // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.
         HostedWindow.readTextAsAccessibility(true)
-        hosted.show(DataSettingsView(defaults: defaults).environment(session).modelContainer(container).defaultAppStorage(defaults))
+        let view = DataSettingsView(defaults: defaults).environment(session).environment(ruleStore)
+        hosted.show(view.modelContainer(container).defaultAppStorage(defaults))
     }
 
-    /// Monitoring is silenced, not stopped: after a failed test `stopMonitoring()` could save a session
-    /// record the store no longer has, which takes the test host down with it.
-    func close() {
+    /// Silences the checks, then stops monitoring and waits for its tasks. Not stopped when the sessions'
+    /// table is gone: saving the stop would take the test host down, and the store then stays held.
+    func close() async {
         stub.silenced.withLock { $0 = true }
+        if (try? ModelContext(container).fetchCount(FetchDescriptor<SessionRecord>())) != nil {
+            await session.stopMonitoringAndWait()
+        }
         HostedWindow.readTextAsAccessibility(false)
         hosted.close()
         UserDefaults.standard.removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: folder)
     }
 
     /// The defaults Clear removes: scan history, suggestions and the old change registry.

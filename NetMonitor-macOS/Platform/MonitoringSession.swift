@@ -146,6 +146,7 @@ final class MonitoringSession {
         pruneTimer = Task<Void, Never> { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3600))
+                guard !Task.isCancelled else { return }
                 if let self {
                     await self.pruneOldMeasurements()
                 }

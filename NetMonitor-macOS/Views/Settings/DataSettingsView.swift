@@ -127,13 +127,12 @@ struct DataSettingsView: View {
         do {
             // Targets first: the store deletes their measurements with them. The other way round, it refuses (#952).
             try modelContext.delete(model: NetworkTarget.self)
+            ruleStore?.unlinkAllTargets() // The deleted targets' device links go with them (#450).
             try modelContext.delete(model: TargetMeasurement.self)
             // Device rows are deleted only through the group writer (#594).
             try DeviceGroupWriter(context: modelContext).deleteAll()
             try modelContext.delete(model: SessionRecord.self)
             try modelContext.save()
-            // The deleted targets' device links go with them (#450).
-            ruleStore?.unlinkAllTargets()
             // Forget remembered devices too, so change detection starts a fresh baseline (#393).
             LegacyDeviceChangeRegistry.clear(defaults: defaults)
             ScanHistory(defaults: defaults).clearAll()
