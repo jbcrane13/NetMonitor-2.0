@@ -19,10 +19,13 @@ struct ToolCardPressTests {
         defer { HostedWindow.readTextAsAccessibility(false) }
         let (container, _) = try DeviceDiscoveryCoordinatorReconcileTests().makeStore()
         HostedPageStores.keep(container)
+        let heatmap = KeptHeatmap {
+            WiFiHeatmapViewModel(heatmapService: MockNoSignal(), insightService: UnavailableInsightService(), seededSurvey: nil)
+        }
         let hosted = HostedWindow()
         defer { hosted.close() }
         hosted.show(
-            ContentView()
+            ContentView(heatmap: heatmap)
                 .environment(NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }))
                 .modelContainer(container)
         )

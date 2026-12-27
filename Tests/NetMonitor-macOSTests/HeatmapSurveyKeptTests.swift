@@ -108,45 +108,65 @@ struct HeatmapSurveyKeptTests {
         #expect(model.measurementPoints.count == 25)
     }
 
-    // MARK: - Two main windows
-
-    @Test func leavingOrClosingOneWindowKeepsAutoCaptureInTheOther() async throws {
+    /// Switching auto-capture on during a survey does nothing until the next Start. Leaving and coming back isn't one.
+    @Test func autoCaptureSwitchedOnDuringASurveyDoesNotStartOnReturn() async throws {
         let signal = MockCountedSignal()
         let model = surveyingModel(signal: signal)
-        let heatmap = KeptHeatmap { model }
-        let first = try HeatmapPage(heatmap)
-        defer { first.window.close() }
-        let second = try HeatmapPage(heatmap)
-        defer { second.window.close() }
-        try await startAutoCapture(model, on: second)
-        try await HostedWindow.waitUntil("both windows show the survey") { first.window.canvas?.isSurveying == true }
+        let page = try HeatmapPage(KeptHeatmap { model })
+        defer { page.window.close() }
+        try await HostedWindow.waitUntil("the survey opens") { page.window.canvas?.isSurveying == true }
+        model.isContinuousScan = true
 
-        try await first.leave()
-        var (kept, reads) = (model.measurementPoints.count, signal.reads)
-        try await HostedWindow.waitUntil("auto-capture goes on in the other window") { model.measurementPoints.count > kept + 1 }
-        try await HostedWindow.waitUntil("so does the live signal") { signal.reads > reads + 1 }
-
-        // With the pointer last seen in the window that leaves, there is nowhere to measure.
-        try await first.comeBack()
-        first.window.canvas?.onHover?(CGPoint(x: 0.3, y: 0.3))
-        try await first.leave()
-        #expect(model.liveCursorLocation == nil)
-        #expect(model.isSurveying)
-
-        // Closing a window counts as leaving, and the last page to go stops the live signal.
-        try await first.comeBack()
-        second.window.canvas?.onHover?(CGPoint(x: 0.5, y: 0.5))
-        first.window.close()
-        (kept, reads) = (model.measurementPoints.count, signal.reads)
-        try await HostedWindow.waitUntil("auto-capture goes on after a window closes") { model.measurementPoints.count > kept + 1 }
-        try await HostedWindow.waitUntil("so does the live signal") { signal.reads > reads + 1 }
-        #expect(isReadingSignal(model) == true)
-        second.window.close()
-        try await HostedWindow.waitUntil("the live signal stops") { isReadingSignal(model) == false }
-        #expect(model.liveCursorLocation == nil)
+        try await page.leave()
+        try await page.comeBack()
+        page.window.canvas?.onHover?(CGPoint(x: 0.5, y: 0.5))
+        // The live signal is read once a second, and auto-capture would measure every 20 ms.
+        let reads = signal.reads
+        try await HostedWindow.waitUntil("two more signal reads") { signal.reads > reads + 1 }
+        #expect(model.liveCursorLocation == CGPoint(x: 0.5, y: 0.5))
+        #expect(model.measurementPoints.count == 25)
     }
 
-    /// Whether the model's signal reads are running, or nil if the task isn't found. Nothing on screen says so once every page is gone.
+    @Test func leavingStopsTheLiveSignalAndComingBackRestartsIt() async throws {
+        let signal = MockCountedSignal()
+        let model = surveyingModel(signal: signal)
+        let page = try HeatmapPage(KeptHeatmap { model })
+        defer { page.window.close() }
+        try await HostedWindow.waitUntil("the live signal is read") { signal.reads > 0 }
+        #expect(isReadingSignal(model) == true)
+
+        try await page.leave()
+        try await HostedWindow.waitUntil("the live signal stops") { isReadingSignal(model) == false }
+
+        let reads = signal.reads
+        try await page.comeBack()
+        try await HostedWindow.waitUntil("the live signal is read again") { signal.reads > reads + 1 }
+    }
+
+    // MARK: - Two main windows
+
+    @Test func aChangeInOneWindowDoesNotShowInTheOther() async throws {
+        #expect(ContentView().heatmap !== ContentView().heatmap, "each main window makes its own")
+        let first = try HeatmapPage(KeptHeatmap { surveyingModel() })
+        defer { first.window.close() }
+        let second = try HeatmapPage(KeptHeatmap { surveyingModel() })
+        defer { second.window.close() }
+        for page in [first, second] {
+            try await HostedWindow.waitUntil("the survey opens") { page.window.canvas?.measurementPoints.count == 25 }
+        }
+        let point = try #require(first.window.canvas?.measurementPoints.first)
+
+        first.window.canvas?.onPointDelete?(point.id)
+        try await HostedWindow.waitUntil("the point goes") { first.window.canvas?.measurementPoints.count == 24 }
+        try await first.leave()
+        try await second.leave()
+        try await second.comeBack()
+        #expect(second.window.canvas?.measurementPoints.count == 25)
+        try await first.comeBack()
+        #expect(first.window.canvas?.measurementPoints.count == 24)
+    }
+
+    /// Whether the model's signal reads are running, or nil if the task isn't found. Nothing on screen says so once the page is gone.
     private func isReadingSignal(_ model: WiFiHeatmapViewModel) -> Bool? {
         Mirror(reflecting: model).children.first { $0.label?.hasSuffix("signalPollTask") == true }
             .map { ($0.value as? Task<Void, Never>) != nil }

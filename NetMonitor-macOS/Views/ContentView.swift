@@ -14,7 +14,8 @@ struct ContentView: View {
     @State private var showingAddNetworkSheet = false
     @State private var pendingSurveyURL: URL?
     @State private var showQuickJump = false
-    var heatmap = KeptHeatmap.shared
+    /// This window's heatmap (#708).
+    @State var heatmap = KeptHeatmap()
 
     // periphery:ignore
     private var activeSession: MonitoringSession? {
@@ -108,8 +109,6 @@ struct ContentView: View {
                 selectedSection = .network(activeProfile.id)
             }
         }
-        // A file from Finder opens in this window, not in a second one.
-        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onOpenURL { url in
             // Handle Finder double-click / AirDrop for heatmap files
             if url.pathExtension == "netmonsurvey" || url.pathExtension == "netmonblueprint" {
