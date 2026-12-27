@@ -68,9 +68,6 @@ public final class HeatmapAdvisorState {
     private var computed: (input: Input, advice: HeatmapAdvice)?
     /// Counts refreshes, so an older one that finishes late doesn't overwrite a newer one.
     private var generation = 0
-    /// The newest refresh while it runs. It belongs to the survey, not to the page that asked, because
-    /// two Mac windows can show the same survey (#708).
-    private var running: (input: Input, task: Task<Void, Never>)?
 
     public init(
         service: any InsightServiceProtocol,
@@ -82,26 +79,10 @@ public final class HeatmapAdvisorState {
     }
 
     /// Recomputes the advice for `input` and asks the model about it, unless a survey is running,
-    /// which hides the card. Asking again while the same refresh runs waits for that one, and it
-    /// goes on if the page that asked first closes.
+    /// which hides the card.
     public func refresh(_ input: Input) async {
-        if let running, running.input == input {
-            return await running.task.value
-        }
-        running?.task.cancel()
         generation += 1
         let current = generation
-        let task = Task {
-            await update(input, current: current)
-            if current == generation {
-                running = nil
-            }
-        }
-        running = (input, task)
-        await task.value
-    }
-
-    private func update(_ input: Input, current: Int) async {
         guard !input.isSurveying, !input.points.isEmpty else {
             phase = .hidden
             return

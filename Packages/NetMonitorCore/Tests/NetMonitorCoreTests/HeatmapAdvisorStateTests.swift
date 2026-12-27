@@ -138,32 +138,6 @@ struct HeatmapAdvisorStateTests {
         }
     }
 
-    @Test("two pages showing the same survey share one answer, even if the first page closes (#708)", arguments: [false, true])
-    func aSecondPageSharesThePendingAnswer(firstPageCloses: Bool) async {
-        let insight = MockInsightService()
-        let advisor = state(insight)
-        let input = HeatmapAdvisorState.Input(points: Self.weakCorner, floorPlan: Self.plan, isSurveying: false)
-        let first = Task { await advisor.refresh(input) }
-        await waitUntil { insight.requests.count == 1 }
-        var secondStarted = false
-        let second = Task {
-            secondStarted = true
-            await advisor.refresh(input)
-        }
-        await waitUntil { secondStarted }
-
-        if firstPageCloses {
-            first.cancel()
-        }
-        insight.send(.finished(Self.answer))
-        await first.value
-        await second.value
-
-        #expect(insight.requests.count == 1)
-        #expect(!keyPoints(advisor).isEmpty)
-        #expect(advisor.phase == .advice(keyPoints: keyPoints(advisor), text: Self.answer))
-    }
-
     @Test func nothingIsShownOrAskedWhileSurveying() async {
         let insight = MockInsightService()
         let advisor = state(insight)
