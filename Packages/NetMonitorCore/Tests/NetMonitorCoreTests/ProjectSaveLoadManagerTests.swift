@@ -530,6 +530,13 @@ struct SurveyFileErrorTests {
         }
     }
 
+    /// The Mac's alert reads the text this way. Without `LocalizedError` it is the system's "error 2" (#951).
+    @Test("a plain Error gives the reason")
+    func aPlainErrorGivesTheReason() {
+        let error: any Error = SurveyFileError.writeFailed("The disk is full.")
+        #expect(error.localizedDescription == "Failed to write survey bundle: The disk is full.")
+    }
+
     @Test("errors are Equatable")
     func errorsAreEquatable() {
         #expect(SurveyFileError.surveyJSONMissing == SurveyFileError.surveyJSONMissing)
