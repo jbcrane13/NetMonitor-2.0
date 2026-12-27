@@ -43,17 +43,20 @@ enum DataExporter {
         var next = try firstTimestamp(from: .distantPast, in: ModelContext(container))
         while let start = next {
             let end = start.addingTimeInterval(window)
-            var written = 0
+            var from = start
+            var ties = 0
             var more = true
             while more {
                 try autoreleasepool {
+                    // Each batch starts at the last timestamp written, so a row deleted before it shifts nothing.
                     // The ID breaks ties between equal timestamps, so no row is skipped or repeated between batches.
+                    let cursor = from
                     var rows = FetchDescriptor<TargetMeasurement>(
-                        predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end },
+                        predicate: #Predicate { $0.timestamp >= cursor && $0.timestamp < end },
                         sortBy: [SortDescriptor(\.timestamp), SortDescriptor(\.id)]
                     )
                     rows.fetchLimit = batchSize
-                    rows.fetchOffset = written
+                    rows.fetchOffset = ties
                     rows.relationshipKeyPathsForPrefetching = [\.target]
                     let context = ModelContext(container)
                     let batch = try context.fetch(rows)
@@ -64,7 +67,11 @@ enum DataExporter {
                         csv += "\(row.isReachable),\(DeviceExport.csvEscape(row.errorMessage ?? ""))\n"
                     }
                     try handle.write(contentsOf: Data(csv.utf8))
-                    written += batch.count
+                    if let last = batch.last?.timestamp {
+                        let same = batch.count { $0.timestamp == last }
+                        ties = last == cursor ? ties + same : same
+                        from = last
+                    }
                     more = batch.count == batchSize
                     withExtendedLifetime(context) {}
                 }

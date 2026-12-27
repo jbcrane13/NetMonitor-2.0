@@ -113,16 +113,15 @@ struct DataExportTests {
         defer { store.remove() }
         try store.addTarget()
         let destination = store.folder.appending(path: "chosen.csv")
-        let before = Store.temporaryExports()
         let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
         defer { page.close() }
 
         try await page.press("settings_button_export")
         try await HostedWindow.waitUntil("the export ended") { !page.status.isRunning && page.exists(destination) }
 
-        #expect(try String(contentsOf: destination, encoding: .utf8).contains("Gateway,192.168.77.1"))
+        #expect(try String(contentsOf: destination, encoding: .utf8).contains("\(store.targetName),192.168.77.1"))
         #expect(!page.status.failed)
-        #expect(Store.temporaryExports() == before)
+        #expect(store.leftovers().isEmpty)
     }
 
     @Test func aFolderThatCannotBeWrittenShowsAnErrorAndKeepsTheOldFile() async throws {
@@ -132,9 +131,9 @@ struct DataExportTests {
         try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
         let destination = locked.appending(path: "old.csv")
         try Data("old".utf8).write(to: destination)
+        try store.addTarget()
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
-        let before = Store.temporaryExports()
         let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
         defer { page.close() }
 
@@ -143,7 +142,7 @@ struct DataExportTests {
 
         page.picture("948-export-error")
         #expect(try String(contentsOf: destination, encoding: .utf8) == "old")
-        #expect(Store.temporaryExports() == before)
+        #expect(store.leftovers().isEmpty)
     }
 
     @Test func aStoreThatCannotBeReadShowsAnErrorAndSavesNothing() async throws {
@@ -239,6 +238,7 @@ private final class PeakMemory: @unchecked Sendable {
     private var peak: UInt64 = 0
     private var running = true
 
+    @MainActor
     static func rise(_ work: () async throws -> Void) async throws -> Int {
         let base = footprint()
         let sampler = PeakMemory()
@@ -298,8 +298,11 @@ private struct Store {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    /// A name no other store has.
+    var targetName: String { "Gateway \(folder.lastPathComponent)" }
+
     func addTarget() throws {
-        container.mainContext.insert(NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp))
+        container.mainContext.insert(NetworkTarget(name: targetName, host: "192.168.77.1", targetProtocol: .icmp))
     }
 
     func breakMeasurements() throws {
@@ -325,9 +328,14 @@ private struct Store {
         return try String(contentsOf: destination, encoding: .utf8)
     }
 
-    static func temporaryExports() -> Set<String> {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
-        return Set(names.filter { $0.hasPrefix("netmonitor-export-") })
+    /// Temporary export files holding this store's target; the folder is shared with other processes.
+    func leftovers() -> [String] {
+        let temporary = FileManager.default.temporaryDirectory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? []
+        return names.filter { name in
+            name.hasPrefix("netmonitor-export-")
+                && (try? String(contentsOf: temporary.appending(path: name), encoding: .utf8))?.contains(targetName) == true
+        }
     }
 }
 
