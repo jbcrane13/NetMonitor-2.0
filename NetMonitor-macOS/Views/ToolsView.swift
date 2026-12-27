@@ -151,10 +151,8 @@ struct ToolsView: View {
                         // Tool cards grid
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(category.tools) { tool in
-                                ToolCard(tool: tool)
-                                    .onTapGesture {
-                                        selection = .tool(tool)
-                                    }
+                                Button { selection = .tool(tool) } label: { ToolCard(tool: tool) }
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier(tool.cardIdentifier)
                             }
                         }
