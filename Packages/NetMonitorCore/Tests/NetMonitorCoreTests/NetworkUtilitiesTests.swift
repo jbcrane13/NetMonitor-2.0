@@ -238,6 +238,37 @@ struct NetworkUtilitiesTests {
     }
 }
 
+// MARK: - Default route (#974)
+
+/// A made-up routing message each, never the real table.
+struct DefaultRouteTests {
+    private func router(_ address: String, netmask: [UInt8]?) -> String? {
+        let message = LinkFixtures.routeMessage(
+            flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: address, netmask: netmask
+        )
+        return message.withUnsafeBytes { bytes in
+            bytes.baseAddress.flatMap {
+                NetworkUtilities.defaultGateway(
+                    fromRouteMessage: $0, messageLength: bytes.count, headerSize: NetworkUtilities.routeMessageHeaderSize
+                )
+            }
+        }
+    }
+
+    /// An empty netmask comes with length 0 (then the next address follows), with a length and only
+    /// zeros, or not at all.
+    @Test(arguments: [[0, 0, 0, 0], [0, 0, 0, 0, 16, 2, 0, 0], [7, 0, 0, 0, 0, 0, 0, 0], nil] as [[UInt8]?])
+    func theDefaultRouteGivesItsRouter(netmask: [UInt8]?) {
+        #expect(router("192.0.2.1", netmask: netmask) == "192.0.2.1")
+    }
+
+    /// OpenVPN takes all traffic with `0/1` and `128/1`, and leaves the default route in place.
+    @Test(arguments: [[5, 0, 0, 0, 0x80], [8, 0, 0, 0, 0x80, 0, 0, 0]] as [[UInt8]])
+    func aVPNsHalfOfTheInternetIsNotTheDefaultRoute(netmask: [UInt8]) {
+        #expect(router("198.51.100.1", netmask: netmask) == nil)
+    }
+}
+
 // MARK: - IPv4Network Extended Tests
 
 struct IPv4NetworkExtendedTests {
