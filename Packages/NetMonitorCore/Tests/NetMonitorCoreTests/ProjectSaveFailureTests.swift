@@ -218,16 +218,25 @@ private struct TestDisk {
             && hdiutil("attach", "-nobrowse", "-mountpoint", root.path, image.path) != nil
     }
 
-    /// Tries for 30 seconds. True only once the system no longer lists the image, or if hdiutil doesn't exist.
+    /// Tries for 30 seconds. True only once the system hasn't listed the image five times in a row, or if hdiutil
+    /// doesn't exist.
     func detach() -> Bool {
         guard FileManager.default.isExecutableFile(atPath: tool.path) else { return true }
         try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: root.path)
         let end = ContinuousClock.now + .seconds(30)
+        var timesGone = 0
         repeat {
             if let attached = attachedImages() {
-                guard let mine = attached.first(where: isMine) else { return true }
-                let devices = (mine["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }
-                _ = hdiutil("detach", "-force", devices?.first ?? root.path)
+                if let mine = attached.first(where: isMine) {
+                    timesGone = 0
+                    let devices = (mine["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }
+                    _ = hdiutil("detach", "-force", devices?.first ?? root.path)
+                } else {
+                    timesGone += 1
+                    if timesGone == 5 {
+                        return true
+                    }
+                }
             }
             Thread.sleep(forTimeInterval: 0.1)
         } while ContinuousClock.now < end
@@ -247,7 +256,8 @@ private struct TestDisk {
         return info["images"] as? [[String: Any]]
     }
 
-    /// What hdiutil printed, or nil if it failed or took longer than 30 seconds.
+    /// What hdiutil printed, or nil if it failed or took longer than 30 seconds. It has ended by then: asked to stop,
+    /// it can still finish an attach, which a check made too early would miss.
     private func hdiutil(_ arguments: String...) -> Data? {
         let output = folder.appendingPathComponent("hdiutil-output")
         guard FileManager.default.createFile(atPath: output.path, contents: nil), let handle = try? FileHandle(forWritingTo: output)
@@ -258,13 +268,21 @@ private struct TestDisk {
         process.standardOutput = handle
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        let end = ContinuousClock.now + .seconds(30)
-        while process.isRunning, ContinuousClock.now < end { Thread.sleep(forTimeInterval: 0.01) }
-        guard !process.isRunning else {
-            process.terminate()
-            return nil
+        if ends(process, within: 30) {
+            return process.terminationStatus == 0 ? try? Data(contentsOf: output) : nil
         }
-        return process.terminationStatus == 0 ? try? Data(contentsOf: output) : nil
+        process.terminate()
+        if !ends(process, within: 10) {
+            kill(process.processIdentifier, SIGKILL)
+            if !ends(process, within: 10) { Issue.record("hdiutil \(arguments[0]) can't be stopped, so \(image.path) may be attached") }
+        }
+        return nil
+    }
+
+    private func ends(_ process: Process, within seconds: Int) -> Bool {
+        let end = ContinuousClock.now + .seconds(seconds)
+        while process.isRunning, ContinuousClock.now < end { Thread.sleep(forTimeInterval: 0.01) }
+        return !process.isRunning
     }
 }
 #endif
