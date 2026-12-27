@@ -162,7 +162,7 @@ struct ProjectSaveFailureTests {
     func lockedTopFolder() throws {
         let disk = TestDisk(folder: folder)
         defer {
-            if disk.detach() { cleanUp() } else { Issue.record("The test disk is still attached, so its folder stays: \(disk.image.path)") }
+            if disk.detach() { cleanUp() } else { Issue.record("The test disk may still be attached, so its folder stays: \(disk.image.path)") }
         }
         guard disk.mount() else { try Test.cancel("hdiutil can't mount a test disk image here") }
         let surveys = disk.root.appendingPathComponent("Surveys")
@@ -206,11 +206,15 @@ struct ProjectSaveFailureTests {
 
 #if os(macOS)
 /// A small disk image for one test, which Finder doesn't show.
-private struct TestDisk {
+private final class TestDisk {
     let folder: URL
+    /// Whether an hdiutil outlived SIGKILL. It may still attach the image.
+    private var couldNotStop = false
     var image: URL { folder.appendingPathComponent("disk.dmg") }
     var root: URL { folder.appendingPathComponent("disk") }
     private let tool = URL(fileURLWithPath: "/usr/bin/hdiutil")
+
+    init(folder: URL) { self.folder = folder }
 
     func mount() -> Bool {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -226,17 +230,18 @@ private struct TestDisk {
         let end = ContinuousClock.now + .seconds(30)
         var timesGone = 0
         repeat {
-            if let attached = attachedImages() {
-                if let mine = attached.first(where: isMine) {
-                    timesGone = 0
-                    let devices = (mine["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }
-                    _ = hdiutil("detach", "-force", devices?.first ?? root.path)
-                } else {
-                    timesGone += 1
-                    if timesGone == 5 {
-                        return true
-                    }
+            let attached = attachedImages()
+            let mine = attached?.first(where: isMine)
+            if attached != nil, mine == nil {
+                timesGone += 1
+                if timesGone == 5 {
+                    return !couldNotStop
                 }
+            } else {
+                // Without a list it still tries, by the mount point, even once the time is up.
+                timesGone = 0
+                let devices = (mine?["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }
+                _ = hdiutil("detach", "-force", devices?.first ?? root.path)
             }
             Thread.sleep(forTimeInterval: 0.1)
         } while ContinuousClock.now < end
@@ -274,7 +279,7 @@ private struct TestDisk {
         process.terminate()
         if !ends(process, within: 10) {
             kill(process.processIdentifier, SIGKILL)
-            if !ends(process, within: 10) { Issue.record("hdiutil \(arguments[0]) can't be stopped, so \(image.path) may be attached") }
+            couldNotStop = !ends(process, within: 10) || couldNotStop
         }
         return nil
     }
