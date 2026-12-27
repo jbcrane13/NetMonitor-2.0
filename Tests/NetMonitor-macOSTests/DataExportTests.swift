@@ -106,6 +106,32 @@ struct DataExportTests {
         #expect(rise < 150)
     }
 
+    /// 18,000 rows on one timestamp, more than a batch holds, after 4,000 rows and before 1,000: the
+    /// first batch ends inside them, the second is all theirs.
+    @Test func moreRowsOnOneTimestampThanABatchHoldsAreWrittenOnce() async throws {
+        #expect(DataExporter.batchSize == 10_000)
+        let store = try Store()
+        defer { store.remove() }
+        try store.addTarget()
+        let context = store.container.mainContext
+        let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
+        target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+        try context.save()
+        try store.sql("""
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 22999)
+        INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+        SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, m.ZTIMESTAMP + (n.i >= 4000) + (n.i >= 22000), n.i, randomblob(16)
+        FROM n, ZTARGETMEASUREMENT m;
+        """)
+
+        let file = try await store.export()
+
+        let block = try #require(file.components(separatedBy: "errorMessage\n").last)
+        let written = block.split(separator: "\n").compactMap { Double($0.split(separator: ",", omittingEmptySubsequences: false)[3]) }
+        #expect(written.count == 23000)
+        #expect(Set(written).count == 23000)
+    }
+
     // MARK: - The page
 
     @Test func theButtonSavesTheFileWhereThePanelSays() async throws {
