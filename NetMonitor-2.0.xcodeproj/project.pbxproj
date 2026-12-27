@@ -698,6 +698,7 @@
 		EBE7019722D65D9B1001FF5B /* DeviceDetailByIDTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26D323D478605404BE814ABC /* DeviceDetailByIDTests.swift */; };
 		EC466F2D1EF5634D6409813D /* UITestFakeISPService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD27EDA91F54A322B88ED392 /* UITestFakeISPService.swift */; };
 		EC5631DE32065AF3DC2633CC /* MacInventoryModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A8FE400541076FB53B41AB7 /* MacInventoryModelTests.swift */; };
+		EC8EAC868378DC0118426A52 /* ToolCardPressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 430F27DCBE3C56B6D7AD17BF /* ToolCardPressTests.swift */; };
 		ECB3E082FBEC6CDDF61633F6 /* ISPLookupServiceCacheErrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC50DF5BC553FC2B2E1E51FA /* ISPLookupServiceCacheErrorTests.swift */; };
 		ED2737886E2DF66E43FDE912 /* RoomPlanScannerViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8393BFDDAF199B582E13D567 /* RoomPlanScannerViewModelTests.swift */; };
 		ED51F77F605257935A1C48CE /* DNSLookupReplyStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74C5D7ADBA1102A477F014BC /* DNSLookupReplyStatusTests.swift */; };
@@ -1011,6 +1012,7 @@
 		41CF7CEC4120984D8B5722E5 /* ISPLookupServiceContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISPLookupServiceContractTests.swift; sourceTree = "<group>"; };
 		4242598E5085508175C23443 /* LabelValueRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelValueRow.swift; sourceTree = "<group>"; };
 		42D4858C200CC11B60955760 /* DeviceDetailTestDoubles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDetailTestDoubles.swift; sourceTree = "<group>"; };
+		430F27DCBE3C56B6D7AD17BF /* ToolCardPressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCardPressTests.swift; sourceTree = "<group>"; };
 		431FA615915AAEDF20F196DC /* GlassCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassCard.swift; sourceTree = "<group>"; };
 		438C3AA19D5D1840BB273D64 /* WorldPingToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldPingToolView.swift; sourceTree = "<group>"; };
 		4472B7266056D8C4B0E80CE9 /* PlainRuleMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlainRuleMacTests.swift; sourceTree = "<group>"; };
@@ -2744,6 +2746,7 @@
 				34CAA702CF1D6A96FE8D8D30 /* TCPMonitorServiceTests.swift */,
 				22C146A39287FFF5DD38F8C3 /* TestHelpers.swift */,
 				10B79EF965279290E1410623 /* TimelineMacViewModelTests.swift */,
+				430F27DCBE3C56B6D7AD17BF /* ToolCardPressTests.swift */,
 				CBD3320C778ECC2044DE3861 /* TracerouteServiceErrorSurfacingTests.swift */,
 				4857289B21B01A9563E97C0C /* TroubleshootMacViewModelTests.swift */,
 				DCB8A489F66E21E8EDEB20EA /* UptimeViewModelTests.swift */,
@@ -3774,6 +3777,7 @@
 				662112E8EFF96F36EA1845C3 /* TargetAlertSettingsTests.swift in Sources */,
 				206584B8ACCF8ED6A773C4FE /* TestHelpers.swift in Sources */,
 				1E461683DE6451BB2236C690 /* TimelineMacViewModelTests.swift in Sources */,
+				EC8EAC868378DC0118426A52 /* ToolCardPressTests.swift in Sources */,
 				ADAEC21F40EB1CAF91790F00 /* TracerouteServiceErrorSurfacingTests.swift in Sources */,
 				F9DAD9E4D7B429CCE8C5DE6A /* TroubleshootMacViewModelTests.swift in Sources */,
 				638EF79203E19CF5F4912F54 /* UptimeViewModelTests.swift in Sources */,
