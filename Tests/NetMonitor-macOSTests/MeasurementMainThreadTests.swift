@@ -1,0 +1,157 @@
+import Testing
+import Foundation
+import NetMonitorCore
+import SwiftData
+@testable import NetMonitor_macOS
+
+@Suite(
+    .serialized,
+    .enabled(
+        if: ProcessInfo.processInfo.environment["NETMONITOR_953_TIMING"] == "1",
+        "Opt-in timing checks for a quiet Mac. Use TEST_RUNNER_NETMONITOR_953_TIMING=1 with xcodebuild."
+    )
+)
+@MainActor
+struct MeasurementMainThreadTests {
+    private let now = Date(timeIntervalSince1970: 1_790_000_000)
+    private let limit = Duration.milliseconds(250)
+
+    @Test func savingOneCheckKeepsTheMainThreadResponsive() async throws {
+        let fixture = try makeFixture(rows: 120_960, targets: 1, expired: 0)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try open(fixture.url)
+        let context = store.mainContext
+        let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
+        try #require(targets.count == 1)
+        let targetID = try #require(targets.first).id
+        try #require(try context.fetchCount(FetchDescriptor<TargetMeasurement>()) == 120_960)
+
+        let retention = RetentionSuite("Forever")
+        defer { retention.clear() }
+        let session = makeSession(context, defaults: retention.defaults)
+        var mainThreadHold: Duration?
+        session.onTargetResult = { _ in
+            // This callback runs just before the real relationship update and save, with no
+            // suspension until after the save. Observe when the main actor can run work again.
+            let started = ContinuousClock.now
+            Task { @MainActor in mainThreadHold = ContinuousClock.now - started }
+        }
+        session.startMonitoring()
+        let deadline = ContinuousClock.now + .seconds(30)
+        while mainThreadHold == nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await session.stopMonitoringAndWait()
+
+        let elapsed = try #require(mainThreadHold, "The real monitoring loop must complete a check")
+        let measurementID = try #require(session.latestMeasurement(for: targetID)).id
+        let reopened = try open(fixture.url)
+        let reader = reopened.mainContext
+        let saved = try #require(try reader.fetch(FetchDescriptor<TargetMeasurement>(predicate: #Predicate {
+            $0.id == measurementID
+        })).first)
+        try #require(saved.target?.id == targetID && saved.latency == 12)
+        try #require(try reader.fetchCount(FetchDescriptor<TargetMeasurement>()) == 120_961)
+        print("#953 save: main thread held for \(elapsed), 120,960 existing rows and one check saved")
+        #expect(elapsed < limit, "Saving one check held the main thread for \(elapsed)")
+    }
+
+    @Test func pruningSixHundredMeasurementsKeepsTheMainThreadResponsive() throws {
+        let fixture = try makeFixture(rows: 100_000, targets: 6, expired: 600)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try open(fixture.url)
+        let context = store.mainContext
+        let cutoff = fixture.cutoff
+        let expired = FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.timestamp < cutoff })
+        try #require(try context.fetchCount(FetchDescriptor<NetworkTarget>()) == 6)
+        try #require(try context.fetchCount(FetchDescriptor<TargetMeasurement>()) == 100_000)
+        try #require(try context.fetchCount(expired) == 600)
+
+        let retention = RetentionSuite("7 days")
+        defer { retention.clear() }
+        let session = makeSession(context, defaults: retention.defaults)
+        let events = NetworkEventService()
+        let healthHistory = HealthScoreHistoryStore()
+        let elapsed = ContinuousClock().measure {
+            session.pruneOldMeasurements(eventService: events, healthHistory: healthHistory, now: now)
+        }
+
+        let reopened = try open(fixture.url)
+        let reader = reopened.mainContext
+        try #require(try reader.fetchCount(FetchDescriptor<NetworkTarget>()) == 6)
+        try #require(try reader.fetchCount(FetchDescriptor<TargetMeasurement>()) == 99_400)
+        try #require(try reader.fetchCount(expired) == 0)
+        print("#953 prune: main thread held for \(elapsed), 600 of 100,000 rows removed")
+        #expect(elapsed < limit, "Pruning measurements held the main thread for \(elapsed)")
+    }
+
+    private func open(_ url: URL) throws -> ModelContainer {
+        let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+        try #require(!outcome.isDegraded, "The timed operation must use the file store")
+        return outcome.store
+    }
+
+    private func makeSession(_ context: ModelContext, defaults: UserDefaults) -> MonitoringSession {
+        let stub = MeasurementTimingService()
+        return MonitoringSession(modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults)
+    }
+
+    private func makeFixture(rows: Int, targets: Int, expired: Int) throws -> (directory: URL, url: URL, cutoff: Date) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "netmonitor-953-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: "timing.store")
+        let cutoff = try #require(HistoryRetention.sevenDays.cutoff(now: now))
+        do {
+            try writeTemplates(to: url, targetCount: targets, cutoff: cutoff)
+            try expandFixture(at: url, rows: rows - targets, expired: expired, cutoff: cutoff)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+        return (directory, url, cutoff)
+    }
+
+    private func writeTemplates(to url: URL, targetCount: Int, cutoff: Date) throws {
+        let store = try open(url)
+        let context = store.mainContext
+        for index in 0 ..< targetCount {
+            let target = NetworkTarget(name: "Fixture \(index)", host: "fixture.invalid", targetProtocol: .icmp, checkInterval: 3600)
+            context.insert(target)
+            let sample = TargetMeasurement(timestamp: cutoff, latency: 8, isReachable: true)
+            sample.target = target
+            context.insert(sample)
+        }
+        try context.save()
+    }
+
+    private func expandFixture(at url: URL, rows: Int, expired: Int, cutoff: Date) throws {
+        // Populate only the disposable file, outside the timed path. Start with real rows
+        // written by MacPersistence so every synthetic measurement has a valid target link.
+        let timestamp = cutoff.timeIntervalSinceReferenceDate
+        let statement = """
+        BEGIN;
+        WITH RECURSIVE
+          sample(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM sample WHERE i < \(rows)),
+          templates AS (SELECT row_number() OVER (ORDER BY Z_PK) - 1 AS slot, Z_ENT, ZTARGET FROM ZTARGETMEASUREMENT)
+        INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+        SELECT sample.i + 100, templates.Z_ENT, 1, templates.ZTARGET, 1,
+               CASE WHEN sample.i <= \(expired) THEN \(timestamp) - sample.i ELSE \(timestamp) + sample.i * 5 END,
+               8, randomblob(16)
+        FROM sample JOIN templates ON templates.slot = sample.i % (SELECT count(*) FROM templates);
+        UPDATE Z_PRIMARYKEY SET Z_MAX = (SELECT MAX(Z_PK) FROM ZTARGETMEASUREMENT) WHERE Z_NAME = 'TargetMeasurement';
+        COMMIT;
+        """
+        let populate = Process()
+        populate.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        populate.arguments = ["-bail", url.path, statement]
+        try populate.run()
+        populate.waitUntilExit()
+        try #require(populate.terminationStatus == 0, "Could not populate the disposable timing fixture")
+    }
+}
+
+private actor MeasurementTimingService: NetMonitor_macOS.NetworkMonitorService {
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        MeasurementResult(targetID: request.id, timestamp: Date(), latency: 12, isReachable: true, errorMessage: nil)
+    }
+}
