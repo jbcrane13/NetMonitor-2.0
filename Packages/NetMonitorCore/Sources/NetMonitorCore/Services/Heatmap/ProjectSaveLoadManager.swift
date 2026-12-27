@@ -2,14 +2,14 @@ import Foundation
 
 // MARK: - SurveyFileError
 
-public enum SurveyFileError: Error, Sendable, Equatable {
+public enum SurveyFileError: LocalizedError, Sendable, Equatable {
     case bundleNotFound(URL)
     case surveyJSONMissing
     case floorPlanImageMissing
     case corruptedJSON(String)
     case writeFailed(String)
 
-    public var localizedDescription: String {
+    public var errorDescription: String? {
         switch self {
         case .bundleNotFound(let url):
             "Survey bundle not found at \(url.lastPathComponent)"

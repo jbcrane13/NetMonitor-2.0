@@ -235,6 +235,32 @@ struct HeatmapReplaceSurveyPageTests {
         #expect(page.window.canvas?.measurementPoints == kept)
     }
 
+    @Test func aDamagedSurveySaysWhatIsWrongWithIt() async throws {
+        let page = try HostedHeatmap()
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the seeded survey") { page.window.canvas?.measurementPoints.count == 25 }
+        let damaged = try files.saved()
+        try FileManager.default.removeItem(at: damaged.appendingPathComponent("survey.json"))
+
+        page.finder.url = damaged
+        try await HostedWindow.waitUntil("the error") { page.window.dialogTexts.contains("Error") }
+        #expect(page.window.dialogTexts.contains("survey.json is missing from the survey bundle"))
+        #expect(page.window.canvas?.measurementPoints.count == 25)
+    }
+
+    @Test func aFailedSaveSaysWhy() async throws {
+        let page = try HostedHeatmap()
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the seeded survey") { page.window.canvas?.measurementPoints.count == 25 }
+        let folder = files.temporaryURL("readonly")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o555])
+        page.savePanel.answer = { folder.appendingPathComponent("Office.netmonsurvey") }
+
+        page.window.pressCommand("s")
+        try await HostedWindow.waitUntil("the error") { page.window.dialogTexts.contains("Error") }
+        #expect(page.window.dialogTexts.contains { $0.hasPrefix("Failed to write survey bundle: ") }, "\(page.window.dialogTexts)")
+    }
+
     @Test func aFileArrivingDuringCalibrationAsksOnceTheSheetCloses() async throws {
         let page = try HostedHeatmap()
         defer { page.close() }
