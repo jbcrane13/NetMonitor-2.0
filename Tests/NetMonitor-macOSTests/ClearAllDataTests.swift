@@ -1,5 +1,6 @@
 import AppKit
 import NetMonitorCore
+import os
 import SwiftData
 import SwiftUI
 import Testing
@@ -24,6 +25,8 @@ struct ClearAllDataTests {
         defer { page.close() }
         try await page.clear()
         try await page.expectLeft(.cleared)
+        // What Clear forgets outside the store, it forgets where the page was told to.
+        #expect(page.keptOutsideTheStore.isEmpty)
     }
 
     @Test func clearStopsMonitoringAndForgetsItsResults() async throws {
@@ -71,24 +74,20 @@ struct ClearAllDataTests {
         """)
         try #require(try page.left().measurements == rows)
 
-        let heartbeat = Task { @MainActor () -> Duration in
-            var worst = Duration.zero
-            var last = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(10))
-                worst = max(worst, ContinuousClock.now - last)
-                last = .now
-            }
-            return worst
-        }
-        try await page.clear()
+        try await page.askToClear()
+        let heartbeat = Heartbeat()
+        defer { heartbeat.stop() }
+        // Not before the first timestamp is taken, or the hold could go unmeasured.
+        try await HostedWindow.waitUntil("the heartbeat is beating") { heartbeat.beats > 0 }
+        try page.confirmClear()
         try await HostedWindow.waitUntil("the dialog is gone") { page.hosted.window.attachedSheet == nil }
-        try await Task.sleep(for: .milliseconds(500))
-        heartbeat.cancel()
-        let worst = await heartbeat.value
+        try await page.expectLeft(.cleared)
+        // A beat after the clear, so that its hold is in `worst`.
+        let beats = heartbeat.beats
+        try await HostedWindow.waitUntil("another beat") { heartbeat.beats > beats }
+        let worst = heartbeat.worst
 
         print("CLEAR \(rows) rows held the main thread \(worst)")
-        try await page.expectLeft(.cleared)
         #expect(worst < limit)
     }
 }
@@ -104,9 +103,40 @@ private struct Left: Equatable, CustomStringConvertible {
     }
 }
 
+/// The longest the main actor went between two 10 ms beats.
+@MainActor
+private final class Heartbeat {
+    private(set) var beats = 0
+    private(set) var worst = Duration.zero
+    private var task: Task<Void, Never>?
+
+    init() {
+        task = Task { [weak self] in
+            var last = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+                guard let self else { return }
+                worst = max(worst, ContinuousClock.now - last)
+                last = .now
+                beats += 1
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+    }
+}
+
+/// Answers every check until it is silenced; from then on no check ever returns.
 private actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
+    nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
+
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
-        MeasurementResult(targetID: request.id, timestamp: Date(), latency: 4, isReachable: true, errorMessage: nil)
+        if silenced.withLock({ $0 }) {
+            try await Task.sleep(for: .seconds(86_400))
+        }
+        return MeasurementResult(targetID: request.id, timestamp: Date(), latency: 4, isReachable: true, errorMessage: nil)
     }
 }
 
@@ -118,10 +148,8 @@ private final class Page {
     /// Monitoring over the context the page deletes from, as in the app.
     let session: MonitoringSession
     private let folder: URL
+    private let stub = AnsweringService()
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
-    // A clear that succeeds also resets scan history and suggestions in the app's defaults.
-    private let domain = Bundle.main.bundleIdentifier ?? ""
-    private let savedDefaults: [String: Any]?
 
     init(measurements: Int = 0, unattached: Int = 0) throws {
         folder = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -144,32 +172,37 @@ private final class Page {
         seed.insert(ConnectivityRecord(profileID: UUID(), isOnline: true))
         try seed.save()
 
-        let stub = AnsweringService()
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         session = MonitoringSession(
             modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
         )
-        savedDefaults = UserDefaults.standard.persistentDomain(forName: domain)
+        for key in Self.keys {
+            defaults.set(Data(), forKey: key)
+        }
+        // In a test host the app's health history is a throwaway file, not the user's.
+        #expect(HistoryFileLocation.current.fileURL(named: HealthScoreHistoryStore.fileName).path.contains("netmonitor-history-"))
         #expect(try left() == Left(targets: 1, measurements: measurements + unattached, devices: 1, sessions: 1, connectivity: 1))
 
         // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.
         HostedWindow.readTextAsAccessibility(true)
-        hosted.show(DataSettingsView().environment(session).modelContainer(container).defaultAppStorage(defaults))
+        hosted.show(DataSettingsView(defaults: defaults).environment(session).modelContainer(container).defaultAppStorage(defaults))
     }
 
+    /// Monitoring is silenced, not stopped: after a failed test `stopMonitoring()` could save a session
+    /// record the store no longer has, which takes the test host down with it.
     func close() {
-        session.stopMonitoring()
+        stub.silenced.withLock { $0 = true }
         HostedWindow.readTextAsAccessibility(false)
         hosted.close()
-        UserDefaults.standard.setPersistentDomain(savedDefaults ?? [:], forName: domain)
         UserDefaults.standard.removePersistentDomain(forName: suite)
-        // Stopping cancels the session's prune timer, which then prunes once: the store has to outlive that.
-        Task { [container, session, folder] in
-            try? await Task.sleep(for: .seconds(1))
-            withExtendedLifetime((container, session)) {
-                _ = try? FileManager.default.removeItem(at: folder)
-            }
-        }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// The defaults Clear removes: scan history, suggestions and the old change registry.
+    private static let keys = [ScanHistory.storageKey, "netmonitor.deviceSuggestions", "deviceChangeRegistry", "scanScheduler_baseline"]
+
+    var keptOutsideTheStore: [String] {
+        Self.keys.filter { UserDefaults(suiteName: suite)?.object(forKey: $0) != nil }
     }
 
     func startMonitoring() async throws {
@@ -179,6 +212,15 @@ private final class Page {
 
     /// Presses "Clear All Data…", then "Clear" in its question.
     func clear() async throws {
+        try await askToClear()
+        try confirmClear()
+    }
+
+    func confirmClear() throws {
+        try #require(hosted.pressInDialog("Clear"))
+    }
+
+    func askToClear() async throws {
         try await HostedWindow.waitUntil("the button is on screen") { hosted.element("settings_button_clearData") != nil }
         let button = try #require(hosted.element("settings_button_clearData"))
         // The action answers with a Bool, which `perform(_:)` can't return.
@@ -187,7 +229,6 @@ private final class Page {
         let action = try #require(button.method(for: selector))
         _ = unsafeBitCast(action, to: Press.self)(button, selector)
         try await HostedWindow.waitUntil("the question is up") { hosted.window.attachedSheet != nil }
-        try #require(hosted.pressInDialog("Clear"))
     }
 
     func left() throws -> Left {

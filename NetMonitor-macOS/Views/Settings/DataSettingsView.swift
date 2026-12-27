@@ -22,6 +22,8 @@ struct DataSettingsView: View {
     @State private var clearFailed = false
     @Bindable var status = DataExportStatus.shared
     var storeIsDegraded = NetMonitorApp.storeIsDegraded
+    /// Where Clear forgets what is kept outside the store; a test gives its own.
+    var defaults: UserDefaults = .standard
     /// Runs the save panel; a test answers for it.
     var chooseSaveURL: @MainActor (NSSavePanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
     var writeExport: @MainActor (ModelContainer, URL) async throws -> Void = { try await DataExporter.export($0, to: $1) }
@@ -133,9 +135,9 @@ struct DataSettingsView: View {
             // The deleted targets' device links go with them (#450).
             ruleStore?.unlinkAllTargets()
             // Forget remembered devices too, so change detection starts a fresh baseline (#393).
-            LegacyDeviceChangeRegistry.clear()
-            ScanHistory().clearAll()
-            DeviceSuggestionStore().clearAll()
+            LegacyDeviceChangeRegistry.clear(defaults: defaults)
+            ScanHistory(defaults: defaults).clearAll()
+            DeviceSuggestionStore(defaults: defaults).clearAll()
             HealthScoreHistoryStore.shared.clearAll()
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
