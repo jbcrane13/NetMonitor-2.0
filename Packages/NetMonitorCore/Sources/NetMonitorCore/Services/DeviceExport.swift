@@ -26,8 +26,9 @@ public enum DeviceExport {
     }
 
     /// One line per device; the last column lists every interface's address, the current first.
-    public static func csv(_ devices: [DeviceProjection]) -> Data? {
-        var csv = "id,ipAddress,macAddress,hostname,vendor,deviceType,customName,status,lastLatency,isGateway,firstSeen,lastSeen,addresses\n"
+    public static func csv(_ devices: [DeviceProjection], includingNotes: Bool = false) -> Data? {
+        var csv = "id,ipAddress,macAddress,hostname,vendor,deviceType,customName,status,lastLatency,isGateway,firstSeen,lastSeen,addresses"
+        csv += includingNotes ? ",notes\n" : "\n"
         let formatter = ISO8601DateFormatter()
         for device in devices {
             let primary = device.primary, current = device.current
@@ -36,9 +37,19 @@ public enum DeviceExport {
             csv += "\(csvEscape(primary.customName ?? "")),\(csvEscape(status(device).rawValue)),"
             csv += "\(current.lastLatency.map { String($0) } ?? ""),\(device.members.contains(where: \.isGateway)),"
             csv += "\(csvEscape(formatter.string(from: firstSeen(device)))),\(csvEscape(formatter.string(from: device.lastSeen))),"
-            csv += "\(csvEscape(device.members.map(\.ipAddress).joined(separator: " ")))\n"
+            csv += csvEscape(device.members.map(\.ipAddress).joined(separator: " "))
+            csv += includingNotes ? ",\(csvEscape(notes(device)))\n" : "\n"
         }
         return csv.data(using: .utf8)
+    }
+
+    /// The Mac's notes: as typed, or each interface's with its address in front.
+    private static func notes(_ device: DeviceProjection) -> String {
+        guard device.isGroup else { return device.primary.notes ?? "" }
+        return device.members.compactMap { member in
+            guard let notes = member.notes, !notes.isEmpty else { return nil }
+            return "\(member.ipAddress): \(notes)"
+        }.joined(separator: "\n")
     }
 
     /// Quotes a CSV cell, and neutralizes one a spreadsheet would read as a formula: names and
@@ -46,10 +57,11 @@ public enum DeviceExport {
     /// return gets an apostrophe in front (OWASP CSV injection).
     public static func csvEscape(_ value: String) -> String {
         var value = value
-        if let first = value.first, ["=", "+", "-", "@", "\t", "\r"].contains(first) {
+        // Scalars, not characters: CRLF is one character.
+        if let first = value.unicodeScalars.first, ["=", "+", "-", "@", "\t", "\r"].contains(first) {
             value = "'" + value
         }
-        if value.contains(",") || value.contains("\"") || value.contains("\n") {
+        if value.contains(",") || value.contains("\"") || value.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) {
             return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
         }
         return value

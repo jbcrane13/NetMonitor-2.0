@@ -71,15 +71,6 @@ final class AlertRuleStore {
         setLinks(links)
     }
 
-    /// Forgets the links of deleted targets.
-    func unlink(targets: some Sequence<UUID>) {
-        var links = targetDevices()
-        for target in targets {
-            links[target.uuidString] = nil
-        }
-        setLinks(links)
-    }
-
     func unlinkAllTargets() {
         defaults.removeObject(forKey: Self.targetDevicesKey)
     }

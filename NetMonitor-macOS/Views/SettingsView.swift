@@ -36,6 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
+    var dataPage = DataSettingsView()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -74,7 +75,7 @@ struct SettingsView: View {
         case .network:
             NetworkSettingsView()
         case .data:
-            DataSettingsView()
+            dataPage
         case .appearance:
             AppearanceSettingsView()
         case .companion:

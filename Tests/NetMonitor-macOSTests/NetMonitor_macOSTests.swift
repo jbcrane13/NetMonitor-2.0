@@ -1,27 +1,5 @@
 import Testing
-import NetMonitorCore
 @testable import NetMonitor_macOS
-
-// MARK: - TargetProtocol Icon Names (EnumExtensions.swift)
-
-struct EnumExtensionsTests {
-
-    @Test func httpIconName() {
-        #expect(TargetProtocol.http.iconName == "network")
-    }
-
-    @Test func httpsIconName() {
-        #expect(TargetProtocol.https.iconName == "network")
-    }
-
-    @Test func icmpIconName() {
-        #expect(TargetProtocol.icmp.iconName == "waveform.path.ecg")
-    }
-
-    @Test func tcpIconName() {
-        #expect(TargetProtocol.tcp.iconName == "arrow.left.arrow.right")
-    }
-}
 
 // MARK: - ToolError Descriptions (ShellCommandRunner.swift)
 

@@ -92,20 +92,59 @@ struct HeatmapSurveyKeptTests {
         #expect(model.measurementPoints.last?.floorPlanX == 0.2)
     }
 
-    @Test func aMeasurementStillRunningWhenThePageLeavesAddsNoPoint() async throws {
+    @Test func aMeasurementStillRunningOnReturnAddsItsPointAndTheNextTapIsTaken() async throws {
         let wifi = MockHeldWiFi()
         defer { wifi.release() }
         let model = surveyingModel(wifi: wifi)
         let page = try HeatmapPage(KeptHeatmap { model })
         defer { page.window.close() }
-        try await HostedWindow.waitUntil("the survey opens") { page.window.canvas?.isSurveying == true }
-        page.window.canvas?.onTap?(CGPoint(x: 0.5, y: 0.5))
-        try await HostedWindow.waitUntil("the reading starts") { wifi.isHolding }
+        try await startMeasurement(at: CGPoint(x: 0.5, y: 0.4), on: page, wifi: wifi)
+
+        try await page.leave()
+        try await page.comeBack()
+        #expect(page.window.canvas?.isMeasuring == true, "the page still says it is measuring")
+        #expect(page.window.canvas?.measurementPoints.count == 25)
+        wifi.holdsReadings = false
+        wifi.release()
+        try await HostedWindow.waitUntil("the measurement ends") { page.window.canvas?.isMeasuring == false }
+        #expect(page.window.canvas?.measurementPoints.count == 26)
+        #expect(page.window.canvas?.measurementPoints.last.map { [$0.floorPlanX, $0.floorPlanY] } == [0.5, 0.4])
+
+        page.window.canvas?.onTap?(CGPoint(x: 0.2, y: 0.3))
+        try await HostedWindow.waitUntil("the next tap is measured") { page.window.canvas?.measurementPoints.last?.floorPlanX == 0.2 }
+    }
+
+    @Test func aMeasurementThatEndsWhileThePageIsAwayIsThereOnReturn() async throws {
+        let wifi = MockHeldWiFi()
+        defer { wifi.release() }
+        let model = surveyingModel(wifi: wifi)
+        let page = try HeatmapPage(KeptHeatmap { model })
+        defer { page.window.close() }
+        try await startMeasurement(at: CGPoint(x: 0.5, y: 0.4), on: page, wifi: wifi)
 
         try await page.leave()
         wifi.release()
         try await HostedWindow.waitUntil("the measurement ends") { !model.isMeasuring }
-        #expect(model.measurementPoints.count == 25)
+        try await page.comeBack()
+        #expect(page.window.canvas?.measurementPoints.count == 26)
+        #expect(page.window.canvas?.measurementPoints.last.map { [$0.floorPlanX, $0.floorPlanY] } == [0.5, 0.4])
+    }
+
+    /// The timer that redraws the pulsing spot would wake the app until it quits (#967).
+    @Test func leavingDuringAMeasurementStopsThePulse() async throws {
+        let wifi = MockHeldWiFi()
+        defer { wifi.release() }
+        let model = surveyingModel(wifi: wifi)
+        let page = try HeatmapPage(KeptHeatmap { model })
+        defer { page.window.close() }
+        try await startMeasurement(at: CGPoint(x: 0.5, y: 0.4), on: page, wifi: wifi)
+        let canvas = try #require(page.window.canvas)
+        let timer = try #require(Mirror(reflecting: canvas).children.first { $0.label == "pulseTimer" }?.value as? Timer)
+        defer { timer.invalidate() }
+        #expect(timer.isValid)
+
+        try await page.leave()
+        try await HostedWindow.waitUntil("the timer stops") { !timer.isValid }
     }
 
     /// Switching auto-capture on during a survey does nothing until the next Start. Leaving and coming back isn't one.
@@ -187,6 +226,13 @@ struct HeatmapSurveyKeptTests {
         model.continuousScanInterval = 0.02
         model.startSurvey()
         return model
+    }
+
+    /// Taps the plan and returns while the reading is still held and the spot pulses.
+    private func startMeasurement(at point: CGPoint, on page: HeatmapPage, wifi: MockHeldWiFi) async throws {
+        try await HostedWindow.waitUntil("the survey opens") { page.window.canvas?.isSurveying == true }
+        page.window.canvas?.onTap?(point)
+        try await HostedWindow.waitUntil("the reading starts") { wifi.isHolding && page.window.canvas?.isMeasuring == true }
     }
 
     private func startAutoCapture(_ model: WiFiHeatmapViewModel, on page: HeatmapPage) async throws {
