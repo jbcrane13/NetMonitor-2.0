@@ -132,6 +132,57 @@ struct DataExportTests {
         #expect(Set(written).count == 23000)
     }
 
+    // MARK: - Deletes during an export
+
+    /// The export reads window by window, so the history it hasn't reached must stay.
+    @Test func thePruneKeepsOldRowsUntilTheExportEnds() throws {
+        let store = try Store()
+        defer { store.remove() }
+        let suite = "DataExportTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        try store.addTarget()
+        let context = store.container.mainContext
+        let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
+        target.measurements.append(TargetMeasurement(timestamp: start, latency: 4, isReachable: true))
+        try context.save()
+        let session = MonitoringSession(modelContext: context, defaults: defaults)
+        let status = DataExportStatus()
+        let kept = { try context.fetchCount(FetchDescriptor<TargetMeasurement>()) }
+
+        status.isRunning = true
+        session.pruneOldMeasurements(eventService: NetworkEventService(), exportStatus: status)
+        #expect(try kept() == 1)
+
+        status.isRunning = false
+        session.pruneOldMeasurements(eventService: NetworkEventService(), exportStatus: status)
+        #expect(try kept() == 0)
+    }
+
+    /// The Data page is in the main window and in the Settings window: Clear's question can be open in
+    /// one while an export starts in the other. No measurements, so that Clear works (#952).
+    @Test func clearConfirmedDuringAnExportDeletesNothing() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        try store.addTarget()
+        try store.container.mainContext.save()
+        // A clear that goes through also resets scan history and suggestions in the app's defaults.
+        let domain = try #require(Bundle.main.bundleIdentifier)
+        let defaults = UserDefaults.standard.persistentDomain(forName: domain)
+        defer { UserDefaults.standard.setPersistentDomain(defaults ?? [:], forName: domain) }
+        let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false) }
+        defer { page.close() }
+        try await page.press("settings_button_clearData")
+        try await HostedWindow.waitUntil("Clear's question is up") { page.hosted.window.attachedSheet != nil }
+
+        page.status.isRunning = true
+        try #require(page.hosted.pressInDialog("Clear"))
+        try await HostedWindow.waitUntil("the question is gone") { page.hosted.window.attachedSheet == nil }
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(try ModelContext(store.container).fetchCount(FetchDescriptor<NetworkTarget>()) == 1)
+    }
+
     // MARK: - The page
 
     @Test func theButtonSavesTheFileWhereThePanelSays() async throws {

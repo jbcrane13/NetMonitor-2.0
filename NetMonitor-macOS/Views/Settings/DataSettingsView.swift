@@ -111,6 +111,8 @@ struct DataSettingsView: View {
     }
 
     private func clearAllData() {
+        // The question can be confirmed in one window after an export started in the other.
+        guard !status.isRunning else { return }
         // A suggestion pass must not write to the rows deleted below (#449).
         deviceDiscovery?.cancelSuggestions()
         do {
