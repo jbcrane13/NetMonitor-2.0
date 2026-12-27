@@ -313,10 +313,8 @@ struct DevicesView: View {
         return ScrollView {
             LazyVStack(spacing: 8) {
                 ForEach(filteredDevices) { device in
-                    DeviceCardView(device: device, isSelected: selectedID == device.id)
-                        .onTapGesture {
-                            selectedDeviceID = device.id
-                        }
+                    Button { selectedDeviceID = device.id } label: { DeviceCardView(device: device, isSelected: selectedID == device.id) }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("devices_card_\(device.ipAddress)")
                         .contextMenu { deviceContextMenu(for: device) }
                 }
@@ -358,10 +356,10 @@ struct DevicesView: View {
 
                 // Data rows
                 ForEach(filteredDevices) { device in
-                    ProModeRowView(device: device, isSelected: selectedProDevice.map { device.contains($0.id) } ?? false)
-                        .onTapGesture {
-                            selectedProDevice = device.primary
-                        }
+                    Button { selectedProDevice = device.primary } label: {
+                        ProModeRowView(device: device, isSelected: selectedProDevice.map { device.contains($0.id) } ?? false)
+                    }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("devices_row_pro\(device.ipAddress)")
                         .contextMenu { deviceContextMenu(for: device) }
                     Rectangle()
