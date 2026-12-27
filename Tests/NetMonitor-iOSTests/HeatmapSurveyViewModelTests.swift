@@ -794,7 +794,8 @@ struct IOSHeatmapServiceTests {
         return IOSHeatmapService(
             wifiInfoService: wifiService,
             speedTestService: speedService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "192.0.2.1" }
         )
     }
 

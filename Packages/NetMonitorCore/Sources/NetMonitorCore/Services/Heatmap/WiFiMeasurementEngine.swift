@@ -7,7 +7,7 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     private let speedTestService: any SpeedTestServiceProtocol
     private let pingService: any PingServiceProtocol
 
-    public var gatewayHost: String = "192.168.1.1"
+    private let routerAddress: @Sendable () -> String?
 
     private var continuousTask: Task<Void, Never>?
     private var continuousContinuation: AsyncStream<MeasurementPoint>.Continuation?
@@ -15,11 +15,13 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     public init(
         wifiService: any WiFiInfoServiceProtocol,
         speedTestService: any SpeedTestServiceProtocol,
-        pingService: any PingServiceProtocol
+        pingService: any PingServiceProtocol,
+        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectRoutedGateway() }
     ) {
         self.wifiService = wifiService
         self.speedTestService = speedTestService
         self.pingService = pingService
+        self.routerAddress = routerAddress
     }
 
     // MARK: - Passive Measurement
@@ -103,7 +105,7 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     // MARK: - Private Helpers
 
     private func measurePingLatency() async -> Double? {
-        let host = gatewayHost
+        guard let host = routerAddress() else { return nil }
         let stream = await pingService.ping(host: host, count: 3, timeout: 5.0)
         var times: [Double] = []
         for await result in stream where !result.isTimeout {
