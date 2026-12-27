@@ -99,18 +99,10 @@ struct RuleDeleteLinkTests {
     /// The saved store doesn't open, so the app runs on the empty fallback, opened here as launch
     /// opens it. Its missing rows say nothing about which links are stale.
     @Test func deletingARuleOnADegradedStoreKeepsTheOtherRulesLink() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "RuleDeleteLinkTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let launch = try openDegradedLaunch()
         let suite = "RuleDeleteLinkTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: folder)
-        }
-        let file = folder.appending(path: "broken.store")
-        try Data("not a database".utf8).write(to: file)
-        let launch = try MacPersistence.makeOutcome(storeURL: file, inMemory: false)
-        try #require(launch.isDegraded)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let store = AlertRuleStore(defaults: defaults)
         let (studio, printer) = (UUID(), UUID())
         store.add(down("Studio down", studio))
@@ -126,6 +118,49 @@ struct RuleDeleteLinkTests {
 
         store.delete(id: store.rules[0].id, pruningLinksIn: launch.store.mainContext, storeIsDegraded: launch.isDegraded)
         #expect(store.device(forTarget: studioTarget) == nil, "No rule names a device: nothing to read for that")
+    }
+
+    /// An edit on the degraded store saves the rule and leaves every link, even once no rule names
+    /// a device (#944).
+    @Test func editingARuleOnADegradedStoreKeepsEveryLink() throws {
+        let launch = try openDegradedLaunch()
+        let suite = "RuleDeleteLinkTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlertRuleStore(defaults: defaults)
+        let (studio, printer) = (UUID(), UUID())
+        store.add(down("Studio down", studio))
+        store.add(down("Printer down", printer))
+        let (studioTarget, printerTarget) = (UUID(), UUID())
+        store.link(target: studioTarget, to: studio)
+        store.link(target: printerTarget, to: printer)
+
+        var renamed = store.rules[0]
+        renamed.name = "Studio offline"
+        store.update(renamed, pruningLinksIn: launch.store.mainContext, storeIsDegraded: launch.isDegraded)
+
+        #expect(AlertRuleStore(defaults: defaults).rules.map(\.name) == ["Studio offline", "Printer down"])
+        #expect(store.device(forTarget: studioTarget) == studio)
+        #expect(store.device(forTarget: printerTarget) == printer)
+
+        for var rule in store.rules {
+            rule.conditions.deviceID = nil
+            store.update(rule, pruningLinksIn: launch.store.mainContext, storeIsDegraded: launch.isDegraded)
+        }
+        #expect(store.device(forTarget: studioTarget) == studio)
+        #expect(store.device(forTarget: printerTarget) == printer)
+    }
+
+    /// The empty fallback launch runs on when the saved store doesn't open, opened as launch opens it.
+    private func openDegradedLaunch() throws -> PersistenceBootstrapOutcome<ModelContainer> {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RuleDeleteLinkTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "broken.store")
+        try Data("not a database".utf8).write(to: file)
+        let launch = try MacPersistence.makeOutcome(storeURL: file, inMemory: false)
+        try #require(launch.isDegraded)
+        return launch
     }
 
     /// The Rules tab as a user uses it: the first rule's trash button is pressed.
