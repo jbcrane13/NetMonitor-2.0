@@ -587,6 +587,7 @@
 		C58994DECC53CFC97CB9E3C5 /* ChangeBriefCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAAACF9601BADE61909F7503 /* ChangeBriefCard.swift */; };
 		C5E47AB3751DDCC14811020D /* LabelCaptureUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE565057115049DB744858F7 /* LabelCaptureUITests.swift */; };
 		C65FFAD3A3006F68D3D8F02D /* ScheduledScanViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FE55D064CFB3CE51457346A /* ScheduledScanViewModelTests.swift */; };
+		C6C44DABA5EA78B52336F6C7 /* DeviceRowPressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6018B7DDD16AB3A2B755ED4F /* DeviceRowPressTests.swift */; };
 		C6D34922F64100A956C5A276 /* SavedDeviceList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E41373644B1AB53E7B39068 /* SavedDeviceList.swift */; };
 		C7473FABC1E250C39E66C528 /* TroubleshootToolViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE0EC3E84166537385F8FC9F /* TroubleshootToolViewModel.swift */; };
 		C747D63AC6BC9E495ACB672B /* BlueprintBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDDA6904D162A74575EE323F /* BlueprintBuilder.swift */; };
@@ -1102,6 +1103,7 @@
 		5E91D46EF3418CE61CAD18EB /* AskMacViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskMacViewModelTests.swift; sourceTree = "<group>"; };
 		5EA84BE258FB44E79A514C66 /* MiniSparklineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniSparklineView.swift; sourceTree = "<group>"; };
 		5F792E6868E8E959ECCF16A5 /* SettingsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModelTests.swift; sourceTree = "<group>"; };
+		6018B7DDD16AB3A2B755ED4F /* DeviceRowPressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceRowPressTests.swift; sourceTree = "<group>"; };
 		603D57D4202F475E3E7CB108 /* PDFReportGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReportGenerator.swift; sourceTree = "<group>"; };
 		60506054E3B6091A343F09A1 /* DashboardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardModels.swift; sourceTree = "<group>"; };
 		6265B72D55BCAD7A4DF3AA20 /* GeoTraceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeoTraceView.swift; sourceTree = "<group>"; };
@@ -2680,6 +2682,7 @@
 				B1DFC80C84F3CE06BC7B477A /* DeviceEventWiringTests.swift */,
 				ADB66831E8EA8C734D34D931 /* DeviceGroupingViewModelTests.swift */,
 				9DC5B081FBF5CD73573930DF /* DeviceGroupReaderTests.swift */,
+				6018B7DDD16AB3A2B755ED4F /* DeviceRowPressTests.swift */,
 				73B245EBBD812A14EEC14EB5 /* DevicesPageFetchFailureTests.swift */,
 				4A9F9DADEDBC428AA5417DE1 /* DevicesViewPickerTitleTests.swift */,
 				53EBA1ECD04DEC02B9AE521E /* DigReplies.swift */,
@@ -3709,6 +3712,7 @@
 				3483622E72B9B31BC280B5F4 /* DeviceGroupReaderTests.swift in Sources */,
 				F37C0D530CBCD05A0C2BEA88 /* DeviceGroupingViewModelTests.swift in Sources */,
 				08B8613576CB797861C6F312 /* DeviceReadFixture.swift in Sources */,
+				C6C44DABA5EA78B52336F6C7 /* DeviceRowPressTests.swift in Sources */,
 				FB93577D8DCB325C8FE811BD /* DevicesPageFetchFailureTests.swift in Sources */,
 				006F75AD65149F89B384FC15 /* DevicesViewPickerTitleTests.swift in Sources */,
 				5B0A2BAF6478EEB53BBD4EAE /* DigReplies.swift in Sources */,

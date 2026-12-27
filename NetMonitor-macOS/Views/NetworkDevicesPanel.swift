@@ -220,11 +220,13 @@ struct NetworkDevicesPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 1) {
                         ForEach(filteredDevices) { device in
-                            DevicePanelRow(device: device, isSelected: selectedDevice.map { device.contains($0.id) } ?? false)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    selectedDevice = selectedDevice.map { device.contains($0.id) } == true ? nil : device.primary
-                                }
+                            Button {
+                                selectedDevice = selectedDevice.map { device.contains($0.id) } == true ? nil : device.primary
+                            } label: {
+                                DevicePanelRow(device: device, isSelected: selectedDevice.map { device.contains($0.id) } ?? false)
+                                    .contentShape(Rectangle())
+                            }
+                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("networkDevicesPanel_row_\(device.ipAddress)")
                         }
                     }

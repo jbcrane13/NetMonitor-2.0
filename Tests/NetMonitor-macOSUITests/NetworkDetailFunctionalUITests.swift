@@ -31,9 +31,9 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         }
     }
 
-    /// The first device row's text.
-    private var firstRowText: XCUIElement {
-        app.staticTexts.matching(
+    /// The first device row, which is one button (#959).
+    private var firstRow: XCUIElement {
+        app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'networkDevicesPanel_row_'")
         ).firstMatch
     }
@@ -41,9 +41,7 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
     /// First device row in the devices panel. Starts a scan if the panel is empty;
     /// skips when the node's network yields no devices.
     private func firstDeviceRow() throws -> XCUIElement {
-        // The row's id is stamped onto each of its children, and the first is the 7 pt presence
-        // dot, which can't be clicked. The row's text carries the same id and takes the click.
-        let deviceRow = firstRowText
+        let deviceRow = firstRow
 
         if !deviceRow.waitForExistence(timeout: 5) {
             let scanButton = app.buttons["networkDevicesPanel_button_scan"]
@@ -99,7 +97,7 @@ final class NetworkDetailFunctionalUITests: MacOSUITestCase {
         requireExists(emptyState, timeout: 5, message: "Devices panel should be empty before the scan")
         scanButton.click()
 
-        let scanned = firstRowText
+        let scanned = firstRow
         requireExists(scanned, timeout: 45, message: "The scan should list the devices it found")
         XCTAssertTrue(waitForDisappearance(emptyState), "The empty state should give way to the results")
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
