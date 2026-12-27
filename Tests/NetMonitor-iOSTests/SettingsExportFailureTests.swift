@@ -42,8 +42,9 @@ struct SettingsExportFailureTests {
                 ownsBlockedDestination = true
             }
             button()
-            try await waitForExport { hosting.descendant(of: UIAlertController.self) != nil ||
-                hosting.descendant(of: UIActivityViewController.self) != nil
+            try await waitForExport("The failed PDF action must show its alert") {
+                hosting.descendant(of: UIAlertController.self) != nil ||
+                    hosting.descendant(of: UIActivityViewController.self) != nil
             }
 
             switch fault {
@@ -61,12 +62,17 @@ struct SettingsExportFailureTests {
             #expect(alert.title == "Couldn't create export file")
 
             observations.fail(nil)
-            await alert.dismiss(animated: false)
+            try await dismissPresentedExport(in: hosting)
             let retry = try await findExportButton(in: hosting.view)
+            try await waitForExport("Settings must be clear of the failure alert before retrying") {
+                hosting.presentedViewController == nil
+            }
             retry()
-            try await waitForExport { hosting.descendant(of: UIActivityViewController.self) != nil }
+            try await waitForExport("The recovered PDF must open its share sheet") {
+                hosting.descendant(of: UIActivityViewController.self) != nil
+            }
             #expect(try (Data(contentsOf: report)).starts(with: Data("%PDF".utf8)))
-            await hosting.dismiss(animated: false)
+            try await dismissPresentedExport(in: hosting)
         }
     }
 
@@ -147,8 +153,7 @@ struct SettingsExportFailureTests {
         #expect(try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == modification)
         let alert = try #require(hosting.descendant(of: UIAlertController.self))
         #expect(alert.title == "Couldn't create export file")
-        await alert.dismiss(animated: false)
-        try await waitForExport { hosting.presentedViewController == nil }
+        try await dismissPresentedExport(in: hosting)
     }
 
     private func findMenuAction(
@@ -168,9 +173,12 @@ struct SettingsExportFailureTests {
     }
 
     private func withHostedSettings(store: ModelContainer, check: (UIViewController) async throws -> Void) async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try #require(scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil } ??
+            scenes.first { $0.keyWindow != nil } ?? scenes.first)
         let previousWindow = scene.keyWindow
         let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
         let hosting = UIHostingController(rootView: NavigationStack {
             SettingsView()
                 .modelContainer(store)
@@ -178,8 +186,10 @@ struct SettingsExportFailureTests {
         })
         window.rootViewController = hosting
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
         defer {
             window.isHidden = true
+            window.rootViewController = nil
             previousWindow?.makeKey()
         }
 
@@ -194,26 +204,38 @@ struct SettingsExportFailureTests {
         }
     }
 
-    private func findInSettingsList<T>(_ view: UIView, matching: (UICollectionViewCell) -> T?) async throws -> T {
-        var list: UICollectionView?
-        try await waitForExport {
-            list = view.firstSubview(of: UICollectionView.self)
-            return list.map { $0.bounds.height > 0 && $0.contentSize.height > $0.bounds.height } ?? false
+    private func dismissPresentedExport(in hosting: UIViewController) async throws {
+        hosting.dismiss(animated: false)
+        try await waitForExport("The hosted export presentation must finish dismissing") {
+            hosting.presentedViewController == nil
         }
-        let collection = try #require(list)
-        let inset = collection.adjustedContentInset
-        let maximumOffset = collection.contentSize.height - collection.bounds.height + inset.bottom
+    }
+
+    private func findInSettingsList<T>(_ view: UIView, matching: (UIView) -> T?) async throws -> T {
+        var list: UIScrollView?
+        try await waitForExport("The hosted Settings list must mount visible rows") {
+            view.layoutIfNeeded()
+            // Layout can expose auxiliary collections before Settings' list is ready. Use the
+            // largest list with mounted rows instead of requiring a particular content size.
+            list = view.exportSubviews(of: UIScrollView.self)
+                .filter { !$0.bounds.isEmpty && !$0.visibleExportRows.isEmpty }
+                .max { $0.bounds.height < $1.bounds.height }
+            return list != nil
+        }
+        let settingsList = try #require(list)
+        let inset = settingsList.adjustedContentInset
+        let maximumOffset = settingsList.contentSize.height - settingsList.bounds.height + inset.bottom
         var offset = -inset.top
         repeat {
-            collection.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-            collection.layoutIfNeeded()
-            // Let the SwiftUI list mount the controls for this part of the Settings page.
+            settingsList.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            settingsList.layoutIfNeeded()
+            // Let SwiftUI mount the controls for this part of the Settings page.
             try await Task.sleep(for: .milliseconds(80))
-            for cell in collection.visibleCells where collection.bounds.contains(cell.frame) {
-                if let result = matching(cell) { return result }
+            for row in settingsList.visibleExportRows where settingsList.bounds.contains(row.convert(row.bounds, to: settingsList)) {
+                if let result = matching(row) { return result }
             }
-            offset += collection.bounds.height / 2
-        } while offset <= maximumOffset + collection.bounds.height / 2
+            offset += settingsList.bounds.height / 2
+        } while offset <= maximumOffset + settingsList.bounds.height / 2
         throw SettingsExportTestFailure.controlNotFound
     }
 
@@ -233,12 +255,12 @@ private extension UIView {
         return subviews.lazy.compactMap { $0.firstSubview(of: T.self) }.first
     }
 
-    // SwiftUI does not populate the hosted list's UIKit accessibility identifiers on every runtime.
-    // Use the rendered label only to locate the button, never to assert the export outcome.
     func exportSubviews<T: UIView>(of _: T.Type) -> [T] {
-        (self as? T).map { [$0] } ?? subviews.flatMap { $0.exportSubviews(of: T.self) }
+        let matches = (self as? T).map { [$0] } ?? []
+        return matches + subviews.flatMap { $0.exportSubviews(of: T.self) }
     }
 
+    // Use the rendered label when the hosted list does not expose its accessibility identifier.
     func exportLabelMatches(_ label: String, exact: Bool = false) throws -> Bool {
         guard !bounds.isEmpty else { return false }
         let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
@@ -255,6 +277,14 @@ private extension UIView {
         }
     }
 
+}
+
+private extension UIScrollView {
+    var visibleExportRows: [UIView] {
+        if let collection = self as? UICollectionView { return collection.visibleCells }
+        if let table = self as? UITableView { return table.visibleCells }
+        return []
+    }
 }
 
 private enum SettingsExportTestFailure: Error { case controlNotFound }
