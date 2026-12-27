@@ -251,7 +251,8 @@ enum DataExportService {
             try data.write(to: url)
             return url
         } catch {
-            logger.error("Failed to write export file: \(error)")
+            let error = error as NSError
+            logger.error("Failed to write export file (\(error.domain, privacy: .public) \(error.code))")
             return nil
         }
     }

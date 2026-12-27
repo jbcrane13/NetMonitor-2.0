@@ -36,8 +36,7 @@ final class DeviceReadFaults: Sendable {
 
 @MainActor
 enum DeviceReadFixture {
-    static func corruptedContext(network: UUID? = nil) throws -> ModelContext {
-        let schema = Schema([LocalDevice.self])
+    static func corruptedContext(network: UUID? = nil, schema: Schema = Schema([LocalDevice.self])) throws -> ModelContext {
         let directory = FileManager.default.temporaryDirectory.appending(path: "devices-fetch-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let configuration = ModelConfiguration(schema: schema, url: directory.appending(path: "devices.store"), cloudKitDatabase: .none)
