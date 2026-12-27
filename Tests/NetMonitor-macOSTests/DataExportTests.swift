@@ -1,0 +1,344 @@
+import AppKit
+import NetMonitorCore
+import SwiftData
+import SwiftUI
+import Testing
+@testable import NetMonitor_macOS
+
+/// Settings > Data > "Export Data to CSV…" (#948): what the file holds, and the real page around it,
+/// on the app's schema in a file in a temporary folder.
+@Suite("Mac data export (#948)", .serialized)
+@MainActor
+struct DataExportTests {
+    private let start = Date(timeIntervalSince1970: 1_000_000)
+
+    // MARK: - The file
+
+    @Test func theFileHoldsADeviceATargetAndAMeasurement() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let context = ModelContext(store.container)
+        let target = NetworkTarget(name: "=Gate, \"way\"", host: "192.168.77.1", targetProtocol: .icmp)
+        context.insert(target)
+        let measurement = TargetMeasurement(timestamp: start, latency: 4.5, isReachable: true, errorMessage: "late,\r\nvery")
+        target.measurements.append(measurement)
+        context.insert(LocalDevice(
+            ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40", customName: "=Den, \"TV\"", notes: "top\r\nshelf"
+        ))
+        try context.save()
+
+        let file = try await store.export()
+
+        let blocks = ["id,ipAddress,", "\nid,name,host,", "\ntargetID,targetName,"]
+        #expect(blocks.allSatisfy { file.contains($0) })
+        #expect(file.contains(",addresses,notes\n"))
+        #expect(file.contains("\"'=Den, \"\"TV\"\"\""))
+        #expect(file.contains(",192.168.77.40,\"top\r\nshelf\"\n"))
+        #expect(file.contains("\(target.id),\"'=Gate, \"\"way\"\"\",192.168.77.1,,icmp,"))
+        #expect(file.contains("\(target.id),\"'=Gate, \"\"way\"\"\",1970-01-12T13:46:40Z,4.5,true,\"late,\r\nvery\"\n"))
+    }
+
+    @Test func aGroupKeepsBothInterfacesNotes() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let context = store.container.mainContext
+        let wired = LocalDevice(ipAddress: "192.168.77.60", macAddress: "02:00:00:77:00:60", notes: "Wired port")
+        let wifi = LocalDevice(ipAddress: "192.168.77.13", macAddress: "02:00:00:77:00:13", notes: "Wi-Fi")
+        wired.lastSeen = start
+        wifi.lastSeen = start + 60
+        context.insert(wired)
+        context.insert(wifi)
+        try context.save()
+        _ = try DeviceGroupWriter(container: store.container).group([wired.id, wifi.id], primary: wired.id, source: .user)
+
+        let file = try await store.export()
+
+        #expect(file.contains(",\"192.168.77.13: Wi-Fi\n192.168.77.60: Wired port\"\n"))
+    }
+
+    /// Rows on a window's edge, on both sides of a long gap and dated ahead of the clock.
+    @Test func everyMeasurementIsWrittenOnce() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let context = ModelContext(store.container)
+        let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
+        context.insert(target)
+        let window = DataExporter.window
+        let offsets: [TimeInterval] = [0, window - 1, window, window, 2 * window, 400 * 86400, 400 * 86400 + window, 4_000_000_000]
+        for (number, offset) in offsets.enumerated() {
+            target.measurements.append(TargetMeasurement(timestamp: start + offset, latency: Double(number), isReachable: true))
+        }
+        try context.save()
+
+        let file = try await store.export()
+
+        let block = try #require(file.components(separatedBy: "errorMessage\n").last)
+        let written = block.split(separator: "\n").compactMap { Double($0.split(separator: ",", omittingEmptySubsequences: false)[3]) }
+        #expect(written.sorted() == offsets.indices.map(Double.init))
+    }
+
+    // MARK: - The page
+
+    @Test func theButtonSavesTheFileWhereThePanelSays() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        try store.addTarget()
+        let destination = store.folder.appending(path: "chosen.csv")
+        let before = Store.temporaryExports()
+        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        defer { page.close() }
+
+        try await page.press("settings_button_export")
+        try await HostedWindow.waitUntil("the export ended") { !page.status.isRunning && page.exists(destination) }
+
+        #expect(try String(contentsOf: destination, encoding: .utf8).contains("Gateway,192.168.77.1"))
+        #expect(!page.status.failed)
+        #expect(Store.temporaryExports() == before)
+    }
+
+    @Test func aFolderThatCannotBeWrittenShowsAnErrorAndKeepsTheOldFile() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let locked = store.folder.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let destination = locked.appending(path: "old.csv")
+        try Data("old".utf8).write(to: destination)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        let before = Store.temporaryExports()
+        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        defer { page.close() }
+
+        try await page.press("settings_button_export")
+        try await page.waitForError()
+
+        page.picture("948-export-error")
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "old")
+        #expect(Store.temporaryExports() == before)
+    }
+
+    @Test func aStoreThatCannotBeReadShowsAnErrorAndSavesNothing() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        try store.breakMeasurements()
+        let destination = store.folder.appending(path: "chosen.csv")
+        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        defer { page.close() }
+
+        try await page.press("settings_button_export")
+        try await page.waitForError()
+
+        #expect(!page.exists(destination))
+    }
+
+    @Test func aStoreThatDidNotOpenShowsAnErrorAndAsksNothing() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        var asked = 0
+        let page = Page(store) {
+            DataSettingsView(status: $0, storeIsDegraded: true, chooseSaveURL: { _ in
+                asked += 1
+                return nil
+            })
+        }
+        defer { page.close() }
+
+        try await page.press("settings_button_export")
+        try await page.waitForError()
+
+        #expect(asked == 0)
+    }
+
+    /// Settings builds the Data page anew on every tab change.
+    @Test func leavingTheTabAndComingBackKeepsClearOffAndShowsTheFailure() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        let gate = Gate()
+        let destination = store.folder.appending(path: "chosen.csv")
+        let page = Page(store) { status in
+            SettingsView(dataPage: DataSettingsView(
+                status: status, chooseSaveURL: { _ in destination }, writeExport: { _, _ in try await gate.wait() }
+            ))
+        }
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the sidebar is drawn") { page.sidebar != nil }
+        try page.select(.data)
+        try await page.press("settings_button_export")
+        try await HostedWindow.waitUntil("the export is running") { gate.isWaiting }
+
+        try page.select(.general)
+        try await HostedWindow.waitUntil("the Data page is gone") { page.control("settings_button_export") == nil }
+        try page.select(.data)
+        try await HostedWindow.waitUntil("the Data page is back") { page.control("settings_button_export") != nil }
+        try await HostedWindow.waitUntil("Clear and Export are off") {
+            !page.isEnabled("settings_button_clearData") && !page.isEnabled("settings_button_export")
+        }
+        page.picture("948-exporting")
+
+        try page.select(.general)
+        try await HostedWindow.waitUntil("the Data page is gone") { page.control("settings_button_export") == nil }
+        gate.fail()
+        try await HostedWindow.waitUntil("the export failed") { page.status.failed }
+        try page.select(.data)
+
+        try await page.waitForError()
+        try await HostedWindow.waitUntil("Clear is on again") { page.isEnabled("settings_button_clearData") }
+    }
+}
+
+/// Holds an export open until the test fails it.
+@MainActor
+private final class Gate {
+    private var continuation: CheckedContinuation<Void, any Error>?
+    var isWaiting: Bool { continuation != nil }
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+
+    func fail() {
+        continuation?.resume(throwing: CocoaError(.fileWriteUnknown))
+        continuation = nil
+    }
+}
+
+@MainActor
+private struct Store {
+    let folder: URL
+    let container: ModelContainer
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "DataExportTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let launch = try MacPersistence.makeOutcome(storeURL: folder.appending(path: "rows.store"), inMemory: false)
+        try #require(!launch.isDegraded)
+        container = launch.store
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func addTarget() throws {
+        container.mainContext.insert(NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp))
+    }
+
+    func breakMeasurements() throws {
+        let breaking = Process()
+        breaking.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        breaking.arguments = [folder.appending(path: "rows.store").path, "DROP TABLE ZTARGETMEASUREMENT;"]
+        try breaking.run()
+        breaking.waitUntilExit()
+        try #require(breaking.terminationStatus == 0)
+    }
+
+    func export() async throws -> String {
+        let destination = folder.appending(path: "export.csv")
+        try await DataExporter.export(container, to: destination)
+        return try String(contentsOf: destination, encoding: .utf8)
+    }
+
+    static func temporaryExports() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
+        return Set(names.filter { $0.hasPrefix("netmonitor-export-") })
+    }
+}
+
+/// A real page in a hosted window, pressed the way an assistive client presses it.
+@MainActor
+private final class Page {
+    let hosted = HostedWindow()
+    let status = DataExportStatus()
+
+    init(_ store: Store, _ view: (DataExportStatus) -> some View) {
+        Self.readAsAssistiveClient(true)
+        hosted.show(view(status).modelContainer(store.container))
+    }
+
+    func close() {
+        Self.readAsAssistiveClient(false)
+        hosted.close()
+    }
+
+    func exists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func control(_ identifier: String) -> NSObject? {
+        var queue: [Any] = [hosted.window]
+        var visited = Set<ObjectIdentifier>()
+        while let next = queue.popLast() {
+            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
+            func value(_ name: String) -> Any? {
+                let selector = NSSelectorFromString(name)
+                return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+            }
+            if value("accessibilityIdentifier") as? String == identifier {
+                return object
+            }
+            queue += value("accessibilityChildren") as? [Any] ?? []
+            queue += (object as? NSView)?.subviews ?? []
+        }
+        return nil
+    }
+
+    func isEnabled(_ identifier: String) -> Bool {
+        control(identifier).map { boolean($0, "isAccessibilityEnabled") } ?? false
+    }
+
+    func press(_ identifier: String) async throws {
+        try await HostedWindow.waitUntil("the button is on screen") { control(identifier) != nil }
+        let button = try #require(control(identifier))
+        _ = boolean(button, "accessibilityPerformPress")
+    }
+
+    /// These answer with a Bool, which `perform(_:)` can't return.
+    private func boolean(_ element: NSObject, _ name: String) -> Bool {
+        typealias Answer = @convention(c) (NSObject, Selector) -> Bool
+        let selector = NSSelectorFromString(name)
+        guard element.responds(to: selector), let method = element.method(for: selector) else { return false }
+        return unsafeBitCast(method, to: Answer.self)(element, selector)
+    }
+
+    var sidebar: NSTableView? {
+        func find(_ view: NSView) -> NSTableView? {
+            view as? NSTableView ?? view.subviews.lazy.compactMap(find).first
+        }
+        return hosted.window.contentView.flatMap(find)
+    }
+
+    /// Picks a tab in the Settings sidebar.
+    func select(_ tab: SettingsTab) throws {
+        let sidebar = try #require(sidebar)
+        let row = try #require(SettingsTab.allCases.firstIndex(of: tab))
+        sidebar.selectRowIndexes([row], byExtendingSelection: false)
+    }
+
+    func waitForError() async throws {
+        try await HostedWindow.waitUntil("the error is on screen") { hosted.dialogTexts.contains("Couldn't Export the Data") }
+    }
+
+    /// This window alone, with any dialog over it, as a PNG in the test's temporary directory.
+    func picture(_ name: String) {
+        for (suffix, window) in [("", hosted.window), ("-dialog", hosted.window.attachedSheet)] {
+            guard let frame = window?.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+            else { continue }
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            // A dialog draws no background of its own here, and its light text would vanish on white.
+            let backed = NSImage(size: frame.bounds.size, flipped: false) { rect in
+                NSColor(white: 0.15, alpha: 1).setFill()
+                rect.fill()
+                return bitmap.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            let url = FileManager.default.temporaryDirectory.appending(path: "\(name)\(suffix).png")
+            try? backed.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])?.write(to: url)
+            print("PICTURE \(url.path)")
+        }
+    }
+
+    private static func readAsAssistiveClient(_ on: Bool) {
+        NSApplication.shared.perform(
+            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on as NSNumber, with: "AXEnhancedUserInterface"
+        )
+    }
+}

@@ -17,9 +17,12 @@ struct DataSettingsView: View {
     @Environment(AlertRuleStore.self) private var ruleStore: AlertRuleStore?
     @AppStorage(HistoryRetention.key) private var historyRetention = HistoryRetention.default.rawValue
 
-    @State private var showExportDialog = false
     @State private var showClearConfirmation = false
-    @State private var exportURL: URL?
+    @Bindable var status = DataExportStatus.shared
+    var storeIsDegraded = NetMonitorApp.storeIsDegraded
+    /// Runs the save panel; a test answers for it.
+    var chooseSaveURL: @MainActor (NSSavePanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
+    var writeExport: @MainActor (ModelContainer, URL) async throws -> Void = { try await DataExporter.export($0, to: $1) }
 
     var body: some View {
         Form {
@@ -41,14 +44,24 @@ struct DataSettingsView: View {
             }
 
             SwiftUI.Section {
-                Button("Export Data to CSV...") {
-                    exportData()
+                HStack {
+                    Button("Export Data to CSV...") {
+                        exportData()
+                    }
+                    .disabled(status.isRunning)
+                    .accessibilityIdentifier("settings_button_export")
+                    if status.isRunning {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Exporting")
+                            .accessibilityIdentifier("settings_progress_export")
+                    }
                 }
-                .accessibilityIdentifier("settings_button_export")
 
                 Button("Clear All Data...", role: .destructive) {
                     showClearConfirmation = true
                 }
+                .disabled(status.isRunning)
                 .accessibilityIdentifier("settings_button_clearData")
             } header: {
                 Text("Management")
@@ -57,13 +70,8 @@ struct DataSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .navigationTitle("Data")
-        .fileExporter(
-            isPresented: $showExportDialog,
-            document: CSVDocument(url: exportURL),
-            contentType: .commaSeparatedText,
-            defaultFilename: "netmonitor-export"
-        ) { _ in
-            // Handle export result
+        .alert("Couldn't Export the Data", isPresented: $status.failed) {} message: {
+            Text("No file was saved.")
         }
         .alert("Clear All Data?", isPresented: $showClearConfirmation) {
             Button("Cancel", role: .cancel) {}
@@ -78,22 +86,27 @@ struct DataSettingsView: View {
     }
 
     private func exportData() {
-        // Create a temporary file with exported data
-        let tempDir = FileManager.default.temporaryDirectory
-        let exportFile = tempDir.appendingPathComponent("netmonitor-export.csv")
-
-        var csvContent = "Type,Name,Value,Timestamp\n"
-
-        // Export would include targets and measurements
-        // For now, just create a sample export
-        csvContent += "info,export_date,\(Date().ISO8601Format()),\(Date().ISO8601Format())\n"
-
-        do {
-            try csvContent.write(to: exportFile, atomically: true, encoding: .utf8)
-            exportURL = exportFile
-            showExportDialog = true
-        } catch {
-            Logger.data.error("Export failed: \(error, privacy: .public)")
+        guard !storeIsDegraded else {
+            status.failed = true
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "netmonitor-export"
+        guard let url = chooseSaveURL(panel) else { return }
+        status.isRunning = true
+        let container = modelContext.container
+        Task {
+            defer { status.isRunning = false }
+            do {
+                // The export reads with its own context, which can't see unsaved changes.
+                try modelContext.save()
+                try await writeExport(container, url)
+            } catch {
+                let error = error as NSError
+                Logger.data.error("Export failed (\(error.domain, privacy: .public) \(error.code))")
+                status.failed = true
+            }
         }
     }
 
@@ -117,30 +130,6 @@ struct DataSettingsView: View {
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
         }
-    }
-}
-
-// MARK: - CSV Document for Export
-
-struct CSVDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
-
-    var url: URL?
-
-    init(url: URL?) {
-        self.url = url
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        self.url = nil
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        guard let url = url,
-              let data = try? Data(contentsOf: url) else {
-            return FileWrapper(regularFileWithContents: Data())
-        }
-        return FileWrapper(regularFileWithContents: data)
     }
 }
 
