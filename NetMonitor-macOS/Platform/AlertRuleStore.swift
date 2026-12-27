@@ -42,8 +42,10 @@ final class AlertRuleStore {
 
     /// Saves an edited rule, then drops the target links no rule names any more (#576): a rule moved
     /// to another device stops its old device's target following that device.
-    func update(_ rule: AlertRule, pruningLinksIn context: ModelContext) {
+    /// On a store that didn't open, the rule is saved and every link stays (#944).
+    func update(_ rule: AlertRule, pruningLinksIn context: ModelContext, storeIsDegraded: Bool = NetMonitorApp.storeIsDegraded) {
         update(rule)
+        guard !storeIsDegraded else { return }
         pruneLinks(in: context)
     }
 
