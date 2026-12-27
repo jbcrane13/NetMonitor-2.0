@@ -282,9 +282,13 @@ public enum NetworkUtilities {
         let gateway = (base + saOff).load(as: sockaddr_in.self)
         guard gateway.sin_family == sa_family_t(AF_INET) else { return nil }
 
-        // A VPN's `0/1` also starts at 0.0.0.0; only the default route's netmask is empty.
+        // A VPN's `0/1` also starts at 0.0.0.0, but its netmask has a bit set. The netmask's first byte is its
+        // length, which can leave out zeros at the end; the address starts at byte 4.
         saOff += (max(Int(gateway.sin_len), MemoryLayout<sockaddr_in>.size) + 3) & ~3
-        if hdr.rtm_addrs & kRTA_NETMASK != 0, saOff < messageLength, base.load(fromByteOffset: saOff, as: UInt8.self) != 0 { return nil }
+        if hdr.rtm_addrs & kRTA_NETMASK != 0, saOff < messageLength {
+            let mask = UnsafeRawBufferPointer(start: base + saOff, count: messageLength - saOff)
+            if mask.prefix(min(Int(mask[0]), 8)).dropFirst(4).contains(where: { $0 != 0 }) { return nil }
+        }
 
         return ipv4String(from: gateway.sin_addr)
     }
