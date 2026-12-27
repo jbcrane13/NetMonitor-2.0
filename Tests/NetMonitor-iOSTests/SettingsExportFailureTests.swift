@@ -64,9 +64,6 @@ struct SettingsExportFailureTests {
             observations.fail(nil)
             try await dismissPresentedExport(in: hosting)
             let retry = try await findExportButton(in: hosting.view)
-            try await waitForExport("Settings must be clear of the failure alert before retrying") {
-                hosting.presentedViewController == nil
-            }
             retry()
             try await waitForExport("The recovered PDF must open its share sheet") {
                 hosting.descendant(of: UIActivityViewController.self) != nil
@@ -142,7 +139,8 @@ struct SettingsExportFailureTests {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        let modification = try #require(url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        // Use uncached file attributes so an existing export cannot seed a stale URL timestamp.
+        let modification = try #require(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
 
         action()
         try await waitForExport("The failed menu action must present its error") {
@@ -150,7 +148,8 @@ struct SettingsExportFailureTests {
         }
         #expect(hosting.descendant(of: UIActivityViewController.self) == nil)
         #expect(try Data(contentsOf: url) == staleExport)
-        #expect(try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == modification)
+        let modificationAfterFailure = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        #expect(modificationAfterFailure == modification)
         let alert = try #require(hosting.descendant(of: UIAlertController.self))
         #expect(alert.title == "Couldn't create export file")
         try await dismissPresentedExport(in: hosting)
@@ -193,7 +192,14 @@ struct SettingsExportFailureTests {
             previousWindow?.makeKey()
         }
 
-        try await check(hosting)
+        do {
+            try await check(hosting)
+        } catch {
+            // Finish UIKit cleanup even if the case was cancelled. Swift's defer cannot await.
+            _ = await Task { try await dismissPresentedExport(in: hosting) }.result
+            throw error
+        }
+        try await dismissPresentedExport(in: hosting)
     }
 
     private func findExportButton(in view: UIView) async throws -> () -> Void {
@@ -205,6 +211,7 @@ struct SettingsExportFailureTests {
     }
 
     private func dismissPresentedExport(in hosting: UIViewController) async throws {
+        guard hosting.presentedViewController != nil else { return }
         hosting.dismiss(animated: false)
         try await waitForExport("The hosted export presentation must finish dismissing") {
             hosting.presentedViewController == nil
@@ -213,14 +220,19 @@ struct SettingsExportFailureTests {
 
     private func findInSettingsList<T>(_ view: UIView, matching: (UIView) -> T?) async throws -> T {
         var list: UIScrollView?
-        try await waitForExport("The hosted Settings list must mount visible rows") {
+        var previousSize = CGSize.zero
+        try await waitForExport("The hosted Settings list must mount visible rows and settle its content size") {
             view.layoutIfNeeded()
             // Layout can expose auxiliary collections before Settings' list is ready. Use the
             // largest list with mounted rows instead of requiring a particular content size.
-            list = view.exportSubviews(of: UIScrollView.self)
+            let candidate = view.exportSubviews(of: UIScrollView.self)
                 .filter { !$0.bounds.isEmpty && !$0.visibleExportRows.isEmpty }
                 .max { $0.bounds.height < $1.bounds.height }
-            return list != nil
+            let size = candidate?.contentSize ?? .zero
+            let settled = candidate === list && size.width > 0 && size.height > 0 && size == previousSize
+            list = candidate
+            previousSize = size
+            return settled
         }
         let settingsList = try #require(list)
         let inset = settingsList.adjustedContentInset
