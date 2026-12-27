@@ -77,6 +77,35 @@ struct DataExportTests {
         #expect(written.sorted() == offsets.indices.map(Double.init))
     }
 
+    /// 500,000 rows inside one window, 3,000 to a timestamp, so ties cross the batch boundaries.
+    @Test func aDenseWindowIsWrittenOnceWithinTheMemoryLimit() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        try store.addTarget()
+        let context = store.container.mainContext
+        let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
+        target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+        try context.save()
+        // Copies of that row, added by SQL: appending them to the target one at a time takes minutes.
+        try store.sql("""
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499999)
+        INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+        SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, m.ZTIMESTAMP + n.i / 3000, n.i, randomblob(16)
+        FROM n, ZTARGETMEASUREMENT m;
+        """)
+        let destination = store.folder.appending(path: "dense.csv")
+
+        let rise = try await PeakMemory.rise { try await DataExporter.export(store.container, to: destination) }
+
+        let file = try String(contentsOf: destination, encoding: .utf8)
+        let block = try #require(file.components(separatedBy: "errorMessage\n").last)
+        let written = block.split(separator: "\n").compactMap { Double($0.split(separator: ",", omittingEmptySubsequences: false)[3]) }
+        #expect(written.count == 500_000)
+        #expect(Set(written).count == 500_000)
+        print("DENSE memory rise \(rise) MB")
+        #expect(rise < 150)
+    }
+
     // MARK: - The page
 
     @Test func theButtonSavesTheFileWhereThePanelSays() async throws {
@@ -85,7 +114,7 @@ struct DataExportTests {
         try store.addTarget()
         let destination = store.folder.appending(path: "chosen.csv")
         let before = Store.temporaryExports()
-        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
         defer { page.close() }
 
         try await page.press("settings_button_export")
@@ -106,7 +135,7 @@ struct DataExportTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
         let before = Store.temporaryExports()
-        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
         defer { page.close() }
 
         try await page.press("settings_button_export")
@@ -122,9 +151,26 @@ struct DataExportTests {
         defer { store.remove() }
         try store.breakMeasurements()
         let destination = store.folder.appending(path: "chosen.csv")
-        let page = Page(store) { DataSettingsView(status: $0, chooseSaveURL: { _ in destination }) }
+        let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
         defer { page.close() }
 
+        try await page.press("settings_button_export")
+        try await page.waitForError()
+
+        #expect(!page.exists(destination))
+    }
+
+    @Test func aSaveThatFailsShowsAnErrorAndSavesNothing() async throws {
+        let store = try Store()
+        defer { store.remove() }
+        // A table the export never reads: only the save before it can fail.
+        try store.drop("ZSESSIONRECORD")
+        let destination = store.folder.appending(path: "chosen.csv")
+        let page = Page(store) { DataSettingsView(status: $0, storeIsDegraded: false, chooseSaveURL: { _ in destination }) }
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the button is on screen") { page.control("settings_button_export") != nil }
+
+        store.container.mainContext.insert(SessionRecord())
         try await page.press("settings_button_export")
         try await page.waitForError()
 
@@ -157,7 +203,8 @@ struct DataExportTests {
         let destination = store.folder.appending(path: "chosen.csv")
         let page = Page(store) { status in
             SettingsView(dataPage: DataSettingsView(
-                status: status, chooseSaveURL: { _ in destination }, writeExport: { _, _ in try await gate.wait() }
+                status: status, storeIsDegraded: false, chooseSaveURL: { _ in destination },
+                writeExport: { _, _ in try await gate.wait() }
             ))
         }
         defer { page.close() }
@@ -183,6 +230,38 @@ struct DataExportTests {
 
         try await page.waitForError()
         try await HostedWindow.waitUntil("Clear is on again") { page.isEnabled("settings_button_clearData") }
+    }
+}
+
+/// The most the process grew while `work` ran, in megabytes, sampled from a thread of its own.
+private final class PeakMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak: UInt64 = 0
+    private var running = true
+
+    static func rise(_ work: () async throws -> Void) async throws -> Int {
+        let base = footprint()
+        let sampler = PeakMemory()
+        Thread.detachNewThread { sampler.sample() }
+        defer { sampler.lock.withLock { sampler.running = false } }
+        try await work()
+        return Int((sampler.lock.withLock { max(sampler.peak, base) } - base) / 1_048_576)
+    }
+
+    private func sample() {
+        while lock.withLock({ running }) {
+            let now = Self.footprint()
+            lock.withLock { peak = max(peak, now) }
+            usleep(5000)
+        }
+    }
+
+    private static func footprint() -> UInt64 {
+        var info = rusage_info_v4()
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        return info.ri_phys_footprint
     }
 }
 
@@ -224,9 +303,17 @@ private struct Store {
     }
 
     func breakMeasurements() throws {
+        try drop("ZTARGETMEASUREMENT")
+    }
+
+    func drop(_ table: String) throws {
+        try sql("DROP TABLE \(table);")
+    }
+
+    func sql(_ statements: String) throws {
         let breaking = Process()
         breaking.executableURL = URL(filePath: "/usr/bin/sqlite3")
-        breaking.arguments = [folder.appending(path: "rows.store").path, "DROP TABLE ZTARGETMEASUREMENT;"]
+        breaking.arguments = [folder.appending(path: "rows.store").path, statements]
         try breaking.run()
         breaking.waitUntilExit()
         try #require(breaking.terminationStatus == 0)
@@ -249,15 +336,19 @@ private struct Store {
 private final class Page {
     let hosted = HostedWindow()
     let status = DataExportStatus()
+    /// The pages' settings, apart from the app's own.
+    private let suite = "DataExportTests-\(UUID().uuidString)"
 
     init(_ store: Store, _ view: (DataExportStatus) -> some View) {
         Self.readAsAssistiveClient(true)
-        hosted.show(view(status).modelContainer(store.container))
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        hosted.show(view(status).modelContainer(store.container).defaultAppStorage(defaults))
     }
 
     func close() {
         Self.readAsAssistiveClient(false)
         hosted.close()
+        UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
     func exists(_ url: URL) -> Bool {

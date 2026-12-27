@@ -7,6 +7,8 @@ import SwiftData
 enum DataExporter {
     /// Measurements are read one window at a time, so memory doesn't grow with the history.
     static let window: TimeInterval = 6 * 60 * 60
+    /// A window bounds time, not rows: many targets at short intervals fill one past the memory limit.
+    static let batchSize = 10_000
 
     /// Puts the finished file at `destination`; a failure leaves what was there alone.
     @concurrent
@@ -40,22 +42,34 @@ enum DataExporter {
         let formatter = ISO8601DateFormatter()
         var next = try firstTimestamp(from: .distantPast, in: ModelContext(container))
         while let start = next {
-            try autoreleasepool {
-                let context = ModelContext(container)
-                let end = start.addingTimeInterval(window)
-                var rows = FetchDescriptor<TargetMeasurement>(
-                    predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end }, sortBy: [SortDescriptor(\.timestamp)]
-                )
-                rows.relationshipKeyPathsForPrefetching = [\.target]
-                var csv = ""
-                for row in try context.fetch(rows) {
-                    csv += "\(row.target?.id.uuidString ?? ""),\(DeviceExport.csvEscape(row.target?.name ?? "")),"
-                    csv += "\(formatter.string(from: row.timestamp)),\(row.latency.map { String($0) } ?? ""),"
-                    csv += "\(row.isReachable),\(DeviceExport.csvEscape(row.errorMessage ?? ""))\n"
+            let end = start.addingTimeInterval(window)
+            var written = 0
+            var more = true
+            while more {
+                try autoreleasepool {
+                    // The ID breaks ties between equal timestamps, so no row is skipped or repeated between batches.
+                    var rows = FetchDescriptor<TargetMeasurement>(
+                        predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end },
+                        sortBy: [SortDescriptor(\.timestamp), SortDescriptor(\.id)]
+                    )
+                    rows.fetchLimit = batchSize
+                    rows.fetchOffset = written
+                    rows.relationshipKeyPathsForPrefetching = [\.target]
+                    let context = ModelContext(container)
+                    let batch = try context.fetch(rows)
+                    var csv = ""
+                    for row in batch {
+                        csv += "\(row.target?.id.uuidString ?? ""),\(DeviceExport.csvEscape(row.target?.name ?? "")),"
+                        csv += "\(formatter.string(from: row.timestamp)),\(row.latency.map { String($0) } ?? ""),"
+                        csv += "\(row.isReachable),\(DeviceExport.csvEscape(row.errorMessage ?? ""))\n"
+                    }
+                    try handle.write(contentsOf: Data(csv.utf8))
+                    written += batch.count
+                    more = batch.count == batchSize
+                    withExtendedLifetime(context) {}
                 }
-                try handle.write(contentsOf: Data(csv.utf8))
-                next = try firstTimestamp(from: end, in: context)
             }
+            next = try firstTimestamp(from: end, in: ModelContext(container))
         }
     }
 
