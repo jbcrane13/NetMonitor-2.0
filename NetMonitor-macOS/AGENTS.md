@@ -41,7 +41,7 @@ The app runs in a sandbox. Entitlements in `NetMonitor-macOS.entitlements` grant
 ### SwiftData Rules
 - All models defined in `App/SchemaV1.swift`
 - `DeviceDiscoveryCoordinator` bridges SwiftData and discovery services
-- Never access `ModelContext` off the main actor
+- Keep `ModelContext` on the main actor. One exception: a long read may make its own context from the `ModelContainer` and use it off the main actor. It saves nothing and passes out only values, never a context or a model, and nothing may delete the rows it reads while it runs. `DataExporter` is the example: code that deletes targets or measurements must first check `DataExportStatus.shared.isRunning`.
 
 ### Testing
 ```bash
