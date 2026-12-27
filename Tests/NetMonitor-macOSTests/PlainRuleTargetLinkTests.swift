@@ -141,12 +141,19 @@ struct PlainRuleTargetLinkTests {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AlertRuleStore(defaults: defaults)
-        let device = UUID()
+        let container = try DeviceGroupReaderTests().makeContainer()
+        let context = container.mainContext
+        let row = nas()
+        let targets = ["deleted", "kept"].map { NetworkTarget(name: $0, host: row.ipAddress, targetProtocol: .icmp) }
+        context.insert(row)
+        targets.forEach(context.insert)
+        try context.save()
+        let device = row.id
         let first = AlertRule(name: "Down", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device))
         let second = AlertRule(name: "Up", trigger: .cameOnline, conditions: AlertRuleConditions(deviceID: device))
         store.add(first)
         store.add(second)
-        let (deleted, kept) = (UUID(), UUID())
+        let (deleted, kept) = (targets[0].id, targets[1].id)
         store.link(target: deleted, to: device)
         store.link(target: kept, to: device)
 
@@ -154,9 +161,9 @@ struct PlainRuleTargetLinkTests {
         #expect(store.device(forTarget: deleted) == nil)
         #expect(store.device(forTarget: kept) == device)
 
-        store.delete(id: first.id)
+        store.delete(id: first.id, pruningLinksIn: context)
         #expect(store.device(forTarget: kept) == device, "Another rule still names the device")
-        store.delete(id: second.id)
+        store.delete(id: second.id, pruningLinksIn: context)
         #expect(store.device(forTarget: kept) == nil, "No rule left on the device: the target stops following it")
     }
 

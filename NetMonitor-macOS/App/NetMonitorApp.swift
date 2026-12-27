@@ -89,6 +89,7 @@ struct NetMonitorApp: App {
     }()
 
     private static var sharedModelContainer: ModelContainer { persistenceOutcome.store }
+    static var storeIsDegraded: Bool { persistenceOutcome.isDegraded }
 
     var body: some Scene {
         WindowGroup(id: "main") {
