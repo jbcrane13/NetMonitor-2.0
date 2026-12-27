@@ -45,6 +45,10 @@ final class WiFiHeatmapViewModel {
     var isContinuousScan: Bool = false
     var continuousScanInterval: Double = 3.0
     private(set) var liveCursorLocation: CGPoint?
+    /// The page the pointer was last on.
+    private var cursorPage: UUID?
+    /// The heatmap pages on screen: each main window can show one, all of this survey (#708).
+    private var openPages: Set<UUID> = []
     private var continuousScanTask: Task<Void, Never>?
 
     // MARK: - Canvas (macOS-only)
@@ -198,12 +202,16 @@ final class WiFiHeatmapViewModel {
 
     // MARK: - Lifecycle
 
-    func onAppear() {
+    func onAppear(page: UUID) {
+        openPages.insert(page)
         startSignalPolling()
     }
 
-    func onDisappear() {
-        stopSignalPolling()
+    /// Forgets the pointer of the page that went, so auto-capture waits until one is on a floor plan again.
+    func onDisappear(page: UUID) {
+        openPages.remove(page)
+        if cursorPage == page { liveCursorLocation = nil }
+        if openPages.isEmpty { stopSignalPolling() }
     }
 
     // MARK: - Signal Polling
@@ -266,7 +274,7 @@ final class WiFiHeatmapViewModel {
                     return
                 }
                 guard self.isSurveying, let loc = self.liveCursorLocation else { continue }
-                await self.takeMeasurement(at: loc)
+                await self.takeMeasurement(at: loc, page: self.cursorPage)
             }
         }
     }
@@ -276,13 +284,15 @@ final class WiFiHeatmapViewModel {
         continuousScanTask = nil
     }
 
-    func updateCursorLocation(_ point: CGPoint) {
+    func updateCursorLocation(_ point: CGPoint, page: UUID) {
         liveCursorLocation = point
+        cursorPage = page
     }
 
     // MARK: - Measurement
 
-    func takeMeasurement(at normalizedPoint: CGPoint) async {
+    /// Adds a point, unless `page`, the page that asked for it, goes before the measurement ends.
+    func takeMeasurement(at normalizedPoint: CGPoint, page: UUID? = nil) async {
         guard state.surveyProject != nil, !state.isMeasuring else { return }
         let measured = surveyNumber
         state.isMeasuring = true
@@ -305,7 +315,7 @@ final class WiFiHeatmapViewModel {
             ) ?? MeasurementPoint(floorPlanX: normalizedPoint.x, floorPlanY: normalizedPoint.y, rssiUnavailable: true)
         }
 
-        guard measured == surveyNumber else { return }
+        guard measured == surveyNumber, page.map(openPages.contains) ?? true else { return }
         state.recordMeasurement(point)
     }
 

@@ -1,4 +1,3 @@
-import CoreLocation
 import Foundation
 import NetMonitorCore
 import Testing
@@ -270,30 +269,5 @@ struct HeatmapReplaceSurveyTests {
         case .photo:
             await model.importPhoto { makeTestPNGData() }
         }
-    }
-}
-
-/// Holds a Wi-Fi reading until the test lets it go.
-@MainActor
-private final class MockHeldWiFi: WiFiInfoServiceProtocol {
-    var holdsReadings = true
-    private var held: CheckedContinuation<Void, Never>?
-    var isHolding: Bool { held != nil }
-    let currentWiFi: WiFiInfo? = WiFiInfo(ssid: "TestNet", signalDBm: -50)
-    let isLocationAuthorized = true
-    let authorizationStatus = CLAuthorizationStatus.authorizedAlways
-    func release() {
-        held?.resume()
-        held = nil
-    }
-
-    func requestLocationPermission() {}
-    func refreshWiFiInfo() {}
-
-    func fetchCurrentWiFi() async -> WiFiInfo? {
-        if holdsReadings {
-            await withCheckedContinuation { held = $0 }
-        }
-        return currentWiFi
     }
 }

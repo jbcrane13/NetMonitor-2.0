@@ -12,7 +12,9 @@ struct WiFiHeatmapView: View {
 
     /// Names access points in the heatmap advisor; a renamed device refreshes it.
     @Query private var devices: [LocalDevice]
-    @State var viewModel = WiFiHeatmapViewModel()
+    @Bindable var viewModel: WiFiHeatmapViewModel
+    /// This page, while it's on screen.
+    @State private var page = UUID()
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImportOptions = false
     @State private var showBlueprintImporter = false
@@ -73,7 +75,7 @@ struct WiFiHeatmapView: View {
         .onAppear {
             // A file ContentView passed before this view appeared.
             viewModel.openPendingFile(&pendingSurveyURL)
-            viewModel.onAppear()
+            viewModel.onAppear(page: page)
         }
         // Each finished survey state gets advice; measuring or surveying hides it (#455).
         .task(id: HeatmapAdvisorState.Input(
@@ -113,7 +115,7 @@ struct WiFiHeatmapView: View {
         } message: {
             Text("Opening another file replaces this survey. It has changes you haven't saved.")
         }
-        .onDisappear { viewModel.onDisappear() }
+        .onDisappear { viewModel.onDisappear(page: page) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Wi-Fi Heatmap")
         .accessibilityIdentifier("screen_heatmap")
@@ -151,7 +153,7 @@ struct WiFiHeatmapView: View {
                             viewModel.addCalibrationPoint(at: normalizedPoint)
                         } else if viewModel.isSurveying {
                             Task<Void, Never> {
-                                await viewModel.takeMeasurement(at: normalizedPoint)
+                                await viewModel.takeMeasurement(at: normalizedPoint, page: page)
                             }
                         }
                     },
@@ -159,7 +161,7 @@ struct WiFiHeatmapView: View {
                         viewModel.deletePoint(id: pointId)
                     },
                     onHover: { point in
-                        viewModel.updateCursorLocation(point)
+                        viewModel.updateCursorLocation(point, page: page)
                     }
                 )
             } else {
