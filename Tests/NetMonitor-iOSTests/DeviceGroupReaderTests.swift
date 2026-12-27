@@ -488,3 +488,30 @@ extension DeviceGroupReaderTests {
         #expect(try group.freshRows().isEmpty)
     }
 }
+
+// MARK: - Failed device count refresh (#681)
+
+extension DeviceGroupReaderTests {
+    @Test func aFailedSavedDeviceReadKeepsTheDashboardCountAndWidgetValues() throws {
+        let group = try seedGroup()
+        let suiteName = "DeviceGroupReaderTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = SavedDeviceSummaryModel()
+
+        model.refresh(network: home, in: group.context, presence: presence, defaults: defaults, reloadWidget: false)
+        try #require(model.count(for: home) == 1)
+        try #require(defaults.integer(forKey: AppSettings.Keys.widgetDeviceCount) == 1)
+        let top = try #require(defaults.data(forKey: AppSettings.Keys.widgetTopDevices))
+
+        let brokenContext = try DeviceReadFixture.corruptedContext(network: home)
+        let network = home
+        let descriptor = FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.networkProfileID == network })
+        #expect(throws: (any Error).self) { try brokenContext.fetch(descriptor) }
+        model.refresh(network: home, in: brokenContext, presence: presence, defaults: defaults, reloadWidget: false)
+
+        #expect(model.count(for: home) == 1)
+        #expect(defaults.integer(forKey: AppSettings.Keys.widgetDeviceCount) == 1)
+        #expect(defaults.data(forKey: AppSettings.Keys.widgetTopDevices) == top)
+    }
+}

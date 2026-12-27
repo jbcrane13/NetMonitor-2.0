@@ -4,6 +4,7 @@ import NetworkScanKit
 import Observation
 import SwiftData
 import WidgetKit
+import os
 
 /// The saved devices that answered a network's latest scan, counted as devices (#594): a group of
 /// interfaces is one, at its current member's address. The dashboard's device count and the
@@ -107,7 +108,12 @@ final class SavedDeviceSummaryModel {
         reloadWidget: Bool = true
     ) {
         guard let network else { return }
-        let rows = (try? context.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.networkProfileID == network }))) ?? []
+        let rows: [LocalDevice]
+        do { rows = try context.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.networkProfileID == network })) } catch {
+            let error = error as NSError
+            Logger.data.error("Device summary fetch failed (\(error.domain, privacy: .public) \(error.code))")
+            return
+        }
         let summary = SavedDeviceSummary(rows: rows, network: network, presence: presence)
         summaries[network] = summary
         summary.publish(to: defaults)
