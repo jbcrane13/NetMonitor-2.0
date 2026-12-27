@@ -15,9 +15,11 @@ struct DataSettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(DeviceDiscoveryCoordinator.self) private var deviceDiscovery: DeviceDiscoveryCoordinator?
     @Environment(AlertRuleStore.self) private var ruleStore: AlertRuleStore?
+    @Environment(MonitoringSession.self) private var monitoringSession: MonitoringSession?
     @AppStorage(HistoryRetention.key) private var historyRetention = HistoryRetention.default.rawValue
 
     @State private var showClearConfirmation = false
+    @State private var clearFailed = false
     @Bindable var status = DataExportStatus.shared
     var storeIsDegraded = NetMonitorApp.storeIsDegraded
     /// Runs the save panel; a test answers for it.
@@ -73,6 +75,9 @@ struct DataSettingsView: View {
         .alert("Couldn't Export the Data", isPresented: $status.failed) {} message: {
             Text("No file was saved.")
         }
+        .alert("Couldn't Clear All Data", isPresented: $clearFailed) {} message: {
+            Text("The clear did not finish.")
+        }
         .alert("Clear All Data?", isPresented: $showClearConfirmation) {
             Button("Cancel", role: .cancel) {}
                 .accessibilityIdentifier("settings_button_cancelClearData")
@@ -115,9 +120,12 @@ struct DataSettingsView: View {
         guard !status.isRunning else { return }
         // A suggestion pass must not write to the rows deleted below (#449).
         deviceDiscovery?.cancelSuggestions()
+        // No check may run or record while its target is deleted (#952).
+        monitoringSession?.stopMonitoring()
         do {
-            try modelContext.delete(model: TargetMeasurement.self)
+            // Targets first: the store deletes their measurements with them. The other way round, it refuses (#952).
             try modelContext.delete(model: NetworkTarget.self)
+            try modelContext.delete(model: TargetMeasurement.self)
             // Device rows are deleted only through the group writer (#594).
             try DeviceGroupWriter(context: modelContext).deleteAll()
             try modelContext.delete(model: SessionRecord.self)
@@ -131,7 +139,10 @@ struct DataSettingsView: View {
             HealthScoreHistoryStore.shared.clearAll()
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
+            clearFailed = true
         }
+        // Also after a failure, which can leave the targets deleted: their results must not be read.
+        monitoringSession?.forgetResults()
     }
 }
 

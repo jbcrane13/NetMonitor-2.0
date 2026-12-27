@@ -177,6 +177,12 @@ final class MonitoringSession {
         onMonitoringStopped?()
     }
 
+    /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
+    func forgetResults() {
+        latestResults = [:]
+        recentLatencies = [:]
+    }
+
     /// Stops monitoring and waits for all background tasks to finish.
     /// Use in tests to prevent SwiftData crashes from dangling task references.
     func stopMonitoringAndWait() async {
