@@ -1,6 +1,16 @@
 import Foundation
 
 extension NetworkUtilities {
+    /// The default route's router; nil when it isn't on a network of this device's own, as a VPN's isn't.
+    public static func detectLocalRouter() -> String? {
+        localRouter(detectRoutedGateway(), on: .current())
+    }
+
+    static func localRouter(_ router: String?, on networks: LocalNetworks) -> String? {
+        guard let router, let address = ipv4ToUInt32(router) else { return nil }
+        return networks.ipv4.contains { !$0.isPointToPoint && isAddress(address, inNetwork: $0.address, netmask: $0.netmask) } ? router : nil
+    }
+
     /// One IPv6 network of an interface that is up.
     struct IPv6Network: Sendable, Equatable {
         var address: [UInt8]

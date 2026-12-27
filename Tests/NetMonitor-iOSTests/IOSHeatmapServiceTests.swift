@@ -38,8 +38,11 @@ private final class MockHeatmapSpeedTestService: SpeedTestServiceProtocol, @unch
 
     var stubbedResult: SpeedTestData?
     var shouldThrow = false
+    /// What happens while the test runs.
+    var whileRunning: () -> Void = {}
 
     func startTest() async throws -> SpeedTestData {
+        whileRunning()
         if shouldThrow {
             throw URLError(.notConnectedToInternet)
         }
@@ -71,7 +74,7 @@ private final class MockHeatmapPingService: PingServiceProtocol, @unchecked Send
     }
 }
 
-/// The router a test's measurements are told about. A test changes it between measurements, never during one.
+/// The router a test's measurements are told about. A test changes it between measurements or in the fake speed test.
 private final class FakeRouter: @unchecked Sendable {
     var address: String?
     init(_ address: String?) { self.address = address }
@@ -222,7 +225,8 @@ struct IOSHeatmapServiceMeasurementTests {
     }
 
     /// The real wiring (#968). The addresses are compared outside `#expect`, so the real router's never reaches a log.
-    @Test func byDefaultAnActiveMeasurementPingsTheRouterThisDeviceUses() async {
+    @Test(.enabled(if: NetworkUtilities.detectLocalRouter() != nil))
+    func byDefaultAnActiveMeasurementPingsTheRouterThisDeviceUses() async {
         let ping = MockHeatmapPingService()
         let service = IOSHeatmapService(
             wifiInfoService: MockHeatmapWiFiInfoService(), speedTestService: MockHeatmapSpeedTestService(), pingService: ping
@@ -230,7 +234,7 @@ struct IOSHeatmapServiceMeasurementTests {
 
         _ = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
-        let pingedTheRouter = ping.pingedHosts == [NetworkUtilities.detectRoutedGateway()].compactMap(\.self)
+        let pingedTheRouter = ping.pingedHosts == [NetworkUtilities.detectLocalRouter()].compactMap(\.self)
         #expect(pingedTheRouter)
     }
 
@@ -245,6 +249,22 @@ struct IOSHeatmapServiceMeasurementTests {
         _ = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
         #expect(ping.pingedHosts == ["192.0.2.1", "198.51.100.1"])
+    }
+
+    /// The Wi-Fi reading is then of another network than the router.
+    @Test func aRouterThatChangesDuringTheSpeedTestIsNotPinged() async {
+        let router = FakeRouter("192.0.2.1")
+        let (service, _, speed, ping) = makeSUT(
+            pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.address }
+        )
+        speed.whileRunning = { router.address = "198.51.100.1" }
+
+        let point = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
+
+        #expect(ping.pingedHosts.isEmpty)
+        #expect(point.latency == nil)
+        #expect(point.downloadSpeed == 100)
+        #expect(point.uploadSpeed == 50)
     }
 
     @Test func withNoKnownRouterAnActiveMeasurementPingsNothingAndKeepsTheSpeeds() async {

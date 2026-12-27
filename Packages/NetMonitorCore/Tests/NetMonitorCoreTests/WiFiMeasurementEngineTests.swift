@@ -58,8 +58,12 @@ final class MockSpeedTestService: SpeedTestServiceProtocol, @unchecked Sendable 
     /// If non-nil, startTest() throws this error.
     var stubbedError: Error?
 
+    /// What happens while the test runs.
+    var whileRunning: @Sendable () -> Void = {}
+
     func startTest() async throws -> SpeedTestData {
         startTestCallCount += 1
+        whileRunning()
         if let error = stubbedError {
             throw error
         }
