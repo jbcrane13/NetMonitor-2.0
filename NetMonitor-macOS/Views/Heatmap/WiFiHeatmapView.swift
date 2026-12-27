@@ -12,7 +12,7 @@ struct WiFiHeatmapView: View {
 
     /// Names access points in the heatmap advisor; a renamed device refreshes it.
     @Query private var devices: [LocalDevice]
-    @State var viewModel = WiFiHeatmapViewModel()
+    @Bindable var viewModel: WiFiHeatmapViewModel
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImportOptions = false
     @State private var showBlueprintImporter = false

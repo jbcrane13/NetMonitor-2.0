@@ -14,6 +14,8 @@ struct ContentView: View {
     @State private var showingAddNetworkSheet = false
     @State private var pendingSurveyURL: URL?
     @State private var showQuickJump = false
+    /// This window's heatmap (#708).
+    @State var heatmap = KeptHeatmap()
 
     // periphery:ignore
     private var activeSession: MonitoringSession? {
@@ -204,7 +206,7 @@ struct ContentView: View {
             case .worldPing: WorldPingToolView()
             case .geoTrace: GeoTraceView()
             case .sslMonitor: SSLCertificateMonitorView()
-            case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: $pendingSurveyURL)
+            case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: $pendingSurveyURL, viewModel: heatmap.model)
             case .portForwards: PortForwardsToolView()
             case .timeline: TimelineView()
             case .securityReadout: SecurityReadoutView()
