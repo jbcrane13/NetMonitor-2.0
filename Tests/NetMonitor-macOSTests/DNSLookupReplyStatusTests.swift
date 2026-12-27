@@ -62,12 +62,12 @@ struct DNSLookupReplyStatusTests {
         let saved = UserDefaults.standard.string(forKey: key)
         // Nothing is filled in for the user.
         UserDefaults.standard.set("", forKey: key)
-        readTextAsAccessibility(true)
+        HostedWindow.readTextAsAccessibility(true)
         let commands = runner(DigReplies.refused)
         let hosted = HostedWindow()
         defer {
             hosted.close()
-            readTextAsAccessibility(false)
+            HostedWindow.readTextAsAccessibility(false)
             UserDefaults.standard.set(saved, forKey: key)
         }
         hosted.show(DNSLookupToolView(viewModel: DNSLookupToolViewModel(makeRunner: { commands })))
@@ -84,14 +84,6 @@ struct DNSLookupReplyStatusTests {
         #expect(hosted.text("dns_label_error") == "The DNS server refused the request (REFUSED).")
         let asked = format + ["A", host]
         #expect(await commands.calls.first?.arguments == asked)
-    }
-
-    /// SwiftUI builds its plain texts' accessibility elements only when an assistive client asks; this
-    /// asks, in this process only.
-    private func readTextAsAccessibility(_ on: Bool) {
-        NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on as NSNumber, with: "AXEnhancedUserInterface"
-        )
     }
 }
 
@@ -110,29 +102,5 @@ extension HostedWindow {
     fileprivate func type(_ words: String) {
         window.makeFirstResponder(textField)
         (window.firstResponder as? NSTextView)?.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
-    }
-
-    fileprivate func element(_ identifier: String) -> NSObject? {
-        var queue: [Any] = [window]
-        var visited = Set<ObjectIdentifier>()
-        while let next = queue.popLast() {
-            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
-            if read("accessibilityIdentifier", of: object) as? String == identifier {
-                return object
-            }
-            queue += read("accessibilityChildren", of: object) as? [Any] ?? []
-            queue += (object as? NSView)?.subviews ?? []
-        }
-        return nil
-    }
-
-    /// The words of the text with this identifier.
-    fileprivate func text(_ identifier: String) -> String? {
-        element(identifier).flatMap { (read("accessibilityValue", of: $0) ?? read("accessibilityLabel", of: $0)) as? String }
-    }
-
-    private func read(_ name: String, of object: NSObject) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
     }
 }

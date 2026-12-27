@@ -166,49 +166,22 @@ struct RuleDeleteLinkTests {
     /// The Rules tab as a user uses it: the first rule's trash button is pressed.
     @Test func theRulesTabsDeleteButtonKeepsTheLinkTheOtherRuleUses() async throws {
         let setup = try setUp { [down("Wi-Fi down", $0.member.id), down("Studio down", $0.primary.id)] }
-        readAsAccessibility(true)
+        HostedWindow.readTextAsAccessibility(true)
         let hosted = HostedWindow()
         defer {
             hosted.close()
-            readAsAccessibility(false)
+            HostedWindow.readTextAsAccessibility(false)
             setup.defaults.removePersistentDomain(forName: setup.suite)
         }
         hosted.show(RulesSettingsView().environment(setup.store).modelContainer(setup.group.container))
         let trash = "rules_button_delete_\(setup.store.rules[0].id.uuidString)"
 
-        try await HostedWindow.waitUntil("the trash button is on screen") { hosted.control(trash) != nil }
-        _ = hosted.control(trash)?.perform(NSSelectorFromString("accessibilityPerformPress"))
-        try await HostedWindow.waitUntil("the rule is gone from the screen") { hosted.control(trash) == nil }
+        try await HostedWindow.waitUntil("the trash button is on screen") { hosted.element(trash) != nil }
+        _ = hosted.element(trash)?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await HostedWindow.waitUntil("the rule is gone from the screen") { hosted.element(trash) == nil }
 
         #expect(setup.store.rules.map(\.name) == ["Studio down"])
-        #expect(hosted.control("rules_row_\(setup.store.rules[0].id.uuidString)") != nil, "The other rule's row stays on screen")
+        #expect(hosted.element("rules_row_\(setup.store.rules[0].id.uuidString)") != nil, "The other rule's row stays on screen")
         #expect(setup.link == setup.group.member.id)
-    }
-
-    private func readAsAccessibility(_ on: Bool) {
-        NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on as NSNumber, with: "AXEnhancedUserInterface"
-        )
-    }
-}
-
-extension HostedWindow {
-    /// The control with this accessibility identifier, as an assistive client finds it.
-    fileprivate func control(_ identifier: String) -> NSObject? {
-        var queue: [Any] = [window]
-        var visited = Set<ObjectIdentifier>()
-        while let next = queue.popLast() {
-            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
-            func value(_ name: String) -> Any? {
-                let selector = NSSelectorFromString(name)
-                return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
-            }
-            if value("accessibilityIdentifier") as? String == identifier {
-                return object
-            }
-            queue += value("accessibilityChildren") as? [Any] ?? []
-            queue += (object as? NSView)?.subviews ?? []
-        }
-        return nil
     }
 }

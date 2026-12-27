@@ -30,15 +30,6 @@ private final class Interfaces {
     var store: ModelContainer?
 }
 
-/// SwiftUI gives plain text an accessibility element only for an assistive client; this asks
-/// for them in the test process alone.
-@MainActor
-private func readTextAsAccessibility(_ isOn: Bool) {
-    NSApplication.shared.perform(
-        NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: isOn as NSNumber, with: "AXEnhancedUserInterface"
-    )
-}
-
 /// #926: with no local network, a network that was detected automatically isn't scanned.
 @Suite("Offline scan refusal (#926)", .serialized)
 @MainActor
@@ -128,8 +119,8 @@ struct ScanOfflineRefusalTests {
         let (coordinator, _, _) = try make(on: interface)
         defer { coordinator.stopScan() }
         let store = try #require(interfaces.store)
-        readTextAsAccessibility(true)
-        defer { readTextAsAccessibility(false) }
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
         let hosted = HostedWindow()
         defer { hosted.close() }
         hosted.show(NavigationStack { DevicesView() }.environment(coordinator).modelContainer(store))
@@ -151,8 +142,8 @@ struct ScanOfflineRefusalTests {
         defer { coordinator.stopScan() }
         let store = try #require(interfaces.store)
         let identifier = "devices_label_noLocalNetwork"
-        readTextAsAccessibility(true)
-        defer { readTextAsAccessibility(false) }
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
         let hosted = HostedWindow()
         defer { hosted.close() }
         coordinator.rescan(.user(home))
@@ -285,24 +276,6 @@ extension HostedWindow {
     /// Presses the control with this accessibility identifier, as an assistive client would.
     fileprivate func press(_ identifier: String) {
         _ = element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
-    }
-
-    private func element(_ identifier: String) -> NSObject? {
-        var queue: [Any] = [window]
-        var visited = Set<ObjectIdentifier>()
-        while let next = queue.popLast() {
-            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
-            func value(_ name: String) -> Any? {
-                let selector = NSSelectorFromString(name)
-                return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
-            }
-            if value("accessibilityIdentifier") as? String == identifier {
-                return object
-            }
-            queue += value("accessibilityChildren") as? [Any] ?? []
-            queue += (object as? NSView)?.subviews ?? []
-        }
-        return nil
     }
 
     /// This window alone, title bar and toolbar included, as a PNG in the test's temporary directory.

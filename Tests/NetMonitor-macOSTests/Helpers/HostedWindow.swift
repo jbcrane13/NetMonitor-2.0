@@ -95,6 +95,39 @@ final class HostedWindow {
         return window.attachedSheet?.contentView.map(texts) ?? []
     }
 
+    /// The control with this accessibility identifier, toolbar included, as an assistive client finds it.
+    func element(_ identifier: String) -> NSObject? {
+        var queue: [Any] = [window]
+        var visited = Set<ObjectIdentifier>()
+        while let next = queue.popLast() {
+            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
+            if read("accessibilityIdentifier", of: object) as? String == identifier {
+                return object
+            }
+            queue += read("accessibilityChildren", of: object) as? [Any] ?? []
+            queue += (object as? NSView)?.subviews ?? []
+        }
+        return nil
+    }
+
+    /// What the element with this accessibility identifier says.
+    func text(_ identifier: String) -> String? {
+        element(identifier).flatMap { (read("accessibilityValue", of: $0) ?? read("accessibilityLabel", of: $0)) as? String }
+    }
+
+    private func read(_ name: String, of object: NSObject) -> Any? {
+        let selector = NSSelectorFromString(name)
+        return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+    }
+
+    /// SwiftUI builds its plain texts' accessibility elements only when an assistive client asks; this
+    /// asks, in this process only. Turn it off again when the test ends.
+    static func readTextAsAccessibility(_ on: Bool) {
+        NSApplication.shared.perform(
+            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on as NSNumber, with: "AXEnhancedUserInterface"
+        )
+    }
+
     static func waitUntil(
         _ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool
     ) async throws {
