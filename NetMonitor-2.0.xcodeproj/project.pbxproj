@@ -671,6 +671,7 @@
 		DE74F6B78A2FAC90C87FB084 /* SettingsPersistenceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B5B8FA3615567C2D430F676 /* SettingsPersistenceUITests.swift */; };
 		DE9F1A4CF5AF990CF513BA96 /* DeviceNotesCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46BBB08BF4ADF98EC6F7E0D0 /* DeviceNotesCard.swift */; };
 		DF6BC00231E6C72864EAEB70 /* TracerouteToolUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94B066F0CD9CFC336ED86D3E /* TracerouteToolUITests.swift */; };
+		DF8B848E516A627E1DD47BF5 /* AccessPointAndHopPressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B51F06554C758B9A47E9F20 /* AccessPointAndHopPressTests.swift */; };
 		DFBBF93D85E9038D8B07E5EE /* EventListenerServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F566B193A0894428EF6E3382 /* EventListenerServiceTests.swift */; };
 		DFD13AC751E63080D33BFE9B /* BonjourBrowserOwnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91376DBB2B43961C461D2A80 /* BonjourBrowserOwnerTests.swift */; };
 		DFDE9EB7E6C9B9E7160E7108 /* MacInventoryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E341ADAA34259EFA992ADC62 /* MacInventoryViews.swift */; };
@@ -1230,6 +1231,7 @@
 		89FEF8C98AA01BED84B73181 /* SubnetCalculatorToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubnetCalculatorToolView.swift; sourceTree = "<group>"; };
 		8A1FC85E92D03B0AAFA3B32F /* LocalDeviceQueries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDeviceQueries.swift; sourceTree = "<group>"; };
 		8ACB49335F3CB363011F78FE /* TargetDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetDefaults.swift; sourceTree = "<group>"; };
+		8B51F06554C758B9A47E9F20 /* AccessPointAndHopPressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessPointAndHopPressTests.swift; sourceTree = "<group>"; };
 		8B5853CCFC43C94A7173BD9B /* ScanPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanPolicyTests.swift; sourceTree = "<group>"; };
 		8BB0F99A463B96E0387EA80D /* WiFiReadingBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiReadingBridgeTests.swift; sourceTree = "<group>"; };
 		8C02C598E7B86F34E4C55714 /* PingToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PingToolView.swift; sourceTree = "<group>"; };
@@ -2637,6 +2639,7 @@
 		EB8CAB1CD898FE75D7DED009 /* NetMonitor-macOSTests */ = {
 			isa = PBXGroup;
 			children = (
+				8B51F06554C758B9A47E9F20 /* AccessPointAndHopPressTests.swift */,
 				C4B868B680D20993A2B73BDE /* AlertRulesMacTests.swift */,
 				BA99B879D32BE1A79C557AA6 /* AppearanceModeTests.swift */,
 				5E91D46EF3418CE61CAD18EB /* AskMacViewModelTests.swift */,
@@ -3662,6 +3665,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DF8B848E516A627E1DD47BF5 /* AccessPointAndHopPressTests.swift in Sources */,
 				9B9BFC4CEEC2B66B5E023EF8 /* AlertRulesMacTests.swift in Sources */,
 				72542CEA548526C8566483DA /* AppearanceModeTests.swift in Sources */,
 				21BECF9CF2CE513522FDF8B2 /* AskMacViewModelTests.swift in Sources */,

@@ -5,10 +5,15 @@ import NetMonitorCore
 
 /// macOS GeoTrace — visual traceroute on a world map.
 struct GeoTraceView: View {
+    /// `hops` puts a finished trace on the map; tests use it.
+    init(hops: [GeoTraceHop] = []) {
+        _hops = State(initialValue: hops)
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @State private var host = ""
     @State private var isRunning = false
-    @State private var hops: [GeoTraceHop] = []
+    @State private var hops: [GeoTraceHop]
     /// The host `hops` were traced to; `host` may have been edited since.
     @State private var tracedHost = ""
     @State private var selectedHop: GeoTraceHop?
@@ -66,11 +71,14 @@ struct GeoTraceView: View {
                 ForEach(hops) { hop in
                     if let coord = hop.coordinate {
                         Annotation("", coordinate: coord, anchor: .center) {
-                            macHopAnnotation(hop)
-                                .onTapGesture {
-                                    selectedHop = (selectedHop?.id == hop.id) ? nil : hop
-                                }
-                                .accessibilityIdentifier("geoTrace_label_hopAnnotation\(hop.hop.hopNumber)")
+                            Button {
+                                selectedHop = (selectedHop?.id == hop.id) ? nil : hop
+                            } label: {
+                                macHopAnnotation(hop)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Hop \(hop.hop.hopNumber)")
+                            .accessibilityIdentifier("geoTrace_label_hopAnnotation\(hop.hop.hopNumber)")
                         }
                         .annotationTitles(.hidden)
                     }
@@ -253,7 +261,7 @@ struct GeoTraceView: View {
 
 // MARK: - GeoTraceHop (macOS local copy)
 
-private struct GeoTraceHop: Identifiable {
+struct GeoTraceHop: Identifiable {
     let id: UUID
     let hop: TracerouteHop
     var location: GeoLocation?
