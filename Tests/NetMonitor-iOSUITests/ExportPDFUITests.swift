@@ -201,3 +201,113 @@ final class ExportPDFNoModelUITests: IOSUITestCase {
         XCTAssertTrue(page.label.contains("UITest Printer"), "First page: \(page.label)")
     }
 }
+
+@MainActor
+final class ExportCSVUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_ISP": "1"]
+    }
+
+    func testDevicesCSVWritesTheFileAndPresentsTheSheet() throws {
+        #if targetEnvironment(simulator)
+        let csvName = "netmonitor-devices.csv"
+        let jsonName = "netmonitor-tool-results.json"
+        openSettings()
+
+        let csvStarted = selectExport(dataset: "devices", format: "CSV")
+        let firstSheet = requireActivityList(fileName: csvName)
+        let csvFile = try freshExportFile(named: csvName, since: csvStarted)
+        XCTAssertTrue(try String(contentsOf: csvFile, encoding: .utf8).hasPrefix("id,ipAddress,macAddress,"))
+
+        if app.buttons["Close"].exists {
+            app.buttons["Close"].tap()
+        } else {
+            firstSheet.swipeDown()
+        }
+        XCTAssertTrue(waitForDisappearance(firstSheet, timeout: 5), "Close the first share sheet")
+
+        let jsonStarted = selectExport(dataset: "toolResults", format: "JSON", searchTowardTop: true)
+        _ = requireActivityList(fileName: jsonName, previousName: csvName)
+        let jsonFile = try freshExportFile(named: jsonName, since: jsonStarted)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: jsonFile))
+        XCTAssertNotNil(json as? [[String: Any]], "Expect the tool results JSON")
+        #else
+        throw XCTSkip("The simulator hosts the test-owned export files")
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    private func selectExport(dataset: String, format: String, searchTowardTop: Bool = false) -> Date {
+        let menu = ui("settings_button_export\(dataset)")
+        revealExportMenu(menu, searchTowardTop: searchTowardTop)
+        menu.tap()
+        let action = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR label == %@", "settings_button_export\(format)_\(dataset)", "Export as \(format)")
+        ).firstMatch
+        let started = Date()
+        requireHittable(action, message: "The menu should offer a tappable \(format) action")
+        action.tap()
+        XCTAssertTrue(waitForDisappearance(action), "The export menu should dismiss")
+        return started
+    }
+
+    private func revealExportMenu(_ menu: XCUIElement, searchTowardTop: Bool) {
+        let list = requireExists(app.collectionViews.firstMatch, message: "The Settings list should be visible")
+        let navigationBar = app.navigationBars["Settings"]
+        let tabBar = app.tabBars.firstMatch
+        for _ in 0 ..< 16 {
+            let top = navigationBar.exists ? max(list.frame.minY, navigationBar.frame.maxY) : list.frame.minY
+            let bottom = tabBar.exists ? min(list.frame.maxY, tabBar.frame.minY) : list.frame.maxY
+            let row = menu.exists ? menu.frame : .zero
+            if !row.isEmpty, row.minY >= top, row.maxY <= bottom {
+                requireHittable(menu, message: "The export row should be tappable between the navigation and tab bars")
+                return
+            }
+
+            // While the list has not mounted the row, search in its known direction.
+            // Once it has a frame, reverse if needed to clear either bar.
+            let towardTop = row.isEmpty ? searchTowardTop : row.minY < top
+            let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: towardTop ? 0.35 : 0.65))
+            let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: towardTop ? 0.65 : 0.35))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTFail("The export row should scroll clear of both bars before tapping")
+    }
+
+    private func requireHittable(_ element: XCUIElement, message: String) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, message)
+    }
+
+    private func requireActivityList(fileName: String, previousName: String? = nil) -> XCUIElement {
+        let sheet = requireExists(app.byID("ActivityListView"), timeout: 10, message: "Expect the activity controls for \(fileName)")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "A successful export should not show an error")
+        let captions = sheet.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "LP.CaptionBar."))
+        let title = captions.matching(NSPredicate(format: "label == %@ OR label == %@", fileName, (fileName as NSString).deletingPathExtension))
+        requireExists(title.firstMatch, message: "The share sheet accessibility caption must name \(fileName)")
+        if let previousName {
+            let staleTitle = captions.matching(
+                NSPredicate(format: "label == %@ OR label == %@", previousName, (previousName as NSString).deletingPathExtension)
+            )
+            XCTAssertFalse(staleTitle.firstMatch.exists, "The second sheet should not name the previous export")
+        }
+        return sheet
+    }
+
+    private func freshExportFile(named name: String, since started: Date) throws -> URL {
+        let containers = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
+        let installed = try FileManager.default.contentsOfDirectory(at: containers, includingPropertiesForKeys: nil)
+        let appContainer = try XCTUnwrap(installed.first { container in
+            let metadata = container.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+            let layout = NSDictionary(contentsOf: metadata)
+            return layout?["MCMMetadataIdentifier"] as? String == "com.blakemiller.netmonitor"
+        }, "Find the installed app's disposable simulator container")
+        let file = appContainer.appendingPathComponent("tmp").appendingPathComponent(name)
+        let attributes = try file.resourceValues(forKeys: [.contentModificationDateKey])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(attributes.contentModificationDate), started)
+        return file
+    }
+    #endif
+}

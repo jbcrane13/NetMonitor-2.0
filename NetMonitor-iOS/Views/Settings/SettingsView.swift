@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import NetMonitorCore
+import os
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
@@ -11,6 +12,7 @@ struct SettingsView: View {
     @State private var showingClearHistoryAlert = false
     @State private var showingClearCacheAlert = false
     @State private var showingExportSheet = false
+    @State private var showingExportError = false
     @State private var exportFileURL: URL?
     /// True while the PDF report, and its model-written summary, are being prepared.
     @State private var isPreparingReport = false
@@ -316,7 +318,8 @@ struct SettingsView: View {
                     + "and file caches. This action cannot be undone."
             )
         }
-        .sheet(isPresented: $showingExportSheet) {
+        .alert("Couldn't create export file", isPresented: $showingExportError) {}
+        .sheet(isPresented: $showingExportSheet) { [exportFileURL] in
             if let url = exportFileURL {
                 ShareSheet(activityItems: [url])
             }
@@ -341,13 +344,16 @@ struct SettingsView: View {
         .accessibilityIdentifier("screen_settings")
     }
 
-    private func exportFullReportAsPDF() async {
+}
+
+extension SettingsView {
+    private func exportFullReportAsPDF() async throws {
         guard !isPreparingReport else { return }
         isPreparingReport = true
         defer { isPreparingReport = false }
-        let devices = (try? modelContext.fetch(FetchDescriptor<LocalDevice>())) ?? []
-        let toolResults = (try? modelContext.fetch(FetchDescriptor<ToolResult>())) ?? []
-        let speedTestResults = (try? modelContext.fetch(FetchDescriptor<SpeedTestResult>())) ?? []
+        let devices = try modelContext.fetch(FetchDescriptor<LocalDevice>())
+        let toolResults = try modelContext.fetch(FetchDescriptor<ToolResult>())
+        let speedTestResults = try modelContext.fetch(FetchDescriptor<SpeedTestResult>())
         guard let data = await DataExportService.exportFullReportAsPDF(
             devices: devices,
             toolResults: toolResults,
@@ -355,36 +361,50 @@ struct SettingsView: View {
             insightService: UITestBootstrap.insightService ?? PhoneInsight.shared,
             presence: presenceModel?.snapshot ?? DevicePresenceModel.noScans
         ),
-        let url = DataExportService.writeToTempFile(data: data, name: "netmonitor-report", ext: "pdf") else { return }
+        let url = DataExportService.writeToTempFile(data: data, name: "netmonitor-report", ext: "pdf") else { return reportExportFailure() }
         uiTestReportPreview = UITestBootstrap.reportPreview(of: data)
         exportFileURL = url
         showingExportSheet = true
     }
 
-    private func exportData(option: ExportOption, format: DataExportService.ExportFormat) {
+    static func exportData(
+        option: ExportOption, format: DataExportService.ExportFormat, in context: ModelContext
+    ) throws -> (Data?, String) {
         let data: Data?
         let name: String
 
         switch option {
         case .toolResults:
-            let toolResults = (try? modelContext.fetch(FetchDescriptor<ToolResult>())) ?? []
+            let toolResults = try context.fetch(FetchDescriptor<ToolResult>())
             data = DataExportService.exportToolResults(toolResults, format: format)
             name = "netmonitor-tool-results"
         case .speedTests:
-            let speedTestResults = (try? modelContext.fetch(FetchDescriptor<SpeedTestResult>())) ?? []
+            let speedTestResults = try context.fetch(FetchDescriptor<SpeedTestResult>())
             data = DataExportService.exportSpeedTests(speedTestResults, format: format)
             name = "netmonitor-speed-tests"
         case .devices:
-            let devices = (try? modelContext.fetch(FetchDescriptor<LocalDevice>())) ?? []
+            let devices = try context.fetch(FetchDescriptor<LocalDevice>())
             data = DataExportService.exportDevices(devices, format: format)
             name = "netmonitor-devices"
         }
 
+        return (data, name)
+    }
+
+    private func exportData(option: ExportOption, format: DataExportService.ExportFormat) throws {
+        let (data, name) = try Self.exportData(option: option, format: format, in: modelContext)
         guard let data,
-              let url = DataExportService.writeToTempFile(data: data, name: name, ext: format.fileExtension) else { return }
+              let url = DataExportService.writeToTempFile(data: data, name: name, ext: format.fileExtension)
+        else { return reportExportFailure() }
 
         exportFileURL = url
         showingExportSheet = true
+    }
+
+    private func reportExportFailure(_ error: Error = CocoaError(.fileWriteUnknown)) {
+        let error = error as NSError
+        Logger.data.error("Export failed (\(error.domain, privacy: .public) \(error.code))")
+        showingExportError = true
     }
 }
 
@@ -399,11 +419,11 @@ extension SettingsView {
             ForEach(ExportOption.allCases) { option in
                 Menu {
                     Button("Export as JSON") {
-                        exportData(option: option, format: .json)
+                        do { try exportData(option: option, format: .json) } catch { reportExportFailure(error) }
                     }
                     .accessibilityIdentifier("settings_button_exportJSON_\(option.rawValue)")
                     Button("Export as CSV") {
-                        exportData(option: option, format: .csv)
+                        do { try exportData(option: option, format: .csv) } catch { reportExportFailure(error) }
                     }
                     .accessibilityIdentifier("settings_button_exportCSV_\(option.rawValue)")
                 } label: {
@@ -419,7 +439,9 @@ extension SettingsView {
             }
 
             Button {
-                Task { await exportFullReportAsPDF() }
+                Task {
+                    do { try await exportFullReportAsPDF() } catch { reportExportFailure(error) }
+                }
             } label: {
                 HStack {
                     Label("Export Full Report as PDF", systemImage: "arrow.up.doc.fill")
@@ -528,7 +550,7 @@ extension SettingsView {
     }
 }
 
-private enum ExportOption: String, CaseIterable, Identifiable {
+enum ExportOption: String, CaseIterable, Identifiable {
     case toolResults
     case speedTests
     case devices
