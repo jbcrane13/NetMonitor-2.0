@@ -12,6 +12,10 @@ final class ScanPathChangeUITests: IOSUITestCase {
         ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_SCAN_PATH_CHANGE": "1"]
     }
 
+    override var additionalLaunchArguments: [String] {
+        ["--uitesting-events"]
+    }
+
     private func ui(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -61,5 +65,55 @@ final class ScanPathChangeUITests: IOSUITestCase {
         requireExists(text, timeout: 5, message: "Last Seen should have a value")
         XCTAssertTrue(text.label.hasPrefix(scanDay), "The row should come from the replacement's reconcile: \(text.label)")
         keepCroppedEvidence(text, named: "628-ios-3-saved-last-seen")
+    }
+}
+
+/// #785: the Timeline has no "Scan Complete" for a scan the network path changed under, and one for its
+/// replacement. Each scan runs 6 s, so the Map shows it running and then ended; the replacement is held
+/// 30 s, as above.
+@MainActor
+final class ScanPathChangeTimelineUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_SCAN_PATH_CHANGE": "1", "UITEST_SCAN_HOLD_SECONDS": "6"]
+    }
+
+    override var additionalLaunchArguments: [String] {
+        ["--uitesting-events"]
+    }
+
+    func testTheTimelineLogsTheReplacementAndNotTheDroppedScan() {
+        // Opening the Map starts a scan. Its scan button is a spinner while one runs, else "Refresh". The
+        // Map lists none of the fixture's devices, and says so whenever no scan runs.
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        let scanButton = app.byID("networkMap_button_scan")
+        requireExists(scanButton, timeout: 10, message: "The Map should open")
+        let spins = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != 'Refresh'"), object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [spins], timeout: Self.scanStartTimeout), .completed, "The Map's scan should start")
+        captureScreenshot(named: "785-ios-1-scan-running")
+        requireExists(app.byID("networkMap_label_empty"), timeout: 15, message: "The dropped scan should end")
+        XCTAssertEqual(scanButton.label, "Refresh", "No scan should be running")
+
+        app.tabBars.buttons["Timeline"].tap()
+        requireExists(app.byID("screen_networkTimeline"), timeout: 8, message: "Timeline should open")
+        let entries = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Scan Complete'"))
+        XCTAssertFalse(entries.firstMatch.waitForExistence(timeout: 3), "The dropped scan shouldn't be logged")
+        captureScreenshot(named: "785-ios-2-dropped-not-logged")
+
+        // The replacement was still held: the device list says "found" until it saves the device.
+        app.tabBars.buttons["Dashboard"].tap()
+        let card = app.byID("dashboard_card_localDevices")
+        scrollToElement(card)
+        requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
+        let row = app.byID("deviceList_row_device_192_168_1_10")
+        requireExists(row, timeout: 5, message: "The device list should show 192.168.1.10")
+        XCTAssertTrue((row.value as? String ?? "").localizedCaseInsensitiveContains("found"), "Not saved yet: \(row.value ?? "")")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "NOT (value CONTAINS[c] %@)", "found"), object: row)
+        XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 60), .completed, "The replacement should save it: \(row.value ?? "")")
+
+        // The Timeline reads the history as it appears.
+        app.tabBars.buttons["Timeline"].tap()
+        requireExists(entries.firstMatch, timeout: 30, message: "The replacement should be logged")
+        XCTAssertEqual(entries.allElementsBoundByIndex.map(\.label), ["Scan Complete — 5 devices found"], "Only the replacement is logged")
+        captureScreenshot(named: "785-ios-3-replacement-logged")
     }
 }
