@@ -73,8 +73,9 @@ final class EventListenerService {
 
     private var lastIsConnected: Bool?
     private var lastConnectionType: ConnectionType?
-    /// The last scan finish handled, so a scan that finished unobserved is still logged.
-    private var handledScanDate: Date?
+    /// The scan finishes handled, so a scan that finished unobserved is still logged, and one taken
+    /// back, which restores an earlier finish, isn't logged again (#785).
+    private var handledScanDates: Set<Date> = []
 
     private var monitorTask: Task<Void, Never>?
     private var subscription: UUID?
@@ -111,7 +112,9 @@ final class EventListenerService {
         monitorTask?.cancel()
         subscribeToDeviceEvents()
         // The baseline: a scan running now, or finishing before the first check, is still logged.
-        handledScanDate = discoveryService.lastScanDate
+        if let scanDate = discoveryService.lastScanDate {
+            handledScanDates.insert(scanDate)
+        }
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -183,12 +186,8 @@ final class EventListenerService {
     }
 
     private func handleScanChange() {
-        // Only a scan that ran to the end moves `lastScanDate`: a stopped or dropped one doesn't, and
-        // one taken back restores an earlier scan's, stale by then (#785).
-        let lastScanDate = discoveryService.lastScanDate
-        guard lastScanDate != handledScanDate else { return }
-        handledScanDate = lastScanDate
-        guard discoveryService.lastScanIsCurrent else { return }
+        // Only a scan that ran to the end sets a new `lastScanDate`: a stopped or dropped one doesn't (#785).
+        guard let scanDate = discoveryService.lastScanDate, handledScanDates.insert(scanDate).inserted else { return }
 
         // That scan's own devices: the next one may already be running.
         let currentDevices = discoveryService.completedScanDevices

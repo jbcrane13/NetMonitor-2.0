@@ -83,14 +83,20 @@ final class ScanPathChangeUITests: IOSUITestCase {
         XCTAssertFalse(entries.firstMatch.waitForExistence(timeout: 8), "The dropped scan shouldn't be logged")
         keep(app.screenshot(), named: "785-ios-1-dropped-not-logged")
 
-        // The Timeline reads the history as it appears, so leave it and come back until the entry is there.
-        let deadline = Date().addingTimeInterval(60)
-        repeat {
-            app.tabBars.buttons["Dashboard"].tap()
-            app.tabBars.buttons["Timeline"].tap()
-        } while !entries.firstMatch.waitForExistence(timeout: 3) && Date() < deadline
-        XCTAssertTrue(entries.firstMatch.exists, "The replacement should be logged")
-        XCTAssertEqual(entries.count, 1, "Only the replacement is logged")
+        // The replacement has saved once the device list no longer says "found".
+        app.tabBars.buttons["Dashboard"].tap()
+        let card = ui("dashboard_card_localDevices")
+        scrollToElement(card)
+        requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
+        let row = ui("deviceList_row_device_192_168_1_10")
+        requireExists(row, timeout: 5, message: "The device list should show 192.168.1.10")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "NOT (value CONTAINS[c] %@)", "found"), object: row)
+        XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 60), .completed, "The replacement should save it: \(value(row))")
+
+        // The Timeline reads the history as it appears.
+        app.tabBars.buttons["Timeline"].tap()
+        requireExists(entries.firstMatch, timeout: 30, message: "The replacement should be logged")
+        XCTAssertEqual(entries.allElementsBoundByIndex.map(\.label), ["Scan Complete — 5 devices found"], "Only the replacement is logged")
         keep(app.screenshot(), named: "785-ios-2-replacement-logged")
     }
 

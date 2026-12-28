@@ -1,15 +1,19 @@
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import Observation
+import SwiftData
 import Testing
 @testable import NetMonitor_iOS
+
+/// How long a step may take before the test gives up: generous, so a loaded runner can't fail it.
+private let waitLimit: Duration = .seconds(30)
 
 /// The Timeline's "Scan Complete" is written for a scan that ran to the end, and for no other (#785).
 /// The real discovery service and listener, with a fixture scan that waits until the test lets it go.
 @Suite(.serialized)
 @MainActor
 struct ScanTimelineTests {
-
     @Test func aScanDroppedByAPathChangeIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
@@ -121,6 +125,79 @@ struct ScanTimelineTests {
 
         try await rig.expectEntries([3])
     }
+
+    // MARK: - With the saved-row updater, the order of the two observers forced
+
+    /// The updater saves, a path update arrives, then the listener looks.
+    @Test func aSavedScanIsLoggedThoughThePathChangesBeforeTheListenerLooks() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        try await rig.scan(finding: 3) {
+            rig.updater.handleScanChange()
+            rig.clock.generation.advance()
+        }
+        #expect(try rig.savedRows() == 3, "the scan was saved")
+        #expect(rig.discovery.droppedScanCount == 0)
+
+        try await rig.expectEntries([3])
+    }
+
+    /// A path update arrives, the updater takes the scan back, then the listener looks.
+    @Test(arguments: [false, true])
+    func aScanTakenBackBeforeTheListenerLooksIsNotLogged(afterAnEarlierScan: Bool) async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+        var logged: [Int] = []
+        if afterAnEarlierScan {
+            try await rig.scan(finding: 2) { rig.updater.handleScanChange() }
+            logged = [2]
+            try await rig.expectEntries(logged)
+        }
+
+        try await rig.scan(finding: 3) {
+            rig.clock.generation.advance()
+            rig.updater.handleScanChange()
+        }
+        #expect(rig.discovery.droppedScanCount == 1)
+        await rig.listenerTurn()
+
+        try await rig.scan(finding: 4) { rig.updater.handleScanChange() }
+        try await rig.expectEntries(logged + [4])
+    }
+
+    /// A path update arrives, the listener looks, then the updater takes the scan back: its one
+    /// entry stays (#1009), and the restored state adds none.
+    @Test func aScanTakenBackAfterTheListenerLookedKeepsItsOneEntry() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        try await rig.scan(finding: 3) { rig.clock.generation.advance() }
+        await rig.listenerTurn()
+        rig.updater.handleScanChange()
+        #expect(rig.discovery.droppedScanCount == 1)
+        await rig.listenerTurn()
+
+        try await rig.scan(finding: 4) { rig.updater.handleScanChange() }
+        try await rig.expectEntries([3, 4])
+    }
+
+    /// The finished scan's count, although the live list already shows another (the next scan's).
+    @Test func theEntryCountsTheFinishedScansOwnDevices() async throws {
+        let events = SpyNetworkEventService()
+        let discovery = LiveListMovedOn()
+        let listener = EventListenerService(eventService: events, discoveryService: discovery, dispatcher: DeviceEventDispatcher())
+        defer { listener.stop() }
+        listener.start()
+
+        discovery.finishThree()
+        await waitUntil({ !events.events(ofType: .scanComplete).isEmpty }, timeout: waitLimit)
+
+        #expect(events.events(ofType: .scanComplete).map(\.title) == ["Scan Complete — 3 devices found"])
+    }
 }
 
 // MARK: - Rig
@@ -137,6 +214,16 @@ private final class Rig {
     private var gates: [ScanGate] = []
     private let suite = "scan-timeline-\(UUID())"
     private let defaults: UserDefaults
+    private let container: ModelContainer
+    /// The updater saves in this container; kept, as SwiftData traps when a row outlives its store.
+    private static var stores: [ModelContainer] = []
+
+    /// The saved-row updater, never started: a test calls it where it wants it in the order.
+    private(set) lazy var updater = DeviceRecordUpdater(
+        discoveryService: discovery,
+        reconciler: ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: defaults)),
+        currentNetworkProfileID: { nil }, joinClock: clock
+    )
 
     private(set) lazy var discovery = DeviceDiscoveryService(
         userDefaults: defaults, joinClock: clock, postScanDeadline: .seconds(2), enrich: { _, _, _ in },
@@ -154,6 +241,42 @@ private final class Rig {
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
+        let schema = Schema([LocalDevice.self, MonitoringTarget.self, ToolResult.self, SpeedTestResult.self, PairedMac.self])
+        container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        Self.stores.append(container)
+    }
+
+    func savedRows() throws -> Int {
+        try container.mainContext.fetchCount(FetchDescriptor<LocalDevice>())
+    }
+
+    /// Runs a scan, and `ended` in the very turn it ends: after it is published and `isScanning` is
+    /// false, before either observer's own turn.
+    func scan(finding count: Int, ended: @escaping @MainActor () -> Void) async throws {
+        let running = try await start(finding: count)
+        var ran = false
+        onScanEnd {
+            ran = true
+            ended()
+        }
+        await finish(running)
+        #expect(ran, "the forced step must have run")
+    }
+
+    private func onScanEnd(_ act: @escaping @MainActor () -> Void) {
+        withObservationTracking {
+            _ = discovery.scanPhase
+        } onChange: { [weak self] in
+            // `scanPhase` goes idle right after `isScanning` goes false, in the same turn.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.discovery.isScanning {
+                    self.onScanEnd(act)
+                } else {
+                    act()
+                }
+            }
+        }
     }
 
     func close() {
@@ -171,9 +294,10 @@ private final class Rig {
     }
 
     func scanStarted(number: Int) async throws -> ScanGate {
-        await waitUntil({ self.gates.count >= number }, timeout: .seconds(5))
+        await waitUntil({ self.gates.count >= number }, timeout: waitLimit)
         let gate = try #require(gates.count >= number ? gates[number - 1] : nil)
-        for _ in 0 ..< 500 where await !gate.entered {
+        let deadline = ContinuousClock.now + waitLimit
+        while await !gate.entered, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await gate.entered)
@@ -181,7 +305,8 @@ private final class Rig {
     }
 
     func waitForCancel(_ gate: ScanGate) async {
-        for _ in 0 ..< 500 where await !gate.cancelled {
+        let deadline = ContinuousClock.now + waitLimit
+        while await !gate.cancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(await gate.cancelled)
@@ -197,7 +322,8 @@ private final class Rig {
         await finish(running)
     }
 
-    /// Lets the listener see what has happened so far.
+    /// Lets the listener see what has happened so far. Too short a turn on a loaded runner could let
+    /// a test miss a bug, but can't fail correct code.
     func listenerTurn() async {
         try? await Task.sleep(for: .milliseconds(100))
     }
@@ -205,7 +331,7 @@ private final class Rig {
     /// The Timeline holds one "Scan Complete" per count, in order, and no other.
     func expectEntries(_ counts: [Int]) async throws {
         let titles = counts.map { "Scan Complete — \($0) \($0 == 1 ? "device" : "devices") found" }
-        await waitUntil({ self.entries.last == titles.last && self.entries.count >= titles.count }, timeout: .seconds(5))
+        await waitUntil({ self.entries.last == titles.last && self.entries.count >= titles.count }, timeout: waitLimit)
         await listenerTurn()
         #expect(entries == titles)
     }
@@ -224,6 +350,35 @@ private final class Rig {
             connectionType: .wifi
         )
     }
+}
+
+/// Finishes a scan of three while the live list already shows one other device.
+@MainActor
+@Observable
+private final class LiveListMovedOn: DeviceDiscoveryServiceProtocol {
+    private(set) var discoveredDevices: [DiscoveredDevice] = []
+    private(set) var completedScanDevices: [DiscoveredDevice] = []
+    private(set) var lastScanDate: Date?
+    let isScanning = false
+    let scanProgress = 0.0
+    let scanPhase = ScanDisplayPhase.idle
+
+    func finishThree() {
+        completedScanDevices = (0 ..< 3).map(Self.device)
+        discoveredDevices = [Self.device(9)]
+        lastScanDate = Date()
+    }
+
+    private static func device(_ host: Int) -> DiscoveredDevice {
+        DiscoveredDevice(
+            ipAddress: "192.168.50.\(10 + host)", hostname: nil, vendor: nil, macAddress: nil, latency: 1, discoveredAt: Date(), source: .local
+        )
+    }
+
+    func cachedDevices(for _: NetworkProfile?) -> [DiscoveredDevice] { [] }
+    nonisolated func scanNetwork(subnet _: String?) async {}
+    nonisolated func scanNetwork(profile _: NetworkProfile?) async {}
+    func stopScan() {}
 }
 
 private actor ScanGate {
