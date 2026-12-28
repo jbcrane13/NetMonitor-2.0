@@ -42,6 +42,7 @@ struct ProDeviceDetailView: View {
     var lookupHostname: @MainActor (String) async -> String? = { await ShellDeviceNameResolver().resolveName(for: $0) }
     var scanPorts: @MainActor (String) async -> [Int] = { await ProDeviceDetailView.probeOpenPorts(on: $0) }
     @State private var latencyHistory: [Double] = []
+    @State private var latencyRow: UUID?
 
     // Enrichment loading states
     @State private var isLoadingLatency = false
@@ -292,10 +293,12 @@ private extension ProDeviceDetailView {
     // MARK: - Latency Cluster (compact)
 
     var latencyCluster: some View {
+        // Only while the interface they were measured on is still the current one (#888).
+        let shownSamples = latencyRow == projection.current.id ? latencyHistory : []
         let currentLatency = presence.currentLatency(projection)
-        let minLatency = latencyHistory.min()
-        let maxLatency = latencyHistory.max()
-        let avgLatency = latencyHistory.isEmpty ? nil : latencyHistory.reduce(0, +) / Double(latencyHistory.count)
+        let minLatency = shownSamples.min()
+        let maxLatency = shownSamples.max()
+        let avgLatency = shownSamples.isEmpty ? nil : shownSamples.reduce(0, +) / Double(shownSamples.count)
 
         return HStack(spacing: 16) {
             latencyStatItem(title: "CUR", value: currentLatency.map(latencyText) ?? "—")
@@ -342,10 +345,10 @@ private extension ProDeviceDetailView {
                 "MAC Address", current.macAddress.isEmpty ? "—" : current.formattedMacAddress, mono: true, copyable: !current.macAddress.isEmpty
             )
 
-            if let hostname = device.hostname, !hostname.isEmpty {
+            if let hostname = current.hostname, !hostname.isEmpty {
                 detailRow("Hostname", hostname, mono: true)
             }
-            if let resolved = device.resolvedHostname, !resolved.isEmpty {
+            if let resolved = current.resolvedHostname, !resolved.isEmpty {
                 detailRow("Resolved", resolved, mono: true)
             }
             if let model = device.modelName, !model.isEmpty {
@@ -385,9 +388,10 @@ private extension ProDeviceDetailView {
                     SuggestedMarker()
                 }
             }
+            let current = projection.current
             // The MAC prefix names the network chip's maker (Espressif, Murata), often not the
             // brand on the device (ADR-022).
-            if let chipMaker = device.vendor, !chipMaker.isEmpty, chipMaker != device.maker {
+            if let chipMaker = current.vendor, !chipMaker.isEmpty, chipMaker != device.maker {
                 detailRow("Network Chip", chipMaker)
             }
             // A suggested type is shown, not written, until the user accepts it (#449).
@@ -400,8 +404,8 @@ private extension ProDeviceDetailView {
                 detailRow("Device Type", device.deviceType.rawValue.capitalized)
             }
 
-            if !device.macAddress.isEmpty {
-                detailRow("OUI", String(device.macAddress.replacingOccurrences(of: ":", with: "").prefix(6)), mono: true)
+            if !current.macAddress.isEmpty {
+                detailRow("OUI", String(current.macAddress.replacingOccurrences(of: ":", with: "").prefix(6)), mono: true)
             }
 
             detailRow("Wake-on-LAN", device.supportsWakeOnLan ? "Supported" : "No",
@@ -590,6 +594,7 @@ private extension ProDeviceDetailView {
     /// belongs to the interface it was measured on.
     func loadData() async {
         let currentMember = projection.current
+        latencyRow = currentMember.id
         // A running scan's latency is shown before it saves (#628).
         latencyHistory = (coordinator?.progressiveLatency[currentMember.id] ?? currentMember.lastLatency).map { [$0] } ?? []
 
@@ -645,6 +650,7 @@ private extension ProDeviceDetailView {
         guard let result = try? await measureLatency(address.ip), result.isReachable,
               let row = rowToUpdate(memberID, startedWith: token, matching: address), row.status == .online else { return }
 
+        latencyRow = memberID
         latencyHistory = [result.minLatency, result.avgLatency, result.maxLatency].filter { $0 > 0 }
 
         row.lastLatency = result.avgLatency
