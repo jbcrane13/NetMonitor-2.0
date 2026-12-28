@@ -131,11 +131,17 @@ struct SchemaV5MigrationTests {
         let context = ModelContext(container)
 
         let targets = [UUID(), UUID()]
-        let expected = (0..<7).map { index in
-            Reading(id: UUID(), targetID: index == 6 ? nil : targets[index / 3],
-                    timestamp: Date(timeIntervalSinceReferenceDate: Double(1_000 + index)),
-                    latency: index == 5 ? nil : Double(index) + 0.5, reachable: index != 5,
-                    errorMessage: index == 5 ? "Fixture timeout" : nil)
+        // A plain loop: Swift 6.2.4 can't type-check this as one expression in time.
+        var expected: [Reading] = []
+        for index in 0..<7 {
+            let failed = index == 5
+            let targetID: UUID? = index == 6 ? nil : targets[index / 3]
+            let latency: Double? = failed ? nil : Double(index) + 0.5
+            let message: String? = failed ? "Fixture timeout" : nil
+            let timestamp = Date(timeIntervalSinceReferenceDate: Double(1_000 + index))
+            expected.append(Reading(
+                id: UUID(), targetID: targetID, timestamp: timestamp, latency: latency, reachable: !failed, errorMessage: message
+            ))
         }
         switch version {
         case 1:
