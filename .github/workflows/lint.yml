@@ -6,6 +6,12 @@ on:
     branches:
       - main
 
+concurrency:
+  # A new push to a PR cancels its older run. Each run on main gets its own group: in a shared
+  # one GitHub cancels a waiting run even with cancel-in-progress off (#1005).
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   swiftlint:
     name: SwiftLint
@@ -51,6 +57,19 @@ jobs:
 
       - name: Every interactive control has an identifier
         run: python3 scripts/accessibility/audit-identifiers.py --check
+
+  ci-scripts:
+    name: CI scripts
+    # macOS for its bash 3.2 and BSD tools: the scripts run there in the test jobs and locally.
+    runs-on: macos-15
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Affected-area, test-log and coverage-gate script tests
+        run: python3 -m unittest scripts/ci/test_ci_scripts.py
 
   bare-todos:
     name: TODO ticket enforcement

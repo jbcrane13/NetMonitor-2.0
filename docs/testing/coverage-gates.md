@@ -1,6 +1,7 @@
 # Coverage Gates
 
-Coverage gates are enforced by `scripts/coverage/collect-and-gate.sh`.
+Coverage gates are enforced by `scripts/coverage/collect-and-gate.sh`. It runs and gates the areas it is
+given (`ios`, `macos`, `packages`), or all three with no argument.
 
 ## What It Collects
 
@@ -20,7 +21,8 @@ Coverage gates are enforced by `scripts/coverage/collect-and-gate.sh`.
 - `NetMonitorCore`: `40%`
 - `NetworkScanKit`: `38%`
 
-The script exits non-zero when any target falls below its floor.
+The script exits non-zero when any target it ran falls below its floor, or when a test log shows a failed
+run or a hidden crash (`scripts/ci/check-test-log.sh`).
 
 ## Outputs
 
@@ -39,4 +41,6 @@ GitHub Actions workflow: `.github/workflows/coverage-gates.yml`
 
 - Runs on pushes to `main` and all pull requests, on `macos-26` with Xcode 26.6 (the newest hosted
   Xcode; Xcode 16.4 can't build the apps)
+- Runs one job per area, in parallel. A pull request runs only the areas `scripts/ci/affected-areas.sh`
+  picks for its diff; a push to `main` runs all three
 - Uploads coverage artifacts even when checks fail

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Runs the unit suites with coverage and checks each target's minimum.
+#
+#   collect-and-gate.sh [ios|macos|packages]...   # no area: all three
+#
+# DERIVED_DATA_PATH=<dir> gives the app builds a private DerivedData. Unset, xcodebuild picks.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,20 +34,57 @@ NETWORKSCANKIT_COVERAGE_JSON="$BUILD_DIR/NetworkScanKit-coverage.json"
 SUMMARY_JSON="$BUILD_DIR/coverage-summary.json"
 SUMMARY_MD="$BUILD_DIR/coverage-summary.md"
 
+DERIVED_DATA_ARGS=()
+if [[ -n "${DERIVED_DATA_PATH:-}" ]]; then
+  DERIVED_DATA_ARGS=(-derivedDataPath "$DERIVED_DATA_PATH")
+fi
+
+RUN_IOS=0
+RUN_MACOS=0
+RUN_PACKAGES=0
+if [[ $# -eq 0 ]]; then
+  set -- ios macos packages
+fi
+for area in "$@"; do
+  case "$area" in
+    ios) RUN_IOS=1 ;;
+    macos) RUN_MACOS=1 ;;
+    packages) RUN_PACKAGES=1 ;;
+    *)
+      echo "Unknown area: $area (expected ios, macos or packages)" >&2
+      exit 2
+      ;;
+  esac
+done
+
 mkdir -p "$BUILD_DIR"
 
-run_xcode_tests() {
-  rm -rf "$IOS_RESULT" "$MACOS_RESULT"
+check_log() {
+  "$ROOT_DIR/scripts/ci/check-test-log.sh" "$1"
+}
 
-  # Unit-test targets only: the floors measure unit-test coverage. UI suites run on the
-  # automation node and can't finish in the job's time on a hosted runner (#535).
+# Unit-test targets only: the floors measure unit-test coverage. UI suites run on the
+# automation node and can't finish in the job's time on a hosted runner (#535).
+run_ios_tests() {
+  local log="$BUILD_DIR/${IOS_SCHEME}-xcodebuild.log"
+  rm -rf "$IOS_RESULT"
+
   xcodebuild test \
     -scheme "$IOS_SCHEME" \
     -destination "$IOS_DESTINATION" \
     -only-testing:NetMonitor-iOSTests \
     -parallel-testing-enabled NO \
     -enableCodeCoverage YES \
-    -resultBundlePath "$IOS_RESULT"
+    ${DERIVED_DATA_ARGS[@]+"${DERIVED_DATA_ARGS[@]}"} \
+    -resultBundlePath "$IOS_RESULT" 2>&1 | tee "$log"
+
+  check_log "$log"
+  xcrun xccov view --report --json "$IOS_RESULT" > "$IOS_COVERAGE_JSON"
+}
+
+run_macos_tests() {
+  local log="$BUILD_DIR/${MACOS_SCHEME}-xcodebuild.log"
+  rm -rf "$MACOS_RESULT"
 
   xcodebuild test \
     -scheme "$MACOS_SCHEME" \
@@ -51,11 +93,10 @@ run_xcode_tests() {
     -parallel-testing-enabled NO \
     CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
     -enableCodeCoverage YES \
-    -resultBundlePath "$MACOS_RESULT"
-}
+    ${DERIVED_DATA_ARGS[@]+"${DERIVED_DATA_ARGS[@]}"} \
+    -resultBundlePath "$MACOS_RESULT" 2>&1 | tee "$log"
 
-collect_xccov_reports() {
-  xcrun xccov view --report --json "$IOS_RESULT" > "$IOS_COVERAGE_JSON"
+  check_log "$log"
   xcrun xccov view --report --json "$MACOS_RESULT" > "$MACOS_COVERAGE_JSON"
 }
 
@@ -87,6 +128,9 @@ run_package_coverage_tests() {
       echo '{"data":[{"totals":{"lines":{"percent":0}}}]}' > "$NETWORKSCANKIT_COVERAGE_JSON"
     fi
   )
+
+  check_log "$BUILD_DIR/NetMonitorCore-swift-test.log"
+  check_log "$BUILD_DIR/NetworkScanKit-swift-test.log"
 }
 
 extract_xccov_target_percent() {
@@ -163,119 +207,89 @@ check_floor() {
   return 1
 }
 
+failures=0
+summary_rows=()
+
+# Records one target's row and checks its floor.
+gate_target() {
+  local name="$1"
+  local percent="$2"
+  local floor="$3"
+  local status="PASS"
+
+  if ! check_floor "$name" "$percent" "$floor"; then
+    status="FAIL"
+    failures=$((failures + 1))
+  fi
+  summary_rows+=("$name|$percent|$floor|$status")
+}
+
+require_file() {
+  if [[ ! -f "$1" ]]; then
+    echo "Missing required coverage artifact: $1"
+    exit 1
+  fi
+}
+
 if [[ "$SKIP_XCODE_TESTS" != "1" ]]; then
-  run_xcode_tests
-  collect_xccov_reports
+  if [[ "$RUN_IOS" == "1" ]]; then run_ios_tests; fi
+  if [[ "$RUN_MACOS" == "1" ]]; then run_macos_tests; fi
 fi
 
-if [[ "$SKIP_PACKAGE_TESTS" != "1" ]]; then
+if [[ "$SKIP_PACKAGE_TESTS" != "1" && "$RUN_PACKAGES" == "1" ]]; then
   run_package_coverage_tests
 fi
 
-for required_file in \
-  "$IOS_COVERAGE_JSON" \
-  "$MACOS_COVERAGE_JSON" \
-  "$NETMONITORCORE_COVERAGE_JSON" \
-  "$NETWORKSCANKIT_COVERAGE_JSON"
-do
-  if [[ ! -f "$required_file" ]]; then
-    echo "Missing required coverage artifact: $required_file"
-    exit 1
-  fi
-done
-
-ios_app_percent="$(extract_xccov_target_percent "$IOS_COVERAGE_JSON" "NetMonitor-iOS.app")"
-macos_app_percent="$(extract_xccov_target_percent "$MACOS_COVERAGE_JSON" "NetMonitor-macOS.app")"
-netmonitorcore_percent="$(extract_llvm_line_percent "$NETMONITORCORE_COVERAGE_JSON")"
-networkscankit_percent="$(extract_llvm_line_percent "$NETWORKSCANKIT_COVERAGE_JSON")"
-
 echo
 echo "Coverage summary:"
-echo "  NetMonitor-iOS.app:  ${ios_app_percent}%"
-echo "  NetMonitor-macOS.app: ${macos_app_percent}%"
-echo "  NetMonitorCore:       ${netmonitorcore_percent}%"
-echo "  NetworkScanKit:       ${networkscankit_percent}%"
-echo
 
-failures=0
+if [[ "$RUN_IOS" == "1" ]]; then
+  require_file "$IOS_COVERAGE_JSON"
+  percent="$(extract_xccov_target_percent "$IOS_COVERAGE_JSON" "NetMonitor-iOS.app")"
+  gate_target "NetMonitor-iOS.app" "$percent" "$IOS_APP_FLOOR"
+fi
 
-check_floor "NetMonitor-iOS.app" "$ios_app_percent" "$IOS_APP_FLOOR" || failures=$((failures + 1))
-check_floor "NetMonitor-macOS.app" "$macos_app_percent" "$MACOS_APP_FLOOR" || failures=$((failures + 1))
-check_floor "NetMonitorCore" "$netmonitorcore_percent" "$NETMONITORCORE_FLOOR" || failures=$((failures + 1))
-check_floor "NetworkScanKit" "$networkscankit_percent" "$NETWORKSCANKIT_FLOOR" || failures=$((failures + 1))
+if [[ "$RUN_MACOS" == "1" ]]; then
+  require_file "$MACOS_COVERAGE_JSON"
+  percent="$(extract_xccov_target_percent "$MACOS_COVERAGE_JSON" "NetMonitor-macOS.app")"
+  gate_target "NetMonitor-macOS.app" "$percent" "$MACOS_APP_FLOOR"
+fi
 
-ios_status="FAIL"
-macos_status="FAIL"
-core_status="FAIL"
-scan_status="FAIL"
+if [[ "$RUN_PACKAGES" == "1" ]]; then
+  require_file "$NETMONITORCORE_COVERAGE_JSON"
+  require_file "$NETWORKSCANKIT_COVERAGE_JSON"
+  percent="$(extract_llvm_line_percent "$NETMONITORCORE_COVERAGE_JSON")"
+  gate_target "NetMonitorCore" "$percent" "$NETMONITORCORE_FLOOR"
+  percent="$(extract_llvm_line_percent "$NETWORKSCANKIT_COVERAGE_JSON")"
+  gate_target "NetworkScanKit" "$percent" "$NETWORKSCANKIT_FLOOR"
+fi
 
-if is_at_least_floor "$ios_app_percent" "$IOS_APP_FLOOR"; then ios_status="PASS"; fi
-if is_at_least_floor "$macos_app_percent" "$MACOS_APP_FLOOR"; then macos_status="PASS"; fi
-if is_at_least_floor "$netmonitorcore_percent" "$NETMONITORCORE_FLOOR"; then core_status="PASS"; fi
-if is_at_least_floor "$networkscankit_percent" "$NETWORKSCANKIT_FLOOR"; then scan_status="PASS"; fi
-
-generated_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-
-python3 - \
-  "$SUMMARY_JSON" \
-  "$generated_at" \
-  "$ios_app_percent" "$IOS_APP_FLOOR" "$ios_status" \
-  "$macos_app_percent" "$MACOS_APP_FLOOR" "$macos_status" \
-  "$netmonitorcore_percent" "$NETMONITORCORE_FLOOR" "$core_status" \
-  "$networkscankit_percent" "$NETWORKSCANKIT_FLOOR" "$scan_status" <<'PY'
+python3 - "$SUMMARY_JSON" "$SUMMARY_MD" "${summary_rows[@]}" <<'PY'
 import json
 import sys
+from datetime import datetime, timezone
 
-output_path = sys.argv[1]
-generated_at = sys.argv[2]
+json_path, md_path = sys.argv[1:3]
+rows = [row.split("|") for row in sys.argv[3:]]
+generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 payload = {
     "generatedAt": generated_at,
     "targets": [
-        {
-            "name": "NetMonitor-iOS.app",
-            "coverage": float(sys.argv[3]),
-            "floor": float(sys.argv[4]),
-            "status": sys.argv[5],
-        },
-        {
-            "name": "NetMonitor-macOS.app",
-            "coverage": float(sys.argv[6]),
-            "floor": float(sys.argv[7]),
-            "status": sys.argv[8],
-        },
-        {
-            "name": "NetMonitorCore",
-            "coverage": float(sys.argv[9]),
-            "floor": float(sys.argv[10]),
-            "status": sys.argv[11],
-        },
-        {
-            "name": "NetworkScanKit",
-            "coverage": float(sys.argv[12]),
-            "floor": float(sys.argv[13]),
-            "status": sys.argv[14],
-        },
+        {"name": name, "coverage": float(percent), "floor": float(floor), "status": status}
+        for name, percent, floor, status in rows
     ],
 }
-
-with open(output_path, "w", encoding="utf-8") as handle:
-    json.dump(payload, handle, indent=2, sort_keys=False)
+with open(json_path, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, indent=2)
     handle.write("\n")
+
+with open(md_path, "w", encoding="utf-8") as handle:
+    handle.write(f"# Coverage Summary\n\nGenerated: {generated_at}\n\n")
+    handle.write("| Target | Coverage | Floor | Status |\n| --- | ---: | ---: | --- |\n")
+    for name, percent, floor, status in rows:
+        handle.write(f"| {name} | {percent}% | {floor}% | {status} |\n")
 PY
-
-cat > "$SUMMARY_MD" <<EOF
-# Coverage Summary
-
-Generated: ${generated_at}
-
-| Target | Coverage | Floor | Status |
-| --- | ---: | ---: | --- |
-| NetMonitor-iOS.app | ${ios_app_percent}% | ${IOS_APP_FLOOR}% | ${ios_status} |
-| NetMonitor-macOS.app | ${macos_app_percent}% | ${MACOS_APP_FLOOR}% | ${macos_status} |
-| NetMonitorCore | ${netmonitorcore_percent}% | ${NETMONITORCORE_FLOOR}% | ${core_status} |
-| NetworkScanKit | ${networkscankit_percent}% | ${NETWORKSCANKIT_FLOOR}% | ${scan_status} |
-EOF
 
 echo
 echo "Wrote coverage artifacts:"

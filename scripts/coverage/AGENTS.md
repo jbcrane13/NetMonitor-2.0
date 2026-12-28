@@ -9,7 +9,7 @@ Test coverage collection and enforcement. Runs Xcode and Swift package tests wit
 ## Key Files
 | File | Description |
 |------|-------------|
-| `collect-and-gate.sh` | Runs all test suites, collects coverage via `xcrun xccov` and `swift test --enable-code-coverage`, checks thresholds, writes `build/coverage/coverage-summary.json` and `build/coverage/coverage-summary.md` |
+| `collect-and-gate.sh` | Runs the unit suites of the areas it is given (`ios`, `macos`, `packages`; all three with none), checks each log with `scripts/ci/check-test-log.sh`, collects coverage via `xcrun xccov` and `swift test --enable-code-coverage`, checks thresholds, writes `build/coverage/coverage-summary.json` and `build/coverage/coverage-summary.md` |
 
 ## For AI Agents
 
@@ -28,6 +28,6 @@ Coverage thresholds are controlled by environment variables with defaults at the
 - `SKIP_XCODE_TESTS=1` and `SKIP_PACKAGE_TESTS=1` environment variables allow skipping test runs when pre-built `.xcresult` and coverage JSON files already exist. Used for local iteration only.
 - iOS coverage is extracted from `xccov` target reports (`coveredLines / executableLines`). Package coverage is extracted from LLVM JSON (`data[0].totals.lines.percent`). These are different formats — keep the two extraction functions (`extract_xccov_target_percent`, `extract_llvm_line_percent`) separate.
 - Output artifacts land in `build/coverage/` (gitignored). The CI workflow uploads them as build artifacts on every run, including failures.
-- The script requires `python3` on `$PATH` for JSON parsing and threshold comparison. This is satisfied by the `macos-15` GitHub Actions runner.
+- The script requires `python3` on `$PATH` for JSON parsing and threshold comparison. This is satisfied by the `macos-26` GitHub Actions runner.
 
 <!-- MANUAL: -->

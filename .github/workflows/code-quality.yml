@@ -6,6 +6,12 @@ on:
     branches:
       - main
 
+concurrency:
+  # A new push to a PR cancels its older run. Each run on main gets its own group: in a shared
+  # one GitHub cancels a waiting run even with cancel-in-progress off (#1005).
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   dead-code:
     name: Dead Code (Periphery)
