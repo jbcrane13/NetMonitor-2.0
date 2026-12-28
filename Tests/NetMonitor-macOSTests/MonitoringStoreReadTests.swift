@@ -26,7 +26,7 @@ struct MonitoringStoreReadTests {
         // Readable again: the next reading is saved, and the one taken meanwhile was dropped.
         try rig.restoreStore()
         try await rig.answer(router, up: true)
-        #expect(try rig.context.fetch(FetchDescriptor<TargetMeasurement>()).map(\.isReachable) == [true, true])
+        #expect(try rig.savedReadings() == [true, true])
     }
 
     /// Stop writes to the session's row, which ends the app after a failed read unless the row is
@@ -158,6 +158,12 @@ private final class Rig {
         store = AlertRuleStore(defaults: defaults)
         dispatcher = MacAlertDispatcher(service: NotificationService(poster: poster, defaults: defaults), store: store, defaults: defaults)
         dispatcher.attach(to: session, discovery: nil)
+    }
+
+    /// What the store holds, oldest first: a second context doesn't see what is only pending in the session's.
+    func savedReadings() throws -> [Bool] {
+        let descriptor = FetchDescriptor<TargetMeasurement>(sortBy: [SortDescriptor(\.timestamp)])
+        return try ModelContext(context.container).fetch(descriptor).map(\.isReachable)
     }
 
     var ruleAlerts: [String] {
