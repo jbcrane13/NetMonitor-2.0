@@ -252,7 +252,7 @@ private extension ProDeviceDetailView {
                     PresenceStatusLabel(device: projection, font: .subheadline)
                         .accessibilityIdentifier("deviceDetail_label_presence")
 
-                    if let latency = presence.currentLatency(projection) {
+                    if let latency = presence.currentLatency(projection.current) {
                         Text("·")
                             .foregroundStyle(MacTheme.Colors.labelTertiary)
                         Text(latencyText(latency))
@@ -282,6 +282,7 @@ private extension ProDeviceDetailView {
             Spacer()
 
             // Latency stats cluster (top-right): only while the device is online (#583).
+            // Any interface's reading, on purpose: CUR then says when the current one has none (#1010).
             if presence.currentLatency(projection) != nil {
                 latencyCluster
             }
@@ -295,7 +296,7 @@ private extension ProDeviceDetailView {
     var latencyCluster: some View {
         // Only while the interface they were measured on is still the current one (#888).
         let shownSamples = latencyRow == projection.current.id ? latencyHistory : []
-        let currentLatency = presence.currentLatency(projection)
+        let currentLatency = presence.currentLatency(projection.current)
         let minLatency = shownSamples.min()
         let maxLatency = shownSamples.max()
         let avgLatency = shownSamples.isEmpty ? nil : shownSamples.reduce(0, +) / Double(shownSamples.count)
