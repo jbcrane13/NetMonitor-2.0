@@ -155,12 +155,18 @@ struct AccessPointAndHopPressTests {
             nonisolated(unsafe) let opened = note.object as? NSMenu
             MainActor.assumeIsolated {
                 guard let menu = opened else { return }
-                let index = menu.indexOfItem(withTitle: title)
-                if index >= 0 {
-                    menu.performActionForItem(at: index)
-                    chosen.done = true
+                nonisolated(unsafe) let tracked = menu
+                // Tracking starts after this notice, so a cancel made now is lost: do it from inside the tracking loop.
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated {
+                        let index = tracked.indexOfItem(withTitle: title)
+                        if index >= 0 {
+                            tracked.performActionForItem(at: index)
+                            chosen.done = true
+                        }
+                        tracked.cancelTracking()
+                    }
                 }
-                menu.cancelTracking()
             }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -168,6 +174,9 @@ struct AccessPointAndHopPressTests {
         nonisolated(unsafe) let target = popUp
         RunLoop.main.perform { MainActor.assumeIsolated { press(target) } }
         try await HostedWindow.waitUntil("the menu offers it") { chosen.done }
+        // A menu left tracking holds the run loop from every later test: a default-mode block shows it is free.
+        RunLoop.main.perform { MainActor.assumeIsolated { chosen.closed = true } }
+        try await HostedWindow.waitUntil("the menu has closed") { chosen.closed }
     }
 
     // MARK: - What an assistive client finds and does
@@ -207,6 +216,7 @@ struct AccessPointAndHopPressTests {
 @MainActor
 private final class Chosen {
     var done = false
+    var closed = false
 }
 
 private final class MockTwoAccessPoints: MacWiFiSignalProviding {
