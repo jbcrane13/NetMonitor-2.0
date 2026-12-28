@@ -21,8 +21,10 @@ struct SavedDeviceFetchFailureTests {
             #expect(frame.text.contains("load devices"))
             #expect(frame.text.contains("retry"))
             #expect(!frame.text.contains("no devices found"))
-            // Only the title and the error say "devices". A count would be a third one, even with "0 online" misread.
-            #expect(frame.text.components(separatedBy: "devices").count - 1 == 2)
+            // Apart from the title and the error, nothing says "devices". A count would, even with "0 online" misread
+            // or the title missed.
+            let otherText = frame.text.replacing("local devices", with: "").replacing("load devices", with: "")
+            #expect(!otherText.contains("devices"))
             if ProcessInfo.processInfo.environment["NETMONITOR_681_RENDER_EVIDENCE"] == "1" {
                 let png = try #require(frame.image.pngData())
                 Attachment.record(Array(png), named: "681-ios-device-fetch-error.png")
