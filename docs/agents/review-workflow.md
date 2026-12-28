@@ -1,6 +1,12 @@
 # Review and merge workflow
 
-Use this to review and merge a pull request in NetMonitor-2.0. GitHub Actions gives little signal today: SwiftLint and SwiftFormat already fail on `main`, and the coverage job stops at a compile error before it runs any tests. The **gates** below are the real merge bar.
+Use this to review and merge a pull request in NetMonitor-2.0. GitHub Actions is green on `main`, so a red check is news. It proves:
+
+- SwiftLint, SwiftFormat and the accessibility audit pass.
+- The unit suites of every area the change can affect pass on macOS 26 with Xcode 26.6, with no hidden crash and with coverage above the minimums. A push to `main` runs all three areas.
+- The UI-test target of each app it tests compiles. CI runs no UI test, and nothing on macOS 27.
+
+The **gates** below cover the rest.
 
 Roles:
 
@@ -49,27 +55,50 @@ Done when: both reports are in, and every finding is fixed, filed as an issue, o
 
 When the fixes land, give a verification reviewer the item-by-item fix list against `previous-head..new-head`. Small rounds can be checked by the lead directly.
 
+**Small late change (trial, approved by Blake on 2026-12-28, #1005).** For this repo, this narrows the general "a new push means re-running the layers" rule. It applies when the new head differs from the reviewed head in a way that meets all of these:
+
+- it changes only files the review already covered;
+- it stays inside one area, by `scripts/ci/affected-areas.sh <reviewed-head> <new-head>`;
+- it doesn't touch saved data (SwiftData models or schema), pairing (`CompanionAuth/`), the companion protocol, or anything sent off the device.
+
+The lead then does three things instead of the full round:
+
+1. Rerun that area's unit suite locally.
+2. Run `/codex:review` on `reviewed-head..new-head`: `~/.claude/scripts/codex-review.sh review <worktree> --base <reviewed-head>`.
+3. Check the fix list.
+
+CI still has to pass on the new head (step 4). Any other change gets the full round.
+
 Done when: every item is confirmed or sent back.
 
 ## 4. Gates on the PR's final code
 
-Pick the test host by the Test Execution Policy in `AGENTS.md`: mini-pro-2 first, mini-pro-1 only as that policy allows. On mini-pro-1, run under `lockf -t 7200 /tmp/nm-mini1-test.lock timeout 1200 …`. Run these:
+**Trial, approved by Blake on 2026-12-28 (#1005):** CI is the full-suite gate, and the lead no longer repeats every suite locally.
 
-- Use private DerivedData outside the source tree, and a throwaway simulator.
-- Core: `swift test --no-parallel`.
-- The full macOS and iOS unit suites.
+List the areas the PR's whole diff needs. CI uses the same script:
+
+```bash
+git fetch origin && scripts/ci/affected-areas.sh origin/main HEAD
+```
+
+**In CI:** the `Tests (ios)`, `Tests (macos)` and `Tests (packages)` jobs of Coverage Gates pass on the PR head, for each area the script marks `true`. If a job couldn't run for an outside reason, run that area's suite locally on that head and record the result.
+
+**Locally,** the lead runs:
+
+- The unit suite of each affected area, once, on macOS 27 (CI runs macOS 26). For `packages`, that is `swift test --no-parallel` in both packages. Check each log with `scripts/ci/check-test-log.sh <log>`.
 - The PR's user-flow tests:
   - iOS: XCUITest with screenshots.
   - macOS: the AX scripts in `scripts/ax/`.
   - Look at every screenshot.
 - `swiftlint lint --strict` and `swiftformat --lint` clean on **every changed file**, including errors that were already there.
-- Grep the test logs for `Test run with`, `Restarting after unexpected` and `Fatal error`.
+
+Pick the test host by the Test Execution Policy in `AGENTS.md`: mini-pro-2 first, mini-pro-1 only as that policy allows. On mini-pro-1, run under `lockf -t 7200 /tmp/nm-mini1-test.lock timeout 1200 …`. Use private DerivedData outside the source tree, and a throwaway simulator.
 
 Timing failures under a load average above about 100 are not evidence (#524). Rerun when the load is below 40.
 
-A worker's focused rerun after a rebase is not enough: the full suites must pass on the final code.
+A worker's focused rerun after a rebase is not enough: every affected area's full suite must pass on the final code.
 
-Done when: every gate passes on the PR head being merged.
+Done when: every gate passes on the PR head being merged, in CI and locally.
 
 ## 5. CI and threads
 
