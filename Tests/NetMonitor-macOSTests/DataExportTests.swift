@@ -20,7 +20,8 @@ struct DataExportTests {
             let target = NetworkTarget(name: "=Gate, \"way\"", host: "192.168.77.1", targetProtocol: .icmp)
             context.insert(target)
             let measurement = TargetMeasurement(timestamp: start, latency: 4.5, isReachable: true, errorMessage: "late,\r\nvery")
-            target.measurements.append(measurement)
+            measurement.target = target
+            context.insert(measurement)
             context.insert(LocalDevice(
                 ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40", customName: "=Den, \"TV\"", notes: "top\r\nshelf"
             ))
@@ -65,7 +66,9 @@ struct DataExportTests {
             let window = DataExporter.window
             let offsets: [TimeInterval] = [0, window - 1, window, window, 2 * window, 400 * 86400, 400 * 86400 + window, 4_000_000_000]
             for (number, offset) in offsets.enumerated() {
-                target.measurements.append(TargetMeasurement(timestamp: start + offset, latency: Double(number), isReachable: true))
+                let measurement = TargetMeasurement(timestamp: start + offset, latency: Double(number), isReachable: true)
+                measurement.target = target
+                context.insert(measurement)
             }
             try context.save()
 
@@ -83,11 +86,13 @@ struct DataExportTests {
             try store.addTarget()
             let context = store.container.mainContext
             let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
-            target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+            let measurement = TargetMeasurement(timestamp: start, latency: 0, isReachable: true)
+            measurement.target = target
+            context.insert(measurement)
             try context.save()
             // What only the first export costs stays out of the measurement.
             try await DataExporter.export(store.container, to: store.folder.appending(path: "warmup.csv"))
-            // Copies of that row, added by SQL: appending them to the target one at a time takes minutes.
+            // Copy that row by SQL to seed the large export outside the measurement.
             try store.sql("""
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499999)
             INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
@@ -117,7 +122,9 @@ struct DataExportTests {
             try store.addTarget()
             let context = store.container.mainContext
             let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
-            target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+            let measurement = TargetMeasurement(timestamp: start, latency: 0, isReachable: true)
+            measurement.target = target
+            context.insert(measurement)
             try context.save()
             try store.sql("""
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 22999)
@@ -146,7 +153,9 @@ struct DataExportTests {
             try store.addTarget()
             let context = store.container.mainContext
             let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
-            target.measurements.append(TargetMeasurement(timestamp: start, latency: 4, isReachable: true))
+            let measurement = TargetMeasurement(timestamp: start, latency: 4, isReachable: true)
+            measurement.target = target
+            context.insert(measurement)
             try context.save()
             let session = MonitoringSession(modelContext: context, defaults: defaults)
             let status = DataExportStatus()
@@ -163,7 +172,7 @@ struct DataExportTests {
     }
 
     /// The Data page is in the main window and in the Settings window: Clear's question can be open in
-    /// one while an export starts in the other. No measurements, so that Clear works (#952).
+    /// one while an export starts in the other.
     @Test func clearConfirmedDuringAnExportDeletesNothing() async throws {
         try await withStore { store in
             try store.addTarget()
@@ -215,7 +224,9 @@ struct DataExportTests {
             try store.addTarget()
             let context = store.container.mainContext
             let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
-            target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
+            let measurement = TargetMeasurement(timestamp: start, latency: 0, isReachable: true)
+            measurement.target = target
+            context.insert(measurement)
             try context.save()
             // Enough rows that the export is still writing them when the new target arrives.
             try store.sql("""
@@ -234,7 +245,9 @@ struct DataExportTests {
             try await HostedWindow.waitUntil("the target section is written") { store.temporaryExportHolds("targetID,targetName,") }
             let late = NetworkTarget(name: "Late", host: "192.168.77.2", targetProtocol: .icmp)
             context.insert(late)
-            late.measurements.append(TargetMeasurement(timestamp: start + 200_000, latency: 7, isReachable: true))
+            let lateMeasurement = TargetMeasurement(timestamp: start + 200_000, latency: 7, isReachable: true)
+            lateMeasurement.target = late
+            context.insert(lateMeasurement)
             try context.save()
             #expect(!FileManager.default.fileExists(atPath: destination.path), "the export ended before the target was added")
             try await export

@@ -43,6 +43,88 @@ struct ClearAllDataTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func clearAfterAFailedCheckDoesNotLeaveAReading(holdFaultThroughStop: Bool) async throws {
+        try await withPage(afterClosing: { url in
+            let launch = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+            try #require(!launch.isDegraded)
+            let reader = ModelContext(launch.store)
+            let readings = try reader.fetch(FetchDescriptor<TargetMeasurement>())
+            // Fault the target names before checking the count, as an export would.
+            let targetNames = readings.map { $0.target?.name }
+            #expect(targetNames.isEmpty)
+            #expect(try reader.fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+            return launch.store
+        }) { page in
+            let context = page.container.mainContext
+            context.autosaveEnabled = false
+            let rename = "ALTER TABLE ZTARGETMEASUREMENT RENAME TO ZHIDDENMEASUREMENTS"
+            let restore = "ALTER TABLE ZHIDDENMEASUREMENTS RENAME TO ZTARGETMEASUREMENT"
+            var faultActive = false
+            @MainActor func restoreTable() throws {
+                guard faultActive else { return }
+                try page.sql(restore)
+                faultActive = false
+            }
+            defer {
+                page.session.onTargetResult = nil
+                page.session.onMonitoringStopped = nil
+                try? restoreTable()
+            }
+
+            let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
+            target.checkInterval = 0.05
+            try context.save()
+            var checks = 0
+            var injectFault: Result<Void, any Error>?
+            page.session.onTargetResult = { _ in
+                checks += 1
+                guard checks == 2 else { return }
+                // A good first save loads the inverse on V4 before the store fault is introduced.
+                page.silenceChecks()
+                injectFault = Result {
+                    try #require(try page.left().measurements == 1)
+                    try page.sql(rename)
+                    faultActive = true
+                }
+            }
+            page.session.startMonitoring()
+            try await HostedWindow.waitUntil("the check save failed") {
+                if case .failure? = injectFault { return true }
+                return page.session.errorMessage?.hasPrefix("Failed to save measurement:") == true
+            }
+            try #require(injectFault).get()
+            try #require(checks == 2)
+            try #require(context.insertedModelsArray.filter { $0 is TargetMeasurement }.count == 1)
+            try await page.askToClear()
+
+            var pendingOnStop: Result<Int, any Error>?
+            if holdFaultThroughStop {
+                // Keep the same fault active for Stop's save. Restore the table before Clear deletes from it.
+                page.session.onMonitoringStopped = {
+                    pendingOnStop = Result {
+                        let count = context.insertedModelsArray.filter { $0 is TargetMeasurement }.count
+                        try restoreTable()
+                        return count
+                    }
+                }
+            } else {
+                try restoreTable()
+            }
+
+            try page.confirmClear()
+            try await HostedWindow.waitUntil("Clear has stopped monitoring and forgotten its results") {
+                !page.session.isMonitoring && page.session.latestResults.isEmpty
+            }
+            if holdFaultThroughStop {
+                let pending = try #require(pendingOnStop)
+                #expect(try pending.get() == 1, "The failed check is still pending when Clear begins deleting")
+            }
+            // Clear removes these only once its last save has worked, so it finished without an alert.
+            #expect(page.keptOutsideTheStore.isEmpty)
+        }
+    }
+
     /// The devices' table is gone, so the clear fails after the targets have been deleted.
     @Test func aFailedClearSaysSoAndForgetsItsResults() async throws {
         try await withPage { page in
@@ -61,6 +143,24 @@ struct ClearAllDataTests {
             #expect(page.session.recentLatencies.isEmpty)
             #expect(page.ruleStore.device(forTarget: target) == nil, "the deleted target keeps its device link")
             page.picture("clear-failed")
+        }
+    }
+
+    @Test func aFailedTargetDeleteLeavesNoMeasurements() async throws {
+        try await withPage(measurements: 1, unattached: 1) { page in
+            let target = try #require(ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).first).id
+            let device = UUID()
+            page.ruleStore.link(target: target, to: device)
+            try page.sql("""
+            CREATE TRIGGER refuse_target_delete BEFORE DELETE ON ZNETWORKTARGET
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses target delete'); END;
+            """)
+
+            try await page.clear()
+
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(page.ruleStore.device(forTarget: target) == device)
+            #expect(try page.left() == Left(targets: 1, measurements: 0, devices: 1, sessions: 1, connectivity: 1))
         }
     }
 
@@ -98,7 +198,12 @@ struct ClearAllDataTests {
 
 /// Runs `body` on a page over a fresh store, then lets the page go before its folder is deleted.
 @MainActor
-private func withPage(measurements: Int = 0, unattached: Int = 0, _ body: (Page) async throws -> Void) async throws {
+private func withPage(
+    measurements: Int = 0,
+    unattached: Int = 0,
+    afterClosing: ((URL) throws -> ModelContainer)? = nil,
+    _ body: (Page) async throws -> Void
+) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ClearAllDataTests-\(UUID().uuidString)")
     weak var held: ModelContainer?
     let result: Result<Void, any Error>
@@ -113,16 +218,26 @@ private func withPage(measurements: Int = 0, unattached: Int = 0, _ body: (Page)
         }
         await page.close()
     }
-    for _ in 0..<100 where held != nil {
-        try await Task.sleep(for: .milliseconds(20))
+    func waitForRelease() async throws {
+        for _ in 0..<100 where held != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
+    try await waitForRelease()
     // A store deleted while it is open is reported by SQLite; one still held stays for the system to clear.
-    if held == nil {
-        try? FileManager.default.removeItem(at: folder)
-    } else {
-        print("KEPT \(folder.lastPathComponent)")
+    defer {
+        if held == nil {
+            try? FileManager.default.removeItem(at: folder)
+        } else {
+            print("KEPT \(folder.lastPathComponent)")
+        }
     }
     try result.get()
+    if let afterClosing {
+        try #require(held == nil, "The store must close before it is reopened")
+        try autoreleasepool { held = try afterClosing(folder.appending(path: "rows.store")) }
+        try await waitForRelease()
+    }
 }
 
 private struct Left: Equatable, CustomStringConvertible {
@@ -198,7 +313,9 @@ private final class Page {
         let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
         seed.insert(target)
         for _ in 0..<measurements {
-            target.measurements.append(TargetMeasurement(latency: 4, isReachable: true))
+            let measurement = TargetMeasurement(latency: 4, isReachable: true)
+            measurement.target = target
+            seed.insert(measurement)
         }
         for _ in 0..<unattached {
             seed.insert(TargetMeasurement(latency: 4, isReachable: true))
@@ -227,7 +344,7 @@ private final class Page {
     /// Silences the checks, then stops monitoring and waits for its tasks. Not stopped when the sessions'
     /// table is gone: saving the stop would take the test host down, and the store then stays held.
     func close() async {
-        stub.silenced.withLock { $0 = true }
+        silenceChecks()
         if (try? ModelContext(container).fetchCount(FetchDescriptor<SessionRecord>())) != nil {
             await session.stopMonitoringAndWait()
         }
@@ -241,6 +358,10 @@ private final class Page {
 
     var keptOutsideTheStore: [String] {
         Self.keys.filter { UserDefaults(suiteName: suite)?.object(forKey: $0) != nil }
+    }
+
+    func silenceChecks() {
+        stub.silenced.withLock { $0 = true }
     }
 
     func startMonitoring() async throws {

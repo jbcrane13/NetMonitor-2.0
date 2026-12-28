@@ -4,7 +4,7 @@
 
 NetMonitor uses two persistence strategies depending on the platform:
 
-- **macOS:** SwiftData with a versioned schema (`SchemaV1`) and `ModelContainer`
+- **macOS:** SwiftData with a versioned schema and `ModelContainer`
 - **iOS:** `UserDefaults` via `AppSettings` + SwiftData for structured data (targets, devices, measurements)
 
 Both platforms share the `@Model` types defined in `NetMonitorCore/Models/`.
@@ -26,13 +26,13 @@ All `@Model` types live in `Packages/NetMonitorCore/Sources/NetMonitorCore/Model
 
 ### Relationships
 
-- `NetworkTarget` → `TargetMeasurement` (one-to-many, cascade delete)
+- `TargetMeasurement.target` optionally points to its `NetworkTarget`. The target has no inverse list. Query measurements by target when reading history, and delete the readings before deleting their target.
 
 ### Schema Versioning (macOS)
 
-`SchemaV1` in `NetMonitor-macOS/App/SchemaV1.swift` registers: `NetworkTarget`, `TargetMeasurement`, `LocalDevice`, `SessionRecord`.
+`SchemaV5` in `NetMonitor-macOS/App/SchemaV5.swift` registers the live `NetworkTarget`, `TargetMeasurement`, `LocalDevice`, `SessionRecord` and `ConnectivityRecord` models. The lightweight V4 → V5 migration removes the target's list and preserves the reading's link.
 
-To add a new model version, create `SchemaV2` conforming to `VersionedSchema` and update the `MigrationPlan`.
+Keep V1 through V4 frozen. For future model changes, freeze V5, add the next schema and update `NetMonitorMigrationPlan`.
 
 ### Concurrency Notes
 
