@@ -185,6 +185,8 @@ private final class Page {
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
 
     init(in folder: URL, measurements: Int, unattached: Int) throws {
+        // Clear empties the app's health history: go no further unless that is the test host's throwaway file.
+        try #require(HistoryFileLocation.current.directory.lastPathComponent == "netmonitor-history-\(getpid())")
         self.folder = folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let launch = try MacPersistence.makeOutcome(storeURL: folder.appending(path: "rows.store"), inMemory: false)
@@ -213,8 +215,6 @@ private final class Page {
         for key in Self.keys {
             defaults.set(Data(), forKey: key)
         }
-        // In a test host the app's health history is a throwaway file, not the user's.
-        #expect(HistoryFileLocation.current.fileURL(named: HealthScoreHistoryStore.fileName).path.contains("netmonitor-history-"))
         #expect(try left() == Left(targets: 1, measurements: measurements + unattached, devices: 1, sessions: 1, connectivity: 1))
 
         // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.

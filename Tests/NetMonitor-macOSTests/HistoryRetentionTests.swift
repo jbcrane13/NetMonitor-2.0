@@ -85,6 +85,8 @@ struct HistoryRetentionTests {
 
     /// Stop cancels the hourly prune timer. That must end it, not make it prune at once (#952).
     @Test func stoppingMonitoringPrunesNothing() async throws {
+        // This writes to and prunes the app's own history: go no further unless it is the test host's throwaway one.
+        try #require(HistoryFileLocation.current.directory.lastPathComponent == "netmonitor-history-\(getpid())")
         let (container, context) = try makeContext()
         _ = container
         let suite = RetentionSuite("1 day")
@@ -94,7 +96,7 @@ struct HistoryRetentionTests {
         context.insert(target)
         target.measurements.append(TargetMeasurement(timestamp: long, latency: 4, isReachable: true))
         try context.save()
-        // The timer prunes the app's own event log, which in a test host is a throwaway file.
+        // The timer prunes the app's own event log.
         let event = NetworkEvent(type: .deviceJoined, timestamp: long, title: "old")
         NetworkEventService.shared.log(event)
         defer { NetworkEventService.shared.removeEvents(olderThan: long.addingTimeInterval(1)) }
