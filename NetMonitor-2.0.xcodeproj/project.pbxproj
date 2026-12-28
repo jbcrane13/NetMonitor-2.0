@@ -622,6 +622,7 @@
 		D0142FDFCF63B765539D0BC8 /* PortScannerToolUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0BA4AA6C232366DE68B823 /* PortScannerToolUITests.swift */; };
 		D0CD37E8D9B698772C9ED7FA /* ProDeviceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E860F3EF10679F1668E178B /* ProDeviceDetailView.swift */; };
 		D0CD7E066BB02AB78B324A5A /* ToolInsightCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB9AE453537025DE64BFBE66 /* ToolInsightCard.swift */; };
+		D11A7B3506D2F094CB862865 /* ProDeviceCurrentInterfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7F0EAD4979489238989B860 /* ProDeviceCurrentInterfaceTests.swift */; };
 		D13ABFDCE48E051B7CA66A78 /* SchemaMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 057A2F1A0BE17FBA00B4E2DB /* SchemaMigrationTests.swift */; };
 		D17CB2AACF029D603F8B3375 /* NetMonitorCore in Frameworks */ = {isa = PBXBuildFile; productRef = 14829B830C3C5DDA15673A6B /* NetMonitorCore */; };
 		D17FD203649162CA505DD0F6 /* ModemLightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D80D32905A7557CF4F166B3A /* ModemLightsView.swift */; };
@@ -1331,6 +1332,7 @@
 		A6F737D983B89B3802126C0F /* HeatmapSurveyAutosaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeatmapSurveyAutosaveTests.swift; sourceTree = "<group>"; };
 		A7191F3156FFC451BBDAA904 /* DefaultTargetsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DefaultTargetsProvider.swift; sourceTree = "<group>"; };
 		A76DD42C0ACB3B6EC149A66C /* WiFiHeatmapViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiHeatmapViewModel.swift; sourceTree = "<group>"; };
+		A7F0EAD4979489238989B860 /* ProDeviceCurrentInterfaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProDeviceCurrentInterfaceTests.swift; sourceTree = "<group>"; };
 		A8B4635DD799E78E2C32767D /* WiFiHeatmapViewModelSaveLoadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiHeatmapViewModelSaveLoadTests.swift; sourceTree = "<group>"; };
 		A8B8513299797FF31C370525 /* PhoneInsight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInsight.swift; sourceTree = "<group>"; };
 		A93FCD8E5A7FA84E3E062053 /* RoomPlanScanViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomPlanScanViewController.swift; sourceTree = "<group>"; };
@@ -2751,6 +2753,7 @@
 				7B3A1C0B35DB6AAB7B866EFB /* PortForwardsToolRegistrationTests.swift */,
 				E31E1D61A8E01D927E26DC89 /* PortProbeTests.swift */,
 				B0BC4A7335A7D1D27798D9F3 /* PortScannerServiceTests.swift */,
+				A7F0EAD4979489238989B860 /* ProDeviceCurrentInterfaceTests.swift */,
 				48DDBD2D505CD1D7473C17C5 /* QuickPortScanPhasePortsTests.swift */,
 				0C028C04A032C65C9BD35913 /* ReviewPromptHookTests.swift */,
 				65FF4EA49259E82CDB270ACF /* RuleDeleteLinkTests.swift */,
@@ -3790,6 +3793,7 @@
 				62890D4885B0E8AB374CD402 /* PortForwardsToolRegistrationTests.swift in Sources */,
 				4985714427A926DBE3F6E1CF /* PortProbeTests.swift in Sources */,
 				E63FE18D8F03B57C7109BEA3 /* PortScannerServiceTests.swift in Sources */,
+				D11A7B3506D2F094CB862865 /* ProDeviceCurrentInterfaceTests.swift in Sources */,
 				B739BF4CA46131A72AF6B8EF /* QuickPortScanPhasePortsTests.swift in Sources */,
 				9068EA8E55B070B48B51D183 /* ReviewPromptHookTests.swift in Sources */,
 				E91B89EA866EFBDE75E9B686 /* RuleDeleteLinkTests.swift in Sources */,
