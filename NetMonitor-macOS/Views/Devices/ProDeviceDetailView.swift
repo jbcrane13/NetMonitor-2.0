@@ -294,11 +294,11 @@ private extension ProDeviceDetailView {
 
     var latencyCluster: some View {
         // Only while the interface they were measured on is still the current one (#888).
-        let latencyHistory = latencyRow == projection.current.id ? self.latencyHistory : []
+        let shownSamples = latencyRow == projection.current.id ? latencyHistory : []
         let currentLatency = presence.currentLatency(projection)
-        let minLatency = latencyHistory.min()
-        let maxLatency = latencyHistory.max()
-        let avgLatency = latencyHistory.isEmpty ? nil : latencyHistory.reduce(0, +) / Double(latencyHistory.count)
+        let minLatency = shownSamples.min()
+        let maxLatency = shownSamples.max()
+        let avgLatency = shownSamples.isEmpty ? nil : shownSamples.reduce(0, +) / Double(shownSamples.count)
 
         return HStack(spacing: 16) {
             latencyStatItem(title: "CUR", value: currentLatency.map(latencyText) ?? "—")

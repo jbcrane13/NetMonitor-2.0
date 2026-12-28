@@ -56,6 +56,36 @@ struct ProDeviceCurrentInterfaceTests {
         try fixture.save("888-latency")
     }
 
+    /// The samples belong to the interface the ping went to, not to the one current when it returns.
+    @Test func aPingThatReturnsAfterAnotherInterfaceTookOverIsNotShownForIt() async throws {
+        let ping = HeldPing()
+        let fixture = try Fixture(beforeThePingReturns: { await ping.hold() })
+        defer {
+            ping.release()
+            fixture.close()
+        }
+        let pinged = try #require(fixture.current)
+        try await HostedWindow.waitUntil("the current interface's ping is under way") { ping.isHeld }
+
+        fixture.primary.lastSeen = Date().addingTimeInterval(1)
+        try fixture.container.mainContext.save()
+        try await HostedWindow.waitUntil("the page shows the other interface") { fixture.value(beside: "IP Address") == "192.0.2.40" }
+        ping.release()
+        try await HostedWindow.waitUntil("the pinged interface's row has the result") { pinged.lastLatency == 20 }
+
+        #expect(fixture.value(under: "MIN") == "—")
+        #expect(fixture.value(under: "MAX") == "—")
+        #expect(fixture.value(under: "AVG") == "—")
+
+        // Back to the pinged interface: its samples are there to show.
+        pinged.lastSeen = Date().addingTimeInterval(2)
+        try fixture.container.mainContext.save()
+        try await HostedWindow.waitUntil("the page shows the pinged interface") { fixture.value(beside: "IP Address") == "192.0.2.41" }
+        #expect(fixture.value(under: "MIN") == "10 ms")
+        #expect(fixture.value(under: "MAX") == "30 ms")
+        #expect(fixture.value(under: "AVG") == "20 ms")
+    }
+
     @Test func aSingleInterfaceShowsItsOwn() async throws {
         let fixture = try Fixture(grouped: false)
         defer { fixture.close() }
@@ -74,10 +104,15 @@ struct ProDeviceCurrentInterfaceTests {
 private final class Fixture {
     let container: ModelContainer
     let primary: LocalDevice
+    /// The grouped device's other interface, current as the page opens.
+    private(set) var current: LocalDevice?
     private let page = HostedWindow()
     private let shownIP: String
 
-    init(grouped: Bool = true, adjust: (LocalDevice) -> Void = { _ in }) throws {
+    init(
+        grouped: Bool = true, adjust: (LocalDevice) -> Void = { _ in },
+        beforeThePingReturns: @escaping @MainActor () async -> Void = {}
+    ) throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "ProCurrent-\(UUID().uuidString).store")
         container = try MacPersistence.makeOutcome(storeURL: url, inMemory: true).store
         HostedPageStores.keep(container)
@@ -101,6 +136,7 @@ private final class Fixture {
                 member.groupPrimaryID = primary.id
             }
             container.mainContext.insert(current)
+            self.current = current
         }
         shownIP = grouped ? "192.0.2.41" : "192.0.2.40"
         try container.mainContext.save()
@@ -108,7 +144,8 @@ private final class Fixture {
         HostedWindow.readTextAsAccessibility(true)
         var view = ProDeviceDetailView(device: primary, makeBonjourScanner: { QuietBrowser() })
         view.measureLatency = { _ in
-            ShellPingResult(transmitted: 3, received: 3, packetLoss: 0, minLatency: 10, avgLatency: 20, maxLatency: 30, stddevLatency: 1)
+            await beforeThePingReturns()
+            return ShellPingResult(transmitted: 3, received: 3, packetLoss: 0, minLatency: 10, avgLatency: 20, maxLatency: 30, stddevLatency: 1)
         }
         view.lookupHostname = { _ in nil }
         view.lookupMaker = { _ in nil }
@@ -186,6 +223,25 @@ private final class Fixture {
             queue += (object as? NSView)?.subviews ?? []
         }
         return found
+    }
+}
+
+/// Holds the page's ping until the test lets it return.
+@MainActor
+private final class HeldPing {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    var isHeld: Bool { waiter != nil }
+
+    func hold() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
     }
 }
 
