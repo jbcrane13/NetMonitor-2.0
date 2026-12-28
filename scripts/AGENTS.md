@@ -13,7 +13,7 @@ Build and utility scripts for the project. Contains code coverage collection and
 | `accessibility/` | `audit-identifiers.py` static accessibility-identifier audit and guard (`--check`), with `allowlist.txt` exceptions |
 | `mac-ui/` | Window guard for Mac UI tests: `with-unlocked-console.sh` runs one test command while no window is in the way, `test-window-guard.sh` checks the guard with real windows |
 | `hooks/` | Git hook installer (`install-hooks.sh`) — points `core.hooksPath` at `.githooks/` |
-| `ci/` | Tool installers for GitHub Actions: `install-swiftformat.sh` installs the pinned SwiftFormat release binary and checks its SHA-256 |
+| `ci/` | CI helpers: `affected-areas.sh <base> <head>` prints the test areas a diff needs, `check-test-log.sh <log>` fails on a failed run or a hidden crash (tests for both and the coverage gate: `test_ci_scripts.py`), `install-swiftformat.sh` installs the pinned SwiftFormat release binary and checks its SHA-256 |
 
 ## For AI Agents
 

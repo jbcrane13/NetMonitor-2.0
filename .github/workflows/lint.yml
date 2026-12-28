@@ -60,7 +60,8 @@ jobs:
 
   ci-scripts:
     name: CI scripts
-    runs-on: ubuntu-latest
+    # macOS for its bash 3.2 and BSD tools: the scripts run there in the test jobs and locally.
+    runs-on: macos-15
     timeout-minutes: 5
 
     steps:

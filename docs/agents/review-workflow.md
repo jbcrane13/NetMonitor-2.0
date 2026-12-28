@@ -2,7 +2,7 @@
 
 Use this to review and merge a pull request in NetMonitor-2.0. GitHub Actions is green on `main`, so a red check is news. It proves:
 
-- SwiftLint, SwiftFormat and the accessibility audit pass.
+- There is no new SwiftLint violation against the baseline (`.swiftlint_baseline.json`), and SwiftFormat and the accessibility audit pass.
 - The unit suites of every area the change can affect pass on macOS 26 with Xcode 26.6, with no hidden crash and with coverage above the minimums. A push to `main` runs all three areas.
 - The UI-test target of each app it tests compiles. CI runs no UI test, and nothing on macOS 27.
 
@@ -42,7 +42,7 @@ Use `pocock-github-workflow:pocock-code-review`. Start **two independent reviewe
 The lead reads both reports, makes each call, and sends one consolidated fix list to the worker.
 
 **Codex review:**
-- **`/codex:review`** is the per-PR Codex layer. The lead runs it on the head pinned in step 1, and again on each new head after fixes: `~/.claude/scripts/codex-review.sh review <worktree> --base origin/main`. A worker can't run the slash command itself. It takes no brief and reviews the diff as is; its findings are handled like any other review thread.
+- **`/codex:review`** is the per-PR Codex layer. The lead runs it on the head pinned in step 1, and again on each new head after fixes, except that a small late change (step 3) is reviewed only from the reviewed head: `~/.claude/scripts/codex-review.sh review <worktree> --base origin/main`. A worker can't run the slash command itself. It takes no brief and reviews the diff as is; its findings are handled like any other review thread.
 - **`/codex:adversarial-review`** is run on demand when a PR carries risk: concurrency, data integrity or migration, privacy or security, the companion protocol, or model output that the user sees as fact. The lead runs `~/.claude/scripts/codex-review.sh adversarial-review <worktree> --base origin/main "<brief>"`.
   - It accepts a text brief and needs one. Give it the PR's intent, Blake's recorded decisions, the accepted deviations and the risk areas to attack, the same context the spec reviewer gets.
 - **The `codex-review` gate is not a per-PR review.** It is a Claude Code Stop hook that reviews each turn's edits when the turn stops, and it must be active in every worktree. `scripts/setup-worktree.sh` enables it through `~/.claude/scripts/enable-review-gate.sh` and prints the hook's `state.json` path. A new worktree isn't ready for work until that line appears.
@@ -57,13 +57,15 @@ When the fixes land, give a verification reviewer the item-by-item fix list agai
 
 **Small late change (trial, approved by Blake on 2026-12-28, #1005).** For this repo, this narrows the general "a new push means re-running the layers" rule. It applies when the new head differs from the reviewed head in a way that meets all of these:
 
+- the reviewed head is an ancestor of the new head (`git merge-base --is-ancestor <reviewed-head> <new-head>`); a rebase or any other rewritten history gets the full round;
 - it changes only files the review already covered;
-- it stays inside one area, by `scripts/ci/affected-areas.sh <reviewed-head> <new-head>`;
-- it doesn't touch saved data (SwiftData models or schema), pairing (`CompanionAuth/`), the companion protocol, or anything sent off the device.
+- it changes at most one area, by `scripts/ci/affected-areas.sh <reviewed-head> <new-head>`;
+- it doesn't touch saved data (SwiftData models or schema), pairing (`CompanionAuth/`), the companion protocol, or anything sent off the device;
+- it wouldn't call for `/codex:adversarial-review`: concurrency, data integrity, privacy or security, or model output shown as fact.
 
-The lead then does three things instead of the full round:
+The lead then does this instead of the full round:
 
-1. Rerun that area's unit suite locally.
+1. Rerun locally that area's unit suite (with no area there is none to rerun), any user-flow test the change touches or whose screen it changes, and strict lint on the changed files.
 2. Run `/codex:review` on `reviewed-head..new-head`: `~/.claude/scripts/codex-review.sh review <worktree> --base <reviewed-head>`.
 3. Check the fix list.
 
@@ -73,15 +75,15 @@ Done when: every item is confirmed or sent back.
 
 ## 4. Gates on the PR's final code
 
-**Trial, approved by Blake on 2026-12-28 (#1005):** CI is the full-suite gate, and the lead no longer repeats every suite locally. For this repo, this narrows the general "a new push means re-running the layers" rule: CI reruns the suites on each new head.
+**Trial, approved by Blake on 2026-12-28 (#1005):** CI is the full-suite gate, and the lead no longer repeats every suite locally. For this repo, this narrows the general "a new push means re-running the layers" rule for the test gate only: CI reruns the suites on each new head. The review layers still rerun on each new head, except under the small late change (step 3).
 
-List the areas the PR's whole diff needs. CI uses the same script:
+List the areas the PR's whole diff needs, with the hashes pinned in step 1. CI uses the same script:
 
 ```bash
-git fetch origin && scripts/ci/affected-areas.sh origin/main HEAD
+scripts/ci/affected-areas.sh <base> <head>
 ```
 
-**In CI:** the `Tests (ios)`, `Tests (macos)` and `Tests (packages)` jobs of Coverage Gates pass on the PR head, for each area the script marks `true`. If a job couldn't run for an outside reason, run that area's suite locally on that head and record the result.
+**In CI:** the `Tests (ios)`, `Tests (macos)` and `Tests (packages)` jobs of Coverage Gates pass on the PR head, for each area the script marks `true`. If a job couldn't run for an outside reason, run `scripts/coverage/collect-and-gate.sh <area>` locally on the pinned head and record the result. It runs the tests, checks the coverage minimums and builds the UI-test target, which a plain test run doesn't.
 
 **Locally,** the lead runs:
 
@@ -102,7 +104,7 @@ Done when: every gate passes on the PR head being merged, in CI and locally.
 
 ## 5. CI and threads
 
-- **CI:** each failing check fails the same way on `main`, and none of its findings is in a file the PR changes. An infrastructure failure, such as a runner that couldn't reach GitHub, is rerun.
+- **CI:** each failing check fails the same way on `main`, and none of its findings is in a file the PR changes. This doesn't apply to the Tests jobs of Coverage Gates: they must pass on the PR head (step 4). An infrastructure failure, such as a runner that couldn't reach GitHub, is rerun.
 - **Threads:** every review thread is answered and resolved.
 
 Only one writer pushes to a PR branch at a time. Pause the PR comment agent (`launchctl bootout gui/$(id -u)/com.blake.netmonitor-pr-agent`) while a worker owns the branch, and re-enable it afterwards. Workers fetch and rebase on their own remote branch before pushing, and force-push only with `--force-with-lease=<branch>:<sha>` after a rebase.

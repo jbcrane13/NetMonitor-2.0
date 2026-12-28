@@ -1,6 +1,7 @@
 """Tests for the CI scripts, on real git repos and files. Run: python3 -m unittest scripts/ci/test_ci_scripts.py"""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,9 @@ from pathlib import Path
 CI = Path(__file__).resolve().parent
 GATE = CI.parent / "coverage" / "collect-and-gate.sh"
 NONE, ALL = set(), {"ios", "macos", "packages"}
+# Denies every file write, so a here-string can't make its temporary file.
+NO_WRITES = ["sandbox-exec", "-p", '(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null"))']
+needs_sandbox = unittest.skipUnless(shutil.which("sandbox-exec"), "needs macOS sandbox-exec")
 
 
 class TempDir(unittest.TestCase):
@@ -16,6 +20,14 @@ class TempDir(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+
+    def stub(self, name, body):
+        """Puts a fake command first on PATH; returns the environment to run with."""
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / name).write_text("#!/bin/bash\n" + body)
+        (bin_dir / name).chmod(0o755)
+        return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
 
 class AffectedAreas(TempDir):
@@ -61,8 +73,6 @@ class AffectedAreas(TempDir):
             "Packages/NetworkScanKit/Sources/NetworkScanKit/A.swift": ALL,
             "Packages/NetMonitorCore/Tests/NetMonitorCoreTests/Helpers/MockInsightService.swift": ALL,
             "Packages/NetMonitorCore/Package.resolved": ALL,
-            "Packages/NetMonitorCore/Sources/NetMonitorCore/Resources/Licenses/A.md": ALL,
-            "Packages/NetMonitorCore/Tests/NetMonitorCoreTests/TestFixtures/A.md": ALL,
             "Shared/UITest/A.swift": ALL,
             "Tests/Shared/A.swift": ALL,
             "project.yml": ALL,
@@ -71,8 +81,14 @@ class AffectedAreas(TempDir):
             "scripts/coverage/collect-and-gate.sh": ALL,
             "scripts/ci/affected-areas.sh": ALL,
             "README.md": NONE,
-            "NetMonitor-iOS/Views/AGENTS.md": NONE,
-            "Packages/NetMonitorCore/AGENTS.md": NONE,
+            "scripts/coverage/AGENTS.md": NONE,
+            ".github/workflows/AGENTS.md": NONE,
+            "NetMonitor-iOS/Views/AGENTS.md": {"ios"},
+            "NetMonitor-macOS/Views/AGENTS.md": {"macos"},
+            "Packages/NetMonitorCore/AGENTS.md": ALL,
+            "Shared/A.md": ALL,
+            "Tests/A.md": ALL,
+            "NetMonitor-2.0.xcodeproj/project.pbxproj": ALL,
             "docs/mockups/a.html": NONE,
             "scripts/ax/driver.swift": NONE,
             "scripts/setup-worktree.sh": NONE,
@@ -98,6 +114,12 @@ class AffectedAreas(TempDir):
         self.git("rm", "-q", "NetMonitor-macOS/A.swift")
         self.git("commit", "-q", "-m", "delete")
         self.assertEqual(self.areas(before), {"macos"})
+
+    def test_deleting_the_markdown_the_widget_bundles_needs_ios(self):
+        before = self.commit("NetMonitor-iOS/Widget/AGENTS.md")
+        self.git("rm", "-q", "NetMonitor-iOS/Widget/AGENTS.md")
+        self.git("commit", "-q", "-m", "delete")
+        self.assertEqual(self.areas(before), {"ios"})
 
     def test_a_move_counts_both_ends(self):
         before = self.commit("NetMonitor-iOS/A.swift")
@@ -127,6 +149,18 @@ class AffectedAreas(TempDir):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
+    def test_a_diff_that_stops_partway_fails_and_prints_no_areas(self):
+        env = self.stub("git", "echo README.md; exit 1\n")
+        result = subprocess.run([CI / "affected-areas.sh", "a", "b"], cwd=self.dir, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    @needs_sandbox
+    def test_no_temporary_files_are_needed(self):
+        self.commit("NetMonitor-iOS/A.swift")
+        result = subprocess.run([*NO_WRITES, CI / "affected-areas.sh", self.base, "HEAD"], cwd=self.dir, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, "ios=true\nmacos=false\npackages=false\n"), result.stderr)
+
 
 class TestLog(TempDir):
     PASSED = "✔ Test run with 1426 tests in 195 suites passed after 470.326 seconds.\n"
@@ -144,9 +178,13 @@ class TestLog(TempDir):
         self.assertEqual(result.returncode, 1)
         self.assertIn("a suite crashed", result.stdout)
 
-    def test_a_swift_trap_fails_with_or_without_a_message(self):
-        for trap in ("A/B.swift:12: Fatal error: Index out of range\n", "A/B.swift:12: Fatal error\n"):
-            self.assertEqual(self.check(trap + self.PASSED).returncode, 1, trap)
+    def test_each_swift_trap_fails(self):
+        # As Swift prints them: with a message, and without one (a bare fatalError(), precondition or assert).
+        for trap in ("Fatal error: Index out of range", "Fatal error", "Precondition failed: count", "Precondition failed",
+                     "Assertion failed: count", "Assertion failed"):
+            result = self.check(f"A/B.swift:12: {trap}\n" + self.PASSED)
+            self.assertEqual(result.returncode, 1, trap)
+            self.assertIn("a suite crashed", result.stdout, trap)
 
     def test_no_test_run_line_fails(self):
         self.assertEqual(self.check("** TEST SUCCEEDED **\n").returncode, 1)
@@ -164,6 +202,36 @@ class TestLog(TempDir):
         core_data = "CoreData: error: (26) Fatal error.  The database at /tmp/devices.store is corrupted.  SQLite error code:26\n"
         self.assertEqual(self.check(core_data + self.PASSED).returncode, 0)
         self.assertEqual(self.check(core_data.strip() + " A.swift:1: Fatal error: nil\n" + self.PASSED).returncode, 1)
+
+    def test_a_failed_run_fails(self):
+        for line in ("✘ Test run with 1659 tests in 249 suites failed after 292.865 seconds with 1 issue.\n",
+                     self.PASSED + "** TEST FAILED **\n"):
+            result = self.check(line)
+            self.assertEqual(result.returncode, 1, line)
+            self.assertIn("the test run failed", result.stdout)
+
+    def test_a_known_issue_passes(self):
+        line = "━ Test run with 3117 tests in 373 suites passed after 158.038 seconds with 1 known issue.\n"
+        self.assertEqual(self.check(line).returncode, 0)
+
+    def test_an_unreadable_log_fails(self):
+        self.assertNotEqual(subprocess.run([CI / "check-test-log.sh", self.dir / "none.log"], capture_output=True).returncode, 0)
+
+    def test_a_scan_that_errors_fails(self):
+        log = self.dir / "a.log"
+        log.write_text(self.PASSED)
+        # Only the crash scan errors, after the run line was found.
+        env = self.stub("grep", 'case "$*" in *Restarting*) exit 2 ;; esac\nexec /usr/bin/grep "$@"\n')
+        result = subprocess.run([CI / "check-test-log.sh", log], env=env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    @needs_sandbox
+    def test_no_temporary_files_are_needed(self):
+        for text, expected in ((self.PASSED, 0), ("A.swift:1: Fatal error: nil\n" + self.PASSED, 1)):
+            log = self.dir / "a.log"
+            log.write_text(text)
+            result = subprocess.run([*NO_WRITES, CI / "check-test-log.sh", log], capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
 
 
 class CoverageGate(TempDir):
@@ -210,6 +278,59 @@ class CoverageGate(TempDir):
     def test_missing_coverage_and_unknown_areas_fail(self):
         self.assertEqual(self.gate("macos").returncode, 1)
         self.assertEqual(self.gate("watch").returncode, 2)
+
+
+class CoverageGateRuns(TempDir):
+    """The gate with stub test commands. Coverage is always high, so only the run can fail it."""
+
+    AREAS = {"NetMonitor-iOS": "ios", "NetMonitor-macOS": "macos", "NetMonitorCore": "packages", "NetworkScanKit": "packages"}
+    APPS = ("NetMonitor-iOS", "NetMonitor-macOS")
+
+    def setUp(self):
+        super().setUp()
+        apps = [{"name": f"{app}.app", "coveredLines": 90, "executableLines": 100} for app in self.APPS]
+        (self.dir / "xccov.json").write_text(json.dumps({"targets": apps}))
+        (self.dir / "llvm.json").write_text(json.dumps({"data": [{"totals": {"lines": {"percent": 90}}}]}))
+        for name in self.AREAS:
+            self.run_of(name)
+        finish = f'cat "{self.dir}/$name.txt"; exit "$(cat "{self.dir}/$name.exit")"\n'
+        self.stub("xcodebuild", 'while [[ "$1" != -scheme ]]; do shift; done\nname="$2"\n' + finish)
+        self.stub("xcrun", f'cat "{self.dir}/xccov.json"\n')
+        self.env = self.stub("swift", f'if [[ "$*" == *--show-codecov-path* ]]; then echo "{self.dir}/llvm.json"; exit; fi\n'
+                                      'name="$(basename "$PWD")"\n' + finish)
+
+    def run_of(self, name, log=TestLog.PASSED, status=0):
+        (self.dir / f"{name}.txt").write_text(log)
+        (self.dir / f"{name}.exit").write_text(str(status))
+
+    def gate(self, area):
+        env = {k: v for k, v in self.env.items() if not k.startswith("SKIP_")}
+        return subprocess.run([GATE, area], env={**env, "BUILD_DIR": str(self.dir / "out")}, capture_output=True, text=True)
+
+    def assert_fails(self, names, log, status, message=""):
+        for name in names:
+            self.run_of(name, log, status)
+            result = self.gate(self.AREAS[name])
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn(message, result.stdout, name)
+            self.run_of(name)
+
+    def test_clean_runs_pass(self):
+        for area in ALL:
+            result = self.gate(area)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_failing_test_command_fails(self):
+        self.assert_fails(self.AREAS, TestLog.PASSED, 1)
+
+    def test_a_hidden_restart_fails(self):
+        self.assert_fails(self.AREAS, "Restarting after unexpected exit, crash, or test timeout\n" + TestLog.PASSED, 0, "a suite crashed")
+
+    def test_a_hidden_trap_fails(self):
+        self.assert_fails(self.AREAS, "A.swift:1: Fatal error: nil\n" + TestLog.PASSED, 0, "a suite crashed")
+
+    def test_a_run_that_never_finished_fails(self):
+        self.assert_fails(self.AREAS, "** TEST SUCCEEDED **\n", 0, "no 'Test run with' line")
 
 
 if __name__ == "__main__":
