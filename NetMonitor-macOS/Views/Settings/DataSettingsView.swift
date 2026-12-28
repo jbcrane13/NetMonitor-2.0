@@ -15,11 +15,15 @@ struct DataSettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(DeviceDiscoveryCoordinator.self) private var deviceDiscovery: DeviceDiscoveryCoordinator?
     @Environment(AlertRuleStore.self) private var ruleStore: AlertRuleStore?
+    @Environment(MonitoringSession.self) private var monitoringSession: MonitoringSession?
     @AppStorage(HistoryRetention.key) private var historyRetention = HistoryRetention.default.rawValue
 
     @State private var showClearConfirmation = false
+    @State private var clearFailed = false
     @Bindable var status = DataExportStatus.shared
     var storeIsDegraded = NetMonitorApp.storeIsDegraded
+    /// Where Clear forgets what is kept outside the store; a test gives its own.
+    var defaults: UserDefaults = .standard
     /// Runs the save panel; a test answers for it.
     var chooseSaveURL: @MainActor (NSSavePanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
     var writeExport: @MainActor (ModelContainer, URL) async throws -> Void = { try await DataExporter.export($0, to: $1) }
@@ -73,6 +77,9 @@ struct DataSettingsView: View {
         .alert("Couldn't Export the Data", isPresented: $status.failed) {} message: {
             Text("No file was saved.")
         }
+        .alert("Couldn't Clear All Data", isPresented: $clearFailed) {} message: {
+            Text("The clear did not finish.")
+        }
         .alert("Clear All Data?", isPresented: $showClearConfirmation) {
             Button("Cancel", role: .cancel) {}
                 .accessibilityIdentifier("settings_button_cancelClearData")
@@ -115,23 +122,28 @@ struct DataSettingsView: View {
         guard !status.isRunning else { return }
         // A suggestion pass must not write to the rows deleted below (#449).
         deviceDiscovery?.cancelSuggestions()
+        // No check may run or record while its target is deleted (#952).
+        monitoringSession?.stopMonitoring()
         do {
-            try modelContext.delete(model: TargetMeasurement.self)
+            // Targets first: the store deletes their measurements with them. The other way round, it refuses (#952).
             try modelContext.delete(model: NetworkTarget.self)
+            ruleStore?.unlinkAllTargets() // The deleted targets' device links go with them (#450).
+            try modelContext.delete(model: TargetMeasurement.self)
             // Device rows are deleted only through the group writer (#594).
             try DeviceGroupWriter(context: modelContext).deleteAll()
             try modelContext.delete(model: SessionRecord.self)
             try modelContext.save()
-            // The deleted targets' device links go with them (#450).
-            ruleStore?.unlinkAllTargets()
             // Forget remembered devices too, so change detection starts a fresh baseline (#393).
-            LegacyDeviceChangeRegistry.clear()
-            ScanHistory().clearAll()
-            DeviceSuggestionStore().clearAll()
+            LegacyDeviceChangeRegistry.clear(defaults: defaults)
+            ScanHistory(defaults: defaults).clearAll()
+            DeviceSuggestionStore(defaults: defaults).clearAll()
             HealthScoreHistoryStore.shared.clearAll()
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
+            clearFailed = true
         }
+        // Also after a failure, which can leave the targets deleted: their results must not be read.
+        monitoringSession?.forgetResults()
     }
 }
 

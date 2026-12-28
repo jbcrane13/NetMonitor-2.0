@@ -1,0 +1,317 @@
+import AppKit
+import NetMonitorCore
+import os
+import SwiftData
+import SwiftUI
+import Testing
+@testable import NetMonitor_macOS
+
+/// Settings > Data > "Clear All Data…" on a saved store (#952): the real page, its real button and
+/// dialog, the app's schema in a file in a temporary folder.
+@Suite("Clear All Data on a saved store (#952)", .serialized)
+@MainActor
+struct ClearAllDataTests {
+    /// The control: with nothing measured, the same press empties the store.
+    @Test func clearEmptiesAStoreWithNoMeasurements() async throws {
+        try await withPage { page in
+            try await page.clear()
+            try await page.expectLeft(.cleared)
+        }
+    }
+
+    /// One measurement with its target and one with none; the connectivity history stays.
+    @Test func clearEmptiesAStoreWithMeasurements() async throws {
+        try await withPage(measurements: 1, unattached: 1) { page in
+            try await page.clear()
+            try await page.expectLeft(.cleared)
+            // What Clear forgets outside the store, it forgets where the page was told to.
+            #expect(page.keptOutsideTheStore.isEmpty)
+        }
+    }
+
+    @Test func clearStopsMonitoringAndForgetsItsResults() async throws {
+        try await withPage { page in
+            let session = page.session
+            try await page.startMonitoring()
+
+            try await page.clear()
+
+            try await page.expectLeft(.cleared)
+            #expect(!session.isMonitoring)
+            #expect(session.latestResults.isEmpty)
+            #expect(session.recentLatencies.isEmpty)
+        }
+    }
+
+    /// The devices' table is gone, so the clear fails after the targets have been deleted.
+    @Test func aFailedClearSaysSoAndForgetsItsResults() async throws {
+        try await withPage { page in
+            try await page.startMonitoring()
+            let target = try #require(ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).first).id
+            page.ruleStore.link(target: target, to: UUID())
+            try page.sql("DROP TABLE ZLOCALDEVICE")
+
+            try await page.clear()
+
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(page.hosted.dialogTexts.contains("The clear did not finish."))
+            #expect(try ModelContext(page.container).fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+            #expect(!page.session.isMonitoring)
+            #expect(page.session.latestResults.isEmpty)
+            #expect(page.session.recentLatencies.isEmpty)
+            #expect(page.ruleStore.device(forTarget: target) == nil, "the deleted target keeps its device link")
+            page.picture("clear-failed")
+        }
+    }
+
+    /// All of Clear runs on the main thread, so its longest hold is what the user sits through.
+    /// The limits catch a return to the row-by-row delete (#952); they aren't the acceptance numbers.
+    @Test(arguments: [(100_000, Duration.seconds(2)), (500_000, .seconds(6))])
+    func clearHoldsTheMainThreadWithinTheLimit(rows: Int, limit: Duration) async throws {
+        try await withPage(measurements: 1) { page in
+            try page.sql("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(rows - 1))
+            INSERT INTO ZTARGETMEASUREMENT (Z_PK, Z_ENT, Z_OPT, ZTARGET, ZISREACHABLE, ZTIMESTAMP, ZLATENCY, ZID)
+            SELECT m.Z_PK + n.i, m.Z_ENT, 1, m.ZTARGET, 1, n.i * 6.0, 4.5, randomblob(16) FROM n, ZTARGETMEASUREMENT m;
+            UPDATE Z_PRIMARYKEY SET Z_MAX = \(rows) WHERE Z_NAME = 'TargetMeasurement';
+            """)
+            try #require(try page.left().measurements == rows)
+
+            try await page.askToClear()
+            let heartbeat = Heartbeat()
+            defer { heartbeat.stop() }
+            // Not before the first timestamp is taken, or the hold could go unmeasured.
+            try await HostedWindow.waitUntil("the heartbeat is beating") { heartbeat.beats > 0 }
+            try page.confirmClear()
+            try await HostedWindow.waitUntil("the dialog is gone") { page.hosted.window.attachedSheet == nil }
+            try await page.expectLeft(.cleared)
+            // A beat after the clear, so that its hold is in `worst`.
+            let beats = heartbeat.beats
+            try await HostedWindow.waitUntil("another beat") { heartbeat.beats > beats }
+            let worst = heartbeat.worst
+
+            print("CLEAR \(rows) rows held the main thread \(worst)")
+            #expect(worst < limit)
+        }
+    }
+}
+
+/// Runs `body` on a page over a fresh store, then lets the page go before its folder is deleted.
+@MainActor
+private func withPage(measurements: Int = 0, unattached: Int = 0, _ body: (Page) async throws -> Void) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ClearAllDataTests-\(UUID().uuidString)")
+    weak var held: ModelContainer?
+    let result: Result<Void, any Error>
+    do {
+        let page = try Page(in: folder, measurements: measurements, unattached: unattached)
+        held = page.container
+        do {
+            try await body(page)
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        await page.close()
+    }
+    for _ in 0..<100 where held != nil {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    // A store deleted while it is open is reported by SQLite; one still held stays for the system to clear.
+    if held == nil {
+        try? FileManager.default.removeItem(at: folder)
+    } else {
+        print("KEPT \(folder.lastPathComponent)")
+    }
+    try result.get()
+}
+
+private struct Left: Equatable, CustomStringConvertible {
+    var targets = 0, measurements = 0, devices = 0, sessions = 0, connectivity = 0
+
+    /// Everything gone but the connectivity history, which Clear keeps.
+    static let cleared = Left(connectivity: 1)
+
+    var description: String {
+        "targets \(targets), measurements \(measurements), devices \(devices), sessions \(sessions), connectivity \(connectivity)"
+    }
+}
+
+/// The longest the main actor went between two 10 ms beats.
+@MainActor
+private final class Heartbeat {
+    private(set) var beats = 0
+    private(set) var worst = Duration.zero
+    private var task: Task<Void, Never>?
+
+    init() {
+        task = Task { [weak self] in
+            var last = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+                guard let self else { return }
+                worst = max(worst, ContinuousClock.now - last)
+                last = .now
+                beats += 1
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+    }
+}
+
+/// Answers every check until it is silenced; from then on no check ever returns.
+private actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
+    nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
+
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        if silenced.withLock({ $0 }) {
+            try await Task.sleep(for: .seconds(86_400))
+        }
+        return MeasurementResult(targetID: request.id, timestamp: Date(), latency: 4, isReachable: true, errorMessage: nil)
+    }
+}
+
+/// The real Data page over a seeded store, pressed the way an assistive client presses it.
+@MainActor
+private final class Page {
+    let hosted = HostedWindow()
+    let container: ModelContainer
+    /// Monitoring over the context the page deletes from, as in the app.
+    let session: MonitoringSession
+    let ruleStore: AlertRuleStore
+    private let folder: URL
+    private let stub = AnsweringService()
+    private let suite = "ClearAllDataTests-\(UUID().uuidString)"
+
+    init(in folder: URL, measurements: Int, unattached: Int) throws {
+        // Clear empties the app's health history: go no further unless that is the test host's throwaway file.
+        try #require(HistoryFileLocation.current.directory.lastPathComponent == "netmonitor-history-\(getpid())")
+        self.folder = folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let launch = try MacPersistence.makeOutcome(storeURL: folder.appending(path: "rows.store"), inMemory: false)
+        try #require(!launch.isDegraded)
+        container = launch.store
+
+        let seed = ModelContext(container)
+        let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
+        seed.insert(target)
+        for _ in 0..<measurements {
+            target.measurements.append(TargetMeasurement(latency: 4, isReachable: true))
+        }
+        for _ in 0..<unattached {
+            seed.insert(TargetMeasurement(latency: 4, isReachable: true))
+        }
+        seed.insert(LocalDevice(ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40"))
+        seed.insert(SessionRecord())
+        seed.insert(ConnectivityRecord(profileID: UUID(), isOnline: true))
+        try seed.save()
+
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        session = MonitoringSession(
+            modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
+        )
+        ruleStore = AlertRuleStore(defaults: defaults)
+        for key in Self.keys {
+            defaults.set(Data(), forKey: key)
+        }
+        #expect(try left() == Left(targets: 1, measurements: measurements + unattached, devices: 1, sessions: 1, connectivity: 1))
+
+        // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.
+        HostedWindow.readTextAsAccessibility(true)
+        let view = DataSettingsView(defaults: defaults).environment(session).environment(ruleStore)
+        hosted.show(view.modelContainer(container).defaultAppStorage(defaults))
+    }
+
+    /// Silences the checks, then stops monitoring and waits for its tasks. Not stopped when the sessions'
+    /// table is gone: saving the stop would take the test host down, and the store then stays held.
+    func close() async {
+        stub.silenced.withLock { $0 = true }
+        if (try? ModelContext(container).fetchCount(FetchDescriptor<SessionRecord>())) != nil {
+            await session.stopMonitoringAndWait()
+        }
+        HostedWindow.readTextAsAccessibility(false)
+        hosted.close()
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    /// The defaults Clear removes: scan history, suggestions and the old change registry.
+    private static let keys = [ScanHistory.storageKey, "netmonitor.deviceSuggestions", "deviceChangeRegistry", "scanScheduler_baseline"]
+
+    var keptOutsideTheStore: [String] {
+        Self.keys.filter { UserDefaults(suiteName: suite)?.object(forKey: $0) != nil }
+    }
+
+    func startMonitoring() async throws {
+        session.startMonitoring()
+        try await HostedWindow.waitUntil("a check has been recorded") { !session.recentLatencies.isEmpty }
+    }
+
+    /// Presses "Clear All Data…", then "Clear" in its question.
+    func clear() async throws {
+        try await askToClear()
+        try confirmClear()
+    }
+
+    func confirmClear() throws {
+        try #require(hosted.pressInDialog("Clear"))
+    }
+
+    func askToClear() async throws {
+        try await HostedWindow.waitUntil("the button is on screen") { hosted.element("settings_button_clearData") != nil }
+        let button = try #require(hosted.element("settings_button_clearData"))
+        // The action answers with a Bool, which `perform(_:)` can't return.
+        typealias Press = @convention(c) (NSObject, Selector) -> Bool
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        let action = try #require(button.method(for: selector))
+        _ = unsafeBitCast(action, to: Press.self)(button, selector)
+        try await HostedWindow.waitUntil("the question is up") { hosted.window.attachedSheet != nil }
+    }
+
+    func left() throws -> Left {
+        let context = ModelContext(container)
+        return try Left(
+            targets: context.fetchCount(FetchDescriptor<NetworkTarget>()),
+            measurements: context.fetchCount(FetchDescriptor<TargetMeasurement>()),
+            devices: context.fetchCount(FetchDescriptor<LocalDevice>()),
+            sessions: context.fetchCount(FetchDescriptor<SessionRecord>()),
+            connectivity: context.fetchCount(FetchDescriptor<ConnectivityRecord>())
+        )
+    }
+
+    /// Waits for the store to hold `expected`; a clear that fails leaves it as it was.
+    func expectLeft(_ expected: Left, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try left() != expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try left() == expected, sourceLocation: sourceLocation)
+    }
+
+    func sql(_ statements: String) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        process.arguments = [folder.appending(path: "rows.store").path, statements]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+
+    /// The dialog over this window, as a PNG in the test's temporary directory.
+    func picture(_ name: String) {
+        guard let frame = hosted.window.attachedSheet?.contentView?.superview,
+              let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+        else { return }
+        frame.cacheDisplay(in: frame.bounds, to: bitmap)
+        // A dialog draws no background of its own here, and its light text would vanish on white.
+        let backed = NSImage(size: frame.bounds.size, flipped: false) { rect in
+            NSColor(white: 0.15, alpha: 1).setFill()
+            rect.fill()
+            return bitmap.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try? backed.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])?.write(to: url)
+        print("PICTURE \(url.path)")
+    }
+}

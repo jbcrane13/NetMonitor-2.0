@@ -4,6 +4,14 @@ import SwiftData
 import Testing
 @testable import NetMonitor_macOS
 
+/// A check that never returns until it is cancelled.
+private actor PendingMonitorService: NetMonitor_macOS.NetworkMonitorService {
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        try await Task.sleep(for: .seconds(86_400))
+        throw CancellationError()
+    }
+}
+
 /// History retention on Mac covers measurements, stopped sessions and timeline events (#395).
 /// Each test reads its own defaults suite, so none shares global retention state.
 @Suite("History retention (macOS)")
@@ -73,6 +81,39 @@ struct HistoryRetentionTests {
         MonitoringSession(modelContext: context, defaults: suite.defaults).pruneOldMeasurements(eventService: events, now: now)
 
         #expect(events.events.map(\.id) == [recent.id])
+    }
+
+    /// Stop cancels the hourly prune timer. That must end it, not make it prune at once (#952).
+    @Test func stoppingMonitoringPrunesNothing() async throws {
+        // This writes to and prunes the app's own history: go no further unless it is the test host's throwaway one.
+        try #require(HistoryFileLocation.current.directory.lastPathComponent == "netmonitor-history-\(getpid())")
+        let (container, context) = try makeContext()
+        _ = container
+        let suite = RetentionSuite("1 day")
+        defer { suite.clear() }
+        let long = Date(timeIntervalSinceNow: -400 * 86400)
+        let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
+        context.insert(target)
+        target.measurements.append(TargetMeasurement(timestamp: long, latency: 4, isReachable: true))
+        try context.save()
+        // The timer prunes the app's own event log.
+        let event = NetworkEvent(type: .deviceJoined, timestamp: long, title: "old")
+        NetworkEventService.shared.log(event)
+        defer { NetworkEventService.shared.removeEvents(olderThan: long.addingTimeInterval(1)) }
+        let stub = PendingMonitorService()
+        let session = MonitoringSession(
+            modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: suite.defaults
+        )
+
+        session.startMonitoring()
+        // Lets the timer reach its sleep.
+        try await Task.sleep(for: .milliseconds(200))
+        await session.stopMonitoringAndWait()
+        // Nothing to wait for: the point is that nothing happens.
+        try await Task.sleep(for: .milliseconds(500))
+
+        #expect(try context.fetchCount(FetchDescriptor<TargetMeasurement>()) == 1)
+        #expect(NetworkEventService.shared.events.contains { $0.id == event.id })
     }
 
     @Test func foreverKeepsSessionsAndEvents() throws {

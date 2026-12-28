@@ -146,6 +146,7 @@ final class MonitoringSession {
         pruneTimer = Task<Void, Never> { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3600))
+                guard !Task.isCancelled else { return }
                 if let self {
                     await self.pruneOldMeasurements()
                 }
@@ -175,6 +176,12 @@ final class MonitoringSession {
         for task in monitoringTasks.values { task.cancel() }
         monitoringTasks.removeAll()
         onMonitoringStopped?()
+    }
+
+    /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
+    func forgetResults() {
+        latestResults = [:]
+        recentLatencies = [:]
     }
 
     /// Stops monitoring and waits for all background tasks to finish.
