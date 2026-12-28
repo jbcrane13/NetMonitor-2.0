@@ -68,8 +68,7 @@ struct ScanTimelineTests {
 
         let token = try #require(rig.discovery.completedScanToken)
         rig.clock.generation.advance()
-        #expect(rig.discovery.retractScan(token))
-        await rig.listenerTurn()
+        await rig.untilTheListenerLooks { #expect(rig.discovery.retractScan(token)) }
 
         try await rig.scan(finding: 4)
         try await rig.expectEntries(logged + [4])
@@ -81,28 +80,46 @@ struct ScanTimelineTests {
         rig.listener.start()
 
         let stopped = try await rig.start(finding: 3)
-        rig.discovery.stopScan()
+        await rig.untilTheListenerLooks { rig.discovery.stopScan() }
         await rig.finish(stopped)
-        await rig.listenerTurn()
 
         try await rig.scan(finding: 2)
         try await rig.expectEntries([2])
     }
 
-    @Test func aFinishedScanIsLoggedWithItsOwnCountWhenTheNextStartsAtOnce() async throws {
+    /// The next scan starts before either observer looks, and finishes: it replaces the first, which is
+    /// never saved, so only the next one is logged.
+    @Test func aScanReplacedBeforeAnyoneLookedIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
         rig.listener.start()
 
-        try await rig.scan(finding: 3)
-        // Another network, so the second scan starts with no list of its own.
-        let second = try await rig.start(finding: 1, on: Rig.away)
-        rig.discovery.stopScan()
-        await rig.finish(second)
-        try await rig.expectEntries([3])
+        let next = try await rig.scan(finding: 3, thenAtOnce: 2)
+        rig.updater.handleScanChange()
+        #expect(rig.entries.isEmpty, "the listener waits for the running scan")
+        await rig.finish(next)
+        rig.updater.handleScanChange()
 
-        try await rig.scan(finding: 2)
-        try await rig.expectEntries([3, 2])
+        #expect(try rig.savedRows() == 2, "only the next scan was saved")
+        try await rig.expectEntries([2])
+    }
+
+    /// The next scan starts before either observer looks, and is stopped: the first is still the last
+    /// finished scan, so it is saved, and logged with its own count.
+    @Test func aFinishedScanIsLoggedWithItsOwnCountWhenTheNextIsStopped() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        let next = try await rig.scan(finding: 3, thenAtOnce: 2)
+        rig.updater.handleScanChange()
+        #expect(rig.entries.isEmpty, "the listener waits for the running scan")
+        rig.discovery.stopScan()
+        await rig.finish(next)
+        rig.updater.handleScanChange()
+
+        #expect(try rig.savedRows() == 3, "the first scan was saved")
+        try await rig.expectEntries([3])
     }
 
     @Test func aFinishedScanIsLoggedOnce() async throws {
@@ -176,10 +193,9 @@ struct ScanTimelineTests {
         rig.listener.start()
 
         try await rig.scan(finding: 3) { rig.clock.generation.advance() }
-        await rig.listenerTurn()
-        rig.updater.handleScanChange()
+        try await rig.expectEntries([3])
+        await rig.untilTheListenerLooks { rig.updater.handleScanChange() }
         #expect(rig.discovery.droppedScanCount == 1)
-        await rig.listenerTurn()
 
         try await rig.scan(finding: 4) { rig.updater.handleScanChange() }
         try await rig.expectEntries([3, 4])
@@ -235,9 +251,8 @@ private final class Rig {
             return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
         }
     )
-    private(set) lazy var listener = EventListenerService(
-        eventService: events, discoveryService: discovery, dispatcher: DeviceEventDispatcher()
-    )
+    private lazy var watched = WatchedDiscovery(discovery)
+    private(set) lazy var listener = EventListenerService(eventService: events, discoveryService: watched, dispatcher: DeviceEventDispatcher())
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
@@ -261,6 +276,26 @@ private final class Rig {
         }
         await finish(running)
         #expect(ran, "the forced step must have run")
+    }
+
+    /// Runs a scan, starts the next one in the very turn the first ends, before either observer's own
+    /// turn, and returns once the listener has looked with the next one running.
+    func scan(finding count: Int, thenAtOnce nextCount: Int) async throws -> (task: Task<Void, Never>, gate: ScanGate) {
+        var next: Task<Void, Never>?
+        var looks = 0
+        try await scan(finding: count) { [self] in
+            looks = watched.looks
+            counts.append(nextCount)
+            if #available(iOS 26, macOS 26, *) {
+                // Another network, so its list has none of the first scan's devices.
+                next = Task.immediate { await self.discovery.scanNetwork(profile: Rig.away) }
+            }
+            #expect(discovery.isScanning, "the next scan has started")
+        }
+        let task = try #require(next, "needs iOS 26 to start a scan in the same turn")
+        await waitUntil({ self.watched.looks > looks }, timeout: waitLimit)
+        #expect(watched.looks > looks, "the listener must have looked")
+        return try await (task, scanStarted(number: counts.count))
     }
 
     private func onScanEnd(_ act: @escaping @MainActor () -> Void) {
@@ -328,6 +363,14 @@ private final class Rig {
         try? await Task.sleep(for: .milliseconds(100))
     }
 
+    /// Makes `change` and returns once the listener has looked at what it left.
+    func untilTheListenerLooks(after change: () -> Void) async {
+        let before = watched.looks
+        change()
+        await waitUntil({ self.watched.looks > before }, timeout: waitLimit)
+        #expect(watched.looks > before, "the listener must have looked")
+    }
+
     /// The Timeline holds one "Scan Complete" per count, in order, and no other.
     func expectEntries(_ counts: [Int]) async throws {
         let titles = counts.map { "Scan Complete — \($0) \($0 == 1 ? "device" : "devices") found" }
@@ -336,7 +379,7 @@ private final class Rig {
         #expect(entries == titles)
     }
 
-    private var entries: [String] {
+    var entries: [String] {
         events.events(ofType: .scanComplete).map(\.title)
     }
 
@@ -350,6 +393,41 @@ private final class Rig {
             connectionType: .wifi
         )
     }
+}
+
+/// The real service as the listener sees it, counting the listener's looks.
+@MainActor
+private final class WatchedDiscovery: DeviceDiscoveryServiceProtocol {
+    private let service: DeviceDiscoveryService
+    private(set) var looks = 0
+
+    init(_ service: DeviceDiscoveryService) {
+        self.service = service
+    }
+
+    var lastScanDate: Date? {
+        looks += 1
+        return service.lastScanDate
+    }
+
+    var isScanning: Bool {
+        looks += 1
+        return service.isScanning
+    }
+
+    var discoveredDevices: [DiscoveredDevice] { service.discoveredDevices }
+    var completedScanDevices: [DiscoveredDevice] { service.completedScanDevices }
+    var completedScanToken: JoinToken? { service.completedScanToken }
+    var droppedScanCount: Int { service.droppedScanCount }
+    var lastScanIsCurrent: Bool { service.lastScanIsCurrent }
+    var lastScanLackedNetwork: Bool { service.lastScanLackedNetwork }
+    var scanProgress: Double { service.scanProgress }
+    var scanPhase: ScanDisplayPhase { service.scanPhase }
+    func retractScan(_ token: JoinToken) -> Bool { service.retractScan(token) }
+    func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] { service.cachedDevices(for: profile) }
+    func scanNetwork(subnet: String?) async { await service.scanNetwork(subnet: subnet) }
+    func scanNetwork(profile: NetworkProfile?) async { await service.scanNetwork(profile: profile) }
+    func stopScan() { service.stopScan() }
 }
 
 /// Finishes a scan of three while the live list already shows one other device.

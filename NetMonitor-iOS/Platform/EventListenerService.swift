@@ -127,6 +127,7 @@ final class EventListenerService {
                     withObservationTracking {
                         _ = self.networkMonitor.isConnected
                         _ = self.networkMonitor.connectionType
+                        _ = self.discoveryService.isScanning
                         _ = self.discoveryService.lastScanDate
                     } onChange: {
                         onChange()
@@ -187,9 +188,10 @@ final class EventListenerService {
 
     private func handleScanChange() {
         // Only a scan that ran to the end sets a new `lastScanDate`: a stopped or dropped one doesn't (#785).
-        guard let scanDate = discoveryService.lastScanDate, handledScanDates.insert(scanDate).inserted else { return }
+        // While the next one runs, wait, as the saved-row updater does: a scan replaced meanwhile may never be saved.
+        guard !discoveryService.isScanning, let scanDate = discoveryService.lastScanDate, handledScanDates.insert(scanDate).inserted else { return }
 
-        // That scan's own devices: the next one may already be running.
+        // That scan's own devices: the live list may hold those of a later scan that was stopped.
         let currentDevices = discoveryService.completedScanDevices
         // A scan's devices carry the network it scanned; the current network is the fallback.
         let network = currentDevices.first?.networkProfileID ?? currentNetworkProfileID()
