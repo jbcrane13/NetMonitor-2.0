@@ -73,7 +73,7 @@ Done when: every item is confirmed or sent back.
 
 ## 4. Gates on the PR's final code
 
-**Trial, approved by Blake on 2026-12-28 (#1005):** CI is the full-suite gate, and the lead no longer repeats every suite locally.
+**Trial, approved by Blake on 2026-12-28 (#1005):** CI is the full-suite gate, and the lead no longer repeats every suite locally. For this repo, this narrows the general "a new push means re-running the layers" rule: CI reruns the suites on each new head.
 
 List the areas the PR's whole diff needs. CI uses the same script:
 
