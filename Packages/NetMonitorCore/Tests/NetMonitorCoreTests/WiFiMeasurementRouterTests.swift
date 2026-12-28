@@ -94,7 +94,7 @@ struct WiFiMeasurementRouterTests {
     }
 
     /// Only the checked address is pinged.
-    @Test func aRouterThatChangesAfterTheSpeedTestIsNotPinged() async {
+    @Test func aRouterThatChangesAfterTheLastReadPingsTheCheckedRouterNotTheNewOne() async {
         let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "192.0.2.1", "198.51.100.1"])
         let engine = await WiFiMeasurementEngine(
             wifiService: MockWiFiInfoService(), speedTestService: MockSpeedTestService(), pingService: pingService,

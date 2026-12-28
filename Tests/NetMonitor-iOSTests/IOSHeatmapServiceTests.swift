@@ -11,6 +11,7 @@ private final class MockHeatmapWiFiInfoService: WiFiInfoServiceProtocol, @unchec
     var isLocationAuthorized: Bool = true
     var authorizationStatus: CLAuthorizationStatus = .authorizedWhenInUse
     var stubbedFetchResult: WiFiInfo?
+    var fetchCount = 0
     /// What happens while the Wi-Fi is read.
     var whileReading: () -> Void = {}
 
@@ -18,6 +19,7 @@ private final class MockHeatmapWiFiInfoService: WiFiInfoServiceProtocol, @unchec
     func refreshWiFiInfo() {}
 
     func fetchCurrentWiFi() async -> WiFiInfo? {
+        fetchCount += 1
         whileReading()
         return stubbedFetchResult
     }
@@ -111,6 +113,7 @@ struct IOSHeatmapServiceMeasurementTests {
         ping.mockResults = pingResults
         let service = IOSHeatmapService(
             wifiInfoService: wifi,
+            shortcutsProvider: NoShortcutsProvider(),
             speedTestService: speed,
             pingService: ping,
             routerAddress: router
@@ -237,12 +240,15 @@ struct IOSHeatmapServiceMeasurementTests {
     /// The real wiring (#968); with no Wi-Fi router it pings nothing. The addresses are compared outside `#expect`, so the real router's never reaches a log.
     @Test func byDefaultAnActiveMeasurementPingsWiFisRouter() async {
         let ping = MockHeatmapPingService()
+        let wifi = MockHeatmapWiFiInfoService()
         let service = IOSHeatmapService(
-            wifiInfoService: MockHeatmapWiFiInfoService(), speedTestService: MockHeatmapSpeedTestService(), pingService: ping
+            wifiInfoService: wifi, shortcutsProvider: NoShortcutsProvider(),
+            speedTestService: MockHeatmapSpeedTestService(), pingService: ping
         )
 
         _ = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
+        #expect(wifi.fetchCount == 1)
         let pingedTheRouter = ping.pingedHosts == [NetworkUtilities.detectWiFiRouter()].compactMap(\.self)
         #expect(pingedTheRouter)
     }
@@ -286,6 +292,7 @@ struct IOSHeatmapServiceMeasurementTests {
 
         let point = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
+        #expect(wifi.fetchCount == 1)
         #expect(ping.pingedHosts.isEmpty)
         #expect(point.latency == nil)
         #expect(point.downloadSpeed == 100)
@@ -303,12 +310,13 @@ struct IOSHeatmapServiceMeasurementTests {
 
         let point = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
+        #expect(wifi.fetchCount == 1)
         #expect(ping.pingedHosts.isEmpty)
         #expect(point.latency == nil)
     }
 
     /// Only the checked address is pinged.
-    @Test func aRouterThatChangesAfterTheSpeedTestIsNotPinged() async {
+    @Test func aRouterThatChangesAfterTheLastReadPingsTheCheckedRouterNotTheNewOne() async {
         let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "192.0.2.1", "198.51.100.1"])
         let (service, _, _, ping) = makeSUT(
             pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.next() }

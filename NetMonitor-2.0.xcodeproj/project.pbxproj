@@ -660,6 +660,7 @@
 		DB62942D887001F97C775137 /* DeviceDetailView+Interfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CADBF416750CA6B70813E98 /* DeviceDetailView+Interfaces.swift */; };
 		DB72C0F71A811980D48A2B55 /* DeviceGroupReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAF7A364EF2D99820E45C3BC /* DeviceGroupReviewTests.swift */; };
 		DBF706693023362544495469 /* CompanionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30C2EB59EAE07282EC6C58EF /* CompanionService.swift */; };
+		DC249EFDFF959929A1A975D1 /* NoShortcutsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 605031445C3B645F98E5D869 /* NoShortcutsProvider.swift */; };
 		DD662EDF2E1C33972E6BCC58 /* AcknowledgementsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E678FCAC5AC181A1C62585D /* AcknowledgementsView.swift */; };
 		DD9702E4A201DEC52A645FE6 /* UptimeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 926AB2C0DCBFD54EFD5480B8 /* UptimeViewModel.swift */; };
 		DDB9CB792F522B464C563C42 /* BackgroundTaskService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF59316A7FACA0F164BBDD46 /* BackgroundTaskService.swift */; };
@@ -1105,6 +1106,7 @@
 		5F792E6868E8E959ECCF16A5 /* SettingsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModelTests.swift; sourceTree = "<group>"; };
 		6018B7DDD16AB3A2B755ED4F /* DeviceRowPressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceRowPressTests.swift; sourceTree = "<group>"; };
 		603D57D4202F475E3E7CB108 /* PDFReportGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReportGenerator.swift; sourceTree = "<group>"; };
+		605031445C3B645F98E5D869 /* NoShortcutsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoShortcutsProvider.swift; sourceTree = "<group>"; };
 		60506054E3B6091A343F09A1 /* DashboardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardModels.swift; sourceTree = "<group>"; };
 		6265B72D55BCAD7A4DF3AA20 /* GeoTraceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeoTraceView.swift; sourceTree = "<group>"; };
 		62D5F38BA4C617E501C2DCB6 /* ReadableFontSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadableFontSizeTests.swift; sourceTree = "<group>"; };
@@ -2062,6 +2064,7 @@
 			children = (
 				C2600307077840FCD93C4E68 /* LiveTestGate.swift */,
 				294BE57FBA3FFA271BE7B9B5 /* MockURLProtocol.swift */,
+				605031445C3B645F98E5D869 /* NoShortcutsProvider.swift */,
 			);
 			path = Helpers;
 			sourceTree = "<group>";
@@ -3409,6 +3412,7 @@
 				91E8395EA4E41C1E53A80061 /* NetworkHealthScoreViewModelTests.swift in Sources */,
 				310BA7BFB9EF86D0917DA6F7 /* NetworkMapViewModelTests.swift in Sources */,
 				788A8716E0EDEA1A0BCB71D6 /* NewFeatureUnitTests.swift in Sources */,
+				DC249EFDFF959929A1A975D1 /* NoShortcutsProvider.swift in Sources */,
 				F05FB206EFD7E4CE072CCAEC /* OnboardingViewTests.swift in Sources */,
 				C8A1D1542966EAD744A3905F /* PDFReportGeneratorTests.swift in Sources */,
 				893C8D3DC0BACE85B79B15F1 /* PDFReportPresenceTests.swift in Sources */,

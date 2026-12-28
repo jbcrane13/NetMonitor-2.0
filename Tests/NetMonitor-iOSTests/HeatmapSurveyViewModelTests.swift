@@ -771,7 +771,7 @@ struct HeatmapSurveyViewModelBlueprintImportTests {
 @MainActor
 struct IOSHeatmapServiceTests {
 
-    private func makeService() -> IOSHeatmapService {
+    private func makeService() -> (IOSHeatmapService, MockWiFiInfoService) {
         let wifiService = MockWiFiInfoService()
         wifiService.currentWiFi = WiFiInfo(
             ssid: "TestNet",
@@ -791,18 +791,21 @@ struct IOSHeatmapServiceTests {
             PingResult(sequence: 1, host: "192.168.1.1", ttl: 64, time: 5.0),
         ]
 
-        return IOSHeatmapService(
+        let service = IOSHeatmapService(
             wifiInfoService: wifiService,
+            shortcutsProvider: NoShortcutsProvider(),
             speedTestService: speedService,
             pingService: pingService,
             routerAddress: { "192.0.2.1" }
         )
+        return (service, wifiService)
     }
 
     @Test("takeMeasurement returns point with fallback WiFi data")
     func takeMeasurementReturnsPoint() async {
-        let service = makeService()
+        let (service, wifiService) = makeService()
         let point = await service.takeMeasurement(at: 0.5, floorPlanY: 0.3)
+        #expect(wifiService.fetchCallCount == 1)
 
         // Without Shortcuts, falls back to WiFiInfoService
         #expect(point.floorPlanX == 0.5)
@@ -813,8 +816,9 @@ struct IOSHeatmapServiceTests {
 
     @Test("takeActiveMeasurement includes speed and latency data")
     func takeActiveMeasurementIncludesSpeedData() async {
-        let service = makeService()
+        let (service, wifiService) = makeService()
         let point = await service.takeActiveMeasurement(at: 0.2, floorPlanY: 0.8)
+        #expect(wifiService.fetchCallCount == 1)
 
         #expect(point.floorPlanX == 0.2)
         #expect(point.floorPlanY == 0.8)
