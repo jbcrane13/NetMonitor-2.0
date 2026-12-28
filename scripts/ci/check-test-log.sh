@@ -27,14 +27,15 @@ matches() {
     fi
 }
 
-runs="$(matches 'Test run with')"
+# Swift Testing's closing line, for a run of one test or more.
+runs="$(matches 'Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds')"
 failures="$(matches 'Test run with .* failed|\*\* TEST FAILED \*\*')"
 # Core Data's "Fatal error.  The database at …", from tests that open a store they broke on
 # purpose, has a full stop here. A Swift trap has a colon, or nothing when it has no message.
 crashes="$(matches 'Restarting after unexpected|Fatal error(:|$)|Precondition failed|Assertion failed')"
 
 if [[ -z "$runs" ]]; then
-    fail "no 'Test run with' line, so the Swift Testing run never finished"
+    fail "no finished 'Test run with N tests' line, so Swift Testing ran no test or never finished"
 fi
 if [[ -n "$failures" ]]; then
     fail "the test run failed"

@@ -198,6 +198,19 @@ class TestLog(TempDir):
             self.assertEqual(result.returncode, 1, locale)
             self.assertIn(b"a suite crashed", result.stdout, locale)
 
+    def test_a_run_of_no_tests_fails(self):
+        result = self.check("✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no finished", result.stdout)
+
+    def test_a_line_that_only_mentions_a_test_run_does_not_count(self):
+        for line in ("Test run with coverage enabled\n", "◇ Test run with 5 tests started.\n"):
+            self.assertEqual(self.check(line).returncode, 1, line)
+            self.assertEqual(self.check(line + self.PASSED).returncode, 0, line)
+
+    def test_a_run_of_one_test_passes(self):
+        self.assertEqual(self.check("✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n").returncode, 0)
+
     def test_core_data_reporting_a_corrupt_store_passes(self):
         core_data = "CoreData: error: (26) Fatal error.  The database at /tmp/devices.store is corrupted.  SQLite error code:26\n"
         self.assertEqual(self.check(core_data + self.PASSED).returncode, 0)
@@ -294,7 +307,7 @@ class CoverageGateRuns(TempDir):
         for name in self.AREAS:
             self.run_of(name)
         finish = f'cat "{self.dir}/$name.txt"; exit "$(cat "{self.dir}/$name.exit")"\n'
-        self.stub("xcodebuild", 'while [[ "$1" != -scheme ]]; do shift; done\nname="$2"\n' + finish)
+        self.stub("xcodebuild", f'printf "%s\\n" "$@" > "{self.dir}/xcodebuild.args"\n' 'while [[ "$1" != -scheme ]]; do shift; done\nname="$2"\n' + finish)
         self.stub("xcrun", f'cat "{self.dir}/xccov.json"\n')
         self.env = self.stub("swift", f'if [[ "$*" == *--show-codecov-path* ]]; then echo "{self.dir}/llvm.json"; exit; fi\n'
                                       'name="$(basename "$PWD")"\n' + finish)
@@ -303,9 +316,9 @@ class CoverageGateRuns(TempDir):
         (self.dir / f"{name}.txt").write_text(log)
         (self.dir / f"{name}.exit").write_text(str(status))
 
-    def gate(self, area):
-        env = {k: v for k, v in self.env.items() if not k.startswith("SKIP_")}
-        return subprocess.run([GATE, area], env={**env, "BUILD_DIR": str(self.dir / "out")}, capture_output=True, text=True)
+    def gate(self, area, **extra):
+        env = {k: v for k, v in self.env.items() if not k.startswith("SKIP_") and k != "DERIVED_DATA_PATH"}
+        return subprocess.run([GATE, area], env={**env, "BUILD_DIR": str(self.dir / "out"), **extra}, capture_output=True, text=True)
 
     def assert_fails(self, names, log, status, message=""):
         for name in names:
@@ -320,6 +333,13 @@ class CoverageGateRuns(TempDir):
             result = self.gate(area)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_a_private_derived_data_path_reaches_both_app_runs(self):
+        for area in ("ios", "macos"):
+            self.assertEqual(self.gate(area, DERIVED_DATA_PATH="/tmp/private dd").returncode, 0, area)
+            self.assertIn("-derivedDataPath\n/tmp/private dd\n", (self.dir / "xcodebuild.args").read_text(), area)
+            self.assertEqual(self.gate(area).returncode, 0, area)
+            self.assertNotIn("-derivedDataPath", (self.dir / "xcodebuild.args").read_text(), area)
+
     def test_a_failing_test_command_fails(self):
         self.assert_fails(self.AREAS, TestLog.PASSED, 1)
 
@@ -330,7 +350,7 @@ class CoverageGateRuns(TempDir):
         self.assert_fails(self.AREAS, "A.swift:1: Fatal error: nil\n" + TestLog.PASSED, 0, "a suite crashed")
 
     def test_a_run_that_never_finished_fails(self):
-        self.assert_fails(self.AREAS, "** TEST SUCCEEDED **\n", 0, "no 'Test run with' line")
+        self.assert_fails(self.AREAS, "** TEST SUCCEEDED **\n", 0, "no finished 'Test run with")
 
 
 if __name__ == "__main__":

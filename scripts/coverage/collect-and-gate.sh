@@ -2,6 +2,8 @@
 # Runs the unit suites with coverage and checks each target's minimum.
 #
 #   collect-and-gate.sh [ios|macos|packages]...   # no area: all three
+#
+# DERIVED_DATA_PATH=<dir> gives the app builds a private DerivedData. Unset, xcodebuild picks.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -31,6 +33,11 @@ NETWORKSCANKIT_COVERAGE_JSON="$BUILD_DIR/NetworkScanKit-coverage.json"
 
 SUMMARY_JSON="$BUILD_DIR/coverage-summary.json"
 SUMMARY_MD="$BUILD_DIR/coverage-summary.md"
+
+DERIVED_DATA_ARGS=()
+if [[ -n "${DERIVED_DATA_PATH:-}" ]]; then
+  DERIVED_DATA_ARGS=(-derivedDataPath "$DERIVED_DATA_PATH")
+fi
 
 RUN_IOS=0
 RUN_MACOS=0
@@ -68,6 +75,7 @@ run_ios_tests() {
     -only-testing:NetMonitor-iOSTests \
     -parallel-testing-enabled NO \
     -enableCodeCoverage YES \
+    ${DERIVED_DATA_ARGS[@]+"${DERIVED_DATA_ARGS[@]}"} \
     -resultBundlePath "$IOS_RESULT" 2>&1 | tee "$log"
 
   check_log "$log"
@@ -85,6 +93,7 @@ run_macos_tests() {
     -parallel-testing-enabled NO \
     CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
     -enableCodeCoverage YES \
+    ${DERIVED_DATA_ARGS[@]+"${DERIVED_DATA_ARGS[@]}"} \
     -resultBundlePath "$MACOS_RESULT" 2>&1 | tee "$log"
 
   check_log "$log"

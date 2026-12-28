@@ -58,6 +58,7 @@ When the fixes land, give a verification reviewer the item-by-item fix list agai
 **Small late change (trial, approved by Blake on 2026-12-28, #1005).** For this repo, this narrows the general "a new push means re-running the layers" rule. It applies when the new head differs from the reviewed head in a way that meets all of these:
 
 - the reviewed head is an ancestor of the new head (`git merge-base --is-ancestor <reviewed-head> <new-head>`); a rebase or any other rewritten history gets the full round;
+- every change answers an item on the recorded fix list; a rewrite, or a behaviour change outside that list, gets the full round;
 - it changes only files the review already covered;
 - it changes at most one area, by `scripts/ci/affected-areas.sh <reviewed-head> <new-head>`;
 - it doesn't touch saved data (SwiftData models or schema), pairing (`CompanionAuth/`), the companion protocol, or anything sent off the device;
@@ -83,7 +84,17 @@ List the areas the PR's whole diff needs, with the hashes pinned in step 1. CI u
 scripts/ci/affected-areas.sh <base> <head>
 ```
 
-**In CI:** the `Tests (ios)`, `Tests (macos)` and `Tests (packages)` jobs of Coverage Gates pass on the PR head, for each area the script marks `true`. If a job couldn't run for an outside reason, run `scripts/coverage/collect-and-gate.sh <area>` locally on the pinned head and record the result. It runs the tests, checks the coverage minimums and builds the UI-test target, which a plain test run doesn't.
+**In CI:** the `Tests (ios)`, `Tests (macos)` and `Tests (packages)` jobs of Coverage Gates pass on the PR head, for each area the script marks `true`. If a job couldn't run for an outside reason, run the gate locally, with the pinned head checked out and no local edits. It runs the tests, checks the coverage minimums and builds the UI-test target, which a plain test run doesn't:
+
+```bash
+git status --short && git rev-parse HEAD   # no edits, and the pinned head
+out="$(mktemp -d)"                         # fresh, and outside the source tree
+env -u SKIP_XCODE_TESTS -u SKIP_PACKAGE_TESTS \
+  BUILD_DIR="$out/coverage" DERIVED_DATA_PATH="$out/DerivedData" \
+  scripts/coverage/collect-and-gate.sh <area>
+```
+
+The lead records the tested commit hash with the result.
 
 **Locally,** the lead runs:
 
@@ -100,11 +111,11 @@ Timing failures under a load average above about 100 are not evidence (#524). Re
 
 A worker's focused rerun after a rebase is not enough: every affected area's full suite must pass on the final code.
 
-Done when: every gate passes on the PR head being merged, in CI and locally.
+Done when: every gate passes on the PR head being merged, in CI (or by the recorded fallback) and locally.
 
 ## 5. CI and threads
 
-- **CI:** each failing check fails the same way on `main`, and none of its findings is in a file the PR changes. This doesn't apply to the Tests jobs of Coverage Gates: they must pass on the PR head (step 4). An infrastructure failure, such as a runner that couldn't reach GitHub, is rerun.
+- **CI:** each failing check fails the same way on `main`, and none of its findings is in a file the PR changes. This doesn't apply to the Tests jobs of Coverage Gates: one that ran and failed blocks the merge, and one that couldn't run for an outside reason is satisfied by the recorded local fallback result on that head (step 4). An infrastructure failure, such as a runner that couldn't reach GitHub, is rerun.
 - **Threads:** every review thread is answered and resolved.
 
 Only one writer pushes to a PR branch at a time. Pause the PR comment agent (`launchctl bootout gui/$(id -u)/com.blake.netmonitor-pr-agent`) while a worker owns the branch, and re-enable it afterwards. Workers fetch and rebase on their own remote branch before pushing, and force-push only with `--force-with-lease=<branch>:<sha>` after a rebase.
