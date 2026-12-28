@@ -48,6 +48,10 @@ struct AccessPointAndHopPressTests {
         try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
             try await openNearbyAPs(in: hosted)
 
+            try await HostedWindow.waitUntil("the full map is drawn") {
+                picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil)
+            }
+
             press(hosted.element("heatmapSidebar_row_02:00:00:00:00:83"))
 
             try await HostedWindow.waitUntil("the map clears") { hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil }
