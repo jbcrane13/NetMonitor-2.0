@@ -1,0 +1,276 @@
+import Foundation
+import NetMonitorCore
+import NetworkScanKit
+import Testing
+@testable import NetMonitor_iOS
+
+/// The Timeline's "Scan Complete" is written for a scan that ran to the end, and for no other (#785).
+/// The real discovery service and listener, with a fixture scan that waits until the test lets it go.
+@Suite(.serialized)
+@MainActor
+struct ScanTimelineTests {
+
+    @Test func aScanDroppedByAPathChangeIsNotLogged() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        let dropped = try await rig.start(finding: 3)
+        rig.clock.generation.advance()
+        await rig.finish(dropped)
+        #expect(rig.discovery.droppedScanCount == 1)
+
+        try await rig.scan(finding: 2)
+        try await rig.expectEntries([2])
+    }
+
+    @Test func aScanCancelledByJoiningAnotherNetworkIsNotLogged() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        let first = try await rig.start(finding: 3)
+        rig.counts.append(2)
+        let rejoin = Task { await rig.discovery.rescanAfterNetworkChange(profile: Rig.away) }
+        // The clock isn't advanced, so only the cancel keeps the first scan from being published:
+        // hold it until the cancel has reached it.
+        await rig.waitForCancel(first.gate)
+        await first.gate.release()
+        let second = try await rig.scanStarted(number: 2)
+        await rig.listenerTurn()
+        await second.release()
+        await rejoin.value
+        await first.task.value
+        // Cancelled, not thrown away as stale.
+        #expect(rig.discovery.droppedScanCount == 0)
+
+        try await rig.expectEntries([2])
+    }
+
+    @Test(arguments: [false, true])
+    func aScanTakenBackIsNotLoggedAgain(afterAnEarlierScan: Bool) async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+        var logged: [Int] = []
+        if afterAnEarlierScan {
+            try await rig.scan(finding: 2)
+            logged.append(2)
+            try await rig.expectEntries(logged)
+        }
+        try await rig.scan(finding: 3)
+        logged.append(3)
+        try await rig.expectEntries(logged)
+
+        let token = try #require(rig.discovery.completedScanToken)
+        rig.clock.generation.advance()
+        #expect(rig.discovery.retractScan(token))
+        await rig.listenerTurn()
+
+        try await rig.scan(finding: 4)
+        try await rig.expectEntries(logged + [4])
+    }
+
+    @Test func aStoppedScanIsNotLogged() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        let stopped = try await rig.start(finding: 3)
+        rig.discovery.stopScan()
+        await rig.finish(stopped)
+        await rig.listenerTurn()
+
+        try await rig.scan(finding: 2)
+        try await rig.expectEntries([2])
+    }
+
+    @Test func aFinishedScanIsLoggedWithItsOwnCountWhenTheNextStartsAtOnce() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        try await rig.scan(finding: 3)
+        // Another network, so the second scan starts with no list of its own.
+        let second = try await rig.start(finding: 1, on: Rig.away)
+        rig.discovery.stopScan()
+        await rig.finish(second)
+        try await rig.expectEntries([3])
+
+        try await rig.scan(finding: 2)
+        try await rig.expectEntries([3, 2])
+    }
+
+    @Test func aFinishedScanIsLoggedOnce() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.listener.start()
+
+        try await rig.scan(finding: 3)
+
+        try await rig.expectEntries([3])
+    }
+
+    @Test func aScanRunningAsTheListenerStartsIsLoggedOnce() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+
+        let running = try await rig.start(finding: 3)
+        rig.listener.start()
+        await rig.finish(running)
+
+        try await rig.expectEntries([3])
+    }
+}
+
+// MARK: - Rig
+
+@MainActor
+private final class Rig {
+    static let home = profile("en0", third: 50)
+    static let away = profile("en1", third: 60)
+
+    let clock = NetworkJoinClock.forTests
+    let events = SpyNetworkEventService()
+    /// What each scan finds, in order.
+    var counts: [Int] = []
+    private var gates: [ScanGate] = []
+    private let suite = "scan-timeline-\(UUID())"
+    private let defaults: UserDefaults
+
+    private(set) lazy var discovery = DeviceDiscoveryService(
+        userDefaults: defaults, joinClock: clock, postScanDeadline: .seconds(2), enrich: { _, _, _ in },
+        pipelineFactory: { [weak self] _, _ in
+            guard let self else { return ScanPipeline(steps: []) }
+            let gate = ScanGate()
+            let phase = HeldScanPhase(count: counts[gates.count], gate: gate)
+            gates.append(gate)
+            return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
+        }
+    )
+    private(set) lazy var listener = EventListenerService(
+        eventService: events, discoveryService: discovery, dispatcher: DeviceEventDispatcher()
+    )
+
+    init() throws {
+        defaults = try #require(UserDefaults(suiteName: suite))
+    }
+
+    func close() {
+        listener.stop()
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    /// Starts a scan and returns once it is waiting.
+    func start(finding count: Int, on profile: NetworkProfile = Rig.home) async throws -> (task: Task<Void, Never>, gate: ScanGate) {
+        counts.append(count)
+        let number = counts.count
+        let task = Task { await discovery.scanNetwork(profile: profile) }
+        let gate = try await scanStarted(number: number)
+        return (task, gate)
+    }
+
+    func scanStarted(number: Int) async throws -> ScanGate {
+        await waitUntil({ self.gates.count >= number }, timeout: .seconds(5))
+        let gate = try #require(gates.count >= number ? gates[number - 1] : nil)
+        for _ in 0 ..< 500 where await !gate.entered {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await gate.entered)
+        return gate
+    }
+
+    func waitForCancel(_ gate: ScanGate) async {
+        for _ in 0 ..< 500 where await !gate.cancelled {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await gate.cancelled)
+    }
+
+    func finish(_ scan: (task: Task<Void, Never>, gate: ScanGate)) async {
+        await scan.gate.release()
+        await scan.task.value
+    }
+
+    func scan(finding count: Int) async throws {
+        let running = try await start(finding: count)
+        await finish(running)
+    }
+
+    /// Lets the listener see what has happened so far.
+    func listenerTurn() async {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// The Timeline holds one "Scan Complete" per count, in order, and no other.
+    func expectEntries(_ counts: [Int]) async throws {
+        let titles = counts.map { "Scan Complete — \($0) \($0 == 1 ? "device" : "devices") found" }
+        await waitUntil({ self.entries.last == titles.last && self.entries.count >= titles.count }, timeout: .seconds(5))
+        await listenerTurn()
+        #expect(entries == titles)
+    }
+
+    private var entries: [String] {
+        events.events(ofType: .scanComplete).map(\.title)
+    }
+
+    private static func profile(_ interface: String, third: UInt32) -> NetworkProfile {
+        let base: UInt32 = 0xC0A8_0000 | (third << 8)
+        return NetworkProfile(
+            interfaceName: interface, ipAddress: "192.168.\(third).2",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: base, broadcastAddress: base | 0xFF, interfaceAddress: base | 2, netmask: 0xFFFF_FF00
+            ),
+            connectionType: .wifi
+        )
+    }
+}
+
+private actor ScanGate {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    private(set) var entered = false
+    private(set) var cancelled = false
+
+    func cancel() {
+        cancelled = true
+    }
+
+    func wait() async {
+        entered = true
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
+private struct HeldScanPhase: ScanPhase {
+    let id: ScanPhaseID = .arp
+    let displayName = "Held scan"
+    let weight = 1.0
+    let count: Int
+    let gate: ScanGate
+
+    func execute(context: ScanContext, accumulator: ScanAccumulator, onProgress: @Sendable (Double) async -> Void) async {
+        // Inside whichever of the two fixture networks is scanned.
+        for host in 0 ..< count {
+            for third in [50, 60] where context.subnetFilter("192.168.\(third).\(10 + host)") {
+                await accumulator.upsert(DiscoveredDevice(
+                    ipAddress: "192.168.\(third).\(10 + host)", hostname: nil, vendor: nil, macAddress: nil,
+                    latency: 1, discoveredAt: Date(), source: .local
+                ))
+            }
+        }
+        await withTaskCancellationHandler {
+            await gate.wait()
+        } onCancel: {
+            Task { await gate.cancel() }
+        }
+        await onProgress(1)
+    }
+}

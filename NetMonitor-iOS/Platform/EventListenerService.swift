@@ -73,7 +73,6 @@ final class EventListenerService {
 
     private var lastIsConnected: Bool?
     private var lastConnectionType: ConnectionType?
-    private var wasScanning: Bool = false
     /// The last scan finish handled, so a scan that finished unobserved is still logged.
     private var handledScanDate: Date?
 
@@ -112,7 +111,6 @@ final class EventListenerService {
         monitorTask?.cancel()
         subscribeToDeviceEvents()
         // The baseline: a scan running now, or finishing before the first check, is still logged.
-        wasScanning = discoveryService.isScanning
         handledScanDate = discoveryService.lastScanDate
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -126,8 +124,6 @@ final class EventListenerService {
                     withObservationTracking {
                         _ = self.networkMonitor.isConnected
                         _ = self.networkMonitor.connectionType
-                        _ = self.discoveryService.isScanning
-                        _ = self.discoveryService.discoveredDevices
                         _ = self.discoveryService.lastScanDate
                     } onChange: {
                         onChange()
@@ -187,27 +183,26 @@ final class EventListenerService {
     }
 
     private func handleScanChange() {
-        let isScanning = discoveryService.isScanning
-
-        // A scan finished: seen going from scanning to not, or a new finish time while unobserved.
+        // Only a scan that ran to the end moves `lastScanDate`: a stopped or dropped one doesn't, and
+        // one taken back restores an earlier scan's, stale by then (#785).
         let lastScanDate = discoveryService.lastScanDate
-        if !isScanning, wasScanning || lastScanDate != handledScanDate {
-            handledScanDate = lastScanDate
-            let currentDevices = discoveryService.discoveredDevices
-            // A scan's devices carry the network it scanned; the current network is the fallback.
-            let network = currentDevices.first?.networkProfileID ?? currentNetworkProfileID()
+        guard lastScanDate != handledScanDate else { return }
+        handledScanDate = lastScanDate
+        guard discoveryService.lastScanIsCurrent else { return }
 
-            let count = currentDevices.count
-            eventService.log(
-                type: .scanComplete,
-                title: "Scan Complete — \(count) \(count == 1 ? "device" : "devices") found",
-                details: nil,
-                severity: .info,
-                networkProfileID: network
-            )
-        }
+        // That scan's own devices: the next one may already be running.
+        let currentDevices = discoveryService.completedScanDevices
+        // A scan's devices carry the network it scanned; the current network is the fallback.
+        let network = currentDevices.first?.networkProfileID ?? currentNetworkProfileID()
 
-        wasScanning = isScanning
+        let count = currentDevices.count
+        eventService.log(
+            type: .scanComplete,
+            title: "Scan Complete — \(count) \(count == 1 ? "device" : "devices") found",
+            details: nil,
+            severity: .info,
+            networkProfileID: network
+        )
     }
 
     /// An applied scan's device events: a device that joined, came back online, or went offline

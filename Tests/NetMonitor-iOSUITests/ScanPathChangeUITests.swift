@@ -12,6 +12,10 @@ final class ScanPathChangeUITests: IOSUITestCase {
         ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_SCAN_PATH_CHANGE": "1"]
     }
 
+    override var additionalLaunchArguments: [String] {
+        ["--uitesting-events"]
+    }
+
     private func ui(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -61,5 +65,39 @@ final class ScanPathChangeUITests: IOSUITestCase {
         requireExists(text, timeout: 5, message: "Last Seen should have a value")
         XCTAssertTrue(text.label.hasPrefix(scanDay), "The row should come from the replacement's reconcile: \(text.label)")
         keepCroppedEvidence(text, named: "628-ios-3-saved-last-seen")
+    }
+
+    /// #785: the Timeline has no "Scan Complete" for the dropped scan, and one for its replacement.
+    func testTheTimelineLogsTheReplacementAndNotTheDroppedScan() {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        let scanButton = ui("networkMap_button_scan")
+        requireExists(scanButton, timeout: 10, message: "The map's Scan button should exist")
+        if scanButton.isEnabled {
+            scanButton.tap()
+        }
+        app.tabBars.buttons["Timeline"].tap()
+        requireExists(ui("screen_networkTimeline"), timeout: 8, message: "Timeline should open")
+
+        // The replacement is held 30 s, so for now the only scan is the dropped one.
+        let entries = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Scan Complete'"))
+        XCTAssertFalse(entries.firstMatch.waitForExistence(timeout: 8), "The dropped scan shouldn't be logged")
+        keep(app.screenshot(), named: "785-ios-1-dropped-not-logged")
+
+        // The Timeline reads the history as it appears, so leave it and come back until the entry is there.
+        let deadline = Date().addingTimeInterval(60)
+        repeat {
+            app.tabBars.buttons["Dashboard"].tap()
+            app.tabBars.buttons["Timeline"].tap()
+        } while !entries.firstMatch.waitForExistence(timeout: 3) && Date() < deadline
+        XCTAssertTrue(entries.firstMatch.exists, "The replacement should be logged")
+        XCTAssertEqual(entries.count, 1, "Only the replacement is logged")
+        keep(app.screenshot(), named: "785-ios-2-replacement-logged")
+    }
+
+    private func keep(_ screenshot: XCUIScreenshot, named name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
