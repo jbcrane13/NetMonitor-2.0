@@ -125,10 +125,10 @@ struct DataSettingsView: View {
         // No check may run or record while its target is deleted (#952).
         monitoringSession?.stopMonitoring()
         do {
-            // Targets first: the store deletes their measurements with them. The other way round, it refuses (#952).
+            // Delete readings first so a failed Clear cannot strand readings with deleted targets (#953).
+            try modelContext.delete(model: TargetMeasurement.self)
             try modelContext.delete(model: NetworkTarget.self)
             ruleStore?.unlinkAllTargets() // The deleted targets' device links go with them (#450).
-            try modelContext.delete(model: TargetMeasurement.self)
             // Device rows are deleted only through the group writer (#594).
             try DeviceGroupWriter(context: modelContext).deleteAll()
             try modelContext.delete(model: SessionRecord.self)

@@ -216,7 +216,9 @@ private final class Page {
         let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
         seed.insert(target)
         for _ in 0..<measurements {
-            target.measurements.append(TargetMeasurement(latency: 4, isReachable: true))
+            let measurement = TargetMeasurement(latency: 4, isReachable: true)
+            measurement.target = target
+            seed.insert(measurement)
         }
         for _ in 0..<unattached {
             seed.insert(TargetMeasurement(latency: 4, isReachable: true))

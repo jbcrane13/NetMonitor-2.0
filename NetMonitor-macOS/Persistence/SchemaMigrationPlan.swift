@@ -4,13 +4,14 @@ import SwiftData
 
 /// SwiftData migration plan for the NetMonitor macOS app.
 ///
-/// The current persisted schema is `SchemaV4` (`App/SchemaV4.swift`). `SchemaV1`, `SchemaV2`
-/// and `SchemaV3` are frozen copies of earlier schemas:
+/// The current persisted schema is `SchemaV5` (`App/SchemaV5.swift`). `SchemaV1` to `SchemaV4`
+/// are frozen copies of earlier schemas:
 /// - V1 → V2 adds the optional `LocalDevice.modelName` (#409), a lightweight migration.
 /// - V2 → V3 adds the identity sources and `friendlyName` (ADR-022, #462), then rebuilds
 ///   `vendor` from the MAC prefix (``rebuildVendors(in:)``).
 /// - V3 → V4 adds the optional serial and device-group fields (#561, #594), a lightweight
 ///   migration. Serial notes lines move later, after launch (`SerialNotesMigration`).
+/// - V4 → V5 removes `NetworkTarget.measurements` (#953), a lightweight migration.
 ///
 /// A stage's callback works on its *destination* version's frozen models, never the live ones,
 /// which describe a later version (#594 review).
@@ -25,14 +26,15 @@ import SwiftData
 /// changes such as renamed or removed properties).
 enum NetMonitorMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self]
+        [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self]
     }
 
     static var stages: [MigrationStage] {
         [
             .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
             .custom(fromVersion: SchemaV2.self, toVersion: SchemaV3.self, willMigrate: nil, didMigrate: rebuildVendors(in:)),
-            .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self)
+            .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),
+            .lightweight(fromVersion: SchemaV4.self, toVersion: SchemaV5.self)
         ]
     }
 

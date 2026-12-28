@@ -878,7 +878,9 @@ struct NetworkTargetTests {
         let target = NetworkTarget(name: "Test", host: "10.0.0.1", targetProtocol: .icmp)
         context.insert(target)
 
-        #expect(target.measurements.isEmpty)
+        let targetID = target.id
+        let history = FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.target?.id == targetID })
+        #expect(try context.fetchCount(history) == 0)
     }
 }
 

@@ -94,7 +94,9 @@ struct HistoryRetentionTests {
         let long = Date(timeIntervalSinceNow: -400 * 86400)
         let target = NetworkTarget(name: "Gateway", host: "192.168.77.1", targetProtocol: .icmp)
         context.insert(target)
-        target.measurements.append(TargetMeasurement(timestamp: long, latency: 4, isReachable: true))
+        let measurement = TargetMeasurement(timestamp: long, latency: 4, isReachable: true)
+        measurement.target = target
+        context.insert(measurement)
         try context.save()
         // The timer prunes the app's own event log.
         let event = NetworkEvent(type: .deviceJoined, timestamp: long, title: "old")

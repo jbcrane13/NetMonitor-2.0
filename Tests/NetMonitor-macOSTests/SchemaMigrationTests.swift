@@ -67,7 +67,7 @@ struct SchemaMigrationTests {
         let fixture = V1Fixture()
         try writeV1Store(at: url, fixture)
 
-        let schema = Schema(versionedSchema: SchemaV4.self)
+        let schema = Schema(versionedSchema: SchemaV5.self)
         let container = try ModelContainer(
             for: schema,
             migrationPlan: NetMonitorMigrationPlan.self,
@@ -96,7 +96,9 @@ struct SchemaMigrationTests {
 
         let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
         #expect(targets.map(\.id) == [fixture.targetID])
-        #expect(targets.first?.measurements.map(\.latency) == [4.5])
+        let targetID = fixture.targetID
+        let history = try context.fetch(FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.target?.id == targetID }))
+        #expect(history.map(\.latency) == [4.5])
         #expect(try context.fetch(FetchDescriptor<SessionRecord>()).map(\.id) == [fixture.sessionID])
         let records = try context.fetch(FetchDescriptor<ConnectivityRecord>())
         #expect(records.map(\.id) == [fixture.recordID])
@@ -108,11 +110,11 @@ struct SchemaMigrationTests {
         #expect(try context.fetch(FetchDescriptor<LocalDevice>()).first?.modelName == "Mac16,10")
     }
 
-    @Test("(b) A fresh V3 store saves and reloads the identity and its sources")
-    func v3StorePersistsIdentity() throws {
+    @Test("(b) A fresh store saves and reloads the identity and its sources")
+    func freshStorePersistsIdentity() throws {
         let (directory, url) = try makeStoreURL()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let schema = Schema(versionedSchema: SchemaV4.self)
+        let schema = Schema(versionedSchema: SchemaV5.self)
         let identity = DeviceIdentity(
             maker: IdentityValue("Apple", source: .bonjour),
             model: IdentityValue("MacBookPro18,1", source: .bonjour),
@@ -181,7 +183,9 @@ struct SchemaMigrationTests {
         #expect(device.openPorts == [22, 445])
         #expect(device.modelName == nil)
         let target = try #require(try context.fetch(FetchDescriptor<NetworkTarget>()).first)
-        #expect(target.measurements.map(\.latency) == [4.5])
+        let targetID = target.id
+        let history = try context.fetch(FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.target?.id == targetID }))
+        #expect(history.map(\.latency) == [4.5])
         #expect(try context.fetch(FetchDescriptor<SessionRecord>()).count == 1)
         #expect(try context.fetch(FetchDescriptor<ConnectivityRecord>()).first?.latencyMs == 12)
 
@@ -216,7 +220,7 @@ struct SchemaMigrationTests {
         #expect(SchemaV1.versionIdentifier != SchemaV2.versionIdentifier)
         #expect(SchemaV2.versionIdentifier != SchemaV3.versionIdentifier)
         // Building a container with every schema in the plan throws on duplicate checksums.
-        let schema = Schema(versionedSchema: SchemaV4.self)
+        let schema = Schema(versionedSchema: SchemaV5.self)
         _ = try ModelContainer(
             for: schema,
             migrationPlan: NetMonitorMigrationPlan.self,

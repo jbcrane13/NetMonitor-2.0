@@ -6,8 +6,8 @@ import Testing
 @testable import NetMonitor_macOS
 
 /// #561, #594 (design v3.1): SchemaV3 (frozen, 2.3) → SchemaV4 adds optional serial and
-/// device-group fields, a lightweight migration. Every shipped fixture must reach V4 with every
-/// stored value unchanged.
+/// device-group fields, a lightweight migration. Fixtures opened through the current plan
+/// still preserve these fields and every value outside the vendor rebuild.
 @Suite("Schema migration V3 → V4", .serialized)
 @MainActor
 struct SchemaV4MigrationTests {
@@ -36,7 +36,7 @@ struct SchemaV4MigrationTests {
         #expect(try container.mainContext.fetchCount(FetchDescriptor<SchemaV3.LocalDevice>()) == 3)
     }
 
-    @Test("A 2.3 store migrates to V4 through the bootstrap with every stored value unchanged")
+    @Test("A 2.3 store migrates through the bootstrap with every stored value unchanged")
     func v23StoreKeepsEveryValue() throws {
         let (directory, url) = try copyFixture("v2.3-default")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -63,8 +63,8 @@ struct SchemaV4MigrationTests {
         #expect(after == before)
     }
 
-    @Test("Every shipped fixture reaches V4 and takes the new fields", arguments: ["v2.2-default", "v2.2.3-default", "v2.3-default"])
-    func shippedFixturesReachV4(name: String) throws {
+    @Test("Every shipped fixture takes the device-group fields", arguments: ["v2.2-default", "v2.2.3-default", "v2.3-default"])
+    func shippedFixturesTakeTheGroupFields(name: String) throws {
         let (directory, url) = try copyFixture(name)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
@@ -87,7 +87,7 @@ struct SchemaV4MigrationTests {
 
     /// V2 → V3 rebuilds `vendor` from the MAC prefix and may move the old vendor into
     /// `manufacturer` (#462); every other stored value must survive the whole chain.
-    @Test("2.2 and 2.2.3 stores keep every stored value through V4, except the vendor rebuild", arguments: ["v2.2-default", "v2.2.3-default"])
+    @Test("2.2 and 2.2.3 stores keep every stored value except the vendor rebuild", arguments: ["v2.2-default", "v2.2.3-default"])
     func olderStoresKeepEveryValue(name: String) throws {
         let (directory, url) = try copyFixture(name)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -101,7 +101,7 @@ struct SchemaV4MigrationTests {
         #expect(try StoreDump(url, onlyColumns: compared) == before)
     }
 
-    @Test("A 5,000-device V2 store migrates through V3 and V4 with every device kept")
+    @Test("A 5,000-device V2 store migrates with every device kept")
     func largeV2StoreMigrates() throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "netmonitor-v4-large-\(UUID().uuidString)", directoryHint: .isDirectory)

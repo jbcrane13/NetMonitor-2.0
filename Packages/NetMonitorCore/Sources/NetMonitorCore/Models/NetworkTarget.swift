@@ -2,7 +2,8 @@ import Foundation
 import SwiftData
 
 /// macOS monitoring target configuration.
-/// Manages network check scheduling and has a cascade relationship to TargetMeasurement.
+/// Its measurements point to it (`TargetMeasurement.target`). It holds no list of them: with one,
+/// every saved check cost time for the whole history (#953). Delete them with the target.
 ///
 /// NOTE: @Model generates an unavailable Sendable extension; cross-actor access
 /// should use `persistentModelID` to avoid data races.
@@ -17,9 +18,6 @@ public final class NetworkTarget {
     public var timeout: TimeInterval
     public var isEnabled: Bool
     public var createdAt: Date
-
-    @Relationship(deleteRule: .cascade, inverse: \TargetMeasurement.target)
-    public var measurements: [TargetMeasurement] = []
 
     public init(
         id: UUID = UUID(),

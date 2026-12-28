@@ -480,7 +480,9 @@ extension PlainRuleMacTests {
 
         #expect(target.host == "192.168.77.41", "The target followed the NAS")
         #expect(monitoring.latestResults[target.id]?.isReachable == true)
-        #expect(target.measurements.map(\.isReachable) == [true], "The failed check of .40 isn't in the NAS's history")
+        let targetID = target.id
+        let history = try context.fetch(FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.target?.id == targetID }))
+        #expect(history.map(\.isReachable) == [true], "The failed check of .40 isn't in the NAS's history")
         #expect(poster.requests.isEmpty, "No target-down alert for the address the NAS left")
     }
 

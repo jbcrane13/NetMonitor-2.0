@@ -340,7 +340,8 @@ final class MonitoringSession {
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown
         ))
-        target.measurements.append(measurement)
+        measurement.target = target
+        modelContext.insert(measurement)
 
         // Maintain rolling latency history for live sparklines
         if let latency = measurement.latency {
@@ -371,15 +372,9 @@ final class MonitoringSession {
     ) {
         // An export reads the history window by window; the next hourly run or launch prunes it.
         guard !exportStatus.isRunning, let cutoffDate = HistoryRetention.current(in: defaults).cutoff(now: now) else { return }
-        let descriptor = FetchDescriptor<TargetMeasurement>(
-            predicate: #Predicate { $0.timestamp < cutoffDate }
-        )
         do {
-            let old = try modelContext.fetch(descriptor)
-            for measurement in old { modelContext.delete(measurement) }
-            if !old.isEmpty {
-                try modelContext.save()
-            }
+            try modelContext.delete(model: TargetMeasurement.self, where: #Predicate { $0.timestamp < cutoffDate })
+            try modelContext.save()
         } catch {
             Logger.data.error("Failed to prune measurements: \(error)")
         }
