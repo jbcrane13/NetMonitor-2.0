@@ -3,30 +3,7 @@ import Foundation
 /// Service for looking up MAC address vendors from OUI database
 public actor MACVendorLookupService: MACVendorLookupServiceProtocol {
 
-    // MARK: - Initialization
-
-    /// Creates a MACVendorLookupService using the shared URLSession for online lookups.
-    public init() {
-        self.session = .shared
-    }
-
-    /// Creates a MACVendorLookupService with an injected URLSession.
-    /// Use this initialiser in tests to intercept online API calls with MockURLProtocol.
-    public init(session: URLSession) {
-        self.session = session
-    }
-
-    // MARK: - Properties
-
-    /// URLSession used for online OUI API lookups.
-    private let session: URLSession
-
-    /// In-memory cache for API lookups
-    private var vendorCache: [String: String] = [:]
-
-    /// Rate limiting
-    private var lastAPICall = Date.distantPast
-    private let rateLimitInterval: TimeInterval = 1.0
+    public init() {}
 
     /// Common vendor prefixes (OUI - first 3 bytes of MAC address)
     private static let vendorDatabase: [String: String] = [
@@ -204,24 +181,9 @@ public actor MACVendorLookupService: MACVendorLookupServiceProtocol {
 
     // MARK: - Public Methods
 
-    /// Look up vendor offline first (curated names, then the IEEE MA-L list), then the
-    /// online API only if both miss. Private (randomised) addresses have no maker, so
-    /// neither lookup runs for them.
-    /// - Parameter macAddress: MAC address in any format (colons, dashes, or none)
-    /// - Returns: Vendor name if found
+    /// The same as ``lookup(macAddress:)``: a maker comes from the app's own tables alone (#992).
     public func lookupVendorEnhanced(macAddress: String) async -> String? {
-        guard !MACAddress.isPrivate(macAddress) else { return nil }
-
-        if let localVendor = lookup(macAddress: macAddress) {
-            return localVendor
-        }
-
-        if let vendor = await lookupVendorOnline(macAddress: macAddress) {
-            cacheResult(macAddress: macAddress, vendor: vendor)
-            return vendor
-        }
-
-        return nil
+        lookup(macAddress: macAddress)
     }
 
     /// Look up the vendor for a MAC address offline: the curated short names first, then
@@ -248,65 +210,6 @@ public actor MACVendorLookupService: MACVendorLookupServiceProtocol {
     }
 
     // MARK: - Private Methods
-
-    /// Look up vendor using online API (macvendors.com)
-    private func lookupVendorOnline(macAddress: String) async -> String? {
-        let cleanMAC = macAddress.replacingOccurrences(of: ":", with: "")
-            .replacingOccurrences(of: "-", with: "")
-
-        guard cleanMAC.count >= 6 else { return nil }
-        let prefix = String(cleanMAC.prefix(6)).uppercased()
-
-        // Check cache first
-        if let cached = vendorCache[prefix] {
-            return cached
-        }
-
-        guard let url = URL(string: "https://api.macvendors.com/\(prefix)") else { return nil }
-
-        // Rate limit API calls
-        await rateLimitedAPICall()
-
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 5
-
-            let (data, response) = try await session.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse,
-                  httpResponse.statusCode == 200,
-                  let vendor = String(data: data, encoding: .utf8) else {
-                return nil
-            }
-
-            let trimmed = vendor.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !trimmed.contains("Not Found") {
-                return trimmed
-            }
-        } catch {
-            // API unavailable, fall through to local database
-        }
-
-        return nil
-    }
-
-    /// Cache API lookup result
-    private func cacheResult(macAddress: String, vendor: String) {
-        let prefix = macAddress.replacingOccurrences(of: ":", with: "")
-            .replacingOccurrences(of: "-", with: "")
-            .prefix(6)
-            .uppercased()
-        vendorCache[String(prefix)] = vendor
-    }
-
-    /// Rate limit API calls to avoid hitting the API too fast
-    private func rateLimitedAPICall() async {
-        let elapsed = Date().timeIntervalSince(lastAPICall)
-        if elapsed < rateLimitInterval {
-            try? await Task.sleep(for: .seconds(rateLimitInterval - elapsed))
-        }
-        lastAPICall = Date()
-    }
 
     /// Normalize MAC address to XX:XX:XX:XX:XX:XX format
     private static func normalizeMAC(_ mac: String) -> String {
