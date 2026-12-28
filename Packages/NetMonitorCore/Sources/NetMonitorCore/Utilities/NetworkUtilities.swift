@@ -1,3 +1,6 @@
+#if os(macOS)
+import CoreWLAN
+#endif
 import Foundation
 
 // MARK: - BSD routing table constants (not exported by iOS Swift SDK)
@@ -228,8 +231,19 @@ public enum NetworkUtilities {
         detectDefaultGatewayViaSysctl()
     }
 
-    /// Reads the BSD routing table via sysctl and returns the IPv4 default gateway.
-    private static func detectDefaultGatewayViaSysctl() -> String? {
+    /// The router of Wi-Fi's own default route, also while Ethernet or a VPN carries the traffic; nil when it has none.
+    public static func detectWiFiRouter() -> String? {
+        #if os(macOS)
+        guard let wifi = CWWiFiClient.shared().interface()?.interfaceName else { return nil }
+        #else
+        let wifi = "en0"
+        #endif
+        let index = if_nametoindex(wifi)
+        return index == 0 ? nil : detectDefaultGatewayViaSysctl(interface: index)
+    }
+
+    /// Reads the BSD routing table via sysctl and returns the IPv4 default gateway, of one interface if given.
+    private static func detectDefaultGatewayViaSysctl(interface: UInt32? = nil) -> String? {
         var mib: [Int32] = [CTL_NET, AF_ROUTE, 0, AF_INET, NET_RT_FLAGS, kRTF_GATEWAY]
         var bufLen = 0
         guard sysctl(&mib, UInt32(mib.count), nil, &bufLen, nil, 0) == 0, bufLen > 0 else {
@@ -253,7 +267,9 @@ public enum NetworkUtilities {
 
             let result: String? = buf.withUnsafeBufferPointer { ptr in
                 guard let baseAddress = ptr.baseAddress else { return nil }
-                return defaultGateway(fromRouteMessage: UnsafeRawPointer(baseAddress + offset), messageLength: msgLen, headerSize: hdrSize)
+                return defaultGateway(
+                    fromRouteMessage: UnsafeRawPointer(baseAddress + offset), messageLength: msgLen, headerSize: hdrSize, interface: interface
+                )
             }
             if let ip = result {
                 return ip
@@ -262,11 +278,12 @@ public enum NetworkUtilities {
         return nil
     }
 
-    static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int) -> String? {
+    static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int, interface: UInt32? = nil) -> String? {
         let hdr = base.load(as: RouteMsgHdr.self)
 
         guard hdr.rtm_flags & kRTF_UP != 0,
               hdr.rtm_flags & kRTF_GATEWAY != 0,
+              interface == nil || interface == UInt32(hdr.rtm_index),
               hdr.rtm_addrs & kRTA_DST != 0,
               hdr.rtm_addrs & kRTA_GATEWAY != 0 else { return nil }
 

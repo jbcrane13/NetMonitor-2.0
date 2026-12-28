@@ -272,10 +272,14 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
     var isLocationAuthorized: Bool = true
     var authorizationStatus: CLAuthorizationStatus = .authorizedWhenInUse
     var refreshCallCount = 0
+    var fetchCallCount = 0
 
     func requestLocationPermission() {}
     func refreshWiFiInfo() { refreshCallCount += 1 }
-    func fetchCurrentWiFi() async -> WiFiInfo? { currentWiFi }
+    func fetchCurrentWiFi() async -> WiFiInfo? {
+        fetchCallCount += 1
+        return currentWiFi
+    }
 }
 
 // MARK: - Mock Gateway Service

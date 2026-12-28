@@ -7,7 +7,7 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     private let speedTestService: any SpeedTestServiceProtocol
     private let pingService: any PingServiceProtocol
 
-    public var gatewayHost: String = "192.168.1.1"
+    private let routerAddress: @Sendable () -> String?
 
     private var continuousTask: Task<Void, Never>?
     private var continuousContinuation: AsyncStream<MeasurementPoint>.Continuation?
@@ -15,11 +15,13 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     public init(
         wifiService: any WiFiInfoServiceProtocol,
         speedTestService: any SpeedTestServiceProtocol,
-        pingService: any PingServiceProtocol
+        pingService: any PingServiceProtocol,
+        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectWiFiRouter() }
     ) {
         self.wifiService = wifiService
         self.speedTestService = speedTestService
         self.pingService = pingService
+        self.routerAddress = routerAddress
     }
 
     // MARK: - Passive Measurement
@@ -32,7 +34,9 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     // MARK: - Active Measurement
 
     public func takeActiveMeasurement(at floorPlanX: Double, floorPlanY: Double) async -> MeasurementPoint {
+        let before = routerAddress()
         let wifi = await fetchWiFiOnMain()
+        let router = routerAddress()
 
         var download: Double?
         var upload: Double?
@@ -44,7 +48,8 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
             // Speed test failed; leave speed fields nil
         }
 
-        let pingLatency = await measurePingLatency()
+        // A router that changed since the Wi-Fi reading began isn't the one of that reading.
+        let pingLatency = before == router && routerAddress() == router ? await measurePingLatency(host: router) : nil
 
         return buildPoint(
             from: wifi,
@@ -102,8 +107,8 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
 
     // MARK: - Private Helpers
 
-    private func measurePingLatency() async -> Double? {
-        let host = gatewayHost
+    private func measurePingLatency(host: String?) async -> Double? {
+        guard let host else { return nil }
         let stream = await pingService.ping(host: host, count: 3, timeout: 5.0)
         var times: [Double] = []
         for await result in stream where !result.isTimeout {

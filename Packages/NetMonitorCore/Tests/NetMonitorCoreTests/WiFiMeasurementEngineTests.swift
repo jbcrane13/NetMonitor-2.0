@@ -17,6 +17,9 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
     /// The WiFiInfo to return from fetchCurrentWiFi().
     var stubbedWiFiInfo: WiFiInfo?
 
+    /// What happens while the Wi-Fi is read.
+    var whileReading: @Sendable () -> Void = {}
+
     init(stubbedWiFiInfo: WiFiInfo? = nil) {
         self.stubbedWiFiInfo = stubbedWiFiInfo
         self.currentWiFi = stubbedWiFiInfo
@@ -29,6 +32,7 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
 
     func fetchCurrentWiFi() async -> WiFiInfo? {
         fetchCallCount += 1
+        whileReading()
         return stubbedWiFiInfo
     }
 }
@@ -58,8 +62,12 @@ final class MockSpeedTestService: SpeedTestServiceProtocol, @unchecked Sendable 
     /// If non-nil, startTest() throws this error.
     var stubbedError: Error?
 
+    /// What happens while the test runs.
+    var whileRunning: @Sendable () -> Void = {}
+
     func startTest() async throws -> SpeedTestData {
         startTestCallCount += 1
+        whileRunning()
         if let error = stubbedError {
             throw error
         }
@@ -382,7 +390,8 @@ struct WiFiMeasurementEngineTests {
         let engine = WiFiMeasurementEngine(
             wifiService: wifiService,
             speedTestService: speedTestService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "192.0.2.1" }
         )
 
         let point = await engine.takeActiveMeasurement(at: 0.6, floorPlanY: 0.4)
@@ -406,7 +415,8 @@ struct WiFiMeasurementEngineTests {
         let engine = WiFiMeasurementEngine(
             wifiService: wifiService,
             speedTestService: speedTestService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "192.0.2.1" }
         )
 
         _ = await engine.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
@@ -426,9 +436,9 @@ struct WiFiMeasurementEngineTests {
         let engine = WiFiMeasurementEngine(
             wifiService: wifiService,
             speedTestService: speedTestService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "10.0.0.1" }
         )
-        await engine.setGatewayHost("10.0.0.1")
 
         _ = await engine.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
 
@@ -446,7 +456,8 @@ struct WiFiMeasurementEngineTests {
         let engine = WiFiMeasurementEngine(
             wifiService: wifiService,
             speedTestService: speedTestService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "192.0.2.1" }
         )
 
         let point = await engine.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
@@ -474,7 +485,8 @@ struct WiFiMeasurementEngineTests {
         let engine = WiFiMeasurementEngine(
             wifiService: wifiService,
             speedTestService: speedTestService,
-            pingService: pingService
+            pingService: pingService,
+            routerAddress: { "192.0.2.1" }
         )
 
         let point = await engine.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
@@ -795,12 +807,5 @@ extension MockSpeedTestService {
 
     func setStubbedError(_ error: Error) {
         self.stubbedError = error
-    }
-}
-
-extension WiFiMeasurementEngine {
-    /// Convenience setter for tests.
-    func setGatewayHost(_ host: String) {
-        self.gatewayHost = host
     }
 }

@@ -32,7 +32,7 @@ struct ShortcutsWiFiReading: Codable {
 /// See `docs/iOS-WiFi-Heatmap-Spec.md` for design details.
 @MainActor
 @Observable
-final class ShortcutsWiFiProvider {
+class ShortcutsWiFiProvider { // not final: tests subclass it
 
     /// Whether the companion Shortcut appears to be installed and working.
     private(set) var isAvailable: Bool = false

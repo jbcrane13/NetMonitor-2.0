@@ -22,8 +22,8 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
     private let speedTestService: any SpeedTestServiceProtocol
     private let pingService: any PingServiceProtocol
 
-    /// Gateway host for latency probes during active measurements.
-    var gatewayHost: String = "192.168.1.1"
+    /// The router to ping during active measurements, read at each one; nil when it isn't known.
+    private let routerAddress: @Sendable () -> String?
 
     // MARK: - Continuous Measurement State
 
@@ -36,12 +36,14 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
         wifiInfoService: any WiFiInfoServiceProtocol,
         shortcutsProvider: ShortcutsWiFiProvider = ShortcutsWiFiProvider(),
         speedTestService: any SpeedTestServiceProtocol,
-        pingService: any PingServiceProtocol
+        pingService: any PingServiceProtocol,
+        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectWiFiRouter() }
     ) {
         self.wifiInfoService = wifiInfoService
         self.shortcutsProvider = shortcutsProvider
         self.speedTestService = speedTestService
         self.pingService = pingService
+        self.routerAddress = routerAddress
     }
 
     // MARK: - HeatmapServiceProtocol
@@ -52,7 +54,9 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
     }
 
     func takeActiveMeasurement(at floorPlanX: Double, floorPlanY: Double) async -> MeasurementPoint {
+        let before = routerAddress()
         let wifi = await fetchWiFiData()
+        let router = routerAddress()
 
         var download: Double?
         var upload: Double?
@@ -64,7 +68,8 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
             // Speed test failed; leave speed fields nil
         }
 
-        let pingLatency = await measurePingLatency()
+        // A router that changed since the Wi-Fi reading began isn't the one of that reading.
+        let pingLatency = before == router && routerAddress() == router ? await measurePingLatency(host: router) : nil
 
         return buildPoint(
             from: wifi,
@@ -126,8 +131,8 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
 
     // MARK: - Ping Latency
 
-    private func measurePingLatency() async -> Double? {
-        let host = gatewayHost
+    private func measurePingLatency(host: String?) async -> Double? {
+        guard let host else { return nil }
         let stream = await pingService.ping(host: host, count: 3, timeout: 5.0)
         var times: [Double] = []
         for await result in stream where !result.isTimeout {
