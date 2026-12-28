@@ -63,7 +63,8 @@ extension DeviceDetailViewModelTests {
             suggester: DeviceSuggester(
                 service: insight,
                 store: DeviceSuggestionStore(defaults: UserDefaults(suiteName: "ScanStarting.\(UUID().uuidString)") ?? UserDefaults())
-            )
+            ),
+            joinClock: .forTests
         )
 
         viewModel.loadDevice(ipAddress: "192.168.1.93", context: context)
