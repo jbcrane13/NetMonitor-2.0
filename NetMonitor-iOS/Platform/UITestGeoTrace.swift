@@ -40,13 +40,18 @@ enum UITestGeoTrace {
     static let places: [String: (city: String, country: String, latitude: Double, longitude: Double)] = [
         "192.0.2.1": ("Austin", "United States", 30.27, -97.74),
         "198.51.100.7": ("Dallas", "United States", 32.78, -96.80),
+        "203.0.113.10": ("Chicago", "United States", 41.88, -87.63),
         "203.0.113.9": ("Chicago", "United States", 41.88, -87.63)
     ]
 
     final class FakeTraceroute: TracerouteServiceProtocol {
         func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
             AsyncStream { continuation in
-                for hop in host.hasPrefix("hold") ? [TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.66")] : UITestGeoTrace.hops {
+                var hops = UITestGeoTrace.hops
+                if host.hasPrefix("late") {
+                    hops[2] = TracerouteHop(hopNumber: 3, ipAddress: "203.0.113.10", times: [31.0])
+                }
+                for hop in host.hasPrefix("hold") ? [TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.66")] : hops {
                     continuation.yield(hop)
                 }
                 // A "hold" host stays running until it is stopped, so a UI test can stop it (#751).
@@ -66,7 +71,7 @@ enum UITestGeoTrace {
         }
 
         func lookup(ip: String) async throws -> GeoLocation {
-            try await Task.sleep(for: delay)
+            try await Task.sleep(for: ip == "203.0.113.10" ? .seconds(14) : delay)
             guard let place = UITestGeoTrace.places[ip] else { throw GeoLocationError.lookupFailed("No place for \(ip)") }
             return GeoLocation(
                 ip: ip, country: place.country, countryCode: "US", region: "", city: place.city,
