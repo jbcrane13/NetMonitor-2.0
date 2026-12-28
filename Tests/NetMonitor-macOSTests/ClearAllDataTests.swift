@@ -207,7 +207,7 @@ private final class Page {
         seed.insert(ConnectivityRecord(profileID: UUID(), isOnline: true))
         try seed.save()
 
-        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let defaults = try #require(UserDefaults(suiteName: suite))
         session = MonitoringSession(
             modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
         )
