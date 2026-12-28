@@ -47,6 +47,8 @@ struct VendorLookupNoRequestTests {
         container.mainContext.insert(known)
         try container.mainContext.save()
 
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
         let answered = AnsweredLookups()
         let pages = [detail(of: unknown, in: container, noting: answered), detail(of: known, in: container, noting: answered)]
         defer { pages.forEach { $0.close() } }
@@ -55,6 +57,16 @@ struct VendorLookupNoRequestTests {
         try await HostedWindow.waitUntil("both lookups have answered") { answered.macs.count == 2 }
         #expect(known.vendor == listedMaker)
         #expect(unknown.vendor == nil)
+        // The pages draw what is saved a moment later. Wait for that, then say what it must be.
+        for (page, device, expected, picture) in [
+            (pages[0], unknown, "Unknown", "992-unlisted"), (pages[1], known, listedMaker, "992-listed")
+        ] {
+            try await HostedWindow.waitUntil("the Hardware section shows the saved maker") {
+                shownMaker(on: page) == device.vendor ?? "Unknown"
+            }
+            #expect(shownMaker(on: page) == expected)
+            try save(page, as: picture)
+        }
         #expect(MacVendorsTrap.requests.isEmpty)
     }
 
@@ -88,6 +100,38 @@ struct VendorLookupNoRequestTests {
         #expect(row.lastSeen > scanned, "the scan found this device again")
         #expect(row.vendor == "Saved Maker")
         #expect(row.manufacturer == nil)
+    }
+
+    /// The value beside "Manufacturer" in the Hardware section, as an assistive client reads it.
+    private func shownMaker(on page: HostedWindow) -> String? {
+        var queue: [Any] = [page.window]
+        var visited = Set<ObjectIdentifier>()
+        var texts: [(text: String, frame: NSRect)] = []
+        while let next = queue.popLast() {
+            guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
+            if object.responds(to: NSSelectorFromString("accessibilityValue")),
+               let text = object.value(forKey: "accessibilityValue") as? String,
+               let frame = object.value(forKey: "accessibilityFrame") as? NSValue {
+                texts.append((text, frame.rectValue))
+            }
+            if object.responds(to: NSSelectorFromString("accessibilityChildren")) {
+                queue += object.value(forKey: "accessibilityChildren") as? [Any] ?? []
+            }
+            queue += (object as? NSView)?.subviews ?? []
+        }
+        guard let label = texts.first(where: { $0.text == "Manufacturer" })?.frame else { return nil }
+        return texts.filter { abs($0.frame.midY - label.midY) < 4 && $0.frame.minX >= label.maxX }
+            .min { $0.frame.minX < $1.frame.minX }?.text
+    }
+
+    /// The page's own window as a PNG in the test's temporary directory, to look at.
+    private func save(_ page: HostedWindow, as name: String) throws {
+        let view = try #require(page.window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        print("PICTURE \(url.path())")
     }
 
     private func makeCoordinator(_ context: ModelContext, steps: [ScanPipeline.Step] = []) -> DeviceDiscoveryCoordinator {
