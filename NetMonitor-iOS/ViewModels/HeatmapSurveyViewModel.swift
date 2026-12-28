@@ -68,6 +68,9 @@ final class HeatmapSurveyViewModel {
 
     var heatmapImage: CGImage?
     var isHeatmapGenerated: Bool = false
+    /// Counts the renders asked for; `shownRender` is the newest one shown or cleared. An older one is dropped (#999).
+    private var renderNumber = 0
+    private var shownRender = 0
     /// The newest render, so a test can wait for it.
     private(set) var renderTask: Task<Void, Never>?
 
@@ -233,8 +236,7 @@ final class HeatmapSurveyViewModel {
         let project = SurveyProject(name: name, floorPlan: floorPlan)
         open(project)
         floorPlanImage = uiImage
-        heatmapImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 
     func importFloorPlan(imageData: Data, width: Int, height: Int) {
@@ -248,8 +250,7 @@ final class HeatmapSurveyViewModel {
         )
         let project = SurveyProject(name: "Untitled Survey", floorPlan: floorPlan)
         open(project)
-        heatmapImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 
     func importFloorPlan(from url: URL) throws {
@@ -294,8 +295,7 @@ final class HeatmapSurveyViewModel {
         state.isCalibrating = false
 
         floorPlanImage = UIImage(data: floorPlan.imageData)
-        heatmapImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 
     // MARK: - Calibration
@@ -331,8 +331,7 @@ final class HeatmapSurveyViewModel {
     func startSurvey() {
         guard state.surveyProject != nil, state.isCalibrated else { return }
         state.isSurveying = true
-        isHeatmapGenerated = false
-        heatmapImage = nil
+        clearHeatmap()
         // Note: live RSSI polling via service.takeMeasurement is intentionally
         // disabled on iOS — each call opens the Shortcuts companion, which
         // steals focus every poll interval and makes the app unusable. The
@@ -422,8 +421,7 @@ final class HeatmapSurveyViewModel {
     func clearMeasurements() {
         state.clearMeasurements()
         autoSave()
-        heatmapImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 
     // MARK: - Undo
@@ -441,8 +439,7 @@ final class HeatmapSurveyViewModel {
     func updateHeatmap() {
         let pointsToRender = state.filteredPoints
         guard !pointsToRender.isEmpty else {
-            heatmapImage = nil
-            isHeatmapGenerated = false
+            clearHeatmap()
             return
         }
 
@@ -452,6 +449,8 @@ final class HeatmapSurveyViewModel {
         let colorScheme = state.selectedColorScheme
 
         let number = surveyNumber
+        renderNumber += 1
+        let render = renderNumber
         renderTask = Task.detached {
             let image = localRenderer.render(
                 points: pointsToRender,
@@ -459,9 +458,10 @@ final class HeatmapSurveyViewModel {
                 colorScheme: colorScheme
             )
             await MainActor.run { [weak self] in
-                guard self?.surveyNumber == number else { return }
-                self?.heatmapImage = image
-                self?.isHeatmapGenerated = true
+                guard let self, surveyNumber == number, render > shownRender else { return }
+                shownRender = render
+                heatmapImage = image
+                isHeatmapGenerated = true
             }
         }
     }
@@ -539,6 +539,13 @@ extension HeatmapSurveyViewModel {
         knownBytes = bytes
         lastSaveDate = nil
         surveyNumber += 1
+    }
+
+    /// A render still running can't bring the map back.
+    private func clearHeatmap() {
+        shownRender = renderNumber
+        heatmapImage = nil
+        isHeatmapGenerated = false
     }
 
     /// Clear, asked about one survey.
