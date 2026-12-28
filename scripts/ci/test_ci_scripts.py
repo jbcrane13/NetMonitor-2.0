@@ -152,6 +152,14 @@ class TestLog(TempDir):
         self.assertEqual(self.check("** TEST SUCCEEDED **\n").returncode, 1)
         self.assertEqual(self.check("").returncode, 1)
 
+    def test_a_crash_after_an_invalid_byte_fails(self):
+        log = self.dir / "a.log"
+        log.write_bytes(b"x\xff\nA.swift:1: Fatal error: nil\n" + self.PASSED.encode())
+        for locale in ("en_US.UTF-8", "C"):
+            result = subprocess.run([CI / "check-test-log.sh", log], env={**os.environ, "LC_ALL": locale}, capture_output=True)
+            self.assertEqual(result.returncode, 1, locale)
+            self.assertIn(b"a suite crashed", result.stdout, locale)
+
     def test_core_data_reporting_a_corrupt_store_passes(self):
         core_data = "CoreData: error: (26) Fatal error.  The database at /tmp/devices.store is corrupted.  SQLite error code:26\n"
         self.assertEqual(self.check(core_data + self.PASSED).returncode, 0)
