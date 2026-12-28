@@ -159,9 +159,11 @@ final class MonitoringSession {
         isMonitoring = false
 
         if let session = currentSessionRecord {
-            session.stoppedAt = Date()
-            session.isActive = false
             do {
+                let sessionID = session.id
+                _ = try modelContext.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == sessionID }))
+                session.stoppedAt = Date()
+                session.isActive = false
                 try modelContext.save()
             } catch {
                 Logger.monitoring.error("Failed to save stop: \(error)")
@@ -219,10 +221,16 @@ final class MonitoringSession {
     }
 
     /// The saved, enabled targets. A target deleted or turned off since monitoring started is not
-    /// among them, though its check loop runs until monitoring restarts.
+    /// among them, though its check loop runs until monitoring restarts. While the store can't be
+    /// read, the targets being checked: an empty set would silence every rule (#949).
     func activeTargetIDs() -> Set<UUID> {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.isEnabled })
-        return Set(((try? modelContext.fetch(descriptor)) ?? []).map(\.id))
+        do {
+            return try Set(modelContext.fetch(descriptor).map(\.id))
+        } catch let error as NSError {
+            Logger.monitoring.error("Couldn't read the targets (\(error.domain, privacy: .public) \(error.code))")
+            return Set(monitoringTasks.keys)
+        }
     }
 
     func latestMeasurement(for targetID: UUID) -> TargetMeasurement? {
@@ -340,8 +348,6 @@ final class MonitoringSession {
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown
         ))
-        measurement.target = target
-        modelContext.insert(measurement)
 
         // Maintain rolling latency history for live sparklines
         if let latency = measurement.latency {
@@ -354,6 +360,11 @@ final class MonitoringSession {
         }
 
         do {
+            // After a failed read, changing a saved row ends the app instead of throwing. Read the row first, here and on stop (#949).
+            let targetID = target.id
+            _ = try modelContext.fetch(FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID }))
+            measurement.target = target
+            modelContext.insert(measurement)
             try modelContext.save()
         } catch {
             Logger.monitoring.error("Failed to save measurement: \(error)")
