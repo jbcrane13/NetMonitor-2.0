@@ -17,6 +17,9 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
     /// The WiFiInfo to return from fetchCurrentWiFi().
     var stubbedWiFiInfo: WiFiInfo?
 
+    /// What happens while the Wi-Fi is read.
+    var whileReading: @Sendable () -> Void = {}
+
     init(stubbedWiFiInfo: WiFiInfo? = nil) {
         self.stubbedWiFiInfo = stubbedWiFiInfo
         self.currentWiFi = stubbedWiFiInfo
@@ -29,6 +32,7 @@ final class MockWiFiInfoService: WiFiInfoServiceProtocol, @unchecked Sendable {
 
     func fetchCurrentWiFi() async -> WiFiInfo? {
         fetchCallCount += 1
+        whileReading()
         return stubbedWiFiInfo
     }
 }

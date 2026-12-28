@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import NetMonitorCore
 
-/// The router a test's measurements are told about. A test changes it between measurements or in the fake speed test.
+/// The router a test's measurements are told about. A test changes it between measurements or in a fake service.
 private final class FakeRouter: @unchecked Sendable {
     var address: String?
     init(_ address: String?) { self.address = address }
@@ -63,9 +63,39 @@ struct WiFiMeasurementRouterTests {
         #expect(point.uploadSpeed == 50)
     }
 
-    /// Only the address that was the same before and after the speed test is pinged.
+    /// The phone can join another network while a Shortcut reads the old one.
+    @Test func aRouterThatChangesDuringTheWiFiReadingIsNotPinged() async {
+        let router = FakeRouter("192.0.2.1")
+        let wifi = await MockWiFiInfoService()
+        await MainActor.run { wifi.whileReading = { router.address = "198.51.100.1" } }
+
+        let point = await engine(router, wifi: wifi).takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
+
+        #expect(pingService.pingCallCount == 0)
+        #expect(point.latency == nil)
+        #expect(point.downloadSpeed == 100)
+        #expect(point.uploadSpeed == 50)
+    }
+
+    /// The Wi-Fi reading is then of the network in between.
+    @Test func aRouterThatChangesDuringTheReadingAndBackDuringTheSpeedTestIsNotPinged() async {
+        let router = FakeRouter("192.0.2.1")
+        let wifi = await MockWiFiInfoService()
+        let speedTest = MockSpeedTestService()
+        await MainActor.run {
+            wifi.whileReading = { router.address = "198.51.100.1" }
+            speedTest.whileRunning = { router.address = "192.0.2.1" }
+        }
+
+        let point = await engine(router, wifi: wifi, speedTest: speedTest).takeActiveMeasurement(at: 0.5, floorPlanY: 0.5)
+
+        #expect(pingService.pingCallCount == 0)
+        #expect(point.latency == nil)
+    }
+
+    /// Only the checked address is pinged.
     @Test func aRouterThatChangesAfterTheSpeedTestIsNotPinged() async {
-        let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "198.51.100.1"])
+        let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "192.0.2.1", "198.51.100.1"])
         let engine = await WiFiMeasurementEngine(
             wifiService: MockWiFiInfoService(), speedTestService: MockSpeedTestService(), pingService: pingService,
             routerAddress: { router.next() }
@@ -85,9 +115,11 @@ struct WiFiMeasurementRouterTests {
         #expect(point.uploadSpeed == 50)
     }
 
-    private func engine(_ router: FakeRouter, speedTest: MockSpeedTestService? = nil) async -> WiFiMeasurementEngine {
-        await WiFiMeasurementEngine(
-            wifiService: MockWiFiInfoService(), speedTestService: speedTest ?? MockSpeedTestService(), pingService: pingService,
+    @MainActor private func engine(
+        _ router: FakeRouter, wifi: MockWiFiInfoService? = nil, speedTest: MockSpeedTestService? = nil
+    ) -> WiFiMeasurementEngine {
+        WiFiMeasurementEngine(
+            wifiService: wifi ?? MockWiFiInfoService(), speedTestService: speedTest ?? MockSpeedTestService(), pingService: pingService,
             routerAddress: { router.address }
         )
     }

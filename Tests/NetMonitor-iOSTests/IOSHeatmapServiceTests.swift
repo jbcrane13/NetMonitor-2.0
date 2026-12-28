@@ -11,11 +11,14 @@ private final class MockHeatmapWiFiInfoService: WiFiInfoServiceProtocol, @unchec
     var isLocationAuthorized: Bool = true
     var authorizationStatus: CLAuthorizationStatus = .authorizedWhenInUse
     var stubbedFetchResult: WiFiInfo?
+    /// What happens while the Wi-Fi is read.
+    var whileReading: () -> Void = {}
 
     func requestLocationPermission() {}
     func refreshWiFiInfo() {}
 
     func fetchCurrentWiFi() async -> WiFiInfo? {
+        whileReading()
         return stubbedFetchResult
     }
 }
@@ -74,7 +77,7 @@ private final class MockHeatmapPingService: PingServiceProtocol, @unchecked Send
     }
 }
 
-/// The router a test's measurements are told about. A test changes it between measurements or in the fake speed test.
+/// The router a test's measurements are told about. A test changes it between measurements or in a fake service.
 private final class FakeRouter: @unchecked Sendable {
     var address: String?
     init(_ address: String?) { self.address = address }
@@ -273,9 +276,40 @@ struct IOSHeatmapServiceMeasurementTests {
         #expect(point.uploadSpeed == 50)
     }
 
-    /// Only the address that was the same before and after the speed test is pinged.
+    /// The phone can join another network while a Shortcut reads the old one.
+    @Test func aRouterThatChangesDuringTheWiFiReadingIsNotPinged() async {
+        let router = FakeRouter("192.0.2.1")
+        let (service, wifi, _, ping) = makeSUT(
+            pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.address }
+        )
+        wifi.whileReading = { router.address = "198.51.100.1" }
+
+        let point = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
+
+        #expect(ping.pingedHosts.isEmpty)
+        #expect(point.latency == nil)
+        #expect(point.downloadSpeed == 100)
+        #expect(point.uploadSpeed == 50)
+    }
+
+    /// The Wi-Fi reading is then of the network in between.
+    @Test func aRouterThatChangesDuringTheReadingAndBackDuringTheSpeedTestIsNotPinged() async {
+        let router = FakeRouter("192.0.2.1")
+        let (service, wifi, speed, ping) = makeSUT(
+            pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.address }
+        )
+        wifi.whileReading = { router.address = "198.51.100.1" }
+        speed.whileRunning = { router.address = "192.0.2.1" }
+
+        let point = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
+
+        #expect(ping.pingedHosts.isEmpty)
+        #expect(point.latency == nil)
+    }
+
+    /// Only the checked address is pinged.
     @Test func aRouterThatChangesAfterTheSpeedTestIsNotPinged() async {
-        let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "198.51.100.1"])
+        let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "192.0.2.1", "198.51.100.1"])
         let (service, _, _, ping) = makeSUT(
             pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.next() }
         )

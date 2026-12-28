@@ -54,6 +54,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
     }
 
     func takeActiveMeasurement(at floorPlanX: Double, floorPlanY: Double) async -> MeasurementPoint {
+        let before = routerAddress()
         let wifi = await fetchWiFiData()
         let router = routerAddress()
 
@@ -67,8 +68,8 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
             // Speed test failed; leave speed fields nil
         }
 
-        // A router that changed during the speed test isn't the one of this Wi-Fi reading.
-        let pingLatency = routerAddress() == router ? await measurePingLatency(host: router) : nil
+        // A router that changed since the Wi-Fi reading began isn't the one of that reading.
+        let pingLatency = before == router && routerAddress() == router ? await measurePingLatency(host: router) : nil
 
         return buildPoint(
             from: wifi,
