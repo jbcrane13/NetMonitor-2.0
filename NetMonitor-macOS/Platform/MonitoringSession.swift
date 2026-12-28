@@ -373,6 +373,8 @@ final class MonitoringSession {
         // An export reads the history window by window; the next hourly run or launch prunes it.
         guard !exportStatus.isRunning, let cutoffDate = HistoryRetention.current(in: defaults).cutoff(now: now) else { return }
         do {
+            // The batch delete misses readings whose save failed: they are only in the context, and the save below would write them (#953).
+            for case let old as TargetMeasurement in modelContext.insertedModelsArray where old.timestamp < cutoffDate { modelContext.delete(old) }
             try modelContext.delete(model: TargetMeasurement.self, where: #Predicate { $0.timestamp < cutoffDate })
             try modelContext.save()
         } catch {
