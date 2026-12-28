@@ -86,6 +86,27 @@ struct ProDeviceCurrentInterfaceTests {
         #expect(fixture.value(under: "AVG") == "20 ms")
     }
 
+    /// Only the other interface has a reading until the current one's ping returns (#1010).
+    @Test func theLatencyIsTheCurrentInterfacesOrADash() async throws {
+        let ping = HeldPing()
+        let fixture = try Fixture(beforeThePingReturns: { await ping.hold() })
+        defer {
+            ping.release()
+            fixture.close()
+        }
+        try await HostedWindow.waitUntil("the current interface's ping is under way") { ping.isHeld }
+        try await HostedWindow.waitUntil("the page shows the latency stats") {
+            fixture.value(beside: "IP Address") == "192.0.2.41" && fixture.shows("CUR")
+        }
+
+        #expect(fixture.value(under: "CUR") == "—")
+        #expect(!fixture.shows("77 ms"), "the other interface's reading is nowhere on the page")
+        try fixture.save("1010-no-reading")
+
+        ping.release()
+        try await HostedWindow.waitUntil("the current interface's reading is shown") { fixture.value(under: "CUR") == "20 ms" }
+    }
+
     @Test func aSingleInterfaceShowsItsOwn() async throws {
         let fixture = try Fixture(grouped: false)
         defer { fixture.close() }
