@@ -64,6 +64,24 @@ struct ClearAllDataTests {
         }
     }
 
+    @Test func aFailedTargetDeleteLeavesNoMeasurements() async throws {
+        try await withPage(measurements: 1, unattached: 1) { page in
+            let target = try #require(ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).first).id
+            let device = UUID()
+            page.ruleStore.link(target: target, to: device)
+            try page.sql("""
+            CREATE TRIGGER refuse_target_delete BEFORE DELETE ON ZNETWORKTARGET
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses target delete'); END;
+            """)
+
+            try await page.clear()
+
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(page.ruleStore.device(forTarget: target) == device)
+            #expect(try page.left() == Left(targets: 1, measurements: 0, devices: 1, sessions: 1, connectivity: 1))
+        }
+    }
+
     /// All of Clear runs on the main thread, so its longest hold is what the user sits through.
     /// The limits catch a return to the row-by-row delete (#952); they aren't the acceptance numbers.
     @Test(arguments: [(100_000, Duration.seconds(2)), (500_000, .seconds(6))])
