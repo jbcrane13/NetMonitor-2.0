@@ -1,0 +1,104 @@
+import XCTest
+
+/// #1025 user flow: nothing in the Devices list's header is covered or printed over, in either view.
+@MainActor
+class DeviceListHeaderUITestCase: FoundRowUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "20"]
+    }
+
+    var count: XCUIElement { ui("deviceList_label_count") }
+    var firstRow: XCUIElement { row("192.168.1.10") }
+
+    /// The count, the PRO badge, the network label and the sort label overlap neither each other nor
+    /// `next`, and the sort label, `sortHeight` high at most, is one line.
+    func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
+        setProMode(pro)
+        requireExists(next, timeout: 10, message: "The list should show what follows the header")
+        var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
+        if pro {
+            parts.append(ui("deviceList_label_proMode"))
+        }
+        captureScreenshot(named: name)
+        for (index, part) in parts.enumerated() {
+            requireExists(part, timeout: 5, message: "The header should show its parts")
+            XCTAssertLessThanOrEqual(part.frame.maxY, next.frame.minY, "\(part.identifier) should end above what follows")
+            for other in parts.dropFirst(index + 1) {
+                XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
+            }
+        }
+        XCTAssertLessThanOrEqual(parts[2].frame.height, sortHeight, "The sort label should be one line")
+    }
+}
+
+@MainActor
+final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
+    func testTheHeaderIsClearOfTheRows() {
+        openDeviceList()
+        assertHeaderIsClear(of: firstRow, pro: true, named: "1025-pro")
+        assertHeaderIsClear(of: firstRow, pro: false, named: "1025-compact")
+    }
+
+    func testTheHeaderIsClearOfScanningDuringAScan() {
+        startScanFromMapAndReturnToDashboard()
+        openDeviceList()
+        let scanning = ui("deviceList_label_scanning")
+        assertHeaderIsClear(of: scanning, pro: true, named: "1025-scanning-pro")
+        assertHeaderIsClear(of: scanning, pro: false, named: "1025-scanning-compact")
+    }
+
+    /// A network added by hand, on the loopback so the check of its gateway leaves this machine alone.
+    /// Its scan is held, so the header is over "Scanning…".
+    func testALongNetworkNameLeavesTheHeaderClear() {
+        openAddNetworkSheetFromMap()
+        requireExists(app.segmentedControls.buttons["Manual"], message: "The sheet should offer a Manual tab").tap()
+        clearAndTypeText("127.0.0.1", into: app.byID("addNetwork_textfield_gateway"))
+        clearAndTypeText("127.0.0.0/24", into: app.byID("addNetwork_textfield_subnet"))
+        clearAndTypeText("The Upstairs Workshop And Garden Office Network", into: app.byID("addNetwork_textfield_name"))
+        requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
+        XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "The network should be added")
+
+        openDeviceList()
+        let network = ui("deviceList_label_network")
+        requireExists(network, timeout: 10, message: "The list should name its network")
+        XCTAssertTrue(network.label.contains("Upstairs Workshop"), "The list should be on the added network: \(network.label)")
+        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: true, named: "1025-long-name-pro")
+        setProMode(false)
+    }
+}
+
+/// The largest text the badge test uses.
+@MainActor
+final class DeviceListHeaderLargeTextUITests: DeviceListHeaderUITestCase {
+    override var additionalLaunchArguments: [String] {
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+    }
+
+    func testTheHeaderIsClearOfTheRowsAtAnAccessibilityTextSize() {
+        openDeviceList()
+        assertHeaderIsClear(of: firstRow, pro: true, sortHeight: 75, named: "1025-large-pro")
+        assertHeaderIsClear(of: firstRow, pro: false, sortHeight: 75, named: "1025-large-compact")
+    }
+}
+
+/// Ten devices: the fixtures' saved and found rows, with the past one shown.
+@MainActor
+final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_SEED_PAST_DEVICE": "1",
+         "UITEST_SEED_RULE_DEVICES": "1", "UITEST_SEED_DEVICE_GROUP": "1"]
+    }
+
+    func testATwoDigitCountLeavesTheHeaderClear() {
+        openDeviceList()
+        setProMode(true)
+        let showPast = ui("deviceList_button_showPast")
+        scrollToElement(showPast, maxSwipes: 10)
+        requireExists(showPast, timeout: 5, message: "The list should offer to show past devices").tap()
+        app.swipeDown(velocity: .fast)
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(count.label.contains("10 devices"), "The count should have two digits: \(count.label)")
+        assertHeaderIsClear(of: firstRow, pro: true, named: "1025-ten-pro")
+        setProMode(false)
+    }
+}

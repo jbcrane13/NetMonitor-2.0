@@ -230,6 +230,7 @@ struct DeviceListView: View {
         }
     }
 
+    @ViewBuilder
     private func header(count: String) -> some View {
         HStack {
             Text(count)
@@ -245,6 +246,7 @@ struct DeviceListView: View {
                     .padding(.vertical, 2)
                     .background(Theme.Colors.accent.opacity(0.15))
                     .clipShape(Capsule())
+                    .fixedSize()
                     .accessibilityIdentifier("deviceList_label_proMode")
             }
 
@@ -270,6 +272,11 @@ struct DeviceListView: View {
             }
 
             Spacer()
+        }
+        .padding(.horizontal, Theme.Layout.screenPadding)
+        // Its own row: beside the count the menu's label wrapped and was drawn over the rows (#1025).
+        HStack {
+            Spacer()
             Picker("Sort", selection: $sortOrder) {
                 ForEach(SavedDeviceList.Sort.allCases, id: \.self) { order in
                     Text(order.rawValue).tag(order)
@@ -278,6 +285,7 @@ struct DeviceListView: View {
             .pickerStyle(.menu)
             .tint(Theme.Colors.accent)
             .accessibilityIdentifier("deviceList_picker_sort")
+            .fixedSize()
         }
         .padding(.horizontal, Theme.Layout.screenPadding)
     }
