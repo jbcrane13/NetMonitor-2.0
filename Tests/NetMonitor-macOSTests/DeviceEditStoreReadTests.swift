@@ -98,6 +98,7 @@ struct DeviceEditStoreReadTests {
         #expect(suggested.coordinator.suggestedType(for: suggested.device) == nil)
         try suggested.store.restore()
         #expect(!suggested.coordinator.isShowingSuggestion(suggested.device))
+        #expect(suggested.records.record(for: suggested.device.id)?.dismissed == true)
     }
 
     // MARK: - The page
@@ -178,53 +179,49 @@ private final class FileStore {
     }
 }
 
-/// A saved device the model has made `suggestion` about, after a scan.
+/// A saved device the model has made `suggestion` about.
 @MainActor
 private final class Suggested {
     let store: FileStore
     let coordinator: DeviceDiscoveryCoordinator
+    let records: DeviceSuggestionStore
     let device: LocalDevice
     private let suite = "DeviceEditStoreRead.\(UUID().uuidString)"
     private let identity: DeviceIdentity
     private let type: DeviceType
+    private let record: DeviceSuggestionStore.Record
 
     init(_ suggestion: DeviceSuggestion) async throws {
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let local = NetworkProfile(
-            id: UUID(), interfaceName: "en0", ipAddress: "192.168.1.10",
-            network: NetworkUtilities.IPv4Network(
-                networkAddress: 0xC0A80100, broadcastAddress: 0xC0A801FF, interfaceAddress: 0xC0A80101, netmask: 0xFFFFFF00
-            ),
-            connectionType: .wifi, name: "Home", gatewayIP: "192.168.1.1", subnet: "192.168.1.0/24", isLocal: true, discoveryMethod: .auto
-        )
+        let network = UUID()
         store = try FileStore()
-        device = LocalDevice(ipAddress: "192.168.1.17", macAddress: "", hostname: "box-17.lan", networkProfileID: local.id)
+        records = DeviceSuggestionStore(defaults: defaults)
+        device = LocalDevice(ipAddress: "192.0.2.53", macAddress: "", hostname: "box-53.lan", networkProfileID: network)
         try store.add(device)
         coordinator = DeviceDiscoveryCoordinator(
             modelContext: store.context,
             bonjourScanner: BonjourDiscoveryService(),
-            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [local] }),
-            pipelineFactory: { _ in ScanPipeline(steps: []) },
-            suggester: DeviceSuggester(
-                service: MockInsightService(suggestion: suggestion), store: DeviceSuggestionStore(defaults: defaults)
-            ),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            suggester: DeviceSuggester(service: MockInsightService(suggestion: suggestion), store: records),
             scanHistory: .forTesting(),
             dispatcher: DeviceEventDispatcher(),
             joinClock: .forTests
         )
-        coordinator.startScan()
-        try await HostedWindow.waitUntil("the scan finishes") { !coordinator.isScanning }
+        // The pass a scan ends with, without the scan, which needs a network.
+        coordinator.startSuggestions(profileID: network)
         await coordinator.suggestionTask?.value
         try #require(coordinator.isShowingSuggestion(device))
         identity = device.identity
         type = device.deviceType
+        record = try #require(records.record(for: device.id))
     }
 
-    /// The stored row is as it was, and the suggestion still waits for an answer.
+    /// The stored row and the suggestion's record are as they were: nothing was answered.
     func expectUntouched() throws {
         let row = try store.saved(device)
         #expect(row.identity == identity)
         #expect(row.deviceType == type)
+        #expect(records.record(for: device.id) == record)
         #expect(coordinator.isShowingSuggestion(device))
     }
 
