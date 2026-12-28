@@ -28,6 +28,42 @@ struct AccessPointAndHopPressTests {
         }
     }
 
+    @Test func pressingANearbyAccessPointDrawsTheMapFromItsMeasurements() async throws {
+        let model = try surveyedModel()
+        try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
+            try await openNearbyAPs(in: hosted)
+            try await HostedWindow.waitUntil("the full map is drawn") { picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil) }
+
+            press(hosted.element("heatmapSidebar_row_02:00:00:00:00:82"))
+
+            try await HostedWindow.waitUntil("the map is the second access point's") {
+                picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: "02:00:00:00:00:82")
+            }
+            try save(hosted, as: "983-second-ap")
+        }
+    }
+
+    @Test func anAccessPointWithoutMeasurementsClearsTheMapUntilAllAPsIsChosen() async throws {
+        let model = try surveyedModel()
+        try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
+            try await openNearbyAPs(in: hosted)
+
+            press(hosted.element("heatmapSidebar_row_02:00:00:00:00:83"))
+
+            try await HostedWindow.waitUntil("the map clears") { hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil }
+            #expect(!model.isHeatmapGenerated)
+            try save(hosted, as: "983-no-measurements")
+            try await HostedWindow.waitUntil("the AP Filter shows") { hosted.element("heatmap_picker_apFilter") != nil }
+            try await choose("All APs", from: hosted.element("heatmap_picker_apFilter"))
+
+            try await HostedWindow.waitUntil("the full map is back") {
+                picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil)
+            }
+            #expect(model.selectedAPFilter == nil)
+            try save(hosted, as: "983-all-aps-again")
+        }
+    }
+
     /// A page with Apple's map asks Apple for tiles, so this isn't in the default run (#985).
     @Test(.liveNetwork) func pressingTheSecondHopShowsItsDetails() async throws {
         let hops = [hop(1, latitude: 40, longitude: -100), hop(2, latitude: 48, longitude: 5)]
@@ -65,6 +101,75 @@ struct AccessPointAndHopPressTests {
         return hop
     }
 
+    // MARK: - A survey of two access points, its map drawn, on the Survey tab
+
+    private func surveyedModel() throws -> WiFiHeatmapViewModel {
+        var survey = SurveyFixture.inProgress
+        survey.measurementPoints = [(0.2, 0.3, -40, "81"), (0.3, 0.6, -55, "81"), (0.7, 0.4, -70, "82"), (0.8, 0.7, -85, "82")]
+            .map { x, y, rssi, suffix in
+                MeasurementPoint(floorPlanX: x, floorPlanY: y, rssi: rssi, ssid: "AP \(suffix)", bssid: "02:00:00:00:00:\(suffix)")
+            }
+        let model = WiFiHeatmapViewModel(
+            heatmapService: MockTwoAccessPoints(), insightService: UnavailableInsightService(), seededSurvey: survey
+        )
+        model.sidebarMode = .survey
+        return model
+    }
+
+    private func openNearbyAPs(in hosted: HostedWindow) async throws {
+        try await HostedWindow.waitUntil("the sidebar shows") { disclosureTriangle(in: hosted) != nil }
+        press(disclosureTriangle(in: hosted))
+        try await HostedWindow.waitUntil("the section opens") { hosted.element("heatmap_button_scanAPs") != nil }
+        press(hosted.element("heatmap_button_scanAPs"))
+        try await HostedWindow.waitUntil("the access points show") { hosted.element("heatmapSidebar_row_02:00:00:00:00:83") != nil }
+    }
+
+    /// The map drawn from one access point's measurements, or from all of them.
+    private func rendered(_ model: WiFiHeatmapViewModel, from bssid: String?) -> Data? {
+        picture(HeatmapRenderer(configuration: .init(opacity: model.overlayOpacity)).render(
+            points: model.measurementPoints.filter { bssid == nil || $0.bssid == bssid },
+            visualization: model.selectedVisualization, colorScheme: model.colorScheme
+        ))
+    }
+
+    /// The page's own window as a PNG in the test's temporary directory, to look at.
+    private func save(_ hosted: HostedWindow, as name: String) throws {
+        let view = try #require(hosted.window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        print("PICTURE \(url.path())")
+    }
+
+    private func picture(_ image: CGImage?) -> Data? {
+        image?.dataProvider?.data as Data?
+    }
+
+    /// Opens the pop-up as a press does, takes `title` from its menu and closes it.
+    private func choose(_ title: String, from popUp: NSObject?) async throws {
+        let chosen = Chosen()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+        ) { note in
+            nonisolated(unsafe) let opened = note.object as? NSMenu
+            MainActor.assumeIsolated {
+                guard let menu = opened else { return }
+                let index = menu.indexOfItem(withTitle: title)
+                if index >= 0 {
+                    menu.performActionForItem(at: index)
+                    chosen.done = true
+                }
+                menu.cancelTracking()
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        // From the run loop: an open menu holds whatever opened it until it closes.
+        nonisolated(unsafe) let target = popUp
+        RunLoop.main.perform { MainActor.assumeIsolated { press(target) } }
+        try await HostedWindow.waitUntil("the menu offers it") { chosen.done }
+    }
+
     // MARK: - What an assistive client finds and does
 
     private func press(_ element: NSObject?) {
@@ -99,11 +204,18 @@ struct AccessPointAndHopPressTests {
     }
 }
 
+@MainActor
+private final class Chosen {
+    var done = false
+}
+
 private final class MockTwoAccessPoints: MacWiFiSignalProviding {
     @MainActor func currentSignal() -> SignalSnapshot? { nil }
 
     func scanForNearbyAPs() async -> [NearbyAP] {
-        [("First AP", "02:00:00:00:00:81", 1), ("Second AP", "02:00:00:00:00:82", 6)].map { name, bssid, channel in
+        // The third has no measurements in any survey here.
+        let found = [("First AP", "02:00:00:00:00:81", 1), ("Second AP", "02:00:00:00:00:82", 6), ("Third AP", "02:00:00:00:00:83", 11)]
+        return found.map { name, bssid, channel in
             NearbyAP(id: bssid, ssid: name, bssid: bssid, rssi: -50, channel: channel, band: nil, noise: nil)
         }
     }

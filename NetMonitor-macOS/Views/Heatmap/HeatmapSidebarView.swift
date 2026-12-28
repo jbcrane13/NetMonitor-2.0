@@ -226,6 +226,8 @@ struct HeatmapSidebarView: View {
                     Button {
                         viewModel.selectedAPFilter = ap.bssid
                         viewModel.sidebarMode = .analyze
+                        // The AP Filter picker's redraw isn't on screen yet (#983).
+                        viewModel.generateHeatmap()
                     } label: {
                         row
                     }
