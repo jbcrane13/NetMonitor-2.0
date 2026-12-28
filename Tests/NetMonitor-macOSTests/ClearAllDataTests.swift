@@ -54,6 +54,7 @@ struct ClearAllDataTests {
             let targetNames = readings.map { $0.target?.name }
             #expect(targetNames.isEmpty)
             #expect(try reader.fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+            return launch.store
         }) { page in
             let context = page.container.mainContext
             context.autosaveEnabled = false
@@ -119,7 +120,8 @@ struct ClearAllDataTests {
                 let pending = try #require(pendingOnStop)
                 #expect(try pending.get() == 1, "The failed check is still pending when Clear begins deleting")
             }
-            #expect(!page.hosted.dialogTexts.contains("Couldn't Clear All Data"))
+            // Clear removes these only once its last save has worked, so it finished without an alert.
+            #expect(page.keptOutsideTheStore.isEmpty)
         }
     }
 
@@ -199,7 +201,7 @@ struct ClearAllDataTests {
 private func withPage(
     measurements: Int = 0,
     unattached: Int = 0,
-    afterClosing: ((URL) throws -> Void)? = nil,
+    afterClosing: ((URL) throws -> ModelContainer)? = nil,
     _ body: (Page) async throws -> Void
 ) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ClearAllDataTests-\(UUID().uuidString)")
@@ -216,9 +218,12 @@ private func withPage(
         }
         await page.close()
     }
-    for _ in 0..<100 where held != nil {
-        try await Task.sleep(for: .milliseconds(20))
+    func waitForRelease() async throws {
+        for _ in 0..<100 where held != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
+    try await waitForRelease()
     // A store deleted while it is open is reported by SQLite; one still held stays for the system to clear.
     defer {
         if held == nil {
@@ -230,7 +235,8 @@ private func withPage(
     try result.get()
     if let afterClosing {
         try #require(held == nil, "The store must close before it is reopened")
-        try afterClosing(folder.appending(path: "rows.store"))
+        try autoreleasepool { held = try afterClosing(folder.appending(path: "rows.store")) }
+        try await waitForRelease()
     }
 }
 
