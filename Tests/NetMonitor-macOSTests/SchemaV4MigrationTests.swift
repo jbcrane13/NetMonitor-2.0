@@ -87,18 +87,50 @@ struct SchemaV4MigrationTests {
 
     /// V2 → V3 rebuilds `vendor` from the MAC prefix and may move the old vendor into
     /// `manufacturer` (#462); every other stored value must survive the whole chain.
+    ///
+    /// `openPorts` and `discoveredServices` are compared by value, as the old and the new models read them, not by bytes:
+    /// macOS 15 stores the same list in another format when it saves the row (#953). Order counts, and a missing list
+    /// isn't an empty one. Every other column is compared byte for byte.
     @Test("2.2 and 2.2.3 stores keep every stored value except the vendor rebuild", arguments: ["v2.2-default", "v2.2.3-default"])
     func olderStoresKeepEveryValue(name: String) throws {
         let (directory, url) = try copyFixture(name)
         defer { try? FileManager.default.removeItem(at: directory) }
         var compared = try StoreDump(url).columns
-        compared["ZLOCALDEVICE"] = compared["ZLOCALDEVICE"]?.filter { !["ZVENDOR", "ZMANUFACTURER"].contains($0) }
+        let leftOut = ["ZVENDOR", "ZMANUFACTURER"]
+        let byValue = ["ZOPENPORTS", "ZDISCOVEREDSERVICES"]
+        compared["ZLOCALDEVICE"] = compared["ZLOCALDEVICE"]?.filter { !leftOut.contains($0) && !byValue.contains($0) }
         let before = try StoreDump(url, onlyColumns: compared)
         #expect(before.rowCount > 0)
+        let listsBefore = try shippedLists(name)
         let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
         #expect(!outcome.isDegraded, "fell back: \(outcome.recovery?.diagnosticText ?? "")")
         withExtendedLifetime(outcome.store) {}
         #expect(try StoreDump(url, onlyColumns: compared) == before)
+        let rows = try ModelContext(outcome.store).fetch(FetchDescriptor<LocalDevice>())
+        let listsAfter = rows.map { SavedLists(id: $0.id, ports: $0.openPorts, services: $0.discoveredServices) }
+        #expect(Set(listsAfter) == listsBefore)
+    }
+
+    /// Every device's saved lists in a fixture, read on a separate copy by the models that wrote it.
+    private func shippedLists(_ name: String) throws -> Set<SavedLists> {
+        let (directory, url) = try copyFixture(name)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard name == "v2.2-default" else {
+            let context = try ModelContext(openAsWritten(SchemaV2.self, url))
+            let rows = try context.fetch(FetchDescriptor<SchemaV2.LocalDevice>())
+            return Set(rows.map { SavedLists(id: $0.id, ports: $0.openPorts, services: $0.discoveredServices) })
+        }
+        let context = try ModelContext(openAsWritten(SchemaV1.self, url))
+        let rows = try context.fetch(FetchDescriptor<SchemaV1.LocalDevice>())
+        let device = try #require(rows.first)
+        #expect(device.openPorts == [22, 445], "the fixture must have a list to lose")
+        #expect(device.discoveredServices == ["_ssh._tcp"], "the fixture must have a list to lose")
+        return Set(rows.map { SavedLists(id: $0.id, ports: $0.openPorts, services: $0.discoveredServices) })
+    }
+
+    private func openAsWritten(_ version: any VersionedSchema.Type, _ url: URL) throws -> ModelContainer {
+        let schema = Schema(versionedSchema: version)
+        return try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
     }
 
     @Test("A 5,000-device V2 store migrates with every device kept")
@@ -170,6 +202,12 @@ struct SchemaV4MigrationTests {
         #expect(Set(v3.storedPropertiesByName.keys).isSubset(of: v4.storedPropertiesByName.keys))
         #expect(SchemaV3.versionIdentifier != SchemaV4.versionIdentifier)
     }
+}
+
+private struct SavedLists: Hashable {
+    let id: UUID
+    let ports: [Int]?
+    let services: [String]?
 }
 
 /// Writes a store as 2.2.2–2.2.3 did.
