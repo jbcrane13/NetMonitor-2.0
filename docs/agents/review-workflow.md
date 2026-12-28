@@ -22,6 +22,8 @@ Record the PR's base and head commit hashes. Every reviewer diffs exactly `base.
 
 When the head moves after a review (fix commits, PR-agent pushes, a rebase), anything not re-checked is stale: re-check the new commits before merging.
 
+CI picks the test areas from the PR's base when a run starts, and changing a PR's base branch starts no run. After changing the base, close and reopen the PR (or push) so Coverage Gates picks the areas again, and pin the new base.
+
 Done when: both hashes are written down.
 
 ## 2. Two-axis review
@@ -90,6 +92,7 @@ scripts/ci/affected-areas.sh <base> <head>
 git status --short && git rev-parse HEAD   # no edits, and the pinned head
 out="$(mktemp -d)"                         # fresh, and outside the source tree
 env -u SKIP_XCODE_TESTS -u SKIP_PACKAGE_TESTS \
+  -u IOS_APP_FLOOR -u MACOS_APP_FLOOR -u NETMONITORCORE_FLOOR -u NETWORKSCANKIT_FLOOR \
   BUILD_DIR="$out/coverage" DERIVED_DATA_PATH="$out/DerivedData" \
   scripts/coverage/collect-and-gate.sh <area>
 ```
