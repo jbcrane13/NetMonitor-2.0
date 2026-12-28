@@ -125,6 +125,8 @@ struct DataSettingsView: View {
         // No check may run or record while its target is deleted (#952).
         monitoringSession?.stopMonitoring()
         do {
+            // A reading whose save failed is only in the context: the batch delete below misses it, and the next save writes it (#953).
+            for case let unsaved as TargetMeasurement in modelContext.insertedModelsArray { modelContext.delete(unsaved) }
             // Delete readings first so a failed Clear cannot strand readings with deleted targets (#953).
             try modelContext.delete(model: TargetMeasurement.self)
             try modelContext.delete(model: NetworkTarget.self)
