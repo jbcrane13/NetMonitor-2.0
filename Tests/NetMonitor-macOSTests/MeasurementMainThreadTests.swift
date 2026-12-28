@@ -193,6 +193,34 @@ private actor MeasurementTimingService: NetMonitor_macOS.NetworkMonitorService {
 @Suite("Measurement store safety (#953)", .serialized)
 @MainActor
 struct MeasurementStoreSafetyTests {
+    @Test func pruneKeepsReadingsAtAndAfterTheCutoff() async throws {
+        try await withStore { container, _ in
+            let now = Date(timeIntervalSince1970: 1_790_000_000)
+            let cutoff = try #require(HistoryRetention.sevenDays.cutoff(now: now))
+            let context = container.mainContext
+            let target = try insertTarget(in: context)
+            let readings = [-1.0, 0, 1].map { offset in
+                TargetMeasurement(timestamp: cutoff.addingTimeInterval(offset), latency: 4, isReachable: true)
+            }
+            for reading in readings {
+                reading.target = target
+                context.insert(reading)
+            }
+            try context.save()
+
+            let retention = RetentionSuite("7 days")
+            defer { retention.clear() }
+            let session = makeSession(context, retention.defaults)
+            session.pruneOldMeasurements(eventService: NetworkEventService(), healthHistory: HealthScoreHistoryStore(), now: now)
+
+            let reader = ModelContext(container)
+            let remaining = try reader.fetch(FetchDescriptor<TargetMeasurement>(sortBy: [SortDescriptor(\.timestamp)]))
+            #expect(remaining.map(\.timestamp) == [cutoff, cutoff.addingTimeInterval(1)])
+            let targetIDs = remaining.map { $0.target?.id }
+            #expect(targetIDs == [target.id, target.id])
+        }
+    }
+
     @Test func aPrunedReadingKeepsTheFieldsTheMenuBarDisplays() async throws {
         try await withStore { container, _ in
             let context = container.mainContext

@@ -121,16 +121,20 @@ A running log of significant architecture and design decisions. Both Daneel (Ope
 
 ---
 
-*To add a new ADR: append with the next number, include date, status, decision, context, and consequences.*
-
 ## ADR-010: Keep the target on the measurement in Schema V5
 
-**Date** 2026-12-27
+**Date:** 2026-12-27
 
-**Context** With a week of measurements, updating a target's inverse list made every check save scale with the whole history. In the app, a save with 120,960 existing readings held the main thread for 1.7 s. Pruning 600 of 100,000 readings held it for 7.8 s.
+**Status:** Active
 
-**Decision** Freeze V4 and use a lightweight V4 → V5 migration. Each measurement keeps its optional target link. Checks insert readings directly, retention uses one predicate batch delete, and Clear removes readings before targets. An active export still suppresses pruning until the next scheduled attempt.
+**Context:** With a week of measurements, updating a target's inverse list made every check save scale with the whole history. In the app, a save with 120,960 existing readings held the main thread for 1.7 s. Pruning 600 of 100,000 readings held it for 7.8 s.
 
-**Consequences** Migration preserves reading IDs, values and target links. A large backlog can still hold the main thread once when the user shortens retention. The V1–V4 migration plan in 2.3.x cannot open the migrated file (error 134504). The older app enters in-memory recovery. Updating again to V5 reopens the intact store. The first release containing V5 requires the macOS 15 migration check.
+**Decision:** Freeze V4 and use a lightweight V4 → V5 migration. Each measurement keeps its optional target link. Checks insert readings directly, retention uses one predicate batch delete, and Clear removes readings before targets. An active export still suppresses pruning until the next scheduled attempt.
+
+**Consequences:** Migration preserves reading IDs, values and target links. A large backlog can still hold the main thread once when the user shortens retention. The V1–V4 migration plan in 2.3.x cannot open the migrated file (error 134504). The older app enters in-memory recovery. Updating again to V5 reopens the intact store. The first release containing V5 requires the macOS 15 migration check.
 
 Related to #953.
+
+---
+
+*To add a new ADR: append with the next number, include date, status, decision, context, and consequences.*
