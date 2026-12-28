@@ -14,14 +14,18 @@ private let waitLimit: Duration = .seconds(30)
 @Suite(.serialized)
 @MainActor
 struct ScanTimelineTests {
+    /// The replacement is held until the listener has seen the dropped scan run and then end.
     @Test func aScanDroppedByAPathChangeIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
         rig.listener.start()
 
         let dropped = try await rig.start(finding: 3)
+        await rig.untilTheListenerSees(scanning: true)
         rig.clock.generation.advance()
         await rig.finish(dropped)
+        await rig.untilTheListenerSees(scanning: false)
+        #expect(rig.entries.isEmpty, "the dropped scan isn't logged")
         #expect(rig.discovery.droppedScanCount == 1)
 
         try await rig.scan(finding: 2)
@@ -337,24 +341,18 @@ private final class Rig {
     func scanStarted(number: Int) async throws -> ScanGate {
         await waitUntil({ self.gates.count >= number }, timeout: waitLimit)
         let gate = try #require(gates.count >= number ? gates[number - 1] : nil)
-        let deadline = ContinuousClock.now + waitLimit
-        while await !gate.entered, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(await gate.entered)
+        await waitUntil({ gate.entered }, timeout: waitLimit)
+        #expect(gate.entered)
         return gate
     }
 
     func waitForCancel(_ gate: ScanGate) async {
-        let deadline = ContinuousClock.now + waitLimit
-        while await !gate.cancelled, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(await gate.cancelled)
+        await waitUntil({ gate.cancelled }, timeout: waitLimit)
+        #expect(gate.cancelled)
     }
 
     func finish(_ scan: (task: Task<Void, Never>, gate: ScanGate)) async {
-        await scan.gate.release()
+        scan.gate.release()
         await scan.task.value
     }
 
@@ -473,7 +471,8 @@ private final class MockMovedOnDiscovery: DeviceDiscoveryServiceProtocol {
     func stopScan() {}
 }
 
-private actor ScanGate {
+@MainActor
+private final class ScanGate {
     private var waiter: CheckedContinuation<Void, Never>?
     private var isOpen = false
     private(set) var entered = false
