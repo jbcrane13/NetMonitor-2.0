@@ -82,14 +82,16 @@ final class ScanPathChangeTimelineUITests: IOSUITestCase {
     }
 
     func testTheTimelineLogsTheReplacementAndNotTheDroppedScan() {
-        // Opening the Map starts a scan. The Map lists none of the fixture's devices, and says so
-        // whenever no scan runs: before this one, not while it runs, and again once it has ended.
+        // Opening the Map starts a scan. Its scan button is a spinner while one runs, else "Refresh". The
+        // Map lists none of the fixture's devices, and says so whenever no scan runs.
         requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
-        let noScanRuns = app.byID("networkMap_label_empty")
-        requireExists(app.byID("networkMap_button_scan"), timeout: 10, message: "The Map should open")
-        XCTAssertTrue(waitForDisappearance(noScanRuns, timeout: Self.scanStartTimeout), "The Map's scan should start")
+        let scanButton = app.byID("networkMap_button_scan")
+        requireExists(scanButton, timeout: 10, message: "The Map should open")
+        let spins = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != 'Refresh'"), object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [spins], timeout: Self.scanStartTimeout), .completed, "The Map's scan should start")
         captureScreenshot(named: "785-ios-1-scan-running")
-        requireExists(noScanRuns, timeout: 15, message: "The dropped scan should end")
+        requireExists(app.byID("networkMap_label_empty"), timeout: 15, message: "The dropped scan should end")
+        XCTAssertEqual(scanButton.label, "Refresh", "No scan should be running")
 
         app.tabBars.buttons["Timeline"].tap()
         requireExists(app.byID("screen_networkTimeline"), timeout: 8, message: "Timeline should open")
