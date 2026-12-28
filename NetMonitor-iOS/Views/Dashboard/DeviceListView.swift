@@ -408,7 +408,11 @@ struct DeviceListView: View {
         }
         return Theme.Colors.error
     }
+}
 
+// MARK: - Source badge
+
+extension DeviceListView {
     private func sourceBadgeLabel(_ source: DeviceSource) -> String {
         switch source {
         case .macCompanion: return "Mac"
