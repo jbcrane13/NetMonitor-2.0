@@ -70,13 +70,10 @@ struct SchemaV5MigrationTests {
             )
             held = container
             let context = ModelContext(container)
-            let targets = try context.fetch(FetchDescriptor<SchemaV4.NetworkTarget>())
-            let target = try #require(targets.first)
-            let reading = try #require(target.measurements.first)
-            #expect(targets.count == 1)
-            #expect(target.measurements.count == 1)
-            #expect(reading.target?.id == target.id)
-            #expect(reading.latency == 4.5)
+            // Check that the frozen models open the file without loading the bidirectional
+            // object graph. StoreDump verifies the persisted reading and target reference below.
+            #expect(try context.fetchCount(FetchDescriptor<SchemaV4.NetworkTarget>()) == 1)
+            #expect(try context.fetchCount(FetchDescriptor<SchemaV4.TargetMeasurement>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<SchemaV4.LocalDevice>()) == 4)
         }
         for _ in 0..<100 where held != nil {
