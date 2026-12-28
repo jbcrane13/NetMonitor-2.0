@@ -208,7 +208,7 @@ struct HeatmapSidebarView: View {
                 .accessibilityIdentifier("heatmap_button_scanAPs")
             } else {
                 ForEach(viewModel.nearbyAPs) { ap in
-                    HStack {
+                    let row = HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(ap.ssid)
                                 .font(.caption)
@@ -223,10 +223,13 @@ struct HeatmapSidebarView: View {
                             .foregroundStyle(RSSIQuality(rssi: ap.rssi).color)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture {
+                    Button {
                         viewModel.selectedAPFilter = ap.bssid
                         viewModel.sidebarMode = .analyze
+                    } label: {
+                        row
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("heatmapSidebar_row_\(ap.bssid)")
                 }
                 Button("Rescan") {
@@ -238,6 +241,8 @@ struct HeatmapSidebarView: View {
             }
         }
         .font(.caption)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Nearby access points")
         .accessibilityIdentifier("heatmap_disclosure_nearbyAPs")
     }
 
