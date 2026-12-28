@@ -3,17 +3,9 @@ import Testing
 @testable import NetMonitorCore
 
 /// Contract tests for MACVendorLookupService.
-///
-/// INTEGRATION GAP: MACVendorLookupService.lookupVendorOnline() uses
-/// URLSession.shared internally rather than an injected session. This prevents
-/// MockURLProtocol-based contract testing of the online API lookup path.
-/// The `lookup()` method (local OUI database) is fully testable.
-///
-/// Resolution path: add `init(session: URLSession)` to MACVendorLookupService
-/// to enable full contract testing with MockURLProtocol fixture responses.
 struct MACVendorContractTests {
 
-    // MARK: - Local OUI Database Lookup (the testable code path)
+    // MARK: - Local OUI Database Lookup
 
     @Test("Known Apple OUI resolves to 'Apple' via local database")
     func knownAppleOUI() async {

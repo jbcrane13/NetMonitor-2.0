@@ -41,6 +41,16 @@ NETMONITOR_LIVE_TESTS=1 swift test --package-path Packages/NetMonitorCore --no-p
 
 This step can be dropped once #834 is closed.
 
+### Refresh the maker list (on hold until #905 is settled)
+
+**Don't run this yet.** #905 has to settle first whether the app may ship IEEE's list. Once it is settled, refresh the list at each release, because it is the app's only source of device makers (#992):
+
+```bash
+python3 scripts/generate-oui-resource.py   # downloads IEEE's list and rewrites oui.tsv
+```
+
+Commit the new `oui.tsv` after the Core tests pass.
+
 ## Step 2 — Bump version in project.yml
 
 Version fields to update in `project.yml`:

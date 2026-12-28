@@ -1,0 +1,170 @@
+import AppKit
+import NetMonitorCore
+import NetworkScanKit
+import os
+import SwiftData
+import SwiftUI
+import Testing
+@testable import NetMonitor_macOS
+
+/// A device's maker comes from the bundled list alone: nothing asks macvendors.com (#992).
+@Suite("Maker lookups stay on the Mac (#992)", .serialized)
+@MainActor
+struct VendorLookupNoRequestTests {
+    /// A maker-assigned address (not a private one) that the bundled list doesn't have.
+    private let unlisted = "10:34:56:78:90:AB"
+    private let listed = "28:6F:B9:11:22:33"
+    private let listedMaker = "Nokia Shanghai Bell Co., Ltd."
+
+    @Test func theScanPhaseAsksNoOne() async throws {
+        MacVendorsTrap.start()
+        defer { MacVendorsTrap.stop() }
+        let accumulator = ScanAccumulator()
+        for (ip, mac) in [("192.0.2.20", unlisted), ("192.0.2.21", listed)] {
+            await accumulator.upsert(DiscoveredDevice(
+                ipAddress: ip, hostname: nil, vendor: nil, macAddress: mac, latency: nil, discoveredAt: Date(), source: .local
+            ))
+        }
+
+        await VendorLookupPhase(service: MACVendorLookupService()).execute(
+            context: ScanContext(hosts: [], subnetFilter: { _ in true }, localIP: nil), accumulator: accumulator, onProgress: { _ in }
+        )
+
+        let makers = await Dictionary(uniqueKeysWithValues: accumulator.snapshot().map { ($0.ipAddress, $0.vendor) })
+        #expect(makers["192.0.2.20"] == .some(nil))
+        #expect(makers["192.0.2.21"] == .some(listedMaker))
+        #expect(MacVendorsTrap.requests.isEmpty)
+    }
+
+    /// The Pro device page, with its own maker lookup.
+    @Test func theProDevicePageAsksNoOne() async throws {
+        MacVendorsTrap.start()
+        defer { MacVendorsTrap.stop() }
+        let container = try makeStore()
+        let unknown = LocalDevice(ipAddress: "192.0.2.22", macAddress: unlisted)
+        let known = LocalDevice(ipAddress: "192.0.2.23", macAddress: listed)
+        container.mainContext.insert(unknown)
+        container.mainContext.insert(known)
+        try container.mainContext.save()
+
+        let pages = [detail(of: unknown, in: container), detail(of: known, in: container)]
+        defer { pages.forEach { $0.close() } }
+
+        try await HostedWindow.waitUntil("the listed maker is saved") { known.vendor == listedMaker }
+        // Nothing to wait for: the point is that no answer comes.
+        try await Task.sleep(for: .seconds(1))
+        #expect(unknown.vendor == nil)
+        #expect(MacVendorsTrap.requests.isEmpty)
+    }
+
+    /// A maker saved earlier, perhaps by the old online lookup, stays.
+    @Test func aRescanKeepsASavedMakerThatIsNotInTheList() async throws {
+        // macvendors.com has no name for it. With a name, the old lookup replaced the saved one.
+        MacVendorsTrap.start(answering: "Not Found")
+        defer { MacVendorsTrap.stop() }
+        let container = try makeStore()
+        let context = container.mainContext
+        let device = LocalDevice(ipAddress: "192.0.2.24", macAddress: unlisted, vendor: "Saved Maker")
+        context.insert(device)
+        try context.save()
+        let seen = FixtureUpsertBox(devices: [DiscoveredDevice(
+            ipAddress: "192.0.2.24", hostname: nil, vendor: nil, macAddress: unlisted, latency: nil, discoveredAt: Date(), source: .local
+        )])
+        let coordinator = makeCoordinator(context, steps: [
+            .init(phases: [FixtureUpsertScanPhase(box: seen)], concurrent: false),
+            .init(phases: [VendorLookupPhase(service: MACVendorLookupService())], concurrent: false)
+        ])
+
+        let scanned = device.lastSeen
+        try #require(coordinator.startScan(countsTowardReviewPrompt: false))
+        try await HostedWindow.waitUntil("the scan is done") { !coordinator.isScanning }
+
+        let rows = try context.fetch(FetchDescriptor<LocalDevice>())
+        #expect(rows.count == 1)
+        #expect(rows.first?.vendor == "Saved Maker")
+        #expect((rows.first?.lastSeen ?? scanned) > scanned, "the scan reached the row")
+    }
+
+    private func makeCoordinator(_ context: ModelContext, steps: [ScanPipeline.Step] = []) -> DeviceDiscoveryCoordinator {
+        DeviceDiscoveryCoordinator(
+            modelContext: context,
+            bonjourScanner: BonjourDiscoveryService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [] }),
+            localInterfaces: { [("en1", "192.0.2.10")] },
+            pipelineFactory: { _ in ScanPipeline(steps: steps) },
+            portChecker: { _, _, _ in false },
+            scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), joinClock: .forTests, gatewayIP: { nil }
+        )
+    }
+
+    private func makeStore() throws -> ModelContainer {
+        let url = FileManager.default.temporaryDirectory.appending(path: "VendorLookup-\(UUID().uuidString).store")
+        let container = try MacPersistence.makeOutcome(storeURL: url, inMemory: true).store
+        HostedPageStores.keep(container)
+        return container
+    }
+
+    /// The page with everything but its maker lookup answered by the test.
+    private func detail(of device: LocalDevice, in container: ModelContainer) -> HostedWindow {
+        var view = ProDeviceDetailView(device: device, makeBonjourScanner: { SilentBrowser() })
+        view.measureLatency = { _ in
+            ShellPingResult(transmitted: 5, received: 0, packetLoss: 100, minLatency: 0, avgLatency: 0, maxLatency: 0, stddevLatency: 0)
+        }
+        view.lookupHostname = { _ in nil }
+        view.scanPorts = { _ in [] }
+        let page = HostedWindow()
+        page.show(view.environment(makeCoordinator(container.mainContext)).modelContainer(container))
+        return page
+    }
+}
+
+/// Answers every request to macvendors.com that reaches the shared session, and records it.
+private final class MacVendorsTrap: URLProtocol {
+    private static let seen = OSAllocatedUnfairLock(initialState: [String]())
+
+    static var requests: [String] { seen.withLock { $0 } }
+
+    private static let answer = OSAllocatedUnfairLock(initialState: "")
+
+    static func start(answering maker: String = "Online Maker") {
+        answer.withLock { $0 = maker }
+        seen.withLock { $0 = [] }
+        URLProtocol.registerClass(Self.self)
+    }
+
+    static func stop() {
+        URLProtocol.unregisterClass(Self.self)
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "api.macvendors.com"
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+        else { return }
+        Self.seen.withLock { $0.append(url.path()) }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(Self.answer.withLock { $0 }.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@MainActor
+private final class SilentBrowser: BonjourDiscoveryServiceProtocol {
+    let isBrowseUsable = true
+    let discoveredServices: [BonjourService] = []
+    private(set) var isDiscovering = false
+    func discoveryStream(serviceType: String?) -> AsyncStream<BonjourService> { AsyncStream { $0.finish() } }
+    func browsersStarted() async -> Bool { false }
+    func stopDiscovery() {}
+    func startDiscovery(serviceType: String?) {}
+    func resolveService(_ service: BonjourService) async -> BonjourService? { nil }
+}
