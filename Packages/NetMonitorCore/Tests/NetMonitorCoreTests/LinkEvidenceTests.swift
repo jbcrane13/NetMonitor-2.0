@@ -13,7 +13,9 @@ enum LinkFixtures {
 
     /// One routing-table message: the header, then the destination, a 16-byte IPv4 gateway
     /// and the netmask.
-    static func routeMessage(flags: Int32, destination: String, router: String = "192.168.1.1", netmask: [UInt8]?) -> [UInt8] {
+    static func routeMessage(
+        flags: Int32, destination: String, router: String = "192.168.1.1", netmask: [UInt8]?, interface: UInt16 = 0
+    ) -> [UInt8] {
         func socketAddress(_ ipv4: String) -> [UInt8] {
             [16, UInt8(AF_INET), 0, 0] + ipv4.split(separator: ".").map { UInt8($0) ?? 0 } + [UInt8](repeating: 0, count: 8)
         }
@@ -25,6 +27,7 @@ enum LinkFixtures {
         }
         var message = [UInt8](repeating: 0, count: NetworkUtilities.routeMessageHeaderSize) + addresses
         withUnsafeBytes(of: UInt16(message.count)) { message.replaceSubrange(0 ..< 2, with: $0) }
+        withUnsafeBytes(of: interface) { message.replaceSubrange(4 ..< 6, with: $0) }
         withUnsafeBytes(of: flags) { message.replaceSubrange(8 ..< 12, with: $0) }
         withUnsafeBytes(of: present) { message.replaceSubrange(12 ..< 16, with: $0) }
         return message

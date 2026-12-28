@@ -16,7 +16,7 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
         wifiService: any WiFiInfoServiceProtocol,
         speedTestService: any SpeedTestServiceProtocol,
         pingService: any PingServiceProtocol,
-        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectLocalRouter() }
+        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectWiFiRouter() }
     ) {
         self.wifiService = wifiService
         self.speedTestService = speedTestService
@@ -48,7 +48,7 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
         }
 
         // A router that changed during the speed test isn't the one of this Wi-Fi reading.
-        let pingLatency = routerAddress() == router ? await measurePingLatency() : nil
+        let pingLatency = routerAddress() == router ? await measurePingLatency(host: router) : nil
 
         return buildPoint(
             from: wifi,
@@ -106,8 +106,8 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
 
     // MARK: - Private Helpers
 
-    private func measurePingLatency() async -> Double? {
-        guard let host = routerAddress() else { return nil }
+    private func measurePingLatency(host: String?) async -> Double? {
+        guard let host else { return nil }
         let stream = await pingService.ping(host: host, count: 3, timeout: 5.0)
         var times: [Double] = []
         for await result in stream where !result.isTimeout {

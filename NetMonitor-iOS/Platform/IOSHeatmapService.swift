@@ -37,7 +37,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
         shortcutsProvider: ShortcutsWiFiProvider = ShortcutsWiFiProvider(),
         speedTestService: any SpeedTestServiceProtocol,
         pingService: any PingServiceProtocol,
-        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectLocalRouter() }
+        routerAddress: @escaping @Sendable () -> String? = { NetworkUtilities.detectWiFiRouter() }
     ) {
         self.wifiInfoService = wifiInfoService
         self.shortcutsProvider = shortcutsProvider
@@ -68,7 +68,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
         }
 
         // A router that changed during the speed test isn't the one of this Wi-Fi reading.
-        let pingLatency = routerAddress() == router ? await measurePingLatency() : nil
+        let pingLatency = routerAddress() == router ? await measurePingLatency(host: router) : nil
 
         return buildPoint(
             from: wifi,
@@ -130,8 +130,8 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
 
     // MARK: - Ping Latency
 
-    private func measurePingLatency() async -> Double? {
-        guard let host = routerAddress() else { return nil }
+    private func measurePingLatency(host: String?) async -> Double? {
+        guard let host else { return nil }
         let stream = await pingService.ping(host: host, count: 3, timeout: 5.0)
         var times: [Double] = []
         for await result in stream where !result.isTimeout {

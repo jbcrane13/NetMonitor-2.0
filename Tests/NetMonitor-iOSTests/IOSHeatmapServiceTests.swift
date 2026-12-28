@@ -80,6 +80,13 @@ private final class FakeRouter: @unchecked Sendable {
     init(_ address: String?) { self.address = address }
 }
 
+/// Gives the router's addresses in turn, one per lookup.
+private final class ScriptedRouter: @unchecked Sendable {
+    private var addresses: [String]
+    init(_ addresses: [String]) { self.addresses = addresses }
+    func next() -> String? { addresses.isEmpty ? nil : addresses.removeFirst() }
+}
+
 // MARK: - IOSHeatmapServiceTests
 
 @MainActor
@@ -224,9 +231,8 @@ struct IOSHeatmapServiceMeasurementTests {
         #expect(point.latency == nil)
     }
 
-    /// The real wiring (#968). The addresses are compared outside `#expect`, so the real router's never reaches a log.
-    @Test(.enabled(if: NetworkUtilities.detectLocalRouter() != nil))
-    func byDefaultAnActiveMeasurementPingsTheRouterThisDeviceUses() async {
+    /// The real wiring (#968); with no Wi-Fi router it pings nothing. The addresses are compared outside `#expect`, so the real router's never reaches a log.
+    @Test func byDefaultAnActiveMeasurementPingsWiFisRouter() async {
         let ping = MockHeatmapPingService()
         let service = IOSHeatmapService(
             wifiInfoService: MockHeatmapWiFiInfoService(), speedTestService: MockHeatmapSpeedTestService(), pingService: ping
@@ -234,7 +240,7 @@ struct IOSHeatmapServiceMeasurementTests {
 
         _ = await service.takeActiveMeasurement(at: 0, floorPlanY: 0)
 
-        let pingedTheRouter = ping.pingedHosts == [NetworkUtilities.detectLocalRouter()].compactMap(\.self)
+        let pingedTheRouter = ping.pingedHosts == [NetworkUtilities.detectWiFiRouter()].compactMap(\.self)
         #expect(pingedTheRouter)
     }
 
@@ -265,6 +271,17 @@ struct IOSHeatmapServiceMeasurementTests {
         #expect(point.latency == nil)
         #expect(point.downloadSpeed == 100)
         #expect(point.uploadSpeed == 50)
+    }
+
+    /// Only the address that was the same before and after the speed test is pinged.
+    @Test func aRouterThatChangesAfterTheSpeedTestIsNotPinged() async {
+        let router = ScriptedRouter(["192.0.2.1", "192.0.2.1", "198.51.100.1"])
+        let (service, _, _, ping) = makeSUT(
+            pingResults: [PingResult(sequence: 1, host: "router", ttl: 64, time: 8)], router: { router.next() }
+        )
+
+        #expect(await service.takeActiveMeasurement(at: 0, floorPlanY: 0).latency == 8)
+        #expect(ping.pingedHosts == ["192.0.2.1"])
     }
 
     @Test func withNoKnownRouterAnActiveMeasurementPingsNothingAndKeepsTheSpeeds() async {

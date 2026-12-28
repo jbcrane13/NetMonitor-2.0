@@ -242,14 +242,14 @@ struct NetworkUtilitiesTests {
 
 /// A made-up routing message each, never the real table.
 struct DefaultRouteTests {
-    private func router(_ address: String, netmask: [UInt8]?) -> String? {
+    private func router(_ address: String, netmask: [UInt8]?, on interface: UInt16 = 0, askedFor wanted: UInt32? = nil) -> String? {
         let message = LinkFixtures.routeMessage(
-            flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: address, netmask: netmask
+            flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: address, netmask: netmask, interface: interface
         )
         return message.withUnsafeBytes { bytes in
             bytes.baseAddress.flatMap {
                 NetworkUtilities.defaultGateway(
-                    fromRouteMessage: $0, messageLength: bytes.count, headerSize: NetworkUtilities.routeMessageHeaderSize
+                    fromRouteMessage: $0, messageLength: bytes.count, headerSize: NetworkUtilities.routeMessageHeaderSize, interface: wanted
                 )
             }
         }
@@ -266,6 +266,14 @@ struct DefaultRouteTests {
     @Test(arguments: [[5, 0, 0, 0, 0x80], [8, 0, 0, 0, 0x80, 0, 0, 0]] as [[UInt8]])
     func aVPNsHalfOfTheInternetIsNotTheDefaultRoute(netmask: [UInt8]) {
         #expect(router("198.51.100.1", netmask: netmask) == nil)
+    }
+
+    /// Ethernet or a VPN can have a default route of its own, listed before Wi-Fi's (#968).
+    @Test func askedForWiFisDefaultRouteAnotherInterfacesIsPassedOver() {
+        let (ethernet, wifi, vpn): (UInt16, UInt16, UInt16) = (6, 15, 22)
+        #expect(router("198.51.100.1", netmask: [0, 0, 0, 0], on: ethernet, askedFor: UInt32(wifi)) == nil)
+        #expect(router("203.0.113.1", netmask: [0, 0, 0, 0], on: vpn, askedFor: UInt32(wifi)) == nil)
+        #expect(router("192.0.2.1", netmask: [0, 0, 0, 0], on: wifi, askedFor: UInt32(wifi)) == "192.0.2.1")
     }
 }
 
