@@ -87,3 +87,90 @@ final class FoundRowFreshUITests: FoundRowUITestCase {
         setProMode(false)
     }
 }
+
+@MainActor
+class MapLatencyUITestCase: PresenceUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_FAKE_ISP": "1"]
+    }
+
+    // Select UITestBootstrap.networkProfileID so the Map scopes itself to the fixture devices.
+    override var additionalLaunchArguments: [String] {
+        let id = "00000491-0000-4000-8000-0000000000A4"
+        let profiles = """
+        [{"id":"\(id)","interfaceName":"manual-192.168.1.1","ipAddress":"192.168.1.1","connectionType":"wifi",
+        "network":{"networkAddress":3232235776,"broadcastAddress":3232236031,"interfaceAddress":3232235777,"netmask":4294967040},
+        "name":"UI Test Network","gatewayIP":"192.168.1.1","subnet":"192.168.1.0/24","isLocal":false,"discoveryMethod":"manual"}]
+        """
+        let hex = profiles.utf8.map { String(format: "%02x", $0) }.joined()
+        return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
+    }
+
+    func checkMapLatencies(areVisible: Bool) {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        requireExists(ui("screen_networkMap"), timeout: 10, message: "The Network Map should open")
+        if !areVisible {
+            requireExists(
+                ui("networkMap_label_notCheckedRecently"),
+                timeout: 15,
+                message: "The Map should show Not checked recently for the hour-old scan"
+            )
+        }
+
+        let fixtures = [
+            (ip: "192.168.1.10", name: "uitest-device-0", latency: "10 ms"),
+            (ip: "192.168.1.99", name: "uitest-cached", latency: "7 ms")
+        ]
+        let age = areVisible ? "recent" : "old"
+        var visibleLatencies: [String] = []
+        for fixture in fixtures {
+            let device = requireExists(
+                app.buttons["networkMap_row_\(fixture.ip)"],
+                timeout: 15,
+                message: "The selected test network should show \(fixture.name)"
+            )
+            scrollToElement(device)
+            let tabBar = app.tabBars.firstMatch
+            for _ in 0 ..< 3 where device.frame.maxY > tabBar.frame.minY {
+                app.swipeUp()
+            }
+            XCTAssertTrue(device.isHittable, "\(fixture.name) should be visible")
+            XCTAssertLessThanOrEqual(device.frame.maxY, tabBar.frame.minY, "The row should be clear of the tab bar")
+            XCTAssertTrue(rowShows(fixture.name, in: device), "The Map should still show \(fixture.name)")
+            let image = XCTAttachment(screenshot: device.screenshot())
+            image.name = "743-\(age)-\(fixture.name)"
+            image.lifetime = .keepAlways
+            add(image)
+            if rowShows(fixture.latency, in: device) {
+                visibleLatencies.append("\(fixture.name): \(fixture.latency)")
+            }
+        }
+
+        let expected = areVisible ? fixtures.map { "\($0.name): \($0.latency)" } : []
+        XCTAssertEqual(visibleLatencies, expected, "Only recent Map rows should show their readings")
+    }
+
+    private func rowShows(_ text: String, in device: XCUIElement) -> Bool {
+        device.label.contains(text) || device.staticTexts[text].exists
+    }
+}
+
+@MainActor
+final class MapStaleLatencyUITests: MapLatencyUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        super.additionalLaunchEnvironment.merging(["UITEST_PRESENCE_OFFSET": "3600"]) { _, offset in offset }
+    }
+
+    func testOldRowsKeepTheirNamesAndHideTheirLatencies() {
+        checkMapLatencies(areVisible: false)
+    }
+}
+
+@MainActor
+final class MapRecentLatencyUITests: MapLatencyUITestCase {
+    func testRecentRowsKeepTheirLatenciesIncludingCachedRows() {
+        checkMapLatencies(areVisible: true)
+    }
+}
