@@ -51,6 +51,7 @@ struct GeoTraceView: View {
                     accessibilityID: "geoTrace_input_host",
                     onSubmit: {
                         if viewModel.canTrace {
+                            cameraPosition = .automatic
                             viewModel.startTrace()
                         }
                     }
@@ -60,6 +61,7 @@ struct GeoTraceView: View {
                     if viewModel.isRunning {
                         viewModel.stopTrace()
                     } else {
+                        cameraPosition = .automatic
                         viewModel.startTrace()
                     }
                 } label: {
@@ -236,6 +238,7 @@ struct GeoTraceView: View {
     // MARK: - Camera Helpers
 
     private func fitMapToHops() {
+        guard !cameraPosition.positionedByUser else { return }
         let coords = viewModel.mapCoordinates
         guard coords.count > 1 else {
             if let first = coords.first {
