@@ -71,7 +71,7 @@ enum UITestGeoTrace {
         }
 
         func lookup(ip: String) async throws -> GeoLocation {
-            try await Task.sleep(for: ip == "203.0.113.10" ? .seconds(14) : delay)
+            try await Task.sleep(for: ip == "203.0.113.10" ? .seconds(30) : delay)
             guard let place = UITestGeoTrace.places[ip] else { throw GeoLocationError.lookupFailed("No place for \(ip)") }
             return GeoLocation(
                 ip: ip, country: place.country, countryCode: "US", region: "", city: place.city,

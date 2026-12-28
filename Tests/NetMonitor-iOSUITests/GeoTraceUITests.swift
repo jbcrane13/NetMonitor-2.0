@@ -174,14 +174,14 @@ final class GeoTraceCameraUITests: IOSUITestCase {
         gesture()
         let afterGesture = try anchors()
         XCTAssertGreaterThan(drift(from: beforeGesture, to: afterGesture), tolerance, "The gesture must move the camera")
+        let cameraAfterGesture = try camera()
         attachMap("GeoTrace_\(name)_BeforeLateHop")
         XCTAssertFalse(explain.exists, "The late lookup must still be pending after the gesture")
-        requireExists(explain, timeout: 25, message: "The last lookup should finish, even if its pin is out of view")
+        requireExists(explain, timeout: 45, message: "The last lookup should finish, even if its pin is out of view")
         attachMap("GeoTrace_\(name)_AfterLateHop")
-        let afterLateHop = try anchors()
         XCTAssertLessThanOrEqual(
-            drift(from: afterGesture, to: afterLateHop), tolerance,
-            "The late hop must preserve the anchor midpoint relative to the map centre and the vector between pins"
+            try cameraDrift(from: cameraAfterGesture, to: camera()), tolerance,
+            "The late hop must leave the camera's centre and zoom where the gesture put them"
         )
     }
 
@@ -203,7 +203,7 @@ final class GeoTraceCameraUITests: IOSUITestCase {
     }
 
     private func expectFittedRoute() throws {
-        requireExists(explain, timeout: 25, message: "All fixture locations should finish")
+        requireExists(explain, timeout: 45, message: "All fixture locations should finish")
         requireExists(pin(3), timeout: 8, message: "The distant third pin should be framed")
         _ = try anchors()
         XCTAssertTrue(isVisible(pin(3)), "The far pin must be inside the map frame")
@@ -249,6 +249,35 @@ final class GeoTraceCameraUITests: IOSUITestCase {
         let centre = hypot(second.midpoint.x - first.midpoint.x, second.midpoint.y - first.midpoint.y)
         let vector = hypot(second.vector.dx - first.vector.dx, second.vector.dy - first.vector.dy)
         return max(centre, vector)
+    }
+
+    /// What the map says it covers. The pins can't show the camera across the late hop: until the Explain card
+    /// appears the map also runs behind the keyboard, so the middle of what shows isn't the camera's centre.
+    /// `fullRegion` includes that hidden part. The value's `center`, `region` and `altitude` leave it out.
+    private struct MapValue: Decodable {
+        struct Region: Decodable {
+            let north: Double
+            let south: Double
+            let east: Double
+            let west: Double
+        }
+
+        let fullRegion: Region
+    }
+
+    private func camera() throws -> MapValue.Region {
+        let value = try XCTUnwrap(app.maps.firstMatch.value as? String, "The map should report what it covers")
+        return try JSONDecoder().decode(MapValue.self, from: Data(value.utf8)).fullRegion
+    }
+
+    /// How far the camera's centre moved, or its zoom changed the map's width, in points.
+    private func cameraDrift(from first: MapValue.Region, to second: MapValue.Region) -> CGFloat {
+        // The map is a Mercator one: the middle row isn't the middle latitude.
+        func row(_ latitude: Double) -> Double { asinh(tan(latitude * .pi / 180)) * 180 / .pi }
+        let across = (second.east + second.west - first.east - first.west) / 2
+        let down = (row(second.north) + row(second.south) - row(first.north) - row(first.south)) / 2
+        let zoom = (second.east - second.west) - (first.east - first.west)
+        return max(hypot(across, down), abs(zoom)) * map.frame.width / (first.east - first.west)
     }
 
     private func attachMap(_ name: String) {
