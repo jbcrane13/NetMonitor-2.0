@@ -11,114 +11,133 @@ import Testing
 @MainActor
 struct MonitoringStoreReadTests {
     @Test func aTargetGoingDownStillFires() async throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        rig.store.add(AlertRule(name: "Something down", trigger: .wentOffline))
-        let router = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        try await rig.answer(router, up: true)
+        try await withRig { rig in
+            rig.store.add(AlertRule(name: "Something down", trigger: .wentOffline))
+            let router = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            try await rig.answer(router, up: true)
 
-        try rig.breakStore()
-        try await rig.answer(router, up: false)
+            try rig.breakStore()
+            try await rig.answer(router, up: false)
 
-        #expect(rig.ruleAlerts == ["Something down"])
+            #expect(rig.ruleAlerts == ["Something down"])
 
-        // Readable again: the next reading is saved, and the one taken meanwhile was dropped.
-        try rig.restoreStore()
-        try await rig.answer(router, up: true)
-        #expect(try rig.savedReadings() == [true, true])
+            // Readable again: the next reading is saved, and the one taken meanwhile was dropped.
+            try rig.restoreStore()
+            try await rig.answer(router, up: true)
+            #expect(try rig.savedReadings() == [true, true])
+        }
     }
 
     /// Stop writes to the session's row, which ends the app after a failed read unless the row is
     /// read first. `breakStore` makes that failed read.
     @Test func stopStillStopsWhileTheStoreCantBeRead() async throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        let router = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        try await rig.answer(router, up: true)
+        try await withRig { rig in
+            let router = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            try await rig.answer(router, up: true)
+            let record = try #require(try rig.context.fetch(FetchDescriptor<SessionRecord>()).first)
+            let sessionID = record.id
 
-        try rig.breakStore()
-        rig.session.stopMonitoring()
+            try rig.breakStore()
+            #expect(throws: (any Error).self, "Stop's own read must fail, or the test proves nothing") {
+                try rig.context.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == sessionID }))
+            }
+            rig.session.stopMonitoring()
 
-        #expect(!rig.session.isMonitoring)
-        #expect(rig.session.activeTargetIDs().isEmpty)
+            #expect(!rig.session.isMonitoring)
+            #expect(record.stoppedAt == nil, "the row couldn't be read, so it was left alone")
+            #expect(rig.session.activeTargetIDs().isEmpty, "the checks were cleared")
+        }
     }
 
     /// A scan's report makes the rules forget targets that aren't being checked: the outage's clock
     /// must run through it.
     @Test func anOutageKeepsItsClockThroughAScansReport() async throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        rig.store.add(AlertRule(name: "Down a while", trigger: .wentOffline, minimumDuration: 0.5))
-        let router = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        try await rig.answer(router, up: false)
+        try await withRig { rig in
+            rig.store.add(AlertRule(name: "Down a while", trigger: .wentOffline, minimumDuration: 0.5))
+            let router = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            try await rig.answer(router, up: false)
 
-        try rig.breakStore()
-        rig.dispatcher.devicesChanged(
-            [.firstSeen(DeviceObservation(ipAddress: "192.0.2.9", macAddress: nil, name: "tv"))], devices: [], networkID: nil
-        )
-        try rig.restoreStore()
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(rig.ruleAlerts.isEmpty, "Nothing has reported the outage since its time was up")
-        try await rig.answer(router, up: false)
+            try rig.breakStore()
+            rig.dispatcher.devicesChanged(
+                [.firstSeen(DeviceObservation(ipAddress: "192.0.2.9", macAddress: nil, name: "tv"))], devices: [], networkID: nil
+            )
+            try rig.restoreStore()
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(rig.ruleAlerts.isEmpty, "Nothing has reported the outage since its time was up")
+            try await rig.answer(router, up: false)
 
-        #expect(rig.ruleAlerts == ["Down a while"])
+            #expect(rig.ruleAlerts == ["Down a while"])
+        }
     }
 
     @Test func aTargetAddedAfterTheLastGoodReadStillFires() async throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        rig.store.add(AlertRule(name: "Added one down", trigger: .wentOffline, conditions: AlertRuleConditions(device: "Added")))
-        let router = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        try await rig.answer(router, up: true)
+        try await withRig { rig in
+            rig.store.add(AlertRule(name: "Added one down", trigger: .wentOffline, conditions: AlertRuleConditions(device: "Added")))
+            let router = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            try await rig.answer(router, up: true)
 
-        let added = try rig.addTarget("Added")
-        rig.session.monitorAddedTarget(added)
-        try rig.breakStore()
-        try await rig.answer(added, up: false)
+            let added = try rig.addTarget("Added")
+            rig.session.monitorAddedTarget(added)
+            try rig.breakStore()
+            try await rig.answer(added, up: false)
 
-        #expect(rig.ruleAlerts == ["Added one down"])
+            #expect(rig.ruleAlerts == ["Added one down"])
+        }
     }
 
     @Test(arguments: [false, true])
     func aTargetTurnedOffOrDeletedIsIgnoredWhileTheStoreReads(deleted: Bool) async throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        rig.store.add(AlertRule(name: "Something down", trigger: .wentOffline))
-        let router = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        try await rig.answer(router, up: true)
+        try await withRig { rig in
+            rig.store.add(AlertRule(name: "Something down", trigger: .wentOffline))
+            let router = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            try await rig.answer(router, up: true)
 
-        if deleted {
-            rig.context.delete(router)
-        } else {
-            router.isEnabled = false
-        }
-        try rig.context.save()
-        #expect(!rig.session.activeTargetIDs().contains(rig.ids[0]))
-        if !deleted {
-            try await rig.answer(router, up: false)
-            #expect(rig.ruleAlerts.isEmpty)
+            if deleted {
+                rig.context.delete(router)
+            } else {
+                router.isEnabled = false
+            }
+            try rig.context.save()
+            #expect(!rig.session.activeTargetIDs().contains(rig.ids[0]))
+            if !deleted {
+                try await rig.answer(router, up: false)
+                #expect(rig.ruleAlerts.isEmpty)
+            }
         }
     }
 
-    @Test func afterStopAFailedReadNamesNoTargets() throws {
-        let rig = try Rig()
-        defer { rig.close() }
-        _ = try rig.addTarget("Router")
-        rig.session.startMonitoring()
-        rig.session.stopMonitoring()
+    @Test func afterStopAFailedReadNamesNoTargets() async throws {
+        try await withRig { rig in
+            _ = try rig.addTarget("Router")
+            rig.session.startMonitoring()
+            rig.session.stopMonitoring()
 
-        try rig.breakStore()
+            try rig.breakStore()
 
-        #expect(rig.session.activeTargetIDs().isEmpty)
+            #expect(rig.session.activeTargetIDs().isEmpty)
+        }
     }
 }
 
 // MARK: - Rig
+
+/// Runs `body` on a fresh rig and closes it, also when the body throws.
+@MainActor
+private func withRig(_ body: @MainActor (Rig) async throws -> Void) async throws {
+    let rig = try Rig()
+    do {
+        try await body(rig)
+    } catch {
+        await rig.close()
+        throw error
+    }
+    await rig.close()
+}
 
 @MainActor
 private final class Poster: NotificationRequestPosting {
@@ -130,30 +149,31 @@ private final class Poster: NotificationRequestPosting {
 @MainActor
 private final class Rig {
     private static var containers: [ModelContainer] = []
-    let context: ModelContext
-    let session: MonitoringSession
-    let dispatcher: MacAlertDispatcher
+    private(set) var session: MonitoringSession!
+    private(set) var dispatcher: MacAlertDispatcher!
     let store: AlertRuleStore
     private(set) var ids: [UUID] = []
     private let poster = Poster()
     private let checks = HeldChecks()
     private let suite = "MonitoringStoreRead.\(UUID().uuidString)"
     private let defaults: UserDefaults
+    private let folder: URL
     private let files: [URL]
+    private var container: ModelContainer!
+    var context: ModelContext { container.mainContext }
     private var saved: [URL: Data] = [:]
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
-        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        folder = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: "rig.store")
-        files = ["rig.store", "rig.store-wal", "rig.store-shm"].map { folder.appending(path: $0) }
+        files = ["rig.store", "rig.store-wal", "rig.store-shm"].map { [folder] in folder.appending(path: $0) }
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
-        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
+        container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         Self.containers.append(container)
-        context = container.mainContext
         session = MonitoringSession(
-            modelContext: context, anyHTTPService: checks, anyICMPService: checks, anyTCPService: checks, defaults: defaults
+            modelContext: container.mainContext, anyHTTPService: checks, anyICMPService: checks, anyTCPService: checks, defaults: defaults
         )
         store = AlertRuleStore(defaults: defaults)
         dispatcher = MacAlertDispatcher(service: NotificationService(poster: poster, defaults: defaults), store: store, defaults: defaults)
@@ -220,20 +240,35 @@ private final class Rig {
         try handle.truncate(atOffset: UInt64(bytes.count))
     }
 
-    func close() {
+    /// Stops, waits for the held checks' tasks to finish, then releases the store and removes its folder.
+    /// A check task holds the session while it runs, so the session going away means they have all ended.
+    func close() async {
         try? restoreStore()
         session.stopMonitoring()
-        Task { [checks] in await checks.releaseAll() }
+        await checks.releaseAll()
+        weak var running = session
+        dispatcher = nil
+        session = nil
+        let deadline = ContinuousClock.now + .seconds(30)
+        while running != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(running == nil, "a check task is still running")
+        Self.containers.removeAll { $0 === container }
+        container = nil
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
 /// Every check waits for the test's answer.
 private actor HeldChecks: NetMonitor_macOS.NetworkMonitorService {
     private var waiting: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var isClosed = false
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
-        let up = await withCheckedContinuation { waiting[request.id] = $0 }
+        // A check that arrives after the rig closed isn't held: nothing would answer it.
+        let up = isClosed ? true : await withCheckedContinuation { waiting[request.id] = $0 }
         return MeasurementResult(
             targetID: request.id, timestamp: Date(), latency: up ? 10 : nil, isReachable: up, errorMessage: nil
         )
@@ -248,6 +283,7 @@ private actor HeldChecks: NetMonitor_macOS.NetworkMonitorService {
     }
 
     func releaseAll() {
+        isClosed = true
         for continuation in waiting.values {
             continuation.resume(returning: true)
         }
