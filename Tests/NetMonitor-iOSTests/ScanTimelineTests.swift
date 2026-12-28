@@ -89,6 +89,7 @@ struct ScanTimelineTests {
         rig.listener.start()
 
         let stopped = try await rig.start(finding: 3)
+        await rig.untilTheListenerSees(scanning: true)
         await rig.untilTheListenerLooks { rig.discovery.stopScan() }
         await rig.finish(stopped)
 
