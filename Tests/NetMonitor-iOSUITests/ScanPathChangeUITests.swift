@@ -66,44 +66,52 @@ final class ScanPathChangeUITests: IOSUITestCase {
         XCTAssertTrue(text.label.hasPrefix(scanDay), "The row should come from the replacement's reconcile: \(text.label)")
         keepCroppedEvidence(text, named: "628-ios-3-saved-last-seen")
     }
+}
 
-    /// #785: the Timeline has no "Scan Complete" for the dropped scan, and one for its replacement.
+/// #785: the Timeline has no "Scan Complete" for a scan the network path changed under, and one for its
+/// replacement. Each scan runs 6 s, so the Map shows it running and then ended; the replacement is held
+/// 30 s, as above.
+@MainActor
+final class ScanPathChangeTimelineUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1", "UITEST_SCAN_PATH_CHANGE": "1", "UITEST_SCAN_HOLD_SECONDS": "6"]
+    }
+
+    override var additionalLaunchArguments: [String] {
+        ["--uitesting-events"]
+    }
+
     func testTheTimelineLogsTheReplacementAndNotTheDroppedScan() {
+        // Opening the Map starts a scan. The Map lists none of the fixture's devices, and says so
+        // whenever no scan runs: before this one, not while it runs, and again once it has ended.
         requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
-        let scanButton = ui("networkMap_button_scan")
-        requireExists(scanButton, timeout: 10, message: "The map's Scan button should exist")
-        if scanButton.isEnabled {
-            scanButton.tap()
-        }
+        let noScanRuns = app.byID("networkMap_label_empty")
+        requireExists(app.byID("networkMap_button_scan"), timeout: 10, message: "The Map should open")
+        XCTAssertTrue(waitForDisappearance(noScanRuns, timeout: Self.scanStartTimeout), "The Map's scan should start")
+        captureScreenshot(named: "785-ios-1-scan-running")
+        requireExists(noScanRuns, timeout: 15, message: "The dropped scan should end")
+
         app.tabBars.buttons["Timeline"].tap()
-        requireExists(ui("screen_networkTimeline"), timeout: 8, message: "Timeline should open")
-
-        // The replacement is held 30 s, so for now the only scan is the dropped one.
+        requireExists(app.byID("screen_networkTimeline"), timeout: 8, message: "Timeline should open")
         let entries = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Scan Complete'"))
-        XCTAssertFalse(entries.firstMatch.waitForExistence(timeout: 8), "The dropped scan shouldn't be logged")
-        keep(app.screenshot(), named: "785-ios-1-dropped-not-logged")
+        XCTAssertFalse(entries.firstMatch.waitForExistence(timeout: 3), "The dropped scan shouldn't be logged")
+        captureScreenshot(named: "785-ios-2-dropped-not-logged")
 
-        // The replacement has saved once the device list no longer says "found".
+        // The replacement was still held: the device list says "found" until it saves the device.
         app.tabBars.buttons["Dashboard"].tap()
-        let card = ui("dashboard_card_localDevices")
+        let card = app.byID("dashboard_card_localDevices")
         scrollToElement(card)
         requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
-        let row = ui("deviceList_row_device_192_168_1_10")
+        let row = app.byID("deviceList_row_device_192_168_1_10")
         requireExists(row, timeout: 5, message: "The device list should show 192.168.1.10")
+        XCTAssertTrue((row.value as? String ?? "").localizedCaseInsensitiveContains("found"), "Not saved yet: \(row.value ?? "")")
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "NOT (value CONTAINS[c] %@)", "found"), object: row)
-        XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 60), .completed, "The replacement should save it: \(value(row))")
+        XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 60), .completed, "The replacement should save it: \(row.value ?? "")")
 
         // The Timeline reads the history as it appears.
         app.tabBars.buttons["Timeline"].tap()
         requireExists(entries.firstMatch, timeout: 30, message: "The replacement should be logged")
         XCTAssertEqual(entries.allElementsBoundByIndex.map(\.label), ["Scan Complete — 5 devices found"], "Only the replacement is logged")
-        keep(app.screenshot(), named: "785-ios-2-replacement-logged")
-    }
-
-    private func keep(_ screenshot: XCUIScreenshot, named name: String) {
-        let attachment = XCTAttachment(screenshot: screenshot)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        captureScreenshot(named: "785-ios-3-replacement-logged")
     }
 }

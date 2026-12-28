@@ -1,5 +1,5 @@
 import Foundation
-import NetMonitorCore
+@testable import NetMonitorCore
 import NetworkScanKit
 import Observation
 import SwiftData
@@ -28,26 +28,31 @@ struct ScanTimelineTests {
         try await rig.expectEntries([2])
     }
 
+    /// The join cancels the scan while there is no local network to scan yet, so its replacement is held
+    /// until the listener has seen the cancelled scan end.
     @Test func aScanCancelledByJoiningAnotherNetworkIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
         rig.listener.start()
 
         let first = try await rig.start(finding: 3)
-        rig.counts.append(2)
-        let rejoin = Task { await rig.discovery.rescanAfterNetworkChange(profile: Rig.away) }
+        await rig.untilTheListenerSees(scanning: true)
+        rig.discovery.localInterfaces = { [] }
+        let cancel = Task { await rig.discovery.rescanAfterNetworkChange(profile: nil) }
         // The clock isn't advanced, so only the cancel keeps the first scan from being published:
         // hold it until the cancel has reached it.
         await rig.waitForCancel(first.gate)
-        await first.gate.release()
-        let second = try await rig.scanStarted(number: 2)
-        await rig.listenerTurn()
-        await second.release()
-        await rejoin.value
-        await first.task.value
+        await rig.finish(first)
+        await cancel.value
+        await rig.untilTheListenerSees(scanning: false)
+        #expect(rig.entries.isEmpty, "the cancelled scan isn't logged")
         // Cancelled, not thrown away as stale.
         #expect(rig.discovery.droppedScanCount == 0)
 
+        rig.counts.append(2)
+        let join = Task { await rig.discovery.rescanAfterNetworkChange(profile: Rig.away) }
+        try await rig.scanStarted(number: 2).release()
+        await join.value
         try await rig.expectEntries([2])
     }
 
@@ -89,6 +94,7 @@ struct ScanTimelineTests {
 
     /// The next scan starts before either observer looks, and finishes: it replaces the first, which is
     /// never saved, so only the next one is logged.
+    @available(iOS 26, *) // Task.immediate
     @Test func aScanReplacedBeforeAnyoneLookedIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
@@ -106,6 +112,7 @@ struct ScanTimelineTests {
 
     /// The next scan starts before either observer looks, and is stopped: the first is still the last
     /// finished scan, so it is saved, and logged with its own count.
+    @available(iOS 26, *) // Task.immediate
     @Test func aFinishedScanIsLoggedWithItsOwnCountWhenTheNextIsStopped() async throws {
         let rig = try Rig()
         defer { rig.close() }
@@ -204,7 +211,7 @@ struct ScanTimelineTests {
     /// The finished scan's count, although the live list already shows another (the next scan's).
     @Test func theEntryCountsTheFinishedScansOwnDevices() async throws {
         let events = SpyNetworkEventService()
-        let discovery = LiveListMovedOn()
+        let discovery = MockMovedOnDiscovery()
         let listener = EventListenerService(eventService: events, discoveryService: discovery, dispatcher: DeviceEventDispatcher())
         defer { listener.stop() }
         listener.start()
@@ -251,7 +258,7 @@ private final class Rig {
             return ScanPipeline(steps: [.init(phases: [phase], concurrent: false)])
         }
     )
-    private lazy var watched = WatchedDiscovery(discovery)
+    private lazy var watched = MockWatchedDiscovery(discovery)
     private(set) lazy var listener = EventListenerService(eventService: events, discoveryService: watched, dispatcher: DeviceEventDispatcher())
 
     init() throws {
@@ -280,19 +287,18 @@ private final class Rig {
 
     /// Runs a scan, starts the next one in the very turn the first ends, before either observer's own
     /// turn, and returns once the listener has looked with the next one running.
+    @available(iOS 26, *)
     func scan(finding count: Int, thenAtOnce nextCount: Int) async throws -> (task: Task<Void, Never>, gate: ScanGate) {
         var next: Task<Void, Never>?
         var looks = 0
         try await scan(finding: count) { [self] in
             looks = watched.looks
             counts.append(nextCount)
-            if #available(iOS 26, macOS 26, *) {
-                // Another network, so its list has none of the first scan's devices.
-                next = Task.immediate { await self.discovery.scanNetwork(profile: Rig.away) }
-            }
+            // Another network, so its list has none of the first scan's devices.
+            next = Task.immediate { await self.discovery.scanNetwork(profile: Rig.away) }
             #expect(discovery.isScanning, "the next scan has started")
         }
-        let task = try #require(next, "needs iOS 26 to start a scan in the same turn")
+        let task = try #require(next)
         await waitUntil({ self.watched.looks > looks }, timeout: waitLimit)
         #expect(watched.looks > looks, "the listener must have looked")
         return try await (task, scanStarted(number: counts.count))
@@ -371,6 +377,12 @@ private final class Rig {
         #expect(watched.looks > before, "the listener must have looked")
     }
 
+    /// Returns once the listener's last look found a scan running, or none.
+    func untilTheListenerSees(scanning: Bool) async {
+        await waitUntil({ self.watched.lastSeenScanning == scanning }, timeout: waitLimit)
+        #expect(watched.lastSeenScanning == scanning, "the listener must have seen isScanning == \(scanning)")
+    }
+
     /// The Timeline holds one "Scan Complete" per count, in order, and no other.
     func expectEntries(_ counts: [Int]) async throws {
         let titles = counts.map { "Scan Complete — \($0) \($0 == 1 ? "device" : "devices") found" }
@@ -397,9 +409,10 @@ private final class Rig {
 
 /// The real service as the listener sees it, counting the listener's looks.
 @MainActor
-private final class WatchedDiscovery: DeviceDiscoveryServiceProtocol {
+private final class MockWatchedDiscovery: DeviceDiscoveryServiceProtocol {
     private let service: DeviceDiscoveryService
     private(set) var looks = 0
+    private(set) var lastSeenScanning: Bool?
 
     init(_ service: DeviceDiscoveryService) {
         self.service = service
@@ -412,6 +425,7 @@ private final class WatchedDiscovery: DeviceDiscoveryServiceProtocol {
 
     var isScanning: Bool {
         looks += 1
+        lastSeenScanning = service.isScanning
         return service.isScanning
     }
 
@@ -433,7 +447,7 @@ private final class WatchedDiscovery: DeviceDiscoveryServiceProtocol {
 /// Finishes a scan of three while the live list already shows one other device.
 @MainActor
 @Observable
-private final class LiveListMovedOn: DeviceDiscoveryServiceProtocol {
+private final class MockMovedOnDiscovery: DeviceDiscoveryServiceProtocol {
     private(set) var discoveredDevices: [DiscoveredDevice] = []
     private(set) var completedScanDevices: [DiscoveredDevice] = []
     private(set) var lastScanDate: Date?
