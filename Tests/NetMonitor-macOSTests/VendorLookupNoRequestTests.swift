@@ -65,8 +65,11 @@ struct VendorLookupNoRequestTests {
         let container = try makeStore()
         let context = container.mainContext
         let device = LocalDevice(ipAddress: "192.0.2.24", macAddress: unlisted, vendor: "Saved Maker")
+        let scanned = Date().addingTimeInterval(-3600)
+        device.lastSeen = scanned
         context.insert(device)
         try context.save()
+        #expect(device.manufacturer == nil)
         let seen = FixtureUpsertBox(devices: [DiscoveredDevice(
             ipAddress: "192.0.2.24", hostname: nil, vendor: nil, macAddress: unlisted, latency: nil, discoveredAt: Date(), source: .local
         )])
@@ -75,14 +78,15 @@ struct VendorLookupNoRequestTests {
             .init(phases: [VendorLookupPhase(service: MACVendorLookupService())], concurrent: false)
         ])
 
-        let scanned = device.lastSeen
         try #require(coordinator.startScan(countsTowardReviewPrompt: false))
         try await HostedWindow.waitUntil("the scan is done") { !coordinator.isScanning }
 
         let rows = try context.fetch(FetchDescriptor<LocalDevice>())
-        #expect(rows.count == 1)
-        #expect(rows.first?.vendor == "Saved Maker")
-        #expect((rows.first?.lastSeen ?? scanned) > scanned, "the scan reached the row")
+        #expect(rows.map(\.id) == [device.id])
+        let row = try #require(rows.first)
+        #expect(row.lastSeen > scanned, "the scan found this device again")
+        #expect(row.vendor == "Saved Maker")
+        #expect(row.manufacturer == nil)
     }
 
     private func makeCoordinator(_ context: ModelContext, steps: [ScanPipeline.Step] = []) -> DeviceDiscoveryCoordinator {
