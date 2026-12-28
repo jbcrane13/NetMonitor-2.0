@@ -47,12 +47,13 @@ struct VendorLookupNoRequestTests {
         container.mainContext.insert(known)
         try container.mainContext.save()
 
-        let pages = [detail(of: unknown, in: container), detail(of: known, in: container)]
+        let answered = AnsweredLookups()
+        let pages = [detail(of: unknown, in: container, noting: answered), detail(of: known, in: container, noting: answered)]
         defer { pages.forEach { $0.close() } }
 
-        try await HostedWindow.waitUntil("the listed maker is saved") { known.vendor == listedMaker }
-        // Nothing to wait for: the point is that no answer comes.
-        try await Task.sleep(for: .seconds(1))
+        // Each page saves in the same main-actor turn as its lookup returns.
+        try await HostedWindow.waitUntil("both lookups have answered") { answered.macs.count == 2 }
+        #expect(known.vendor == listedMaker)
         #expect(unknown.vendor == nil)
         #expect(MacVendorsTrap.requests.isEmpty)
     }
@@ -108,18 +109,30 @@ struct VendorLookupNoRequestTests {
         return container
     }
 
-    /// The page with everything but its maker lookup answered by the test.
-    private func detail(of device: LocalDevice, in container: ModelContainer) -> HostedWindow {
+    /// The page with everything but its maker lookup answered by the test. That lookup stays
+    /// the page's own; the test only notes when it has answered.
+    private func detail(of device: LocalDevice, in container: ModelContainer, noting answered: AnsweredLookups) -> HostedWindow {
         var view = ProDeviceDetailView(device: device, makeBonjourScanner: { SilentBrowser() })
         view.measureLatency = { _ in
             ShellPingResult(transmitted: 5, received: 0, packetLoss: 100, minLatency: 0, avgLatency: 0, maxLatency: 0, stddevLatency: 0)
         }
         view.lookupHostname = { _ in nil }
         view.scanPorts = { _ in [] }
+        let pageLookup = view.lookupMaker
+        view.lookupMaker = { mac in
+            let maker = await pageLookup(mac)
+            answered.macs.insert(mac)
+            return maker
+        }
         let page = HostedWindow()
         page.show(view.environment(makeCoordinator(container.mainContext)).modelContainer(container))
         return page
     }
+}
+
+@MainActor
+private final class AnsweredLookups {
+    var macs: Set<String> = []
 }
 
 /// Answers every request to macvendors.com that reaches the shared session, and records it.
