@@ -427,6 +427,104 @@ struct WiFiHeatmapViewModelImportTests {
     }
 }
 
+// MARK: - Renders that end late (#999)
+
+@Suite("Heatmap renders that end late (#999)")
+@MainActor
+struct HeatmapLateRenderTests {
+    enum Emptying: CaseIterable {
+        case filterWithoutMeasurements, startSurvey, clear
+    }
+
+    /// The render can only land once the test gives up the main actor, so it always ends after the map is emptied.
+    @Test(arguments: Emptying.allCases)
+    func aRunningRenderCantBringBackAnEmptiedMap(emptying: Emptying) async throws {
+        let vm = surveyed(first: 20, second: 2)
+        vm.generateHeatmap()
+        let render = try #require(vm.renderTask)
+
+        switch emptying {
+        case .filterWithoutMeasurements:
+            vm.selectedAPFilter = "02:00:00:00:00:83"
+            vm.generateHeatmap()
+        case .startSurvey:
+            vm.startSurvey()
+            #expect(vm.isSurveying)
+        case .clear:
+            vm.clearMeasurements()
+        }
+        await render.value
+
+        #expect(vm.heatmapCGImage == nil)
+        #expect(!vm.isHeatmapGenerated)
+    }
+
+    /// The order isn't forced: the first survey is big enough that its render ends last.
+    @Test func aSlowRenderCantReplaceTheQuickOneAskedForAfterIt() async throws {
+        let vm = surveyed(first: 300, second: 2)
+        let quickPicture = try #require(rendered(vm, from: Self.second))
+
+        let slow = try render(vm, from: Self.first)
+        let quick = try render(vm, from: Self.second)
+        await quick.value
+        await slow.value
+
+        #expect(picture(vm.heatmapCGImage) == quickPicture)
+    }
+
+    /// While someone drags a slider a newer render is always asked for: the map must keep changing.
+    @Test func aQuickRenderIsShownWhileANewerOneRuns() async throws {
+        let vm = surveyed(first: 300, second: 2)
+        let quickPicture = try #require(rendered(vm, from: Self.second))
+        let slowPicture = try #require(rendered(vm, from: Self.first))
+
+        let quick = try render(vm, from: Self.second)
+        let slow = try render(vm, from: Self.first)
+        await quick.value
+        #expect(picture(vm.heatmapCGImage) == quickPicture)
+
+        await slow.value
+        #expect(picture(vm.heatmapCGImage) == slowPicture)
+    }
+
+    // MARK: - A survey of two access points
+
+    private static let first = "02:00:00:00:00:81"
+    private static let second = "02:00:00:00:00:82"
+
+    private func surveyed(first: Int, second: Int) -> WiFiHeatmapViewModel {
+        let vm = WiFiHeatmapViewModel(heatmapService: MockNoSignal(), insightService: UnavailableInsightService(), seededSurvey: nil)
+        vm.state.setProject(SurveyFixture.inProgress)
+        vm.measurementPoints = points(first, at: Self.first) + points(second, at: Self.second)
+        return vm
+    }
+
+    private func points(_ count: Int, at bssid: String) -> [MeasurementPoint] {
+        (0 ..< count).map { number in
+            MeasurementPoint(
+                floorPlanX: Double(number % 20) / 20, floorPlanY: Double(number / 20 % 20) / 20, rssi: -40 - number % 40, bssid: bssid
+            )
+        }
+    }
+
+    /// Asks for the map of one access point.
+    private func render(_ vm: WiFiHeatmapViewModel, from bssid: String) throws -> Task<Void, Never> {
+        vm.selectedAPFilter = bssid
+        vm.generateHeatmap()
+        return try #require(vm.renderTask)
+    }
+
+    private func rendered(_ vm: WiFiHeatmapViewModel, from bssid: String) -> Data? {
+        picture(HeatmapRenderer(configuration: .init(opacity: vm.overlayOpacity)).render(
+            points: vm.measurementPoints.filter { $0.bssid == bssid }, visualization: vm.selectedVisualization, colorScheme: vm.colorScheme
+        ))
+    }
+
+    private func picture(_ image: CGImage?) -> Data? {
+        image?.dataProvider?.data as Data?
+    }
+}
+
 // MARK: - HeatmapError tests
 
 struct HeatmapErrorTests {

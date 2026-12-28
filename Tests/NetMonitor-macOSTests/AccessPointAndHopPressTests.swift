@@ -70,6 +70,28 @@ struct AccessPointAndHopPressTests {
         }
     }
 
+    /// A render already running ends after the press: it can't bring the map back (#999).
+    @Test func aRunningRenderDoesNotBringBackTheMapAPressCleared() async throws {
+        let model = try surveyedModel()
+        try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
+            try await openNearbyAPs(in: hosted)
+            try await HostedWindow.waitUntil("the full map is drawn") { picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil) }
+
+            model.generateHeatmap()
+            let render = try #require(model.renderTask)
+            press(hosted.element("heatmapSidebar_row_02:00:00:00:00:83"))
+            // No `await` since the render began, so it hasn't landed.
+            #expect(!model.isHeatmapGenerated, "the press has cleared the map")
+            await render.value
+
+            // The canvas takes the threshold and the map in one update, so once it has the one it has the other.
+            model.isCoverageThresholdEnabled = true
+            try await HostedWindow.waitUntil("the page has updated") { hosted.canvas?.coverageThreshold != nil }
+            #expect(hosted.canvas?.heatmapCGImage == nil)
+            try save(hosted, as: "999-stays-cleared")
+        }
+    }
+
     /// A page with Apple's map asks Apple for tiles, so this isn't in the default run (#985).
     @Test(.liveNetwork) func pressingTheSecondHopShowsItsDetails() async throws {
         let hops = [hop(1, latitude: 40, longitude: -100), hop(2, latitude: 48, longitude: 5)]
