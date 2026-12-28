@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import NetMonitorCore
+import os
 
 /// Device detail's Notes (#594): the row's notes, editable as before, then every other
 /// interface's notes, each labelled by its address and editable on that row. New notes go to the
@@ -125,10 +126,31 @@ struct DeviceDetailEdits {
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
         try context.commitOrRollback(save: save) {
+            try context.readRows([row.id] + Array(memberNotes.keys))
             row.customName = name.isEmpty ? nil : name
             row.notes = notes.isEmpty ? nil : notes
             row.deviceType = type
             DeviceNotesCard.save(memberNotes, to: device)
+        }
+    }
+}
+
+extension ModelContext {
+    /// Reads these device rows. Writing to a loaded row after a failed read ends the app unless the
+    /// row has been read since (#1013), so read before writing.
+    func readRows(_ ids: [UUID]) throws {
+        _ = try fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { ids.contains($0.id) }))
+    }
+
+    /// False when the row can't be read; then it mustn't be written to.
+    func canChange(_ device: LocalDevice) -> Bool {
+        do {
+            try readRows([device.id])
+            return true
+        } catch {
+            let error = error as NSError
+            Logger.discovery.error("Device left unchanged, unreadable: \(error.domain, privacy: .public) \(error.code, privacy: .public)")
+            return false
         }
     }
 }
