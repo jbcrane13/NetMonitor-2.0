@@ -158,17 +158,16 @@ private final class Rig {
     private let suite = "MonitoringStoreRead.\(UUID().uuidString)"
     private let defaults: UserDefaults
     private let folder: URL
-    private let files: [URL]
+    private var files: UnreadableStore
     private var container: ModelContainer!
     var context: ModelContext { container.mainContext }
-    private var saved: [URL: Data] = [:]
 
     init() throws {
         defaults = try #require(UserDefaults(suiteName: suite))
         folder = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: "rig.store")
-        files = ["rig.store", "rig.store-wal", "rig.store-shm"].map { [folder] in folder.appending(path: $0) }
+        files = UnreadableStore(at: url)
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         Self.containers.append(container)
@@ -214,30 +213,15 @@ private final class Rig {
         try #require(await checks.isHolding(id), "no check is under way")
     }
 
-    /// Junk over the store, its log and its index, in place, so the open connection meets it.
     func breakStore() throws {
-        for file in files {
-            let bytes = try Data(contentsOf: file)
-            saved[file] = bytes
-            try overwrite(file, with: Data(repeating: 0x5A, count: bytes.count))
-        }
+        try files.damage()
         #expect(throws: (any Error).self, "the store must not read, or the test proves nothing") {
             try context.fetch(FetchDescriptor<NetworkTarget>())
         }
     }
 
     func restoreStore() throws {
-        for (file, bytes) in saved {
-            try overwrite(file, with: bytes)
-        }
-        saved = [:]
-    }
-
-    private func overwrite(_ file: URL, with bytes: Data) throws {
-        let handle = try FileHandle(forWritingTo: file)
-        defer { try? handle.close() }
-        try handle.write(contentsOf: bytes)
-        try handle.truncate(atOffset: UInt64(bytes.count))
+        try files.restore()
     }
 
     /// Stops, waits for the held checks' tasks to finish, then releases the store and removes its folder.
