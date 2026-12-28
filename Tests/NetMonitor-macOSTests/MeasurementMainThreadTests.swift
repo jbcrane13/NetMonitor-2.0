@@ -221,6 +221,47 @@ struct MeasurementStoreSafetyTests {
         }
     }
 
+    /// Readings whose save failed wait in the context, where the prune's batch delete can't see them.
+    @Test func pruneAlsoDropsExpiredReadingsWhoseSaveFailed() async throws {
+        try await withStore { container, url in
+            let now = Date(timeIntervalSince1970: 1_790_000_000)
+            let cutoff = try #require(HistoryRetention.sevenDays.cutoff(now: now))
+            let context = container.mainContext
+            context.autosaveEnabled = false
+            let target = try insertTarget(in: context)
+            func record(_ offset: TimeInterval) -> TargetMeasurement {
+                let reading = TargetMeasurement(timestamp: cutoff.addingTimeInterval(offset), latency: 12, isReachable: true)
+                reading.target = target
+                context.insert(reading)
+                return reading
+            }
+            _ = record(-2)
+            try context.save()
+
+            try sql("ALTER TABLE ZTARGETMEASUREMENT RENAME TO ZHIDDENMEASUREMENTS", at: url)
+            let expired = record(-1), atCutoff = record(0), newer = record(1)
+            #expect(throws: (any Error).self) { try context.save() }
+            try sql("ALTER TABLE ZHIDDENMEASUREMENTS RENAME TO ZTARGETMEASUREMENT", at: url)
+            let kept = [atCutoff.id, newer.id]
+
+            let retention = RetentionSuite("7 days")
+            defer { retention.clear() }
+            let session = makeSession(context, retention.defaults)
+            try #require(ModelContext(container).fetchCount(FetchDescriptor<TargetMeasurement>()) == 1)
+            try #require(context.insertedModelsArray.filter { $0 is TargetMeasurement }.count == 3)
+            session.pruneOldMeasurements(eventService: NetworkEventService(), healthHistory: HealthScoreHistoryStore(), now: now)
+
+            // The menu bar can still hold the reading.
+            expectMenuBarFields(expired)
+            let reopened = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+            try #require(!reopened.isDegraded)
+            let left = try ModelContext(reopened.store).fetch(FetchDescriptor<TargetMeasurement>(sortBy: [SortDescriptor(\.timestamp)]))
+            #expect(left.map(\.id) == kept)
+            let targetIDs = left.map { $0.target?.id }
+            #expect(targetIDs == [target.id, target.id])
+        }
+    }
+
     @Test func aPrunedReadingKeepsTheFieldsTheMenuBarDisplays() async throws {
         try await withStore { container, _ in
             let context = container.mainContext
