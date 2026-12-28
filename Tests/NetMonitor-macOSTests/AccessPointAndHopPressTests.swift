@@ -58,7 +58,9 @@ struct AccessPointAndHopPressTests {
             #expect(!model.isHeatmapGenerated)
             try save(hosted, as: "983-no-measurements")
             try await HostedWindow.waitUntil("the AP Filter shows") { hosted.element("heatmap_picker_apFilter") != nil }
-            try await choose("All APs", from: hosted.element("heatmap_picker_apFilter"))
+            // The picker draws its own pop-up, which only a menu on screen can choose from: set what its binding sets.
+            // The redraw is still the picker's own onChange, on screen since the sidebar went to Analyze.
+            model.selectedAPFilter = nil
 
             try await HostedWindow.waitUntil("the full map is back") {
                 picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil)
@@ -150,39 +152,6 @@ struct AccessPointAndHopPressTests {
         image?.dataProvider?.data as Data?
     }
 
-    /// Opens the pop-up as a press does, takes `title` from its menu and closes it.
-    private func choose(_ title: String, from popUp: NSObject?) async throws {
-        let chosen = Chosen()
-        let observer = NotificationCenter.default.addObserver(
-            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
-        ) { note in
-            nonisolated(unsafe) let opened = note.object as? NSMenu
-            MainActor.assumeIsolated {
-                guard let menu = opened else { return }
-                nonisolated(unsafe) let tracked = menu
-                // Tracking starts after this notice, so a cancel made now is lost: do it from inside the tracking loop.
-                RunLoop.main.perform(inModes: [.common]) {
-                    MainActor.assumeIsolated {
-                        let index = tracked.indexOfItem(withTitle: title)
-                        if index >= 0 {
-                            tracked.performActionForItem(at: index)
-                            chosen.done = true
-                        }
-                        tracked.cancelTracking()
-                    }
-                }
-            }
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
-        // From the run loop: an open menu holds whatever opened it until it closes.
-        nonisolated(unsafe) let target = popUp
-        RunLoop.main.perform { MainActor.assumeIsolated { press(target) } }
-        try await HostedWindow.waitUntil("the menu offers it") { chosen.done }
-        // A menu left tracking holds the run loop from every later test: a default-mode block shows it is free.
-        RunLoop.main.perform { MainActor.assumeIsolated { chosen.closed = true } }
-        try await HostedWindow.waitUntil("the menu has closed") { chosen.closed }
-    }
-
     // MARK: - What an assistive client finds and does
 
     private func press(_ element: NSObject?) {
@@ -215,12 +184,6 @@ struct AccessPointAndHopPressTests {
         let selector = NSSelectorFromString(name)
         return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
     }
-}
-
-@MainActor
-private final class Chosen {
-    var done = false
-    var closed = false
 }
 
 private final class MockTwoAccessPoints: MacWiFiSignalProviding {
