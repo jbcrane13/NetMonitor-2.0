@@ -85,6 +85,8 @@ struct DataExportTests {
             let target = try #require(context.fetch(FetchDescriptor<NetworkTarget>()).first)
             target.measurements.append(TargetMeasurement(timestamp: start, latency: 0, isReachable: true))
             try context.save()
+            // What only the first export costs stays out of the measurement.
+            try await DataExporter.export(store.container, to: store.folder.appending(path: "warmup.csv"))
             // Copies of that row, added by SQL: appending them to the target one at a time takes minutes.
             try store.sql("""
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499999)
@@ -102,7 +104,8 @@ struct DataExportTests {
             #expect(written.count == 500_000)
             #expect(Set(written).count == 500_000)
             print("DENSE memory rise \(rise) MB")
-            #expect(rise < 150)
+            // The batched export reads about 20 MB here (83 MB once); one that loads every row at once, about 760 MB.
+            #expect(rise < 300)
         }
     }
 
@@ -395,7 +398,8 @@ private func withStore(_ body: (Store) async throws -> Void) async throws {
     try result.get()
 }
 
-/// The most the process grew while `work` ran, in megabytes, sampled from a thread of its own.
+/// The most the process's live malloc memory grew while `work` ran, in megabytes, sampled from a thread of its own.
+/// Not the page footprint: that depends on how much freed memory earlier tests left for `work` to reuse (#995).
 private final class PeakMemory: @unchecked Sendable {
     private let lock = NSLock()
     private var peak: UInt64 = 0
@@ -403,7 +407,7 @@ private final class PeakMemory: @unchecked Sendable {
 
     @MainActor
     static func rise(_ work: () async throws -> Void) async throws -> Int {
-        let base = footprint()
+        let base = heapInUse()
         let sampler = PeakMemory()
         Thread.detachNewThread { sampler.sample() }
         defer { sampler.lock.withLock { sampler.running = false } }
@@ -413,18 +417,16 @@ private final class PeakMemory: @unchecked Sendable {
 
     private func sample() {
         while lock.withLock({ running }) {
-            let now = Self.footprint()
+            let now = Self.heapInUse()
             lock.withLock { peak = max(peak, now) }
             usleep(5000)
         }
     }
 
-    private static func footprint() -> UInt64 {
-        var info = rusage_info_v4()
-        _ = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
-        }
-        return info.ri_phys_footprint
+    private static func heapInUse() -> UInt64 {
+        var statistics = malloc_statistics_t()
+        malloc_zone_statistics(nil, &statistics)
+        return UInt64(statistics.size_in_use)
     }
 }
 
