@@ -4,10 +4,11 @@
 # It takes that lock itself. Don't put the same lock in front of it: it would wait for its own caller. On mini-pro-1,
 # where it runs only as the fallback in AGENTS.md, do put that Mac's own lock in front:
 #   lockf -t 7200 /tmp/nm-mini1-test.lock scripts/ax/run.sh ...
-# Exit: the flow's own status, 64 wrong arguments or build, 72 the app did not close, 75 no lock within 2 h, 124
-# stopped after 20 minutes, 137 the guard hung then and was killed, or the guard's codes
-# (scripts/mac-ui/with-unlocked-console.sh; its 75 is a login prompt, and the log says BLOCKED). 72, 75, 137 and a
-# last line that says NOT RUN, STOPPED or NOT COUNTED mean blocked, not failed.
+# To stop a run, signal run.sh and not a lockf in front of it (see take_lock). kill -9 leaves the flow running.
+# Exit: the flow's own status, 64 wrong arguments or build, 72 the app did not close or the flow could not be tracked,
+# 75 no lock within 2 h, 124 stopped after 20 minutes, 129, 130 or 143 run.sh was told to stop, 137 the guard hung and
+# was killed, or the guard's codes (scripts/mac-ui/with-unlocked-console.sh; its 75 is a login prompt, and the log says
+# BLOCKED). 72, 75, 137 and a last line that says NOT RUN, STOPPED or NOT COUNTED mean blocked, not failed.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 [[ $# -ge 3 && -f "$here/$1" && -d "$2" ]] || { echo "usage: run.sh <flow>.sh <isolated test build .app> <out-dir> [mode]"; exit 64; }
@@ -19,7 +20,8 @@ shift 3
 id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")"
 [[ "$id" == com.netmonitor.NetMonitor.xcuitest ]] || { echo "NOT RUN: $id is not the isolated test build (#1053)"; exit 64; }
 mkdir -p "$out"
-xcrun swiftc "$here/../mac-ui/mac-window-preflight.swift" -o "$out/window-check"
+timeout -k 10 300 xcrun swiftc "$here/../mac-ui/mac-window-preflight.swift" -o "$out/window-check" ||
+    { echo 'NOT RUN: the window check did not build'; exit 64; }
 export NM_MAC_UI_APP="$app" NM_MAC_WINDOW_GUARD="$out/window-check" guard="$here/../mac-ui/with-unlocked-console.sh"
 
 # Closes the copies that run from this build, and no other NetMonitor. Fails if one is still there after a kill.
@@ -35,17 +37,71 @@ close_app() {
         return 1
     done
 }
+# Stops what is left of the flow. The guard has normally done that, but one that was killed has not, and the flow has its
+# own process group. It gets 10 s before the kill, because some flows put back a setting they changed.
+stop_flow() {
+    local group
+    group="$(cat "$out/flow.pid" 2>/dev/null)" || return 0
+    kill -TERM -- "-$group" 2>/dev/null || return 0
+    for _ in {1..20}; do kill -0 -- "-$group" 2>/dev/null || return 0; sleep 0.5; done
+    kill -KILL -- "-$group" 2>/dev/null || true
+}
+# Told to stop, this shell passes that on to the job it runs and waits for it, so that the lock goes last.
+stopped=0
+pass_on() {
+    trap '' HUP INT TERM
+    stopped=$1
+    kill -TERM $(jobs -p) 2>/dev/null || true
+}
+trap 'pass_on 129' HUP
+trap 'pass_on 130' INT
+trap 'pass_on 143' TERM
+run_job() {
+    local rc
+    ((stopped == 0)) || return "$stopped"
+    set -m # its own process group, and it can still be interrupted
+    "$@" &
+    set +m
+    ((stopped == 0)) || kill -TERM "$!" 2>/dev/null || true # the signal came just before the job did
+    while :; do
+        rc=0
+        wait "$!" || rc=$? # a signal ends the wait early
+        kill -0 "$!" 2>/dev/null || return "$rc"
+    done
+}
+# This shell holds the lock itself. `lockf <file> <command>` lets go of it when it is told to stop, while the command
+# runs on.
+take_lock() {
+    while :; do
+        exec 9>> /tmp/nm-node-test.lock
+        run_job lockf -s -t 7200 9 || return
+        # lockf without -k deletes the file when its command ends, and a lock on a deleted file keeps nobody out.
+        [[ "$(stat -f %i /tmp/nm-node-test.lock 2>/dev/null)" != "$(stat -f %i <&9)" ]] || return 0
+    done
+}
 # The guard opens the app to see what covers it. The flow starts its own copy and axdrive refuses a second one, so the
 # guard's copy is closed first. A run the guard blocks leaves its copy open, so it is closed again at the end.
 run_flow() {
     local rc=0
-    rm -f "$out/flow.pid"
+    rm -f "$out/flow.pid" || true
     # The guard needs up to 16 s to stop the flow. One that hangs is killed after 60 s, so that it can't keep the lock.
-    timeout -k 60 1200 bash "$guard" bash -c 'echo $$ > "$out/flow.pid"; close_app || exit 72; exec "$@"' run "$@" || rc=$?
-    # A killed guard has not stopped the flow, which has its own process group.
-    ((rc != 137)) || kill -KILL -- "-$(cat "$out/flow.pid")" 2>/dev/null
+    # `timeout` holds the lock too, in case this shell is killed. The flow doesn't: what it leaves behind would keep it.
+    run_job timeout -k 60 1200 bash -c 'exec 9>&-; exec bash "$@"' guard "$guard" bash -c '
+        echo $$ > "$out/flow.pid" || { echo "NOT RUN: no way to track the flow"; exit 72; }
+        close_app || exit 72
+        exec "$@"' run "$@" || rc=$?
+    stop_flow
     close_app || rc=72
     return "$rc"
 }
-export -f close_app run_flow
-exec lockf -k -t 7200 /tmp/nm-node-test.lock bash -c 'run_flow "$@"' run "$flow" "$app" "$out" "$@"
+export -f close_app
+
+rc=0
+take_lock || rc=$?
+if ((rc == 0)); then
+    run_flow "$flow" "$app" "$out" "$@" || rc=$?
+elif ((stopped == 0)); then
+    echo "NOT RUN: no lock (lockf exit $rc)"
+fi
+((stopped == 0)) || { echo 'STOPPED: run.sh was told to stop'; rc=$stopped; }
+exit "$rc"
