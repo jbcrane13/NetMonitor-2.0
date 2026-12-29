@@ -161,6 +161,18 @@ struct DeviceEditStoreReadTests {
 
 // MARK: - Fixtures
 
+/// Deletes this process's stores when it exits. SwiftData keeps a store open after its test, and
+/// SQLite calls deleting an open one an API violation.
+private let removeStoresAtExit: Void = {
+    atexit {
+        let folder = FileManager.default.temporaryDirectory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        for name in names where name.hasPrefix("DeviceEdit-\(getpid())-") {
+            try? FileManager.default.removeItem(at: folder.appending(path: name))
+        }
+    }
+}()
+
 /// A store in a file, which the test can make unreadable and put back.
 @MainActor
 private final class FileStore {
@@ -170,7 +182,8 @@ private final class FileStore {
 
     /// A hosted page can outlive its test, so only its container is kept.
     init(hostsAPage: Bool = false) throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "DeviceEdit-\(UUID().uuidString).store")
+        removeStoresAtExit
+        let url = FileManager.default.temporaryDirectory.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         if hostsAPage {
@@ -196,10 +209,9 @@ private final class FileStore {
         try files.restore()
     }
 
-    /// Puts the bytes back and deletes the store.
+    /// Puts the bytes back for whatever still has the store open.
     func close() {
         try? files.restore()
-        files.remove()
     }
 
     /// The row as the store holds it: a second context doesn't see what is only pending in the page's.
