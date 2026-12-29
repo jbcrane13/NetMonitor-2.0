@@ -28,10 +28,19 @@ class RunTests(unittest.TestCase):
         self.lock = self.root / "test.lock"
         runner = (SCRIPTS / "run.sh").read_text().replace("/tmp/nm-node-test.lock", str(self.lock))
         (self.root / "run.sh").write_text(runner)
+        self.products = self.root / "dd/Build/Products"
+        self.products.mkdir(parents=True)
+        self.ready = self.products / ".isolated-build-ready"
+        self.ready.touch()
+        for name in ("no-capture.xctestrun", "no-capture-unit.xctestrun"):
+            (self.products / name).write_text("mock run file")
+        guard_binary = self.root / "window-check"
+        guard_binary.touch()
+        guard_binary.chmod(0o755)
         self.stub("pgrep", "exit 1")
         self.stub("codesign", '''
 case "$1" in
-    --verify) exit 0 ;;
+    --verify) [[ ! -e bad-signature ]] ;;
     -d) echo '<plist/>' ;;
     -dv) echo 'Identifier=com.netmonitor.NetMonitor.xcuitest'
          echo 'Signature=adhoc'
@@ -64,7 +73,7 @@ if [[ "${MOCK_HOLD:-}" == 1 ]]; then
         touch cleanup-finished
         exit 0
     }
-    trap stop TERM INT
+    trap stop TERM INT HUP
     touch running
     deadline=$((SECONDS + 10))
     until ((SECONDS >= deadline)); do sleep 0.02; done
@@ -158,12 +167,27 @@ exit "$MOCK_EXIT"
                 self.assertEqual(result.returncode, expected, result.stdout)
 
     def test_guard_status_is_preserved_in_both_modes(self):
-        for mode in ("unit", "test"):
-            for status, attempts in ((75, 1), (78, 2), (79, 1)):
+        for mode, passing_log in (("test", UI_PASS), ("unit", UNIT_PASS)):
+            for status in (64, 73, 74, 75, 76, 77, 78, 79, 124, 129, 130, 131, 143):
                 with self.subTest(mode=mode, status=status):
-                    result = self.run_mode(mode, status=status)
+                    result = self.run_mode(mode, passing_log, status)
                     self.assertEqual(result.returncode, status, result.stdout)
+                    attempts = 2 if status == 78 else 1
                     self.assertEqual(len((self.root / "wrapper-calls").read_text().splitlines()), attempts)
+                    verdict = "NOT COUNTED" if status == 78 else "BLOCKED" if status < 80 else "STOPPED"
+                    run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                    rows = (run / "results.tsv").read_text().splitlines()
+                    self.assertEqual(len(rows), attempts)
+                    for row in rows:
+                        self.assertEqual(row.split("\t")[3], verdict)
+
+    def test_old_hosted_guard_is_a_blocked_attempt_in_tsv(self):
+        (self.root / "source/scripts/mac-ui/mac-window-preflight.swift").write_text("// Old fixture\n")
+        result = self.run_mode("unit", UNIT_PASS)
+        self.assertEqual(result.returncode, 75, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        self.assertEqual((run / "results.tsv").read_text().split("\t")[3], "BLOCKED")
+        self.assertFalse((self.root / "wrapper-calls").exists())
 
     def test_missing_and_empty_store_folders_allow_the_runner(self):
         self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
@@ -182,8 +206,10 @@ exit "$MOCK_EXIT"
         self.assertEqual(result.returncode, 76, result.stdout)
         self.assertFalse((self.root / "wrapper-calls").exists())
 
-    def test_term_and_int_keep_the_lock_until_test_cleanup_finishes(self):
-        for sig, status in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+    def test_signals_keep_the_lock_until_test_cleanup_finishes(self):
+        for sig, status in (
+            (signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129), (signal.SIGQUIT, 131)
+        ):
             with self.subTest(signal=sig):
                 for name in ("running", "cleanup-started", "finish-cleanup", "cleanup-finished"):
                     (self.root / name).unlink(missing_ok=True)
@@ -221,6 +247,63 @@ exit "$MOCK_EXIT"
             self.assertIn(UI_PASS, log.read_text())
             self.assertEqual(bundle.suffix, ".xcresult")
             self.assertTrue((run / "results.tsv").is_file())
+
+    def mock_rebuild(self):
+        self.stub("xcrun", '[[ "$*" == *" -o window-check" ]]')
+        self.stub("xcodebuild", 'touch ../dd/Build/Products/NetMonitor-macOS_Mock.xctestrun')
+        (self.root / "source/scripts/mac-ui/check-internal-space.sh").write_text("exit 0\n")
+        (self.root / "source/SOURCE_SHA").write_text("deadbeef\n")
+        (self.root / "prepare-run-file.py").write_text("""
+from pathlib import Path
+import os
+import sys
+import time
+
+if sys.argv[3] == "NetMonitor-macOSTests":
+    Path("unit-publication-started").touch()
+    deadline = time.monotonic() + 5
+    while not Path("finish-publication").exists():
+        if time.monotonic() > deadline:
+            sys.exit(99)
+        time.sleep(0.02)
+    if os.environ.get("MOCK_INVALID_PUBLICATION") == "1":
+        sys.exit(1)
+Path(sys.argv[2]).write_text("new mock run file")
+""")
+
+    def test_rebuild_holds_lock_until_both_run_files_are_published(self):
+        self.mock_rebuild()
+        build = self.start_mode("build")
+        self.wait_for_file("unit-publication-started")
+        self.assertEqual(self.try_lock(), 75)
+        self.assertFalse(self.ready.exists())
+        queued_test = self.start_mode("unit", log=UNIT_PASS)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        (self.root / "finish-publication").touch()
+        self.assertEqual(build.wait(timeout=5), 0)
+        self.assertEqual(queued_test.wait(timeout=5), 0)
+        self.assertTrue(self.ready.exists())
+
+    def test_failed_publication_leaves_stale_run_files_unusable(self):
+        self.mock_rebuild()
+        (self.root / "finish-publication").touch()
+        build = self.start_mode("build", MOCK_INVALID_PUBLICATION="1")
+        self.assertEqual(build.wait(timeout=5), 76)
+        self.assertFalse(self.ready.exists())
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 76)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+
+    def test_waiting_test_checks_build_signature_after_acquiring_lock(self):
+        self.mock_rebuild()
+        build = self.start_mode("build")
+        self.wait_for_file("unit-publication-started")
+        queued_test = self.start_mode("test", log=UI_PASS)
+        # Change the fixture state after build validation, while the second run file is pending.
+        (self.root / "bad-signature").touch()
+        (self.root / "finish-publication").touch()
+        self.assertEqual(build.wait(timeout=5), 0)
+        self.assertEqual(queued_test.wait(timeout=5), 76)
+        self.assertFalse((self.root / "wrapper-calls").exists())
 
 
 if __name__ == "__main__":

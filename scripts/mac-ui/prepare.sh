@@ -15,6 +15,10 @@ full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
 [[ -n "$(git -C "$repo" branch -r --contains "$full" --list 'origin/*')" ]] || { echo "NOT PUSHED: $full"; exit 65; }
 tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
 git -C "$repo" archive "$full" | tar -xf - -C "$tmp"
 cd "$tmp"
 python3 -I - <<'PY'
@@ -39,7 +43,14 @@ if grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor;' "$pbx" ||
 fi
 [[ -f NetMonitor-2.0.xcodeproj/xcshareddata/xcschemes/NetMonitor-macOS.xcscheme ]]
 echo "$full" > SOURCE_SHA
-ssh -o BatchMode=yes "$host" "set -e; d=\$HOME/Builds/NetMonitor/$name; [ ! -e \"\$d\" ] || { echo 'ALREADY THERE:' \"\$d\"; exit 73; }; mkdir -p \"\$d/source\""
+ssh -o BatchMode=yes "$host" "set -e
+    parent=\$HOME/Builds/NetMonitor
+    d=\$parent/$name
+    mkdir -p \"\$parent\"
+    mkdir \"\$d\" || { echo 'COULD NOT RESERVE:' \"\$d\"; exit 73; }
+    mkdir \"\$d/source\""
 rsync -a -e 'ssh -o BatchMode=yes' "$tmp/" "$host:Builds/NetMonitor/$name/source/"
-rsync -a -e 'ssh -o BatchMode=yes' "$here/run.sh" "$here/prepare-run-file.py" "$host:Builds/NetMonitor/$name/"
+rsync -a -e 'ssh -o BatchMode=yes' "$here/prepare-run-file.py" "$host:Builds/NetMonitor/$name/"
+# Publish the entry point last. A failed copy leaves a reserved folder without a runnable entry point.
+rsync -a -e 'ssh -o BatchMode=yes' "$here/run.sh" "$host:Builds/NetMonitor/$name/"
 echo "READY $host:~/Builds/NetMonitor/$name at $full"
