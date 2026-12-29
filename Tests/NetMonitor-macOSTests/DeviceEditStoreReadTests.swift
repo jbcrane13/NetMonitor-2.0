@@ -168,7 +168,7 @@ private let removeOldStores: Void = {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
     for name in names where name.hasPrefix("DeviceEdit-") {
         // Signal 0 only asks whether the process is there.
-        if let owner = pid_t(name.split(separator: "-")[1]), kill(owner, 0) != 0 {
+        if let owner = name.split(separator: "-").dropFirst().first.flatMap({ pid_t($0) }), kill(owner, 0) != 0 {
             try? FileManager.default.removeItem(at: folder.appending(path: name))
         }
     }
