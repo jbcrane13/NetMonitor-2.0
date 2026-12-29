@@ -352,31 +352,38 @@ extension IOSUITestCase {
     static var datedScans: [String: String] { ["UITEST_SCAN_HOLD_SECONDS": "3", "UITEST_SCAN_CLOCK": "1"] }
 
     /// Taps the Map's Scan button, sees that scan run and end, and finds its result: uitest-device-0's
-    /// Last Seen has moved on. The Map's own scan already listed the devices, so their rows alone don't
-    /// show that this one finished. The class has to launch with `datedScans`.
+    /// Last Seen is this scan's time. The Map's own scan already listed the devices, so their rows alone
+    /// don't show that this one finished. The class has to launch with `datedScans`.
     func scanFromTheMap(file: StaticString = #filePath, line: UInt = #line) {
-        let before = fixtureDeviceLastSeen(file: file, line: line)
+        expectFixtureDeviceSaved(byScan: 1, file: file, line: line)
         let row = openMapWithFixtureDevices(file: file, line: line)
         let spinner = app.activityIndicators.firstMatch
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 10), "The Map's own scan should end", file: file, line: line)
         app.buttons["networkMap_button_scan"].tap()
         XCTAssertTrue(spinner.waitForExistence(timeout: Self.scanStartTimeout), "The tapped scan should run", file: file, line: line)
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 20), "The tapped scan should end", file: file, line: line)
-        let after = fixtureDeviceLastSeen(file: file, line: line)
-        XCTAssertNotEqual(after, before, "The tapped scan should have saved uitest-device-0 again", file: file, line: line)
+        expectFixtureDeviceSaved(byScan: 2, file: file, line: line)
         XCTAssertTrue(row.exists, "The Map should list uitest-device-0 after the scan", file: file, line: line)
     }
 
-    /// Reads Last Seen on uitest-device-0's page and goes back to the Map.
-    private func fixtureDeviceLastSeen(file: StaticString, line: UInt) -> String {
-        openFixtureDevice(file: file, line: line)
+    /// Waits until uitest-device-0's page shows the time this launch's scan `number` was saved with, and goes
+    /// back to the Map. A scan is saved a moment after its spinner ends, and a page opened before that can
+    /// keep what it showed, so this opens the page up to three times.
+    private func expectFixtureDeviceSaved(byScan number: Int, file: StaticString, line: UInt) {
+        let start = DateComponents(year: 2026, month: 11, day: 20, hour: 8, minute: (number - 1) * 10)
+        let time = Calendar.current.date(from: start)?.formatted(date: .abbreviated, time: .shortened) ?? ""
         let value = app.staticTexts.matching(identifier: "deviceDetail_row_lastSeen")
             .matching(NSPredicate(format: "label != 'Last Seen'")).firstMatch
-        XCTAssertTrue(value.waitForExistence(timeout: 5), "The page should say when the device was last seen", file: file, line: line)
-        let text = value.label
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(waitForDisappearance(app.byID("screen_deviceDetail"), timeout: 5), "Back should show the Map", file: file, line: line)
-        return text
+        var shown = ""
+        for _ in 0 ..< 3 where shown != time {
+            openFixtureDevice(file: file, line: line)
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", time), object: value)
+            _ = XCTWaiter().wait(for: [saved], timeout: 5)
+            shown = value.exists ? value.label : "nothing"
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(waitForDisappearance(app.byID("screen_deviceDetail"), timeout: 5), "Back should show the Map", file: file, line: line)
+        }
+        XCTAssertEqual(shown, time, "uitest-device-0's Last Seen should be scan \(number)'s time", file: file, line: line)
     }
 
     /// Sends the Wake tool's packet to this Mac only. Throws before Send unless the address field reads

@@ -31,6 +31,8 @@ final class MacPairingUITests: IOSUITestCase {
         requireExists(app.byID("pairing_label_empty"), message: "The sheet should show its empty state")
         XCTAssertTrue(app.staticTexts["No Macs Found"].exists, "The empty state should say no Mac was found")
         XCTAssertFalse(app.byID("pairing_label_searching").exists, "The app shouldn't be searching")
+        // A search that started and failed shows "No Macs Found" too, but puts its error here.
+        XCTAssertTrue(app.staticTexts["Browsing…"].exists, "The status shouldn't be a failed search's error")
     }
 
     func testManualConnectionToggle() throws {
