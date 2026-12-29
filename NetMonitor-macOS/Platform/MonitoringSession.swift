@@ -39,8 +39,11 @@ final class MonitoringSession {
     private(set) var isMonitoring: Bool = false
     private(set) var startTime: Date?
     private(set) var latestResults: [UUID: TargetMeasurement] = [:]
-    /// Targets moved to a new address while down in this run: the first check there carries that outage on. A stop forgets them.
-    private var movedWhileDown: Set<UUID> = []
+    /// Targets whose last check in this run failed, with `pathChanges` then. A move drops the result but not
+    /// this: the outage goes on at the new address, unless the network has changed since.
+    private var failedChecks: [UUID: UInt64] = [:]
+    /// Counts network changes and wakes (#628).
+    var pathChanges = NetworkJoinClock.shared.generation
     /// Rolling buffer of the last N latency readings per target (for live sparklines).
     private(set) var recentLatencies: [UUID: [Double]] = [:]
     private static let maxLatencyHistory = 20
@@ -179,7 +182,7 @@ final class MonitoringSession {
 
         for task in monitoringTasks.values { task.cancel() }
         monitoringTasks.removeAll()
-        movedWhileDown = []
+        failedChecks = [:]
         onMonitoringStopped?()
     }
 
@@ -212,9 +215,6 @@ final class MonitoringSession {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID })
         guard let target = try? modelContext.fetch(descriptor).first, target.host != host else { return }
         target.host = host
-        if let last = latestResults[targetID], !last.isReachable, let startTime, last.timestamp >= startTime {
-            movedWhileDown.insert(targetID)
-        }
         latestResults[targetID] = nil
         do {
             try modelContext.save()
@@ -340,7 +340,9 @@ final class MonitoringSession {
             return
         }
         let previous = latestResults[target.id]
-        let wasDown = previous.map { !$0.isReachable } ?? (movedWhileDown.remove(target.id) != nil)
+        let path = pathChanges.value
+        let wasDown = previous.map { !$0.isReachable } ?? (failedChecks[target.id] == path)
+        failedChecks[target.id] = measurement.isReachable ? nil : path
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
             onTargetDown?(target.name, target.host)

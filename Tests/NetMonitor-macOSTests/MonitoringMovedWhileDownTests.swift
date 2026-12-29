@@ -66,6 +66,23 @@ struct MonitoringMovedWhileDownTests {
         }
     }
 
+    /// The same without a stop: the network changes between the scan that finds the device and the first check there.
+    @Test(arguments: [true, false])
+    func anotherNetworkDoesNotGetTheOutage(up: Bool) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            try rig.scanFindsTheDevice(at: "192.0.2.50")
+            try await rig.answer(up: false) // the target follows its device
+            #expect(rig.target.host == "192.0.2.50")
+            #expect(rig.posted() == down)
+
+            try rig.joinAnotherNetwork()
+            try await rig.answer(up: up)
+            #expect(rig.posted() == (up ? [] : ["Any down", "Target Down"]))
+        }
+    }
+
     /// Monitoring stopped before the device came back, and a scan reported it back meanwhile. That outage is
     /// over: an answer at the new address is no second recovery, and a failure there is a new outage.
     @Test(arguments: [true, false])
@@ -86,6 +103,48 @@ struct MonitoringMovedWhileDownTests {
             #expect(rig.target.host == "192.0.2.50")
             try await rig.answer(up: up)
             #expect(rig.posted() == (up ? [] : down))
+        }
+    }
+
+    @Test func aRuleForTheNewAddressHearsOfTheRecoveryOnce() async throws {
+        try await withRig { rig in
+            rig.addRecoveryRule(named: "B back", address: "192.0.2.50")
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
+
+            try rig.scanWithoutTheDeviceUntilItIsOffline()
+            _ = rig.posted()
+            try rig.scanFindsItBack(at: "192.0.2.50")
+            #expect(rig.posted().filter { $0 == "B back" } == ["B back"], "the scan reports it")
+
+            try await rig.answer(up: true) // the old address: not recorded, the target follows its device
+            #expect(rig.target.host == "192.0.2.50")
+            try await rig.answer(up: true)
+            let fromTheTarget = rig.posted()
+            #expect(!fromTheTarget.contains("B back"), "posted by the target: \(fromTheTarget)")
+        }
+    }
+
+    /// The same for a rule that wasn't there for the failed checks, also at the old address.
+    @Test(arguments: ["192.0.2.40", "192.0.2.50"])
+    func aRuleAddedDuringTheOutageHearsOfTheRecoveryOnce(address: String) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
+
+            try rig.scanWithoutTheDeviceUntilItIsOffline()
+            _ = rig.posted()
+            rig.addRecoveryRule(named: "Added back", address: address)
+            try rig.scanFindsItBack(at: address)
+            #expect(rig.posted() == ["Added back"], "the scan reports it")
+
+            if address != rig.target.host {
+                try await rig.answer(up: true) // the old address: not recorded, the target follows its device
+            }
+            try await rig.answer(up: true)
+            #expect(rig.posted() == back, "the rest hear of it from the target")
         }
     }
 
@@ -135,6 +194,7 @@ private final class Rig {
     private let alerts: MacAlertDispatcher
     private let poster = Poster()
     private let checks = HeldChecks()
+    private let pathChanges = JoinGeneration()
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
     private let defaults: UserDefaults
     private let container: ModelContainer
@@ -165,6 +225,7 @@ private final class Rig {
         session = MonitoringSession(
             modelContext: container.mainContext, anyHTTPService: checks, anyICMPService: checks, anyTCPService: checks, defaults: defaults
         )
+        session.pathChanges = pathChanges
         let rules = AlertRuleStore(defaults: defaults)
         alerts = MacAlertDispatcher(service: NotificationService(poster: poster, defaults: defaults), store: rules, defaults: defaults)
         alerts.attach(to: session, discovery: coordinator)
@@ -190,6 +251,10 @@ private final class Rig {
         try #require(coordinator.discoveredDevices.map(\.ipAddress) == [address], "the same row, at its new address")
     }
 
+    func addRecoveryRule(named name: String, address: String) {
+        AlertRuleStore(defaults: defaults).add(AlertRule(name: name, trigger: .cameOnline, conditions: AlertRuleConditions(device: address)))
+    }
+
     /// Answers the target's held check; returns once its next check is held.
     func answer(up: Bool) async throws {
         try await waitForCheck()
@@ -200,9 +265,14 @@ private final class Rig {
     /// Stops with a check under way, which is dropped, and starts on a network that doesn't have the device.
     func restartOnAnotherNetwork() async throws {
         await stop()
-        let other = LocalDiscoveredDevice(ipAddress: "192.0.2.60", macAddress: "02:00:00:00:00:60", hostname: "example-tv")
-        try #require(coordinator.reconcileScan([other], profileID: UUID(), now: start + 600))
+        try joinAnotherNetwork()
         session.startMonitoring()
+    }
+
+    /// Another network with the same subnet, which doesn't have the device.
+    func joinAnotherNetwork() throws {
+        pathChanges.advance()
+        try #require(coordinator.reconcileScan([bystander], profileID: UUID(), now: start + 600))
     }
 
     /// Stops with a check under way, which is dropped.
