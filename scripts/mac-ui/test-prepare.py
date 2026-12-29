@@ -23,7 +23,7 @@ class PrepareTests(unittest.TestCase):
                 '        keychain-access-groups:\n          - $(AppIdentifierPrefix)com.netmonitor.NetMonitor\n'
             )
             local_home = root / "local"
-            (local_home / "Builds/NetMonitor").mkdir(parents=True)
+            local_home.mkdir()
             remote_home = root / "remote"
             remote_home.mkdir()
             stubs = {
@@ -77,6 +77,7 @@ fi
             self.assertEqual(sorted((first.returncode, second.returncode)), [0, 73], outputs)
             self.assertEqual(sum(b"READY" in output for output in outputs), 1)
             self.assertEqual(sum(b"COULD NOT RESERVE" in output for output in outputs), 1)
+            self.assertEqual(list((local_home / "Builds/NetMonitor").iterdir()), [])
             self.assertTrue((remote_home / "Builds/NetMonitor/same-name/run.sh").is_file())
 
 

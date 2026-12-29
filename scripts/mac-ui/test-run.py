@@ -106,11 +106,11 @@ exit "$MOCK_EXIT"
             **overrides,
         }
 
-    def run_mode(self, mode, log="", status=0):
+    def run_mode(self, mode, log="", status=0, **env):
         (self.root / "wrapper-calls").unlink(missing_ok=True)
         return subprocess.run(
             self.mode_command(mode),
-            env=self.mode_env(log, status),
+            env=self.mode_env(log, status, **env),
             capture_output=True,
             text=True,
             timeout=10,
@@ -247,6 +247,69 @@ exit "$MOCK_EXIT"
             self.assertIn(UI_PASS, log.read_text())
             self.assertEqual(bundle.suffix, ".xcresult")
             self.assertTrue((run / "results.tsv").is_file())
+
+    def test_cleanup_escalates_only_for_the_same_test_process(self):
+        self.stub("pgrep", "printf '%s\\n' 900001 900002")
+        self.stub("ps", """
+if [[ "$2" == 900002 ]]; then
+    echo 'Mon Jan 1 00:00:00 2024 /Applications/Fixture.app/Contents/MacOS/NetMonitor-macOS'
+    exit 0
+fi
+started='Mon Jan 1 00:00:00 2024'
+if grep -q -- '-TERM' signals; then
+    case "$MOCK_CLEANUP" in
+        exits) exit 1 ;;
+        replaced) started='Mon Jan 1 00:00:01 2024' ;;
+    esac
+fi
+if [[ "$MOCK_CLEANUP" == killed ]] && grep -q -- '-KILL' signals; then exit 1; fi
+echo "$started $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+""")
+        mocks = self.root / "cleanup-mocks.sh"
+        mocks.write_text("""
+kill() {
+    case "${@: -1}" in
+        900001|900002) echo "$*" >> signals ;;
+        *) builtin kill "$@" ;;
+    esac
+}
+# Advance the fixture clock only; the production poll count is bounded by elapsed seconds.
+sleep() { SECONDS=$((SECONDS + 1)); }
+""")
+        signals = self.root / "signals"
+        for scenario, expected, escalation in (
+            ("exits", 0, False), ("replaced", 0, False), ("killed", 0, True), ("stuck", 76, True)
+        ):
+            with self.subTest(scenario=scenario):
+                signals.write_text("")
+                result = self.run_mode("test", UI_PASS, BASH_ENV=str(mocks), MOCK_CLEANUP=scenario)
+                self.assertEqual(result.returncode, expected, result.stdout)
+                calls = ["-TERM 900001"]
+                if escalation:
+                    calls.append("-KILL 900001")
+                self.assertEqual(signals.read_text().splitlines(), calls)
+                if expected != 0:
+                    run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                    self.assertIn("BLOCKED", (run / "results.tsv").read_text())
+                    log, = (run / "logs").iterdir()
+                    self.assertIn("BLOCKED: cleanup could not stop", log.read_text())
+                self.assertEqual(self.try_lock(), 0)
+
+    def test_failed_tsv_write_fails_the_invocation_in_both_modes(self):
+        self.stub("tee", """
+if [[ "$2" == */results.tsv ]]; then
+    cat
+    exit 1
+fi
+exec /usr/bin/tee "$@"
+""")
+        for mode, passing_log in (("test", UI_PASS), ("unit", UNIT_PASS)):
+            for status in (0, 78):
+                with self.subTest(mode=mode, status=status):
+                    result = self.run_mode(mode, passing_log, status)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("ARTIFACT FAILURE: could not write", result.stderr)
+                    self.assertEqual(len((self.root / "wrapper-calls").read_text().splitlines()), 1)
 
     def mock_rebuild(self):
         self.stub("xcrun", '[[ "$*" == *" -o window-check" ]]')

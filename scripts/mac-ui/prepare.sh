@@ -13,6 +13,7 @@ repo="$(git -C "$here" rev-parse --show-toplevel)"
 git -C "$repo" fetch -q origin
 full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
 [[ -n "$(git -C "$repo" branch -r --contains "$full" --list 'origin/*')" ]] || { echo "NOT PUSHED: $full"; exit 65; }
+mkdir -p "$HOME/Builds/NetMonitor"
 tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP

@@ -68,15 +68,36 @@ isolated() {
         [[ "$(plutil -extract 'com\.apple\.security\.app-sandbox' raw - <<<"$ent")" == true ]] &&
         ! grep -q 'keychain-access-groups\|application-identifier' <<<"$ent"
 }
-# The guard opens this copy of the app, and a blocked test leaves it running. Closes only this folder's copy.
-close_own() {
-    local p
-    for p in $(pgrep -x NetMonitor-macOS); do
-        if [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] && kill -TERM "$p"; then
-            while [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]]; do sleep 0.2; done
-            echo "closed the leftover test app ($p)"
-        fi
+# Match both the executable path and process start time before escalating.
+app_process() { ps -p "$1" -o lstart= -o comm=; }
+wait_for_app_exit() {
+    local deadline=$((SECONDS + $3))
+    while [[ "$(app_process "$1")" == "$2" ]]; do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.2
     done
+    return 0
+}
+# The guard can leave this copy running. Only signal the exact built app.
+close_own() {
+    local p identity status=0
+    for p in $(pgrep -x NetMonitor-macOS); do
+        identity="$(app_process "$p")"
+        [[ "$identity" == *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] || continue
+        kill -TERM "$p" 2>/dev/null || true
+        if ! wait_for_app_exit "$p" "$identity" 5; then
+            if [[ "$(app_process "$p")" == "$identity" ]]; then
+                kill -KILL "$p" 2>/dev/null || true
+            fi
+            if ! wait_for_app_exit "$p" "$identity" 2; then
+                echo "BLOCKED: cleanup could not stop the test app ($p)"
+                status=76
+                continue
+            fi
+        fi
+        echo "Closed the leftover test app ($p)"
+    done
+    return "$status"
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
 realstate() {
@@ -103,7 +124,7 @@ except OSError:
 PYTHON
 }
 guarded_run() {
-    local before after guard rc=0
+    local before after guard rc=0 cleanup_rc=0
     if [[ "$2" == 1 ]]; then
         for guard in source/scripts/mac-ui/{with-unlocked-console.sh,mac-window-preflight.swift}; do
             grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
@@ -117,12 +138,13 @@ guarded_run() {
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
     locked_child timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh \
         xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
-    close_own
+    close_own || cleanup_rc=$?
     after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
     if [[ "$before" != "$after" ]]; then
         echo 'FAILED: real store changed'
         return 1
     fi
+    ((cleanup_rc == 0)) || return "$cleanup_rc"
     if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
     return "$rc"
 }
@@ -153,6 +175,12 @@ build_isolated() {
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
     ((lock_status == 0)) || return "$lock_status"
     touch "$products/.isolated-build-ready"
+}
+
+record_result() {
+    tee -a "$artifacts/results.tsv" && return 0
+    echo "ARTIFACT FAILURE: could not write $artifacts/results.tsv" >&2
+    return 1
 }
 
 guard_verdict() {
@@ -204,7 +232,7 @@ test)
                 if ((rc != 0)) && [[ "$ran" == passed* ]]; then ran=FAILED; fi
                 verdict="${ran:-NO RESULT}"
             fi
-            printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" | tee -a "$artifacts/results.tsv"
+            printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" | record_result || exit 1
             [[ $rc == 78 && $try == 1 ]] || break
         done
         case $rc in
@@ -231,7 +259,7 @@ unit)
         ran=FAILED
         if ((rc == 0)); then ran=PASSED; fi
         verdict="$(guard_verdict "$rc")" || verdict="$ran"
-        printf 'Unit suite\ttry %s\texit %s\t%s\t%s\n' "$try" "$rc" "$verdict" "$artifacts/logs/$f.log" | tee -a "$artifacts/results.tsv"
+        printf 'Unit suite\ttry %s\texit %s\t%s\t%s\n' "$try" "$rc" "$verdict" "$artifacts/logs/$f.log" | record_result || exit 1
         [[ $rc == 78 && $try == 1 ]] || exit "$rc"
     done ;;
 *) echo 'Usage: run.sh build | test <Class/testMethod> ... | unit' >&2; exit 64 ;;
