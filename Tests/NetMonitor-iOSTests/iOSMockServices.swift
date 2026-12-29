@@ -290,8 +290,12 @@ final class MockGatewayService: GatewayServiceProtocol {
     var isLoading: Bool = false
     var latencyHistory: [Double] = []
     var detectCallCount = 0
+    var onDetect: (@MainActor () async -> Void)?
 
-    func detectGateway() async { detectCallCount += 1 }
+    func detectGateway() async {
+        detectCallCount += 1
+        await onDetect?()
+    }
 }
 
 // MARK: - Mock Public IP Service
