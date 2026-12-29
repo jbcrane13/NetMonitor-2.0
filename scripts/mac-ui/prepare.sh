@@ -29,6 +29,19 @@ git -C "$repo" archive "$full" | tar -xf - -C "$tmp"
 cd "$tmp"
 python3 -I - <<'PY'
 from pathlib import Path
+import re
+
+# Ancestry alone permits a revert. Inspect the helper in the archive that will actually be built.
+helper = Path("Tests/NetMonitor-macOSUITests/MacOSUITestCase.swift")
+source = helper.read_text() if helper.is_file() and not helper.is_symlink() else ""
+code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+window_args = r'capture.arguments = ["-x", "-o", "-l\(windowID)", file.path]'
+if (code.count('capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")') != 1
+        or code.count('"/usr/sbin/screencapture"') != 1 or code.count("capture.arguments") != 1
+        or window_args not in code or "try capture.run()" not in code
+        or re.search(r"\.\s*screenshot\b|CGDisplayCreateImage|SCScreenshotManager", code)):
+    raise SystemExit("REFUSED: selected source lacks a safe window-only capture helper")
+
 p = Path("project.yml"); s = p.read_text()
 def once(old, new):
     global s

@@ -1,4 +1,4 @@
-"""Check same-name reservation against a mock remote filesystem."""
+"""Check selected capture code and folder reservation against a mock remote filesystem."""
 
 import os
 from pathlib import Path
@@ -22,6 +22,15 @@ class PrepareTests(unittest.TestCase):
                 '        PRODUCT_BUNDLE_IDENTIFIER: com.netmonitor.NetMonitor\n'
                 '        keychain-access-groups:\n          - $(AppIdentifierPrefix)com.netmonitor.NetMonitor\n'
             )
+            helper = archive / "Tests/NetMonitor-macOSUITests/MacOSUITestCase.swift"
+            helper.parent.mkdir(parents=True)
+            window_only = r'''
+// Documentation can mention app.screenshot().
+let capture = Process()
+capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+capture.arguments = ["-x", "-o", "-l\(windowID)", file.path]
+try capture.run()
+'''
             local_home = root / "local"
             local_home.mkdir()
             remote_home = root / "remote"
@@ -36,10 +45,10 @@ case "$3" in
         [[ "$4" == --is-ancestor ]] || exit 99
         case "$5" in
             c15aa8132bb5a539802d55c0638a5270b3148738) [[ "$6" != 00deadbeef ]] ;;
-            7b5b53bca161786d7130a9b38cbe29376f471f87) [[ "$6" == deadbeef ]] ;;
+            7b5b53bca161786d7130a9b38cbe29376f471f87) [[ "$6" == deadbeef || "$6" == badc0ffee ]] ;;
             *) exit 99 ;;
         esac ;;
-    archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml ;;
+    archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml Tests ;;
     fetch) ;;
     *) exit 99 ;;
 esac
@@ -91,6 +100,21 @@ fi
                     self.assertIn(reason, refused.stderr)
                     self.assertFalse((remote_home / "Builds").exists())
                     self.assertFalse((local_home / "Builds").exists())
+            for contents in (
+                "let screenshot = app.screenshot()\n",
+                window_only + "let screenshot = XCUIScreen.main.screenshot()\n",
+                window_only.replace(r'"-l\(windowID)", ', ""),
+            ):
+                with self.subTest(helper=contents):
+                    helper.write_text(contents)
+                    refused = subprocess.run(
+                        [*command[:2], "badc0ffee", command[3]], env=env, capture_output=True, timeout=10
+                    )
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(b"selected source lacks a safe window-only capture helper", refused.stderr)
+                    self.assertFalse((remote_home / "Builds").exists())
+                    self.assertEqual(list((local_home / "Builds/NetMonitor").iterdir()), [])
+            helper.write_text(window_only)
             with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
                 with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as second:
                     outputs = [process.communicate(timeout=10)[0] for process in (first, second)]
