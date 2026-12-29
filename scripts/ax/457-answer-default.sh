@@ -20,7 +20,8 @@ KEY=netmonitor.companion.answersInsight
 BACKUP=$OUT/457-saved-setting
 # A previous run killed hard (SIGKILL) can't restore; its backup file lets this run do it first. The file names
 # that run's domain, because this run may have been given another build.
-if [[ -f $BACKUP ]]; then
+# An empty one is from a run stopped before it changed anything, so there is nothing to put back.
+if [[ -s $BACKUP ]]; then
     read -r left_domain left_value < "$BACKUP"
     # A backup made before the file named the domain holds only the value, always the installed app's.
     [[ -n $left_value ]] || { left_value=$left_domain; left_domain=com.netmonitor.NetMonitor }
