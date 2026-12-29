@@ -184,6 +184,127 @@ struct UndoWhileEditingTests {
         }
     }
 
+    @Test func editUndoSavesTheTypedName() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        try await Self.withPage(DevicesView().defaultAppStorage(InMemoryDefaults()), store) { page in
+            try await Self.open(wired, on: page)
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+
+            try Self.chooseEditUndo(on: page)
+
+            try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
+            #expect(try store.saved(wired).customName == "Renamed")
+        }
+    }
+
+    /// Opening "Same device as…" tells the grouping model about the page again.
+    @Test func undoStillSavesAfterThePickerWasCancelled() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        try await Self.withPage(DevicesView().defaultAppStorage(InMemoryDefaults()), store) { page in
+            try await Self.open(wired, on: page)
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            DeviceEditStoreReadTests.press("deviceDetail_button_sameDeviceAs", on: page)
+            try await HostedWindow.waitUntil("the picker opens and is cancelled") { page.pressInDialog("Cancel") }
+            try await HostedWindow.waitUntil("the picker is gone") { page.window.attachedSheet == nil }
+
+            try Self.chooseEditUndo(on: page)
+
+            try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
+            #expect(try store.saved(wired).customName == "Renamed")
+        }
+    }
+
+    @Test func theNoteOfAnInterfaceLeavingAGroupOfThreeIsSavedOnItsOwnRow() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        let group = UUID()
+        for row in [wired, wireless] {
+            row.deviceGroupID = group
+            row.groupPrimaryID = wired.id
+        }
+        let third = try Self.addDevice("192.0.2.63", note: "Third note", to: store)
+        try await Self.withPage(DevicesView().defaultAppStorage(InMemoryDefaults()), store) { page in
+            try await Self.open(wired, on: page)
+            try await Self.group(with: third, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            try Self.typeNote("Typed note", over: "Third note", on: page)
+
+            try Self.pressUndo(on: page)
+
+            try #require(store.saved(third).deviceGroupID == nil, "Undo didn't separate the third device, so this proves nothing")
+            #expect(try store.saved(third).notes == "Typed note")
+            #expect(try store.saved(wired).customName == "Renamed")
+            #expect(try store.saved(wired).deviceGroupID == group)
+        }
+    }
+
+    @Test func theProPagesUndoSavesTheTypedNameAndNotes() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        try await Self.withPage(DeviceEditStoreReadTests.proPage(wired), store) { page in
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            try Self.typeNote("Typed note", over: "Wireless note", on: page)
+
+            try Self.pressUndo(on: page)
+
+            try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
+            #expect(try store.saved(wired).customName == "Renamed")
+            #expect(try store.saved(wireless).notes == "Typed note")
+        }
+    }
+
+    /// The Pro table takes the page's place, and Edit › Undo is still there.
+    @Test func undoAfterThePageClosedOnlySeparatesTheDevices() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        let suite = "UndoWhileEditing.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        try await Self.withPage(DevicesView().defaultAppStorage(preferences), store) { page in
+            try await Self.open(wired, on: page)
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            preferences.set("Pro", forKey: "netmonitor.devices.viewMode")
+            try await HostedWindow.waitUntil("the page closes") { page.element("deviceDetail_card_header") == nil }
+
+            try Self.chooseEditUndo(on: page)
+
+            try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
+            #expect(try store.saved(wired).customName == nil)
+            #expect(try store.saved(wired).notes == "Wired note")
+            #expect(try store.saved(wireless).notes == "Wireless note")
+        }
+    }
+
+    @Test func undoWhileTheStoreCantBeReadSaysTheChangesWereNotSaved() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        try await Self.withPage(DeviceEditStoreReadTests.proPage(wired), store) { page in
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            try store.breakIt()
+
+            try Self.pressUndo(on: page)
+
+            try await HostedWindow.waitUntil("the page says the changes weren't saved") {
+                page.dialogTexts.contains("Couldn't Save the Changes")
+            }
+            try store.restore()
+            #expect(try store.saved(wired).customName == nil)
+        }
+    }
+
     // MARK: - Steps
 
     private static func withPage(_ view: some View, _ store: FileStore, _ body: (HostedWindow) async throws -> Void) async throws {
@@ -197,16 +318,20 @@ struct UndoWhileEditingTests {
         try await body(page)
     }
 
-    /// Two devices the page suggests are one: both answered for the same Bonjour name.
+    /// Two devices the page suggests are one.
     private static func addPair(to store: FileStore) throws -> (wired: LocalDevice, wireless: LocalDevice) {
-        let wired = LocalDevice(ipAddress: "192.0.2.61", macAddress: "02:00:00:00:00:61", notes: "Wired note")
-        let wireless = LocalDevice(ipAddress: "192.0.2.62", macAddress: "02:00:00:00:00:62")
-        for row in [wired, wireless] {
-            row.bonjourHost = "example-fixture.local"
-            row.bonjourHostSeenAt = Date()
-            try store.add(row)
-        }
+        let wireless = try addDevice("192.0.2.62", note: "Wireless note", to: store)
+        let wired = try addDevice("192.0.2.61", note: "Wired note", to: store)
         return (wired, wireless)
+    }
+
+    /// Each device answered for the same Bonjour name, so the page suggests they are one.
+    private static func addDevice(_ address: String, note: String, to store: FileStore) throws -> LocalDevice {
+        let device = LocalDevice(ipAddress: address, macAddress: "02:00:00:00:00:\(address.suffix(2))", notes: note)
+        device.bonjourHost = "example-fixture.local"
+        device.bonjourHostSeenAt = Date()
+        try store.add(device)
+        return device
     }
 
     /// Presses the device's card in the list.
@@ -222,7 +347,7 @@ struct UndoWhileEditingTests {
         try await HostedWindow.waitUntil("the page suggests the other device") { page.element(same) != nil }
         DeviceEditStoreReadTests.press(same, on: page)
         try await HostedWindow.waitUntil("the page shows the group, and its message offers Undo") {
-            page.element("deviceDetail_card_interfaces") != nil && page.element("deviceDetail_button_undo") != nil
+            page.element("deviceDetail_row_interface_\(other.ipAddress)") != nil && page.element("deviceDetail_button_undo") != nil
         }
     }
 
@@ -243,6 +368,13 @@ struct UndoWhileEditingTests {
     private static func pressUndo(on page: HostedWindow) throws {
         try #require(page.element("deviceDetail_button_undo") != nil, "the message was gone before Undo was pressed")
         DeviceEditStoreReadTests.press("deviceDetail_button_undo", on: page)
+    }
+
+    /// Chooses Edit › Undo with no text field focused. The menu sends `undo:` to the window's responders.
+    private static func chooseEditUndo(on page: HostedWindow) throws {
+        #expect(page.window.makeFirstResponder(nil))
+        try #require(page.window.undoManager?.undoActionName == "Group Devices")
+        #expect(page.window.firstResponder?.tryToPerform(Selector(("undo:")), with: nil) == true)
     }
 }
 
