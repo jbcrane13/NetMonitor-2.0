@@ -96,14 +96,15 @@ struct AccessPointAndHopPressTests {
     @Test func pressingUndoDuringTheFirstDrawKeepsThePointOutOfTheMap() async throws {
         let model = try surveyedModel()
         try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
+            try await HostedWindow.waitUntil("the full map is drawn") { picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil) }
             model.startSurvey()
             let four = try #require(rendered(model, from: nil))
             model.state.recordMeasurement(MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.9, rssi: -85, bssid: "02:00:00:00:00:82"))
             let five = try #require(rendered(model, from: nil))
             #expect(four != five)
-            // The canvas and the button are updated together, so Undo can be pressed once the map is gone.
-            try await HostedWindow.waitUntil("the map is cleared") {
-                hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil && hosted.element("heatmap_button_undo") != nil
+            try await HostedWindow.waitUntil("the map is cleared and Undo can be pressed") {
+                hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil
+                    && hosted.element("heatmap_button_undo")?.value(forKey: "accessibilityEnabled") as? Bool == true
             }
 
             model.stopSurvey()
