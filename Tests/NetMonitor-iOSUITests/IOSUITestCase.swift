@@ -386,6 +386,23 @@ extension IOSUITestCase {
         XCTAssertEqual(shown, time, "uitest-device-0's Last Seen should be scan \(number)'s time", file: file, line: line)
     }
 
+    /// Starts the open Bonjour tool's search and returns what it finds: the stand-in's one printer (#1063).
+    /// "Discovering services..." isn't a result.
+    @discardableResult
+    func startBonjourSearch() -> XCUIElement {
+        requireExists(app.buttons["bonjour_button_run"], message: "The Bonjour tool should have a run button").tap()
+        return requireExists(app.staticTexts["uitest-printer"], timeout: 10, message: "The search should list uitest-printer")
+    }
+
+    /// Stops the running Bonjour search: the button offers Stop, then Start again.
+    func stopBonjourSearch(file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons["bonjour_button_run"]
+        XCTAssertTrue(button.label.contains("Stop Discovery"), "A search should be running: \(button.label)", file: file, line: line)
+        button.tap()
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Start Discovery'"), object: button)
+        XCTAssertEqual(XCTWaiter().wait(for: [stopped], timeout: 5), .completed, "The search should stop", file: file, line: line)
+    }
+
     /// Sends the Wake tool's packet to this Mac only. Throws before Send unless the address field reads
     /// exactly 127.0.0.1: its default is a broadcast to the real network.
     func sendWakePacketToThisMac(file: StaticString = #filePath, line: UInt = #line) throws {
