@@ -33,7 +33,7 @@ struct DeviceGroupingSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // Read again when the device or its interfaces change (a scan, an action).
             .task(id: refreshKey) {
-                grouping.show(device, in: modelContext, viewer: viewer)
+                grouping.show(device, in: modelContext, viewer: viewer, commitEdits: commitEdits)
             }
             .onDisappear { grouping.hide(viewer: viewer) }
             .sheet(isPresented: $showPicker) {
