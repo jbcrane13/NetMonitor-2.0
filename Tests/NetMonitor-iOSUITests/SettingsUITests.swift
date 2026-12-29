@@ -11,6 +11,7 @@ final class SettingsUITests: XCTestCase {
         app.launchArguments += ["--uitesting", "--uitesting-reset"]
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
         app.launch()
         // Navigate to Settings via Dashboard gear button
         let settingsButton = app.buttons["dashboard_button_settings"]

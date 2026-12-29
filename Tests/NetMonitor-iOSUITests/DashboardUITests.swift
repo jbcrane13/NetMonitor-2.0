@@ -93,7 +93,6 @@ final class DashboardUITests: IOSUITestCase {
             app.text(carrying: "dashboard_card_wan", matching: "203\\.0\\.113\\.7"),
             message: "WAN card should show the fixture public IP"
         )
-        captureScreenshot(named: "Dashboard_WANCard")
     }
 
     func testMonitoringStatusTextShowsState() throws {
