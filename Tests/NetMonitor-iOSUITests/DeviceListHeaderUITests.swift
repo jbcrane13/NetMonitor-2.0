@@ -14,17 +14,15 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     /// `next`, and the sort label, `sortHeight` high at most, is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
         if pro {
-            // Pro view is saved on the simulator, so turn it off again even when a check fails. Set up
-            // before turning it on, which can fail after the tap.
+            // Pro view is saved on the simulator, so turn it off again even when a check fails. A failed
+            // check can leave any screen, or none with a header to read the view from, so start over.
             addTeardownBlock { @MainActor [self] in
-                let toggle = ui("deviceList_button_toggleViewMode")
-                // A check can fail with the Map in front; the list is still open on the Dashboard tab.
-                if !toggle.exists {
-                    app.tabBars.buttons["Dashboard"].tap()
+                app.terminate()
+                if !app.launchArguments.contains("--uitesting-reset") {
+                    app.launchArguments.append("--uitesting-reset")
                 }
-                requireExists(toggle, timeout: 5, message: "The list should be there to turn Pro view off")
-                // The badge is part of the header: without the header, its absence says nothing.
-                requireExists(count, timeout: 5, message: "The header should be there to turn Pro view off")
+                app.launch()
+                openDeviceList()
                 setProMode(false)
             }
         }
