@@ -7,6 +7,22 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_SCAN_HOLD_SECONDS": "28"]
     }
 
+    /// Pro view is saved on the simulator, so each test turns it off afterwards, wherever it stopped.
+    /// Only tidying, so it asserts nothing.
+    override func setUp() async throws {
+        try await super.setUp()
+        addTeardownBlock { @MainActor [self] in
+            // A check can fail with the Map in front; the list is still open on the Dashboard tab.
+            let dashboard = app.tabBars.buttons["Dashboard"]
+            if !ui("deviceList_button_toggleViewMode").exists, dashboard.exists {
+                dashboard.tap()
+            }
+            if ui("deviceList_label_proMode").exists {
+                ui("deviceList_button_toggleViewMode").tap()
+            }
+        }
+    }
+
     var count: XCUIElement { ui("deviceList_label_count") }
     var firstRow: XCUIElement { row("192.168.1.10") }
 
@@ -16,20 +32,6 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         // The PRO badge is part of the header, so read it only once the header is drawn. Each check sets
         // the view it needs, so one left in Pro view by a failed test doesn't affect the next.
         requireExists(count, timeout: 10, message: "The list should show its header")
-        if pro {
-            // Only tidying, so it asserts nothing: Pro view is saved on the simulator. Set up before the
-            // view is switched, so that a failed check doesn't skip it.
-            addTeardownBlock { @MainActor [self] in
-                // A check can fail with the Map in front; the list is still open on the Dashboard tab.
-                let dashboard = app.tabBars.buttons["Dashboard"]
-                if !ui("deviceList_button_toggleViewMode").exists, dashboard.exists {
-                    dashboard.tap()
-                }
-                if ui("deviceList_label_proMode").exists {
-                    ui("deviceList_button_toggleViewMode").tap()
-                }
-            }
-        }
         setProMode(pro)
         requireExists(next, timeout: 10, message: "The list should show what follows the header")
         var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
