@@ -3,7 +3,9 @@ import Foundation
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
+import SwiftUI
 import Testing
+import UIKit
 @testable import NetMonitor_iOS
 
 /// Changing a device while the store can't be read is an ordinary failure, not the end of the app
@@ -167,6 +169,83 @@ struct DeviceDetailStoreReadTests {
 
         try store.restore()
         #expect(try store.saved(device).openPorts == nil)
+    }
+
+    // MARK: - The page
+
+    /// Typing in each notes field, on the real page: saved at once, and refused with an alert once
+    /// the store can't be read. The device's maker, model and type are known and no scan lists it,
+    /// so the page probes nothing and asks no model.
+    @Test(arguments: [false, true])
+    func typingInANotesFieldOnThePage(secondInterface: Bool) async throws {
+        let store = try FileStore()
+        defer { store.close() }
+        let primary = LocalDevice(ipAddress: "192.0.2.57", macAddress: "02:00:00:00:00:57", notes: "Main")
+        let member = LocalDevice(ipAddress: "192.0.2.58", macAddress: "02:00:00:00:00:58", notes: "Member")
+        let group = UUID()
+        for row in [primary, member] {
+            row.deviceGroupID = group
+            row.groupPrimaryID = primary.id
+            row.manufacturer = "Northwind"
+            row.modelName = "NW-1"
+            row.deviceType = .storage
+            try store.add(row)
+        }
+        let typedInto = secondInterface ? member : primary
+        let before = secondInterface ? "Member" : "Main"
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previousWindow = scene.keyWindow
+        let hosting = UIHostingController(rootView: NavigationStack {
+            DeviceDetailView(deviceID: primary.id)
+        }.environment(\.modelContext, store.context))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKey()
+        }
+
+        var field: UITextView?
+        try await waitUntil {
+            window.layoutIfNeeded()
+            field = textViews(in: window).first { $0.text == before }
+            return field != nil
+        }
+        let text = try #require(field)
+        text.becomeFirstResponder()
+        text.selectedRange = NSRange(location: text.text.utf16.count, length: 0)
+        text.insertText("!")
+        try await waitUntil { (try? store.saved(typedInto).notes) == before + "!" }
+        #expect(hosting.presentedViewController == nil)
+
+        try store.breakIt()
+        text.insertText("?")
+        try await waitUntil { hosting.presentedViewController is UIAlertController }
+        let alert = try #require(hosting.presentedViewController as? UIAlertController)
+        #expect(alert.title == "Couldn't Save")
+        #expect(alert.message == Self.notSaved)
+        try await Task.sleep(for: .seconds(1)) // The alert's appearance, for the picture.
+        let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try Attachment.record(Array(#require(picture.pngData())), named: "1020-refused-\(secondInterface ? "interface" : "notes").png")
+
+        try store.restore()
+        #expect(try store.saved(typedInto).notes == before + "!")
+    }
+
+    private func textViews(in view: UIView) -> [UITextView] {
+        ((view as? UITextView).map { [$0] } ?? []) + view.subviews.flatMap { textViews(in: $0) }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !condition() {
+            try #require(ContinuousClock.now < deadline, "timed out")
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: - Fixtures
