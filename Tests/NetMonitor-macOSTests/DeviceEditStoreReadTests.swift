@@ -12,7 +12,8 @@ import Testing
 @MainActor
 struct DeviceEditStoreReadTests {
     @Test func doneOnTheMacPageSaysTheChangeWasNotSaved() async throws {
-        let store = try FileStore()
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
         let device = LocalDevice(ipAddress: "192.0.2.50", macAddress: "02:00:00:00:00:50")
         try store.add(device)
         let page = HostedWindow()
@@ -43,6 +44,7 @@ struct DeviceEditStoreReadTests {
 
     @Test func notesForASecondInterfaceAreNotSaved() throws {
         let store = try FileStore()
+        defer { store.close() }
         let primary = LocalDevice(ipAddress: "192.0.2.51", macAddress: "02:00:00:00:00:51", notes: "Ethernet")
         let member = LocalDevice(ipAddress: "192.0.2.52", macAddress: "02:00:00:00:00:52", notes: "Wi-Fi")
         let group = UUID()
@@ -62,6 +64,25 @@ struct DeviceEditStoreReadTests {
         try store.restore()
         #expect(try store.saved(primary).customName == nil)
         #expect(try store.saved(member).notes == "Wi-Fi")
+    }
+
+    /// A refused edit rolls nothing back: work waiting to be saved, such as a reading, stays.
+    @Test func aRefusedEditKeepsAnUnrelatedPendingChange() throws {
+        let store = try FileStore()
+        defer { store.close() }
+        let device = LocalDevice(ipAddress: "192.0.2.54", macAddress: "02:00:00:00:00:54")
+        try store.add(device)
+        let projection = try #require(DeviceGroups.project([device]).first)
+        let edits = DeviceDetailEdits(name: "Renamed", notes: "", type: .storage, memberNotes: [:])
+        let pending = TargetMeasurement(latency: 1, isReachable: true)
+        store.context.insert(pending)
+
+        try store.breakIt()
+        #expect(throws: (any Error).self) {
+            try edits.commit(to: device, device: projection, in: store.context)
+        }
+
+        #expect(store.context.insertedModelsArray.contains { $0.persistentModelID == pending.persistentModelID })
     }
 
     @Test func acceptLeavesTheDeviceAndTheSuggestionAsTheyWere() async throws {
@@ -147,11 +168,14 @@ private final class FileStore {
     var context: ModelContext { container.mainContext }
     private var files: UnreadableStore
 
-    init() throws {
+    /// A hosted page can outlive its test, so only its container is kept.
+    init(hostsAPage: Bool = false) throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "DeviceEdit-\(UUID().uuidString).store")
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
-        HostedPageStores.keep(container)
+        if hostsAPage {
+            HostedPageStores.keep(container)
+        }
         files = UnreadableStore(at: url)
     }
 
@@ -170,6 +194,12 @@ private final class FileStore {
 
     func restore() throws {
         try files.restore()
+    }
+
+    /// Puts the bytes back and deletes the store.
+    func close() {
+        try? files.restore()
+        files.remove()
     }
 
     /// The row as the store holds it: a second context doesn't see what is only pending in the page's.
@@ -226,6 +256,7 @@ private final class Suggested {
     }
 
     func close() {
+        store.close()
         UserDefaults().removePersistentDomain(forName: suite)
     }
 }

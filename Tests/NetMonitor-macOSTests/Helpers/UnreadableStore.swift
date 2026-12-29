@@ -25,6 +25,13 @@ struct UnreadableStore {
         saved = [:]
     }
 
+    /// Deletes the files, for a test's teardown.
+    func remove() {
+        for file in files {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     private func overwrite(_ file: URL, with bytes: Data) throws {
         let handle = try FileHandle(forWritingTo: file)
         defer { try? handle.close() }

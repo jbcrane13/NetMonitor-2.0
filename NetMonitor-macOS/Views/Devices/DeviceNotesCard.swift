@@ -125,8 +125,8 @@ struct DeviceDetailEdits {
         to row: LocalDevice, device: DeviceProjection, in context: ModelContext,
         save: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
+        try context.readRows([row.id] + Array(memberNotes.keys))
         try context.commitOrRollback(save: save) {
-            try context.readRows([row.id] + Array(memberNotes.keys))
             row.customName = name.isEmpty ? nil : name
             row.notes = notes.isEmpty ? nil : notes
             row.deviceType = type
