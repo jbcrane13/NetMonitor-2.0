@@ -429,7 +429,7 @@ final class HeatmapSurveyViewModel {
     func undo() {
         state.undo()
         autoSave()
-        if isHeatmapGenerated {
+        if isHeatmapGenerated || renderNumber > shownRender { // Shown, or being drawn (#1028).
             updateHeatmap()
         }
     }
@@ -484,6 +484,7 @@ final class HeatmapSurveyViewModel {
         let bytes = file.flatMap { fileManager.surveyBytes(at: $0) }
         let project = try fileManager.load(from: url)
         open(project, from: file, holding: bytes)
+        clearHeatmap()
         floorPlanImage = UIImage(data: project.floorPlan.imageData)
         if !state.measurementPoints.isEmpty {
             updateHeatmap()
