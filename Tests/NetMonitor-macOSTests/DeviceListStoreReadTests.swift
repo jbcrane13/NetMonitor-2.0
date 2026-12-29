@@ -64,6 +64,38 @@ struct DeviceListStoreReadTests {
         try rig.restoreStore()
         #expect(try rig.savedType(of: silent) == .unknown)
     }
+
+    /// The device's address changed and the store broke before its target could follow. The target is
+    /// still checked and alerted, but not as the device: that address may be another device's.
+    @Test func aTargetThatCannotFollowItsDeviceIsStillChecked() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.rules.add(AlertRule(name: "NAS offline", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: rig.deviceID)))
+        rig.rules.add(AlertRule(name: "Anything offline", trigger: .wentOffline))
+        let target = try rig.addTarget(at: "192.0.2.39")
+        rig.rules.link(target: target, to: rig.deviceID)
+        let service = GatedService()
+        let (session, poster, alerts) = rig.monitoring(with: service)
+        session.startMonitoring()
+        await waitUntil { await service.isChecking }
+
+        try rig.breakStore()
+        rig.coordinator.mergeSparseSnapshot([], profileID: nil)
+        await service.answer()
+        await waitUntil { session.latestResults[target] != nil }
+
+        #expect(session.latestResults[target]?.isReachable == false, "the check was dropped")
+        #expect(poster.requests.map(\.content.title).filter { $0.hasSuffix("offline") } == ["Anything offline"])
+        await session.stopMonitoringAndWait()
+        withExtendedLifetime(alerts) {}
+    }
+}
+
+private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor () async -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while await !condition(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 // MARK: - Fixtures
@@ -71,6 +103,20 @@ struct DeviceListStoreReadTests {
 private final class Poster: NotificationRequestPosting {
     private(set) var requests: [UNNotificationRequest] = []
     func post(_ request: UNNotificationRequest) { requests.append(request) }
+}
+
+/// Holds each check until the test answers it: nothing is there.
+private actor GatedService: NetMonitor_macOS.NetworkMonitorService {
+    private(set) var isChecking = false
+    private var answered = false
+
+    func answer() { answered = true }
+
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        isChecking = true
+        while !answered, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        return MeasurementResult(targetID: request.id, timestamp: Date(), latency: nil, isReachable: false, errorMessage: nil)
+    }
 }
 
 /// Calls the test when a reconcile has saved its scan, before the coordinator reloads.
@@ -137,6 +183,25 @@ private final class Rig {
             targetID: target, name: "NAS", host: "192.0.2.40", isReachable: false, latency: nil, wentDown: true, cameUp: false
         ))
         return poster.requests.map(\.content.title)
+    }
+
+    /// A saved target at `host`, which nothing there answers.
+    func addTarget(at host: String) throws -> UUID {
+        let target = NetworkTarget(name: "NAS", host: host, targetProtocol: .icmp, checkInterval: 60)
+        container.mainContext.insert(target)
+        try container.mainContext.save()
+        return target.id
+    }
+
+    /// Monitoring wired to the alerts as the app wires it.
+    func monitoring(with service: GatedService) -> (MonitoringSession, Poster, MacAlertDispatcher) {
+        let session = MonitoringSession(
+            modelContext: container.mainContext, anyHTTPService: service, anyICMPService: service, anyTCPService: service, defaults: defaults
+        )
+        let poster = Poster()
+        let alerts = MacAlertDispatcher(service: NotificationService(poster: poster, defaults: defaults), store: rules, defaults: defaults)
+        alerts.attach(to: session, discovery: coordinator)
+        return (session, poster, alerts)
     }
 
     /// A saved device with no type, whose name gives one, loaded into the list.

@@ -223,7 +223,9 @@ final class MacRuleAlerts {
     func movedHost(forTarget targetID: UUID, checkedAt host: String) -> String? {
         guard let linked = store.device(forTarget: targetID),
               let device = DeviceGroupResolver(rows: currentDevices().devices).device(for: linked),
-              !device.members.contains(where: { $0.ipAddress == host })
+              !device.members.contains(where: { $0.ipAddress == host }),
+              // Rows kept after a failed read move nothing: that move fails too, and drops every check (#1004).
+              device.primary.modelContext?.canChange(device.primary) != false
         else { return nil }
         return device.ipAddress
     }
@@ -247,7 +249,10 @@ final class MacRuleAlerts {
             // Only a recent scan says so (#583): on a network not checked recently the saved
             // statuses are old, so the answers count as the device's, as with any target.
             let presence = presence()
-            let device = resolver.device(for: linkedID)
+            // A kept row (#1004) may be at another address; then the check isn't known to be the device's.
+            let device = resolver.device(for: linkedID).flatMap { device in
+                device.members.contains { $0.ipAddress == result.host } ? device : nil
+            }
             let taken = resolver.devices.contains { other in
                 !other.contains(linkedID)
                     && other.members.contains { $0.ipAddress == result.host && presence.freshness(of: $0) == .online }
