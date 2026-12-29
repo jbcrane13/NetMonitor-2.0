@@ -125,7 +125,7 @@ struct DeviceEditStoreReadTests {
     // MARK: - The page
 
     /// The Pro page with its probes answering nothing, and no coordinator, so they write nothing.
-    private static func proPage(_ device: LocalDevice) -> ProDeviceDetailView {
+    fileprivate static func proPage(_ device: LocalDevice) -> ProDeviceDetailView {
         var view = ProDeviceDetailView(device: device, makeBonjourScanner: { SilentBrowser() })
         view.measureLatency = { _ in
             ShellPingResult(transmitted: 3, received: 0, packetLoss: 100, minLatency: 0, avgLatency: 0, maxLatency: 0, stddevLatency: 0)
@@ -136,12 +136,12 @@ struct DeviceEditStoreReadTests {
         return view
     }
 
-    private static func press(_ identifier: String, on page: HostedWindow) {
+    fileprivate static func press(_ identifier: String, on page: HostedWindow) {
         _ = page.element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
     }
 
     /// Presses Edit and types `name` over the device's name.
-    private static func startEditing(_ page: HostedWindow, typing name: String) async throws {
+    fileprivate static func startEditing(_ page: HostedWindow, typing name: String) async throws {
         func nameField(_ view: NSView) -> NSTextField? {
             if let field = view as? NSTextField, field.placeholderString == "Device Name" {
                 return field
@@ -156,6 +156,93 @@ struct DeviceEditStoreReadTests {
         #expect(page.window.makeFirstResponder(shown))
         let editor = try #require(shown.currentEditor() as? NSTextView)
         editor.insertText(name, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    }
+}
+
+// MARK: - Undo while editing
+
+/// Undoing a grouping saves what was typed first, as grouping and separating do (#1033). Every test groups with the
+/// page's own "Same device" button and undoes it the way the user does.
+@Suite("Undoing a grouping while editing (#1033)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct UndoWhileEditingTests {
+    @Test func theMessagesUndoSavesTheTypedNameAndNote() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let (wired, wireless) = try Self.addPair(to: store)
+        try await Self.withPage(DevicesView().defaultAppStorage(InMemoryDefaults()), store) { page in
+            try await Self.open(wired, on: page)
+            try await Self.group(with: wireless, on: page)
+            try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
+            try Self.typeNote("Typed note", over: "Wired note", on: page)
+
+            try Self.pressUndo(on: page)
+
+            try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
+            #expect(try store.saved(wired).customName == "Renamed")
+            #expect(try store.saved(wired).notes == "Typed note")
+        }
+    }
+
+    // MARK: - Steps
+
+    private static func withPage(_ view: some View, _ store: FileStore, _ body: (HostedWindow) async throws -> Void) async throws {
+        let page = HostedWindow()
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            page.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        page.show(view.modelContainer(store.container))
+        try await body(page)
+    }
+
+    /// Two devices the page suggests are one: both answered for the same Bonjour name.
+    private static func addPair(to store: FileStore) throws -> (wired: LocalDevice, wireless: LocalDevice) {
+        let wired = LocalDevice(ipAddress: "192.0.2.61", macAddress: "02:00:00:00:00:61", notes: "Wired note")
+        let wireless = LocalDevice(ipAddress: "192.0.2.62", macAddress: "02:00:00:00:00:62")
+        for row in [wired, wireless] {
+            row.bonjourHost = "example-fixture.local"
+            row.bonjourHostSeenAt = Date()
+            try store.add(row)
+        }
+        return (wired, wireless)
+    }
+
+    /// Presses the device's card in the list.
+    private static func open(_ device: LocalDevice, on page: HostedWindow) async throws {
+        let card = "devices_card_\(device.ipAddress)"
+        try await HostedWindow.waitUntil("the list shows the device") { page.element(card) != nil }
+        DeviceEditStoreReadTests.press(card, on: page)
+    }
+
+    /// Presses "Same device" on the suggestion of `other`.
+    private static func group(with other: LocalDevice, on page: HostedWindow) async throws {
+        let same = "deviceDetail_button_suggestionSameDevice_\(other.id)"
+        try await HostedWindow.waitUntil("the page suggests the other device") { page.element(same) != nil }
+        DeviceEditStoreReadTests.press(same, on: page)
+        try await HostedWindow.waitUntil("the page shows the group, and its message offers Undo") {
+            page.element("deviceDetail_card_interfaces") != nil && page.element("deviceDetail_button_undo") != nil
+        }
+    }
+
+    /// Types `text` over the note that reads `old`.
+    private static func typeNote(_ text: String, over old: String, on page: HostedWindow) throws {
+        func editor(_ view: NSView) -> NSTextView? {
+            if let editor = view as? NSTextView, !editor.isFieldEditor, editor.string == old {
+                return editor
+            }
+            return view.subviews.lazy.compactMap(editor).first
+        }
+        let note = try #require(page.window.contentView.flatMap(editor), "no note being edited reads \(old)")
+        #expect(page.window.makeFirstResponder(note))
+        note.insertText(text, replacementRange: NSRange(location: 0, length: old.utf16.count))
+    }
+
+    /// Presses Undo in the message, which goes away by itself after ten seconds.
+    private static func pressUndo(on page: HostedWindow) throws {
+        try #require(page.element("deviceDetail_button_undo") != nil, "the message was gone before Undo was pressed")
+        DeviceEditStoreReadTests.press("deviceDetail_button_undo", on: page)
     }
 }
 
