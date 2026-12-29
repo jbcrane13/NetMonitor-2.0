@@ -543,21 +543,6 @@ struct SuggestionClaimTests {
     }
 }
 
-/// The file stores' own folder, so the sweep below never meets anyone else's files.
-private let storeFolder = FileManager.default.temporaryDirectory.appending(path: "NetMonitorCoreTests-Suggestions", directoryHint: .isDirectory)
-
-/// Deletes the stores that earlier test processes left. A test can't delete its own: SwiftData may
-/// still hold it open, and SQLite calls deleting an open one an API violation.
-private let removeOldStores: Void = {
-    let storeName = /Suggestions-([0-9]+)-[0-9A-F-]{36}\.store(-wal|-shm)?/
-    for name in (try? FileManager.default.contentsOfDirectory(atPath: storeFolder.path(percentEncoded: false))) ?? [] {
-        // Signal 0 only asks whether the process is there; ESRCH alone says it isn't.
-        if let match = name.wholeMatch(of: storeName), let owner = pid_t(match.1), kill(owner, 0) == -1, errno == ESRCH {
-            unlink(storeFolder.appending(path: name).path(percentEncoded: false)) // Removes a file, never a folder.
-        }
-    }
-}()
-
 @Suite("Suggestions on saved devices (#1032)")
 @MainActor
 struct DeviceSuggestionSaveTests {
@@ -600,37 +585,5 @@ struct DeviceSuggestionSaveTests {
 
         // The device being asked about has lost its old suggestion; the one before it has its new one.
         #expect(saved == [["Old Model", "none"], ["Caseta Smart Bridge", "none"]])
-    }
-
-    @Test("a save that fails doesn't stop the pass, and nobody is asked twice")
-    func failedSaveKeepsGoing() async throws {
-        removeOldStores
-        try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
-        let url = storeFolder.appending(path: "Suggestions-\(getpid())-\(UUID().uuidString).store")
-        do {
-            let seed = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(url: url, cloudKitDatabase: .none))
-            for number in 1 ... 3 {
-                seed.mainContext.insert(device(number))
-            }
-            try seed.mainContext.save()
-        }
-        let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(
-            url: url, allowsSave: false, cloudKitDatabase: .none
-        ))
-        let devices = try container.mainContext.fetch(FetchDescriptor<LocalDevice>())
-        #expect(devices.count == 3)
-        let service = MockInsightService(suggestion: answer)
-        let (records, suite) = try store()
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
-        let suggester = DeviceSuggester(service: service, store: records)
-
-        await suggester.suggest(for: devices)
-        #expect(devices.map(\.modelName) == Array(repeating: "Caseta Smart Bridge", count: 3))
-        #expect(throws: (any Error).self, "the store must refuse saves, or the test proves nothing") {
-            try container.mainContext.save()
-        }
-
-        await suggester.suggest(for: devices)
-        #expect(service.suggestionRequests.count == 3)
     }
 }

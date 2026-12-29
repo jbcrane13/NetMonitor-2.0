@@ -293,8 +293,8 @@ private final class SilentBrowser: BonjourDiscoveryServiceProtocol {
 // MARK: - A suggestion pass (#1032)
 
 /// The pass a scan ends with, while the store stops being readable as the model answers about the
-/// second device.
-@Suite("Suggestion pass while the store can't be read (#1032)", .serialized, .timeLimit(.minutes(2)))
+/// second device, or refuses every save.
+@Suite("Suggestion pass while the store fails (#1032)", .serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct SuggestionPassStoreReadTests {
     @Test func thePassEndsAndKeepsWhatWasSaved() async throws {
@@ -323,6 +323,38 @@ struct SuggestionPassStoreReadTests {
 
         #expect(pass.records.record(for: shown.id)?.dismissed == true)
         #expect(pass.coordinator.suggestedType(for: shown) == nil)
+    }
+
+    /// On a full disk reads work and every save fails: the pass still goes on, and nobody is asked twice.
+    @Test func aSaveThatFailsDoesNotStopThePass() async throws {
+        removeOldStores
+        try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
+        let url = storeFolder.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
+        do {
+            let seed = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(url: url, cloudKitDatabase: .none))
+            for number in 1 ... 3 {
+                seed.mainContext.insert(LocalDevice(ipAddress: "192.0.2.\(number)", macAddress: "", hostname: "example-bridge-\(number)"))
+            }
+            try seed.mainContext.save()
+        }
+        let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(
+            url: url, allowsSave: false, cloudKitDatabase: .none
+        ))
+        let devices = try container.mainContext.fetch(FetchDescriptor<LocalDevice>())
+        #expect(devices.count == 3)
+        let suite = "SuggestionPassFailedSave.\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let service = SecondRequestService()
+        let suggester = try DeviceSuggester(service: service, store: DeviceSuggestionStore(defaults: #require(UserDefaults(suiteName: suite))))
+
+        await suggester.suggest(for: devices)
+        #expect(devices.map(\.modelName) == Array(repeating: "Caseta Smart Bridge", count: 3))
+        #expect(throws: (any Error).self, "the store must refuse saves, or the test proves nothing") {
+            try container.mainContext.save()
+        }
+
+        await suggester.suggest(for: devices)
+        #expect(service.asked.count == 3)
     }
 }
 
