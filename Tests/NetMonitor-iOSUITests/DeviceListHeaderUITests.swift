@@ -23,6 +23,8 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
                     app.tabBars.buttons["Dashboard"].tap()
                 }
                 requireExists(toggle, timeout: 5, message: "The list should be there to turn Pro view off")
+                // The badge is part of the header: without the header, its absence says nothing.
+                requireExists(count, timeout: 5, message: "The header should be there to turn Pro view off")
                 setProMode(false)
             }
         }
