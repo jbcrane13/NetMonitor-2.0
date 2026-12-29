@@ -4,6 +4,7 @@
 #   run.sh test <Class/testMethod>...    one method per run, through the window guard
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
+# UI rows include an evidence field for skipped window captures, separate from the test verdict.
 # Wait for the operator to clear the host before starting tests.
 # A detached supervisor owns the lock through builds, tests and cleanup, even if the caller is killed.
 # A failed cleanup leaves markers (.blocked and .in-flight) beside the shared lock.
@@ -206,7 +207,8 @@ close_own() {
             *) block_host; status=76; continue ;;
         esac
         case "$identity" in
-            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS") ;;
+            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS")
+                if [[ $'\n'"$launch_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then launch_pending=0; fi ;;
             *" $products/Debug/$runner.app/Contents/MacOS/$runner") ;;
             *) continue ;;
         esac
@@ -260,7 +262,7 @@ except OSError:
 PYTHON
 }
 guarded_run() {
-    local before after guard rc=0 cleanup_rc=0 test_group
+    local before after guard rc=0 cleanup_rc=0 test_group launch_pending=0 launch_deadline launch_existing=
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
         target=NetMonitor-macOSTests
@@ -281,7 +283,19 @@ guarded_run() {
     mkdir "$control" && touch "$control/launch" || { echo 'NOT RUN: could not create test launch control'; return 76; }
     mkdir "$in_flight" || { echo 'NOT RUN: could not create in-flight marker'; return 76; }
     # The wrapper gives its command a separate process group. Register it before xcodebuild can run.
-    locked_child timeout -k 25 "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh \
+    # Record the open attempt before submitting it, even if Launch Services hasn't started the app yet.
+    locked_child timeout -k 25 "$1" env NM_MAC_HOSTED_UNIT="$2" bash -c '
+        launch_control=$1
+        eval "$2"  # Function definition from this runner, not the archived source.
+        shift 2
+        open() {
+            local present
+            present="$(list_test_apps)" &&
+                [[ -f "$launch_control/launch" ]] &&
+                printf "%s\n" "$present" > "$launch_control/open-requested" && command open "$@"
+        }
+        source "$0"
+    ' source/scripts/mac-ui/with-unlocked-console.sh "$control" "$(declare -f list_test_apps)" \
         bash -c '
             control=$1
             shift
@@ -293,22 +307,46 @@ guarded_run() {
         ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
+    if [[ -f "$control/open-requested" ]]; then
+        if launch_existing="$(cat "$control/open-requested")"; then
+            launch_pending=1
+        else
+            echo 'BLOCKED: could not read the app launch receipt'
+            block_host
+            cleanup_rc=76
+        fi
+    fi
     if [[ -f "$control/group" ]]; then
         read -r test_group < "$control/group" || test_group=
         if [[ ! "$test_group" =~ ^[1-9][0-9]*$ || "$test_group" == 1 ]]; then
             echo 'BLOCKED: invalid XCTest process group'
             block_host
             cleanup_rc=76
-        elif kill -0 -- "-$test_group" 2>/dev/null; then
-            if stop_group "$test_group" XCTest; then
-                # A passing exit with leftover processes is not a clean result.
-                if ((rc == 0)); then rc=76; fi
-            else
-                cleanup_rc=76
+        else
+            # The wrapper must see the app window before the XCTest launcher can register.
+            launch_pending=0
+            if kill -0 -- "-$test_group" 2>/dev/null; then
+                if stop_group "$test_group" XCTest; then
+                    # A passing exit with leftover processes is not a clean result.
+                    if ((rc == 0)); then rc=76; fi
+                else
+                    cleanup_rc=76
+                fi
             fi
         fi
     fi
-    close_own || cleanup_rc=$?
+    launch_deadline=$((SECONDS + 5))
+    while true; do
+        close_own || { cleanup_rc=$?; break; }
+        ((launch_pending)) || break
+        if ((SECONDS >= launch_deadline)); then
+            echo 'BLOCKED: could not verify the app launch request settled'
+            block_host
+            cleanup_rc=76
+            break
+        fi
+        sleep 0.2
+    done
     if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
         if ! rmdir "$in_flight"; then
             echo 'BLOCKED: could not clear in-flight marker'
@@ -451,7 +489,12 @@ test)
                 if ((rc != 0)) && [[ "$ran" == passed* ]]; then ran=FAILED; fi
                 verdict="${ran:-NO RESULT}"
             fi
-            printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" | record_result || exit 1
+            evidence=
+            if LC_ALL=C grep -aqE "Screenshot '.+' skipped:" "$artifacts/logs/$f.log"; then
+                evidence='EVIDENCE INCOMPLETE'
+            fi
+            printf '%s\ttry %s\texit %s\t%s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" "$evidence" |
+                record_result || exit 1
             [[ $rc == 78 && $try == 1 ]] || break
         done
         case $rc in

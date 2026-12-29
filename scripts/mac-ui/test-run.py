@@ -193,6 +193,19 @@ exit "$MOCK_EXIT"
                 result = self.run_mode("test", log)
                 self.assertEqual(result.returncode, expected, result.stdout)
 
+    def test_skipped_screenshot_marks_evidence_without_changing_xctest_result(self):
+        skip = "Screenshot 'Fixture Window' skipped: screen capture unavailable"
+        for log, expected in ((UI_PASS, ""), (f"{UI_PASS}\n{skip}", "EVIDENCE INCOMPLETE")):
+            with self.subTest(evidence=expected):
+                result = self.run_mode("test", log)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                row = (run / "results.tsv").read_text().rstrip("\n")
+                fields = row.split("\t")
+                self.assertEqual(fields[3], "passed (0.100 seconds)")
+                self.assertEqual(fields[5], expected)
+                self.assertIn(row, result.stdout)
+
     def test_guard_status_is_preserved_in_both_modes(self):
         for mode, passing_log in (("test", UI_PASS), ("unit", UNIT_PASS)):
             for status in (64, 73, 74, 75, 76, 77, 78, 79, 124, 129, 130, 131, 137, 143):
@@ -346,6 +359,54 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     self.assertEqual(self.try_lock(), 75)
                     self.release_fixture_supervisor()
                 self.assertEqual(self.try_lock(), 0)
+
+    def test_interrupted_open_waits_for_the_app_or_blocks_with_the_lock(self):
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+export MOCK_OPEN_RECEIPT="$5/open-requested"
+open -g -a "$NM_MAC_UI_APP" --args --uitesting || exit 99
+exit 143
+""")
+        self.stub("open", """
+[[ -f "$MOCK_OPEN_RECEIPT" ]] || exit 99
+touch open-called
+""")
+        self.stub("pgrep", """
+[[ -e open-called ]] || exit 1
+echo poll >> launch-polls
+[[ "$MOCK_APP_APPEARS" == 1 && ! -e app-stopped ]] || exit 1
+[[ $(wc -l < launch-polls) -ge 3 ]] || exit 1
+echo 900005
+""")
+        self.stub("ps", """
+[[ "$2" == 900005 ]] || exec /bin/ps "$@"
+[[ ! -e app-stopped ]] || exit 1
+echo "Mon Jan 1 00:00:00 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+""")
+        mocks = self.root / "launch-mocks.sh"
+        mocks.write_text("""
+kill() {
+    if [[ "$*" == "-TERM 900005" ]]; then touch app-stopped; else builtin kill "$@"; fi
+}
+sleep() { SECONDS=$((SECONDS + 1)); }
+""")
+        for appears, expected in (("1", 143), ("0", 76)):
+            with self.subTest(appears=appears):
+                for name in ("open-called", "launch-polls", "app-stopped"):
+                    (self.root / name).unlink(missing_ok=True)
+                result = self.run_mode("test", MOCK_APP_APPEARS=appears, BASH_ENV=str(mocks))
+                self.assertEqual(result.returncode, expected, result.stdout)
+                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 3)
+                self.assertEqual((self.root / "app-stopped").exists(), appears == "1")
+                self.assertEqual(Path(f"{self.lock}.in-flight").exists(), appears == "0")
+                if appears == "0":
+                    run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                    log, = (run / "logs").iterdir()
+                    self.assertIn("could not verify the app launch request settled", log.read_text())
+                    self.assertTrue(Path(f"{self.lock}.blocked").exists())
+                    self.assertEqual(self.try_lock(), 75)
+                else:
+                    self.assertEqual(self.try_lock(), 0)
 
     def test_cleanup_stops_only_the_ui_runner_from_this_build(self):
         self.stub("pgrep", """
