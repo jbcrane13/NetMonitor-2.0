@@ -214,11 +214,18 @@ struct UndoWhileEditingTests {
             try await Self.group(with: wireless, on: page)
             try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
             // For a moment after grouping, the button found first can be the replaced page's, which opens nothing.
+            // `waitUntil` checks once more after a success, so neither wait may act again by then.
             try await HostedWindow.waitUntil("the picker opens") {
-                DeviceEditStoreReadTests.press("deviceDetail_button_sameDeviceAs", on: page)
+                if page.window.attachedSheet == nil {
+                    DeviceEditStoreReadTests.press("deviceDetail_button_sameDeviceAs", on: page)
+                }
                 return page.window.attachedSheet != nil
             }
-            try await HostedWindow.waitUntil("Escape reaches the picker's Cancel") { Self.pressEscape(on: page) }
+            var cancelled = false
+            try await HostedWindow.waitUntil("Escape reaches the picker's Cancel") {
+                cancelled = cancelled || Self.pressEscape(on: page)
+                return cancelled
+            }
             try await HostedWindow.waitUntil("the picker is gone") { page.window.attachedSheet == nil }
 
             try Self.chooseEditUndo(on: page)
