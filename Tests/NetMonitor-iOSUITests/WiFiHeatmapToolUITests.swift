@@ -79,7 +79,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         openToolbarMenu()
         captureScreenshot(named: "Heatmap_ToolbarMenu")
         app.buttons["heatmap_button_importNew"].tap()
-        requireExists(app.buttons["heatmap_button_choosePhoto"], timeout: 5, message: "Import should offer Photos").tap()
+        requireExists(app.buttons["heatmap_button_choosePhoto"].firstMatch, timeout: 5, message: "Import should offer Photos").tap()
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         requireExists(photo, timeout: 10, message: "The photo picker should list the simulator's photos").tap()
         requireExists(bar.matching(NSPredicate(format: "label == '0'")).firstMatch, timeout: 10, message: "The photo should be a new survey")
