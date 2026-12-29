@@ -55,19 +55,30 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         let top = bar.frame.maxY
         let visible = CGRect(x: window.minX, y: top, width: window.width, height: app.tabBars.firstMatch.frame.minY - top)
         captureScreenshot(named: name)
+        // A scan check means nothing if the scan ended meanwhile: the header had less under it.
+        XCTAssertTrue(next.exists, "\(name): what followed the header (\"Scanning…\" in a scan check) went away during the check")
         // A part can be clipped, or under a bar, and still overlap nothing.
         for part in shown {
             XCTAssertTrue(visible.contains(part.frame), "\(part.name) should be in view: \(part.frame) in \(visible)")
         }
-        // The network name is held to one line, so its height is the measure of one. Checked before the
-        // overlaps, which would otherwise stop a run before it.
-        XCTAssertLessThanOrEqual(shown[2].frame.height, shown[1].frame.height * 1.5, "The sort label should be one line")
+        // The network name is held to one line, so its height is the measure of one; the sort button adds
+        // padding of its own. Checked before the overlaps, which would otherwise stop a run before it.
+        XCTAssertLessThanOrEqual(shown[2].frame.height, shown[1].frame.height * 1.5 + 8, "The sort label should be one line")
         for (index, part) in shown.enumerated() {
             XCTAssertLessThanOrEqual(part.frame.maxY, nextTop, "\(part.name) should end above what follows")
             for other in shown.dropFirst(index + 1) {
                 XCTAssertFalse(part.frame.intersects(other.frame), "\(part.name) and \(other.name) overlap")
             }
         }
+    }
+
+    /// One view a scan: looking at both outlasts the scan's hold.
+    func assertHeaderIsClearDuringAScan(pro: Bool, named name: String) {
+        openDeviceList()
+        // With the list already open, coming back from the Map shows it at once: none of the scan's
+        // hold goes on finding the way there.
+        startScanFromMapAndReturnToDashboard()
+        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: pro, named: name)
     }
 }
 
@@ -79,21 +90,12 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
         assertHeaderIsClear(of: firstRow, pro: false, named: "1025-compact")
     }
 
-    /// One view a scan: looking at both outlasts the scan's hold.
     func testTheHeaderIsClearOfScanningInProView() {
         assertHeaderIsClearDuringAScan(pro: true, named: "1025-scanning-pro")
     }
 
     func testTheHeaderIsClearOfScanningInCompactView() {
         assertHeaderIsClearDuringAScan(pro: false, named: "1025-scanning-compact")
-    }
-
-    private func assertHeaderIsClearDuringAScan(pro: Bool, named name: String) {
-        openDeviceList()
-        // With the list already open, coming back from the Map shows it at once: none of the scan's
-        // hold goes on finding the way there.
-        startScanFromMapAndReturnToDashboard()
-        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: pro, named: name)
     }
 
     /// A network added by hand, on the loopback so the check of its gateway leaves this machine alone.
@@ -141,6 +143,14 @@ final class DeviceListHeaderLargeTextUITests: DeviceListHeaderUITestCase {
         openDeviceList()
         assertHeaderIsClear(of: firstRow, pro: true, named: "1025-large-pro")
         assertHeaderIsClear(of: firstRow, pro: false, named: "1025-large-compact")
+    }
+
+    func testTheHeaderIsClearOfScanningInProViewAtAnAccessibilityTextSize() {
+        assertHeaderIsClearDuringAScan(pro: true, named: "1025-large-scanning-pro")
+    }
+
+    func testTheHeaderIsClearOfScanningInCompactViewAtAnAccessibilityTextSize() {
+        assertHeaderIsClearDuringAScan(pro: false, named: "1025-large-scanning-compact")
     }
 }
 
