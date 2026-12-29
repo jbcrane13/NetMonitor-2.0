@@ -39,6 +39,8 @@ final class MonitoringSession {
     private(set) var isMonitoring: Bool = false
     private(set) var startTime: Date?
     private(set) var latestResults: [UUID: TargetMeasurement] = [:]
+    /// Targets moved to a new address while down: that outage carries on until they answer there.
+    private var movedWhileDown: Set<UUID> = []
     /// Rolling buffer of the last N latency readings per target (for live sparklines).
     private(set) var recentLatencies: [UUID: [Double]] = [:]
     private static let maxLatencyHistory = 20
@@ -183,6 +185,7 @@ final class MonitoringSession {
     /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
     func forgetResults() {
         latestResults = [:]
+        movedWhileDown = []
         recentLatencies = [:]
     }
 
@@ -209,6 +212,9 @@ final class MonitoringSession {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID })
         guard let target = try? modelContext.fetch(descriptor).first, target.host != host else { return }
         target.host = host
+        if latestResults[targetID]?.isReachable == false {
+            movedWhileDown.insert(targetID)
+        }
         latestResults[targetID] = nil
         do {
             try modelContext.save()
@@ -334,7 +340,7 @@ final class MonitoringSession {
             return
         }
         let previous = latestResults[target.id]
-        let wasDown = previous.map { !$0.isReachable } ?? false
+        let wasDown = previous.map { !$0.isReachable } ?? (movedWhileDown.remove(target.id) != nil)
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
             onTargetDown?(target.name, target.host)
