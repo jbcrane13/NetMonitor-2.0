@@ -317,6 +317,12 @@ func windowID() -> CGWindowID? {
 /// a missing or empty picture: macOS refuses an SSH session that has no Screen Recording permission.
 @discardableResult
 func screencapture(_ options: [String], to path: String) throws -> CGImage {
+    // removeItem deletes a whole folder, so one given by mistake stops here.
+    var isFolder: ObjCBool = false
+    if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
+        print("NOIMAGE \(path) is a folder")
+        exit(1)
+    }
     try? FileManager.default.removeItem(atPath: path)
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
