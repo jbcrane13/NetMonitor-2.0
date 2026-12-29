@@ -41,7 +41,7 @@ close_app() {
 # own process group. It gets 10 s before the kill, because some flows put back a setting they changed.
 stop_flow() {
     local group signal
-    : > "$track/over" # first, so that a flow that hasn't recorded itself yet sees it and doesn't start
+    rm -f "$track/go" # first, so that a flow that hasn't recorded itself yet doesn't start
     group="$(cat "$track/group" 2>/dev/null)" && [[ -n "$group" ]] || return 0
     for signal in TERM KILL; do
         kill "-$signal" -- "-$group" 2>/dev/null || return 0
@@ -87,12 +87,12 @@ take_lock() {
 # guard's copy is closed first. A run the guard blocks leaves its copy open, so it is closed again at the end.
 run_flow() {
     local rc=0
-    track="$(mktemp -d "$out/flow.XXXXXX")" || { echo 'NOT RUN: no way to track the flow'; return 72; }
+    track="$(mktemp -d "$out/flow.XXXXXX")" && : > "$track/go" || { echo 'NOT RUN: no way to track the flow'; return 72; }
     export track
     # The guard needs up to 16 s to stop the flow. One that hangs is killed after 60 s, so that it can't keep the lock.
     # `timeout` holds the lock too, in case this shell is killed. The flow doesn't: what it leaves behind would keep it.
     run_job timeout -k 60 1200 bash -c 'exec 9>&-; exec bash "$@"' guard "$guard" bash -c '
-        echo $$ > "$track/group" && [[ ! -e "$track/over" ]] || { echo "NOT RUN: the run is over, or no way to track the flow"; exit 72; }
+        echo $$ > "$track/group" && [[ -e "$track/go" ]] || { echo "NOT RUN: the run is over, or no way to track the flow"; exit 72; }
         close_app || exit 72
         exec "$@"' run "$@" || rc=$?
     stop_flow || rc=72
