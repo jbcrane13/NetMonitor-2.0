@@ -274,14 +274,48 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 }
 
+/// The default fixture devices on the Map, without a class-specific launch environment (#1056).
+@MainActor
+final class MapFixtureDevicesUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    /// Its own check, so that this test can't scan even without the base class's default and guard.
+    override func validateLaunchEnvironment() throws {
+        guard app.launchEnvironment["UITEST_FAKE_DEVICES"] == "1" else {
+            throw MissingFixtureDevices()
+        }
+    }
+
+    private struct MissingFixtureDevices: Error, CustomStringConvertible {
+        var description: String { "The default fixture devices are missing. Refusing to launch the app." }
+    }
+
+    func testTheMapListsTheFixtureDevicesByDefault() {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        for index in 0 ..< 5 {
+            let row = requireExists(
+                app.buttons["networkMap_row_192.168.1.\(10 + index)"], timeout: 15, message: "The Map should list fixture device \(index)"
+            )
+            let name = "uitest-device-\(index)"
+            XCTAssertTrue(row.label.contains(name) || row.staticTexts[name].exists, "The row should name \(name): \(row.label)")
+        }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
+        XCTAssertEqual(rows.count, 5, "The Map should list only the fixture's devices")
+        requireNoAlert(after: "the Map's own scan")
+    }
+}
+
 @MainActor
 final class ScanDeadlineUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
-    /// Without `UITEST_FAKE_DEVICES`, which would fill the device list with its own devices, not the scan's.
+    /// `UITEST_FAKE_DEVICES` off: it would fill the device list with its own devices, not the scan's.
     override var additionalLaunchEnvironment: [String: String] {
         [
             "UITEST_SCAN_DEADLINE": "1",
+            "UITEST_FAKE_DEVICES": "0",
             "UITEST_FAKE_ISP": "1",
             "UITEST_WIFI": "1"
         ]

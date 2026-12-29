@@ -3,6 +3,9 @@ import XCTest
 @MainActor
 final class NewFeaturesUITests: IOSUITestCase {
 
+    /// The share-button test opens a device from the Map, which lists the fixture's only on their network.
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
     // MARK: - Onboarding Flow (#72)
 
     func testOnboardingNotShownForExistingUsers() {

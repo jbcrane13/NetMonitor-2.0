@@ -13,6 +13,18 @@ class IOSUITestCase: XCTestCase {
     /// Extra launch arguments, after `--uitesting --uitesting-reset`.
     var additionalLaunchArguments: [String] { [] }
 
+    /// Selects `UITestBootstrap.networkProfileID`, so the Map scopes itself to the fixture devices.
+    static var fixtureNetworkArguments: [String] {
+        let id = "00000491-0000-4000-8000-0000000000A4"
+        let profiles = """
+        [{"id":"\(id)","interfaceName":"manual-192.168.1.1","ipAddress":"192.168.1.1","connectionType":"wifi",
+        "network":{"networkAddress":3232235776,"broadcastAddress":3232236031,"interfaceAddress":3232235777,"netmask":4294967040},
+        "name":"UI Test Network","gatewayIP":"192.168.1.1","subnet":"192.168.1.0/24","isLocal":false,"discoveryMethod":"manual"}]
+        """
+        let hex = profiles.utf8.map { String(format: "%02x", $0) }.joined()
+        return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
+    }
+
     /// Leave permission prompts untouched in a run that needs to inspect them.
     var handlesSystemAlerts: Bool { true }
 
@@ -48,8 +60,14 @@ class IOSUITestCase: XCTestCase {
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
         app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
         for (key, value) in additionalLaunchEnvironment {
             app.launchEnvironment[key] = value
+        }
+        // The Map scans when it opens. Without one of these its scan is a real one, of the network the
+        // test host is on (#1056).
+        guard ["UITEST_FAKE_DEVICES", "UITEST_SCAN_DEADLINE"].contains(where: { app.launchEnvironment[$0] == "1" }) else {
+            throw RealScanner()
         }
         try validateLaunchEnvironment()
         app.launch()
@@ -59,6 +77,10 @@ class IOSUITestCase: XCTestCase {
         guard app.wait(for: .runningForeground, timeout: 10) else {
             throw LaunchFailure()
         }
+    }
+
+    private struct RealScanner: Error, CustomStringConvertible {
+        var description: String { "Without fixture devices the app would scan the real network. Refusing to launch it." }
     }
 
     private struct LaunchFailure: Error, CustomStringConvertible {
