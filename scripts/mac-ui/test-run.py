@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -33,8 +34,25 @@ class RunTests(unittest.TestCase):
         self.products.mkdir(parents=True)
         self.ready = self.products / ".isolated-build-ready"
         self.ready.touch()
-        for name in ("no-capture.xctestrun", "no-capture-unit.xctestrun"):
-            (self.products / name).write_text("mock run file")
+        shutil.copyfile(SCRIPTS / "prepare-run-file.py", self.root / "prepare-run-file.py")
+        app = "__TESTROOT__/Debug/NetMonitor-macOS.app"
+        for name, target, paths in (
+            ("no-capture.xctestrun", "NetMonitor-macOSUITests", {
+                "TestHostPath": "__TESTROOT__/Debug/NetMonitor-macOSUITests-Runner.app",
+                "UITargetAppPath": app,
+            }),
+            ("no-capture-unit.xctestrun", "NetMonitor-macOSTests", {"TestHostPath": app}),
+        ):
+            fixture = {
+                target: {
+                    **paths,
+                    "CommandLineArguments": ["-DisableDiagnosticScreenshots", "YES", "-DisableDiagnosticScreenRecordings", "YES"],
+                    "SystemAttachmentLifetime": "keepNever",
+                    "PreferredScreenCaptureFormat": "screenshots",
+                },
+                "__xctestrun_metadata__": {"FormatVersion": 1},
+            }
+            (self.products / name).write_bytes(plistlib.dumps(fixture))
         guard_binary = self.root / "window-check"
         guard_binary.touch()
         guard_binary.chmod(0o755)
@@ -318,6 +336,48 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     self.release_fixture_supervisor()
                 self.assertEqual(self.try_lock(), 0)
 
+    def test_cleanup_stops_only_the_ui_runner_from_this_build(self):
+        self.stub("pgrep", """
+[[ "$1" == -f && "$2" == *UITests-Runner* ]] || exit 2
+grep -q -- '-KILL' runner-signals || echo 900003
+echo 900004
+""")
+        self.stub("ps", """
+runner=NetMonitor-macOSUITests-Runner
+if [[ "$2" == 900003 ]]; then
+    grep -q -- '-KILL' runner-signals && exit 1
+    echo "Mon Jan 1 00:00:00 2024 $MOCK_PRODUCTS/Debug/$runner.app/Contents/MacOS/$runner"
+else
+    echo "Mon Jan 1 00:00:00 2024 /tmp/other-build/$runner.app/Contents/MacOS/$runner"
+fi
+""")
+        mocks = self.root / "runner-cleanup.sh"
+        mocks.write_text("""
+kill() {
+    case "${@: -1}" in
+        900003|900004) echo "$*" >> runner-signals ;;
+        *) builtin kill "$@" ;;
+    esac
+}
+sleep() { SECONDS=$((SECONDS + 1)); /bin/sleep 0.02; }
+""")
+        signals = self.root / "runner-signals"
+        signals.touch()
+        result = self.run_mode("test", status=137, BASH_ENV=str(mocks), MOCK_PRODUCTS=str(self.products.resolve()))
+        self.assertEqual(result.returncode, 137, result.stdout)
+        self.assertEqual(signals.read_text().splitlines(), ["-TERM 900003", "-KILL 900003"])
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+
+    def test_missing_capture_switch_refuses_to_start_the_wrapper(self):
+        run_file = self.products / "no-capture.xctestrun"
+        contents = plistlib.loads(run_file.read_bytes())
+        contents["NetMonitor-macOSUITests"]["CommandLineArguments"] = []
+        run_file.write_bytes(plistlib.dumps(contents))
+        result = self.run_mode("test", UI_PASS)
+        self.assertEqual(result.returncode, 76, result.stdout)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+
     def test_failed_tsv_write_fails_the_invocation_in_both_modes(self):
         self.stub("tee", """
 if [[ "$2" == */results.tsv ]]; then
@@ -339,11 +399,17 @@ exec /usr/bin/tee "$@"
         self.stub("xcodebuild", 'touch ../dd/Build/Products/NetMonitor-macOS_Mock.xctestrun')
         (self.root / "source/scripts/mac-ui/check-internal-space.sh").write_text("exit 0\n")
         (self.root / "source/SOURCE_SHA").write_text("deadbeef\n")
+        shutil.copyfile(self.root / "prepare-run-file.py", self.root / "verify-run-file.py")
         (self.root / "prepare-run-file.py").write_text("""
 from pathlib import Path
 import os
+import runpy
 import sys
 import time
+
+if sys.argv[1] == "--verify":
+    runpy.run_path("verify-run-file.py", run_name="__main__")
+    sys.exit(0)
 
 if sys.argv[3] == "NetMonitor-macOSTests":
     Path("unit-publication-started").touch()
@@ -354,7 +420,7 @@ if sys.argv[3] == "NetMonitor-macOSTests":
         time.sleep(0.02)
     if os.environ.get("MOCK_INVALID_PUBLICATION") == "1":
         sys.exit(1)
-Path(sys.argv[2]).write_text("new mock run file")
+Path(sys.argv[2]).touch()
 """)
 
     def test_term_resistant_build_stages_release_the_lock(self):

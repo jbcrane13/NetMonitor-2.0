@@ -1,4 +1,4 @@
-"""Keep one isolated Mac test target and disable retained automatic captures."""
+"""Keep one isolated Mac test target and disable automatic screen capture."""
 
 import argparse
 import plistlib
@@ -8,6 +8,10 @@ UI_TARGET = "NetMonitor-macOSUITests"
 UNIT_TARGET = "NetMonitor-macOSTests"
 APP_PATH = "__TESTROOT__/Debug/NetMonitor-macOS.app"
 APP_ID = "com.netmonitor.NetMonitor.xcuitest"
+UI_RUNNER_PATH = "__TESTROOT__/Debug/NetMonitor-macOSUITests-Runner.app"
+# Xcode 27.3 XCUIAutomation's XCUIDiagnosticScreenCapturePolicy reads these from NSUserDefaults.
+# xcodebuild.xctestrun(5) passes CommandLineArguments to that test host, not to the app under test.
+CAPTURE_OFF = ["-DisableDiagnosticScreenshots", "YES", "-DisableDiagnosticScreenRecordings", "YES"]
 
 
 def select_target(contents, name):
@@ -28,7 +32,7 @@ def select_target(contents, name):
 
 def verify_app(target, name):
     if name == UI_TARGET:
-        if target["UITargetAppPath"] != APP_PATH:
+        if target["UITargetAppPath"] != APP_PATH or target["TestHostPath"] != UI_RUNNER_PATH:
             raise ValueError("UI target does not point to the isolated build's app")
         bundle_id = target.get("UITargetAppBundleIdentifier", APP_ID)
     else:
@@ -42,23 +46,50 @@ def verify_app(target, name):
         raise ValueError("unexpected app bundle identifier in run file")
 
 
+def verify_capture(target):
+    arguments = target.get("CommandLineArguments", [])
+    if arguments[-len(CAPTURE_OFF):] != CAPTURE_OFF or any(
+        key in arguments[:-len(CAPTURE_OFF)] for key in CAPTURE_OFF[::2]
+    ):
+        raise ValueError("automatic screenshots and recordings must both be disabled in the test host")
+    if target.get("SystemAttachmentLifetime") != "keepNever":
+        raise ValueError("automatic attachments must be discarded as a fallback")
+    if target.get("PreferredScreenCaptureFormat") != "screenshots":
+        raise ValueError("screen recording must not be the preferred format")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raw", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("--verify", action="store_true")
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("target", choices=(UI_TARGET, UNIT_TARGET))
     args = parser.parse_args()
 
+    if args.verify == (args.output is not None):
+        parser.error("supply an output to prepare a run file, or use --verify without an output")
+
     try:
-        contents, target = select_target(plistlib.loads(args.raw.read_bytes()), args.target)
+        original = plistlib.loads(args.raw.read_bytes())
+        contents, target = select_target(original, args.target)
         verify_app(target, args.target)
+        if args.verify:
+            if original != contents:
+                raise ValueError("run file includes targets other than the selected test target")
+            verify_capture(target)
+            return
+        arguments = target.get("CommandLineArguments", [])
+        if any(key in arguments for key in CAPTURE_OFF[::2]):
+            raise ValueError("source already supplies diagnostic capture arguments")
+        target["CommandLineArguments"] = arguments + CAPTURE_OFF
         target["SystemAttachmentLifetime"] = "keepNever"
         target["PreferredScreenCaptureFormat"] = "screenshots"
+        verify_capture(target)
         args.output.write_bytes(plistlib.dumps(contents))
     except (KeyError, OSError, ValueError, plistlib.InvalidFileException) as error:
         parser.exit(1, f"REFUSED: {error}\n")
 
-    print(f"Prepared {args.target}: automatic screenshots are not retained and video is disabled")
+    print(f"Prepared {args.target}: automatic screenshots and recordings disabled in the test host")
 
 
 if __name__ == "__main__":

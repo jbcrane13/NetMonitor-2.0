@@ -159,7 +159,8 @@ isolated() {
 app_process() { ps -p "$1" -o lstart= -o comm=; }
 list_test_apps() {
     local status=0
-    pgrep -x NetMonitor-macOS || status=$?
+    # The UI runner name exceeds Darwin's short process-name field. Verify the full path with ps.
+    pgrep -f '(^|/)NetMonitor-macOS(UITests-Runner)?([[:space:]]|$)' || status=$?
     if ((status != 0 && status != 1)); then
         echo "BLOCKED: pgrep could not check for leftover test apps (exit $status)" >&2
         return 76
@@ -191,9 +192,10 @@ wait_for_app_exit() {
         sleep 0.2
     done
 }
-# The guard can leave this copy running. Only signal the exact built app.
+# Xcode can leave the app or its separately launched UI runner behind. Match only this build.
 close_own() {
     local p pids identity current status=0 check waited
+    local runner=NetMonitor-macOSUITests-Runner
     pids="$(list_test_apps)" || { block_host; return 76; }
     for p in $pids; do
         check=0
@@ -203,7 +205,11 @@ close_own() {
             1) continue ;;
             *) block_host; status=76; continue ;;
         esac
-        [[ "$identity" == *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] || continue
+        case "$identity" in
+            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS") ;;
+            *" $products/Debug/$runner.app/Contents/MacOS/$runner") ;;
+            *) continue ;;
+        esac
         kill -TERM "$p" 2>/dev/null || true
         waited=0
         wait_for_app_exit "$p" "$identity" 5 || waited=$?
@@ -255,8 +261,9 @@ PYTHON
 }
 guarded_run() {
     local before after guard rc=0 cleanup_rc=0 test_group
-    local control="$artifacts/$f-control" drain_group="Test supervisor"
+    local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
+        target=NetMonitor-macOSTests
         for guard in source/scripts/mac-ui/{with-unlocked-console.sh,mac-window-preflight.swift}; do
             grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
                 { echo 'NOT RUN: prepared source predates the hosted-unit window guard'; return 75; }
@@ -266,6 +273,8 @@ guarded_run() {
         echo 'NOT RUN: no verified isolated build and run file'
         return 76
     fi
+    python3 -I prepare-run-file.py --verify "$3" "$target" ||
+        { echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'; return 76; }
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
     mkdir "$control" && touch "$control/launch" || { echo 'NOT RUN: could not create test launch control'; return 76; }
     mkdir "$in_flight" || { echo 'NOT RUN: could not create in-flight marker'; return 76; }
