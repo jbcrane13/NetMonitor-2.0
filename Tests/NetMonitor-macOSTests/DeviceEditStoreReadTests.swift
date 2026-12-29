@@ -304,7 +304,7 @@ struct SuggestionPassStoreReadTests {
 
         try await pass.run()
 
-        #expect(pass.service.asked.count == 2, "the pass goes no further")
+        #expect(pass.service.asked.count == 2, "the pass goes no further: the third device isn't asked about")
         try pass.store.restore()
         #expect(try pass.saved(hostname: pass.service.asked[0]).modelName == "Caseta Smart Bridge")
         #expect(try pass.saved(hostname: pass.service.asked[1]).modelName == nil)
@@ -326,7 +326,7 @@ struct SuggestionPassStoreReadTests {
     }
 }
 
-/// A coordinator on a store in a file, with two devices for the model to be asked about.
+/// A coordinator on a store in a file, with three devices for the model to be asked about.
 @MainActor
 private final class Pass {
     let store: FileStore
@@ -340,7 +340,7 @@ private final class Pass {
         let defaults = try #require(UserDefaults(suiteName: suite))
         store = try FileStore()
         records = DeviceSuggestionStore(defaults: defaults)
-        for number in 1 ... 2 {
+        for number in 1 ... 3 {
             try store.add(device(number))
         }
         coordinator = DeviceDiscoveryCoordinator(
@@ -360,7 +360,7 @@ private final class Pass {
 
     /// A device already showing a suggested type and nothing else, so the model isn't asked again.
     func addDeviceShowingAType() throws -> LocalDevice {
-        let shown = device(3)
+        let shown = device(4)
         try store.add(shown)
         records.setRecord(
             DeviceSuggestionStore.Record(
