@@ -26,9 +26,9 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     var count: XCUIElement { ui("deviceList_label_count") }
     var firstRow: XCUIElement { row("192.168.1.10") }
 
-    /// The count, the PRO badge, the network label and the sort label overlap neither each other nor
-    /// `next`, and the sort label, `sortHeight` high at most, is one line.
-    func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
+    /// The sort label is one line, and it, the count, the PRO badge and the network label overlap
+    /// neither each other nor `next`.
+    func assertHeaderIsClear(of next: XCUIElement, pro: Bool, named name: String) {
         // The PRO badge is part of the header, so read it only once the header is drawn. Each check sets
         // the view it needs, so one left in Pro view by a failed test doesn't affect the next.
         requireExists(count, timeout: 10, message: "The list should show its header")
@@ -46,6 +46,13 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         }
         XCTAssertGreaterThanOrEqual(count.frame.minY, bar.frame.maxY, "The header should be in view")
         captureScreenshot(named: name)
+        // The network name is held to one line, so its height is the measure of one. Checked first: the
+        // position checks below would otherwise stop a run before it.
+        let network = parts[1]
+        let sort = parts[2]
+        XCTAssertTrue(network.exists || network.waitForExistence(timeout: 5), "The header should name its network")
+        XCTAssertTrue(sort.exists || sort.waitForExistence(timeout: 5), "The header should offer to sort")
+        XCTAssertLessThanOrEqual(sort.frame.height, network.frame.height * 1.5, "The sort label should be one line")
         for (index, part) in parts.enumerated() {
             // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
             XCTAssertTrue(part.exists || part.waitForExistence(timeout: 5), "The header should show its parts")
@@ -54,7 +61,6 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
                 XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
             }
         }
-        XCTAssertLessThanOrEqual(parts[2].frame.height, sortHeight, "The sort label should be one line")
     }
 }
 
@@ -126,8 +132,8 @@ final class DeviceListHeaderLargeTextUITests: DeviceListHeaderUITestCase {
 
     func testTheHeaderIsClearOfTheRowsAtAnAccessibilityTextSize() {
         openDeviceList()
-        assertHeaderIsClear(of: firstRow, pro: true, sortHeight: 75, named: "1025-large-pro")
-        assertHeaderIsClear(of: firstRow, pro: false, sortHeight: 75, named: "1025-large-compact")
+        assertHeaderIsClear(of: firstRow, pro: true, named: "1025-large-pro")
+        assertHeaderIsClear(of: firstRow, pro: false, named: "1025-large-compact")
     }
 }
 
@@ -153,5 +159,25 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [twoDigits], timeout: 45), .completed, "Two digits expected: \(count.label)")
         assertHeaderIsClear(of: firstRow, pro: true, named: "1025-ten-pro")
         assertHeaderIsClear(of: firstRow, pro: false, named: "1025-ten-compact")
+    }
+
+    /// The printer is the last saved device by address and the first by name.
+    func testTheSortPickerReordersTheRows() {
+        scan()
+        openDeviceList()
+        let printer = row("192.168.1.30")
+        requireExists(firstRow, timeout: 45, message: "The list should show the first device")
+        requireExists(printer, timeout: 45, message: "The list should show the printer")
+        XCTAssertLessThan(firstRow.frame.minY, printer.frame.minY, "By address, the printer comes later")
+
+        ui("deviceList_picker_sort").tap()
+        requireExists(app.buttons["Name"], message: "The sort menu should offer Name").tap()
+
+        let deadline = Date().addingTimeInterval(10)
+        while !(printer.exists && firstRow.exists && printer.frame.minY < firstRow.frame.minY), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        captureScreenshot(named: "1025-sorted-by-name")
+        XCTAssertLessThan(printer.frame.minY, firstRow.frame.minY, "By name, the printer comes first")
     }
 }
