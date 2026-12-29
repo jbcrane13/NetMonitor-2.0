@@ -49,7 +49,7 @@ struct NetworkMapView: View {
     var body: some View {
         NavigationStack {
             // The presence model refreshes after each saved scan and every minute (#583).
-            mapContent(staleNote: viewModel.notCheckedRecentlyNote(presenceModel?.snapshot ?? DevicePresenceModel.noScans))
+            mapContent(presence: presenceModel?.snapshot ?? DevicePresenceModel.noScans)
         }
         .onChange(of: groupedRows.map(\.id), initial: true) {
             viewModel.showGroups(groupedRows)
@@ -93,8 +93,9 @@ struct NetworkMapView: View {
         .padding(.horizontal, 4)
     }
 
-    private func mapContent(staleNote: String?) -> some View {
-            ScrollView {
+    private func mapContent(presence: PresenceSnapshot) -> some View {
+            let staleNote = viewModel.notCheckedRecentlyNote(presence)
+            return ScrollView {
                 VStack(spacing: Theme.Layout.sectionSpacing) {
                     // 1. Network Context Header
                     networkSummary
@@ -117,7 +118,10 @@ struct NetworkMapView: View {
                                 NavigationLink(value: AppDestination.deviceDetail(
                             ipAddress: device.ipAddress, networkID: device.networkProfileID, macAddress: device.macAddress
                         )) {
-                                    ProDeviceRow(device: device, isScanning: viewModel.isScanning)
+                                    ProDeviceRow(
+                                        device: device, isScanning: viewModel.isScanning,
+                                        isRecent: PresenceFreshness.isRecent(device.discoveredAt, now: presence.now, policy: presence.policy)
+                                    )
                                 }
                                 .buttonStyle(PlainButtonStyle())
                                 // A cached device gave no answer this scan and may have left (#378);
@@ -257,6 +261,8 @@ struct NetworkMapView: View {
 struct ProDeviceRow: View {
     let device: DiscoveredDevice
     let isScanning: Bool
+    /// An old sighting's latency is no news (#743), as in the Devices list (#730).
+    let isRecent: Bool
     @State private var sweepOffset: CGFloat = -1.0
 
     var body: some View {
@@ -286,9 +292,11 @@ struct ProDeviceRow: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(device.latencyText)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(device.isCached ? Theme.Colors.textTertiary : Theme.Colors.success)
+                    if isRecent || device.latency == nil {
+                        Text(device.latencyText)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(device.isCached || !isRecent ? Theme.Colors.textTertiary : Theme.Colors.success)
+                    }
 
                     Text(device.source == .local ? "DIRECT" : "PEER")
                         .font(.system(.caption2, weight: .black))
