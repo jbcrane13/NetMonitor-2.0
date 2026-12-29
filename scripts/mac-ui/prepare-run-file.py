@@ -60,6 +60,15 @@ def require_inside(path, parent):
     return resolved
 
 
+def require_cleanup_path(path, parent):
+    if path.is_symlink():
+        raise RunFileRefusal(f"cleanup path is a symlink: {path}")
+    resolved = require_inside(path, parent)
+    if resolved != path:
+        raise RunFileRefusal(f"cleanup path {path} resolves to {resolved}")
+    return resolved
+
+
 def bundle_executable(bundle, expected_name=None):
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     name = info["CFBundleExecutable"]
@@ -70,6 +79,8 @@ def bundle_executable(bundle, expected_name=None):
     executable = bundle / "Contents/MacOS" / name
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError(f"missing or non-executable bundle executable: {executable}")
+    if expected_name is not None:
+        return require_cleanup_path(executable, bundle)
     return require_inside(executable, bundle)
 
 
@@ -77,13 +88,13 @@ def verify_test_products(target, root, name):
     # Expand the placeholders documented by xcodebuild.xctestrun(5).
     host_path = target["TestHostPath"].replace("__TESTROOT__", str(root))
     host_bundle = host_path.removesuffix("/Contents/MacOS/NetMonitor-macOS")
-    host = require_inside(Path(host_bundle), root)
+    host = require_cleanup_path(Path(host_bundle), root)
     bundle_path = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", str(host))
-    bundle = require_inside(Path(bundle_path), root if name == UI_TARGET else host / "Contents/PlugIns")
-    if name == UNIT_TARGET:
-        expected_bundle = host / "Contents/PlugIns" / f"{UNIT_TARGET}.xctest"
-        if bundle != expected_bundle:
-            raise RunFileRefusal(f"hosted unit TestBundlePath resolves to {bundle}; expected {expected_bundle}")
+    plugins = host / "Contents/PlugIns"
+    bundle = require_inside(Path(bundle_path), root if name == UI_TARGET else plugins)
+    expected_bundle = plugins / f"{name}.xctest"
+    if bundle != expected_bundle:
+        raise RunFileRefusal(f"TestBundlePath resolves to {bundle}; expected {expected_bundle}")
     if not host.is_dir() or not bundle.is_dir():
         raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
     host_name = "NetMonitor-macOSUITests-Runner" if name == UI_TARGET else "NetMonitor-macOS"
@@ -92,7 +103,7 @@ def verify_test_products(target, root, name):
         raise ValueError(f"test host executable does not match CFBundleExecutable: {host_path}")
     if name == UI_TARGET:
         app = Path(target["UITargetAppPath"].replace("__TESTROOT__", str(root)))
-        bundle_executable(require_inside(app, root), "NetMonitor-macOS")
+        bundle_executable(require_cleanup_path(app, root), "NetMonitor-macOS")
     return bundle_executable(bundle)
 
 

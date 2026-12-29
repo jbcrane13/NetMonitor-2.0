@@ -238,6 +238,7 @@ check_own_processes() {
             status=76
             continue
         fi
+        own_process_seen=1
         case "$kind" in
             app)
                 if [[ $'\n'"$open_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then open_pending=0; fi
@@ -269,6 +270,27 @@ check_own_processes() {
         fi
     done
     return "$status"
+}
+# Add the quiet window to the existing five-second settle budget.
+wait_for_ui_quiet() {
+    local group=$1 quiet_until=$((SECONDS + 20)) deadline=$((SECONDS + 25))
+    while ((SECONDS <= deadline)); do
+        if kill -0 -- "-$group" 2>/dev/null; then
+            echo "BLOCKED: XCTest process group $group is still running"
+            return 76
+        fi
+        own_process_seen=0
+        check_own_processes stop || return 76
+        if ((own_process_seen)); then quiet_until=$((SECONDS + 20)); fi
+        ((quiet_until <= deadline && SECONDS <= deadline)) || break
+        if ((SECONDS >= quiet_until)); then
+            echo 'Verified a 20-second quiet window after interrupted UI test'
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo 'BLOCKED: interrupted UI run did not reach a 20-second quiet window'
+    return 76
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
 realstate() {
@@ -313,7 +335,8 @@ run_file_tool() {
 guarded_run() {
     local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
     local test_exit= test_exited=0 xcodebuild_path= capture_toolchain=unknown
-    local open_pending=0 test_app_pending=0 runner_pending=0 open_existing= test_existing=
+    local open_pending=0 test_app_pending=0 runner_pending=0 relaunch_pending=0 open_existing= test_existing=
+    local own_process_seen=0
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
         target=NetMonitor-macOSTests
@@ -449,8 +472,12 @@ guarded_run() {
     if [[ -f "$control/test-exit" ]] && read -r test_exit < "$control/test-exit" &&
         [[ "$test_exit" =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
         ((test_exit < 128 && test_exit != 124 && lock_status == 0 && (rc == test_exit || rc == 78))) &&
-        ! LC_ALL=C grep -aqF 'STOPPED: the command was running' "$artifacts/logs/$f.log"; then
+        ! LC_ALL=C grep -aqE 'STOPPED: the command was running|^\*\* TEST (EXECUTE )?INTERRUPTED \*\*' "$artifacts/logs/$f.log"; then
         test_exited=1
+    fi
+    # Seeing a UI test's app exit cannot settle a second launch queued before interruption.
+    if [[ "$2" == 0 && -f "$control/test-requested" ]] && ((test_exited == 0)); then
+        relaunch_pending=1
     fi
     # A completed suite can skip the bounded poll, but still gets a fresh cleanup scan.
     if ((test_exited && cleanup_rc == 0)) &&
@@ -462,24 +489,33 @@ guarded_run() {
             runner_pending=0
         fi
     fi
-    if ((open_pending || test_app_pending || runner_pending)); then
-        settle_until=$((SECONDS + 5))
+    if ((relaunch_pending)); then
+        if ((cleanup_rc == 0 && host_cleanup_failed == 0)) && wait_for_ui_quiet "$test_group"; then
+            test_app_pending=0
+            runner_pending=0
+            relaunch_pending=0
+        fi
+    else
+        if ((open_pending || test_app_pending || runner_pending)); then
+            settle_until=$((SECONDS + 5))
+        fi
+        while true; do
+            check_own_processes stop || { cleanup_rc=$?; break; }
+            ((SECONDS < settle_until)) || break
+            sleep 0.2
+        done
     fi
-    while true; do
-        check_own_processes stop || { cleanup_rc=$?; break; }
-        ((SECONDS < settle_until)) || break
-        sleep 0.2
-    done
     # A relaunch may have appeared while waiting for a PID from the last snapshot to exit.
     check_own_processes verify || cleanup_rc=$?
     if ((cleanup_rc == 0)) && [[ -f "$control/open-rejected" ]]; then
         open_pending=0
     fi
-    if ((open_pending || test_app_pending || runner_pending)); then
+    if ((open_pending || test_app_pending || runner_pending || relaunch_pending)); then
         local unresolved=()
         if ((open_pending)); then unresolved+=("wrapper app"); fi
         if ((test_app_pending)); then unresolved+=("XCTest app or host"); fi
         if ((runner_pending)); then unresolved+=("UI runner"); fi
+        if ((relaunch_pending)); then unresolved+=("possible XCTest app relaunch"); fi
         printf 'BLOCKED: could not verify launch settled for %s\n' "${unresolved[@]}"
         block_host
         cleanup_rc=76

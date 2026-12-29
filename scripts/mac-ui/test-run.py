@@ -557,17 +557,37 @@ fi
                 finally:
                     hidden.rename(executable)
 
-    def test_unit_refuses_a_different_bundle_in_the_verified_host(self):
-        plugins = self.products / "Debug/NetMonitor-macOS.app/Contents/PlugIns"
-        expected = plugins / "NetMonitor-macOSTests.xctest"
-        other = plugins / "OtherTests.xctest"
-        shutil.copytree(expected, other)
-        run_file = self.products / "no-capture-unit.xctestrun"
-        contents = plistlib.loads(run_file.read_bytes())
-        contents["NetMonitor-macOSTests"]["TestBundlePath"] = "__TESTHOST__/Contents/PlugIns/OtherTests.xctest"
-        run_file.write_bytes(plistlib.dumps(contents))
-        result = self.run_mode("unit", UNIT_PASS)
-        self.assert_prelaunch_refusal(result, f"resolves to {other.resolve()}; expected {expected.resolve()}")
+    def test_refuses_a_different_bundle_in_the_verified_host(self):
+        for mode, run_name, host, target in (
+            ("test", "no-capture.xctestrun", "NetMonitor-macOSUITests-Runner", "NetMonitor-macOSUITests"),
+            ("unit", "no-capture-unit.xctestrun", "NetMonitor-macOS", "NetMonitor-macOSTests"),
+        ):
+            with self.subTest(mode=mode):
+                plugins = self.products / f"Debug/{host}.app/Contents/PlugIns"
+                expected = plugins / f"{target}.xctest"
+                other = plugins / "OtherTests.xctest"
+                shutil.copytree(expected, other)
+                run_file = self.products / run_name
+                contents = plistlib.loads(run_file.read_bytes())
+                contents[target]["TestBundlePath"] = "__TESTHOST__/Contents/PlugIns/OtherTests.xctest"
+                run_file.write_bytes(plistlib.dumps(contents))
+                result = self.run_mode(mode)
+                self.assert_prelaunch_refusal(result, f"resolves to {other.resolve()}; expected {expected.resolve()}")
+
+    def test_cleanup_refuses_symlinked_app_runner_and_debug_paths(self):
+        debug = self.products / "Debug"
+        for path in (debug / "NetMonitor-macOS.app", debug / "NetMonitor-macOSUITests-Runner.app", debug):
+            with self.subTest(path=path.name):
+                alternate = path.with_name("Fixture-" + path.name)
+                path.rename(alternate)
+                path.symlink_to(alternate, target_is_directory=True)
+                try:
+                    result = self.run_mode("test")
+                    self.assert_prelaunch_refusal(result, "cleanup path")
+                    self.assertIn("is a symlink" if path != debug else "resolves to", result.stdout)
+                finally:
+                    path.unlink()
+                    alternate.rename(path)
 
     def test_app_and_runner_executable_names_must_match_cleanup(self):
         for mode, name in (
@@ -675,13 +695,24 @@ exit 1
         self.assertEqual(self.try_lock(), 0)
         self.check_pending_launch("unit")
 
-    def test_interrupted_ui_xctest_waits_for_both_app_and_runner(self):
+    def test_interrupted_ui_xctest_keeps_lock_for_relaunch_after_final_scan(self):
         self.mock_xctest_launcher()
         for status in (0, 78):
             result = self.run_mode("test", f"{UI_PASS}\n{EXECUTE_SUCCEEDED}", status=status)
             self.assertEqual(result.returncode, status, result.stdout)
             self.assertEqual(self.try_lock(), 0)
-        self.check_pending_launch("test", needs_runner=True)
+        self.check_pending_launch("test", needs_runner=True, relaunch_poll=10)
+
+    def test_interrupted_ui_restarts_quiet_window_after_an_early_relaunch(self):
+        self.mock_xctest_launcher()
+        self.check_pending_launch("test", needs_runner=True, relaunch_poll=5)
+
+    def test_interrupted_xcode_banner_blocks_even_with_an_ordinary_exit_code(self):
+        self.mock_xctest_launcher()
+        self.stub("xcodebuild", self.interrupt_after_launch_request().replace(
+            "exit 143", "echo '** TEST EXECUTE INTERRUPTED **'; exit 65",
+        ))
+        self.check_pending_launch("test", needs_runner=True, relaunch_poll=10)
 
     def test_completed_ui_outcomes_release_lock_without_promoting_skips(self):
         self.mock_xctest_launcher()
@@ -702,14 +733,25 @@ exit 1
                 self.assertFalse(Path(f"{self.lock}.in-flight").exists())
                 self.assertEqual(self.try_lock(), 0)
 
-    def test_interrupted_execution_is_not_settled_by_completion_text(self):
+    def test_interrupted_execution_waits_for_quiet_despite_completion_text(self):
         self.mock_xctest_launcher()
-        mocks = self.root / "fast-poll.sh"
-        mocks.write_text("sleep() { SECONDS=$((SECONDS + 1)); }\n")
+        mocks = self.fast_ui_quiet_clock()
         result = self.run_mode("test", f"{UI_PASS}\n{EXECUTE_SUCCEEDED}", 143, BASH_ENV=str(mocks))
-        self.assertEqual(result.returncode, 76, result.stdout)
-        self.assertTrue(Path(f"{self.lock}.blocked").exists())
-        self.assertEqual(self.try_lock(), 75)
+        self.assertEqual(result.returncode, 143, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log, = (run / "logs").iterdir()
+        self.assertIn("Verified a 20-second quiet window", log.read_text())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 0)
+
+    def fast_ui_quiet_clock(self):
+        mocks = self.root / "fast-ui-quiet-clock.sh"
+        mocks.write_text("""
+sleep() {
+    if [[ "$1" == 0.5 ]]; then SECONDS=$((SECONDS + 1)); else /bin/sleep "$@"; fi
+}
+""")
+        return mocks
 
     @staticmethod
     def interrupt_after_launch_request():
@@ -719,13 +761,16 @@ touch launch-submitted
 exit 143
 """
 
-    def check_pending_launch(self, mode, needs_runner=False, exit_code=143):
+    def check_pending_launch(self, mode, needs_runner=False, exit_code=143, relaunch_poll=0):
         self.stub("pgrep", """
 [[ -e launch-submitted ]] || exit 1
 echo poll >> launch-polls
 polls=$(wc -l < launch-polls)
 if [[ "$MOCK_APP_APPEARS" == 1 && ! -e app-stopped ]] && ((polls >= 2)); then echo 900005; fi
 if [[ "$MOCK_RUNNER_APPEARS" == 1 && ! -e runner-stopped ]] && ((polls >= 4)); then echo 900006; fi
+if ((MOCK_RELAUNCH_POLL > 0 && polls >= MOCK_RELAUNCH_POLL)) && [[ ! -e replacement-stopped ]]; then
+    echo 900007
+fi
 """)
         self.stub("ps", """
 case "$2" in
@@ -736,6 +781,9 @@ case "$2" in
         [[ ! -e runner-stopped ]] || exit 1
         runner=NetMonitor-macOSUITests-Runner
         executable="${NM_MAC_UI_APP%/*}/$runner.app/Contents/MacOS/$runner" ;;
+    900007)
+        [[ ! -e replacement-stopped ]] || exit 1
+        executable="$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ;;
     *) exec /bin/ps "$@" ;;
 esac
 echo "Mon Jan 1 00:00:00 2024 $executable"
@@ -746,29 +794,47 @@ kill() {
     case "$*" in
         "-TERM 900005") touch app-stopped ;;
         "-TERM 900006") touch runner-stopped ;;
+        "-TERM 900007")
+            local contender=0
+            lockf -k -t 0 "$MOCK_PRIVATE_LOCK" /usr/bin/true 9>&- || contender=$?
+            echo "$contender" > replacement-contender
+            touch replacement-stopped ;;
         *) builtin kill "$@" ;;
     esac
 }
 sleep() { SECONDS=$((SECONDS + 1)); }
 """)
-        scenarios = ((True, needs_runner, exit_code), (needs_runner, False, 76))
+        if relaunch_poll:
+            scenarios = ((True, True, 76 if relaunch_poll > 6 else exit_code),)
+        else:
+            scenarios = ((True, needs_runner, exit_code), (needs_runner, False, 76))
         for app, runner, expected in scenarios:
             with self.subTest(app=app, runner=runner):
                 for name in ("launch-submitted", "launch-polls", "app-stopped", "runner-stopped"):
                     (self.root / name).unlink(missing_ok=True)
                 result = self.run_mode(
                     mode, MOCK_APP_APPEARS=str(int(app)), MOCK_RUNNER_APPEARS=str(int(runner)),
-                    BASH_ENV=str(mocks),
+                    BASH_ENV=str(mocks), MOCK_RELAUNCH_POLL=str(relaunch_poll), MOCK_PRIVATE_LOCK=str(self.lock),
                 )
                 self.assertEqual(result.returncode, expected, result.stdout)
-                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
+                scans = len((self.root / "launch-polls").read_text().splitlines())
+                self.assertGreaterEqual(scans, 4)
+                if relaunch_poll:
+                    self.assertTrue((self.root / "replacement-stopped").exists())
+                    self.assertEqual((self.root / "replacement-contender").read_text().strip(), "75")
+                    if expected == exit_code:
+                        self.assertGreaterEqual(scans, relaunch_poll + 20)
                 self.assertEqual((self.root / "app-stopped").exists(), app)
                 self.assertEqual((self.root / "runner-stopped").exists(), runner)
                 self.assertEqual(Path(f"{self.lock}.in-flight").exists(), expected == 76)
                 if expected == 76:
                     run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                     log, = (run / "logs").iterdir()
-                    self.assertIn("could not verify launch settled", log.read_text())
+                    log_text = log.read_text()
+                    self.assertIn("could not verify launch settled", log_text)
+                    if relaunch_poll:
+                        self.assertIn("possible XCTest app relaunch", log_text)
+                        self.assertIn("did not reach a 20-second quiet window", log_text)
                     self.assertTrue(Path(f"{self.lock}.blocked").exists())
                     self.assertEqual(self.try_lock(), 75)
                 else:
@@ -1053,7 +1119,7 @@ set -m
 "$@" &
 wait "$!"
 """)
-        run = self.start_mode("test")
+        run = self.start_mode("test", BASH_ENV=str(self.fast_ui_quiet_clock()))
         self.wait_for_file("xctest.pid")
         xctest = int((self.root / "xctest.pid").read_text())
         supervisor = int((self.root / "test-supervisor.pid").read_text())
@@ -1068,13 +1134,13 @@ wait "$!"
             self.fail("timeout did not force-stop the unresponsive wrapper")
         os.kill(xctest, 0)
         self.assertEqual(self.try_lock(), 75)
-        self.assertEqual(run.wait(timeout=12), 76)
+        self.assertIn(run.wait(timeout=12), (124, 137))
         with self.assertRaises(ProcessLookupError):
             os.kill(xctest, 0)
         log, = (self.root / "runs").glob("*/logs/*.log")
         self.assertIn("XCTest process group", log.read_text())
-        self.assertIn("could not verify launch settled", log.read_text())
-        self.assertEqual(self.try_lock(), 75)
+        self.assertIn("Verified a 20-second quiet window", log.read_text())
+        self.assertEqual(self.try_lock(), 0)
 
     def test_detached_supervisor_keeps_lock_after_runner_is_force_killed(self):
         self.stub("xcodebuild", """
@@ -1088,7 +1154,7 @@ set -m
 "$@" &
 wait "$!"
 """)
-        run = self.start_mode("test")
+        run = self.start_mode("test", BASH_ENV=str(self.fast_ui_quiet_clock()))
         self.wait_for_file("xctest.pid")
         xctest = int((self.root / "xctest.pid").read_text())
         marker = Path(f"{self.lock}.in-flight")
@@ -1108,11 +1174,9 @@ wait "$!"
                 os.killpg(os.getpgid(xctest), signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        run_dir, = (self.root / "runs").iterdir()
-        self.wait_for_file(run_dir / "ExampleTests-testExample-1.holding-lock", timeout=8)
-        self.assertTrue(marker.exists())
-        self.assertTrue(Path(f"{self.lock}.blocked").exists())
-        self.assertEqual(self.try_lock(), 75)
+        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True)
+        self.assertFalse(marker.exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
 
     def test_pgrep_error_leaves_markers_but_no_match_clears_in_flight(self):
         marker = Path(f"{self.lock}.in-flight")
