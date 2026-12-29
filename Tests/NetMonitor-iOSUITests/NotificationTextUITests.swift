@@ -19,6 +19,7 @@ final class NotificationTextUITests: XCTestCase {
         if !modelAvailable {
             app.launchArguments.append("--uitesting-model-unavailable")
         }
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
         app.launch()
 
         // The app asks for permission once its first screen is up, which can take several

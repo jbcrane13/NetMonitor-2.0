@@ -36,6 +36,8 @@ import SwiftData
         let primary: UUID
         let container: ModelContainer
         let viewer: UUID?
+        /// Saves that view's draft (#619); Undo has no other way to it, from the toast or Edit › Undo (#1033).
+        let commitEdits: () -> Void
     }
 
     /// A "Same device as…" the user said was a different device before: waiting for "Group them
@@ -99,8 +101,8 @@ import SwiftData
     // MARK: - Reading
 
     /// The detail view `viewer` shows `device`: reads its suggestions.
-    func show(_ device: DeviceProjection, in context: ModelContext, viewer: UUID) {
-        shown = Shown(primary: device.primary.id, container: context.container, viewer: viewer)
+    func show(_ device: DeviceProjection, in context: ModelContext, viewer: UUID, commitEdits: @escaping () -> Void = {}) {
+        shown = Shown(primary: device.primary.id, container: context.container, viewer: viewer, commitEdits: commitEdits)
         refreshSuggestions()
     }
 
@@ -114,7 +116,9 @@ import SwiftData
 
     /// "Same device as…" opened for `device`: reads its network's rows once.
     func openPicker(for device: DeviceProjection, in context: ModelContext) {
-        shown = Shown(primary: device.primary.id, container: context.container, viewer: shown?.viewer)
+        shown = Shown(
+            primary: device.primary.id, container: context.container, viewer: shown?.viewer, commitEdits: shown?.commitEdits ?? {}
+        )
         pickerRows = Self.networkRows(of: device, in: context)
         search = ""
         refreshCandidates()
@@ -242,9 +246,10 @@ import SwiftData
     }
 
     /// The toast's Undo and Edit › Undo: reverses the last action, when its devices haven't
-    /// changed since.
+    /// changed since. Saves the shown detail's draft first, as grouping does (#1033).
     func undo() {
         guard let last else { return }
+        shown?.commitEdits()
         self.last = nil
         undoManager?.removeAllActions(withTarget: self)
         do {
@@ -275,7 +280,7 @@ import SwiftData
     private func completed(_ undo: DeviceGroupUndo, _ action: Action, container: ModelContainer, anchor: UUID, message: String) {
         select(anchor)
         // The shown device's ID may have changed (a row became a group): follow its anchor row.
-        shown = Shown(primary: anchor, container: container, viewer: shown?.viewer)
+        shown = Shown(primary: anchor, container: container, viewer: shown?.viewer, commitEdits: shown?.commitEdits ?? {})
         refreshSuggestions()
         guard !undo.isEmpty else { return }
         last = (undo, container, anchor)

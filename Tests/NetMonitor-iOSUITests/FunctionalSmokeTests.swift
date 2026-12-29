@@ -1,7 +1,7 @@
 import XCTest
 
 /// Functional smoke tests that verify each major screen and tool produces
-/// correct **outcomes**, not just element existence. Each test captures a
+/// correct **outcomes**, not just element existence. Most tests capture a
 /// screenshot at the verification point for visual review.
 ///
 /// Run the full suite:
@@ -14,7 +14,7 @@ import XCTest
 ///   - Happy paths only — one path per tool/screen
 ///   - Sequential execution — Set Target once, all tools inherit it
 ///   - Outcome assertions — verify result *content* (ms, Mbps, IP addresses)
-///   - Screenshot capture — XCTAttachment at every verification point
+///   - Screenshot capture — XCTAttachment for tool and screen evidence
 ///   - Network-tolerant — accepts results OR meaningful error states
 @MainActor
 final class FunctionalSmokeTests: IOSUITestCase {
@@ -75,8 +75,6 @@ final class FunctionalSmokeTests: IOSUITestCase {
         let anchorCard = ui("dashboard_card_anchorLatency")
         scrollToElement(anchorCard)
         requireExists(anchorCard, timeout: 8, message: "Anchor latency card should be visible")
-
-        captureScreenshot(named: "01_Dashboard_NetworkStatus")
 
         // Functional check: the connection status header shows one of the Home badge's words (#722)
         let header = ui("dashboard_label_connectionStatus")

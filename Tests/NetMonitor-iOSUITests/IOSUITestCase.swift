@@ -16,6 +16,9 @@ class IOSUITestCase: XCTestCase {
     /// Leave permission prompts untouched in a run that needs to inspect them.
     var handlesSystemAlerts: Bool { true }
 
+    /// A test can reject an unsafe launch before the app starts.
+    func validateLaunchEnvironment() throws {}
+
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -44,9 +47,11 @@ class IOSUITestCase: XCTestCase {
         app.launchArguments += ["--uitesting", "--uitesting-reset"] + additionalLaunchArguments
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
         for (key, value) in additionalLaunchEnvironment {
             app.launchEnvironment[key] = value
         }
+        try validateLaunchEnvironment()
         app.launch()
         // Throw rather than assert: an assertion failure recorded in an async `setUp()` stalls the run
         // after "Tear Down" until the xcodebuild timeout, while a thrown error fails the test at once.
