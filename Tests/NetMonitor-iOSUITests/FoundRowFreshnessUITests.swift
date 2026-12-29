@@ -194,21 +194,32 @@ final class NetworkMapGatewayHeaderUITests: IOSUITestCase {
         return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
     }
 
-    func testSilentGatewayShowsNoReply() {
+    func testSilentGatewayShowsNoReply() throws {
         requireExists(app.tabBars.buttons["Map"], message: "The Map tab should exist").tap()
-        let summary = requireExists(
-            app.descendants(matching: .any).matching(identifier: "networkMap_label_summary").firstMatch,
-            message: "The Network Map should show its summary"
-        )
+        // SwiftUI forwards the card identifier to its children on this screen.
+        let summary = app.descendants(matching: .any).matching(identifier: "networkMap_label_summary")
+        let texts = app.staticTexts.matching(identifier: "networkMap_label_summary")
+        func text(_ label: String) -> XCUIElement {
+            texts.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+
         XCTAssertTrue(
-            summary.staticTexts["Gateway: No reply"].waitForExistence(timeout: 15),
+            text("Gateway: No reply").waitForExistence(timeout: 15),
             "The gateway did not answer, so the card should say No reply"
         )
-        XCTAssertFalse(summary.staticTexts["Gateway: Reachable"].exists)
-        XCTAssertTrue(summary.staticTexts["Example Network"].exists, "Use the synthetic network before capturing the card")
-        XCTAssertTrue(summary.staticTexts["192.0.2.1"].exists, "Use the fixture gateway before capturing the card")
+        XCTAssertFalse(text("Gateway: Reachable").exists)
+        XCTAssertTrue(text("Example Network").exists, "Use the synthetic network before capturing the card")
+        XCTAssertTrue(text("192.0.2.1").exists, "Use the fixture gateway before capturing the card")
+        try attachSummary(summary.allElementsBoundByIndex)
+    }
 
-        let image = XCTAttachment(screenshot: summary.screenshot())
+    private func attachSummary(_ elements: [XCUIElement]) throws {
+        let bounds = elements.reduce(CGRect.null) { $0.union($1.frame) }
+        XCTAssertFalse(bounds.isEmpty, "The card must have a frame")
+        let screenshot = app.screenshot().image
+        let pixels = bounds.applying(CGAffineTransform(scaleX: screenshot.scale, y: screenshot.scale))
+        let cropped = try XCTUnwrap(screenshot.cgImage?.cropping(to: pixels), "Crop the summary card")
+        let image = XCTAttachment(image: UIImage(cgImage: cropped))
         image.name = "1027-silent-gateway-card"
         image.lifetime = .keepAlways
         add(image)

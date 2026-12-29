@@ -14,7 +14,7 @@ final class NetworkMapViewModel {
     private let pingService: any PingServiceProtocol
     private let userDefaults: UserDefaults
     private let reviewPrompt: ReviewPromptPolicy?
-    private var hasCheckedGateway = false
+    private var hasCheckedGateway: Bool?
 
     let deviceDiscoveryService: any DeviceDiscoveryServiceProtocol
     let gatewayService: any GatewayServiceProtocol
@@ -125,7 +125,7 @@ final class NetworkMapViewModel {
     }
 
     var gatewayHeader: (text: String, tone: GatewayTone) {
-        guard hasCheckedGateway, !gatewayService.isLoading else { return ("Gateway: Checking…", .neutral) }
+        guard hasCheckedGateway ?? (gateway != nil), !gatewayService.isLoading else { return ("Gateway: Checking…", .neutral) }
         guard let gateway else { return ("No gateway found", .warning) }
         let suffix = gateway.isAssumed ? " (guessed)" : ""
         if gateway.latency == nil { return ("Gateway: No reply\(suffix)", .warning) }
@@ -170,7 +170,7 @@ final class NetworkMapViewModel {
 
         // Always detect gateway so the summary card shows it; a forced scan re-detects it,
         // because the gateway changes with the network.
-        if forceRefresh || !hasCheckedGateway || gatewayService.gateway == nil {
+        if forceRefresh || hasCheckedGateway == false || gatewayService.gateway == nil {
             await gatewayService.detectGateway()
             hasCheckedGateway = !Task.isCancelled
         }
