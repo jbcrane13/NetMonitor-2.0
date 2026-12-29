@@ -39,7 +39,7 @@ final class MonitoringSession {
     private(set) var isMonitoring: Bool = false
     private(set) var startTime: Date?
     private(set) var latestResults: [UUID: TargetMeasurement] = [:]
-    /// Targets moved to a new address while down: that outage carries on until they answer there.
+    /// Targets moved to a new address while down: the first check there carries that outage on. A stop forgets them.
     private var movedWhileDown: Set<UUID> = []
     /// Rolling buffer of the last N latency readings per target (for live sparklines).
     private(set) var recentLatencies: [UUID: [Double]] = [:]
@@ -179,13 +179,13 @@ final class MonitoringSession {
 
         for task in monitoringTasks.values { task.cancel() }
         monitoringTasks.removeAll()
+        movedWhileDown = []
         onMonitoringStopped?()
     }
 
     /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
     func forgetResults() {
         latestResults = [:]
-        movedWhileDown = []
         recentLatencies = [:]
     }
 

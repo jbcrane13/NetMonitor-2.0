@@ -48,6 +48,24 @@ struct MonitoringMovedWhileDownTests {
         }
     }
 
+    /// Monitoring stopped before the first check at the new address, then started on another network with
+    /// the same subnet: another host has the address there, or none does. It isn't the device's outage.
+    @Test(arguments: [true, false])
+    func aStopForgetsTheOutageTheTargetMovedWith(up: Bool) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            try rig.scanFindsTheDevice(at: "192.0.2.50")
+            try await rig.answer(up: false) // the target follows its device
+            #expect(rig.target.host == "192.0.2.50")
+            #expect(rig.posted() == down)
+
+            try await rig.restartOnAnotherNetwork()
+            try await rig.answer(up: up)
+            #expect(rig.posted() == (up ? [] : ["Any down", "Target Down"]))
+        }
+    }
+
     @Test func aDeviceThatMovesWhileUpHasNothingToRecoverFrom() async throws {
         try await withRig { rig in
             try await rig.answer(up: true)
@@ -154,6 +172,15 @@ private final class Rig {
         try await waitForCheck()
         await checks.answer(up: up)
         try await waitForCheck()
+    }
+
+    /// Stops with a check under way, which is dropped, and starts on a network that doesn't have the device.
+    func restartOnAnotherNetwork() async throws {
+        session.stopMonitoring()
+        await checks.answer(up: true)
+        let other = LocalDiscoveredDevice(ipAddress: "192.0.2.60", macAddress: "02:00:00:00:00:60", hostname: "example-tv")
+        try #require(coordinator.reconcileScan([other], profileID: UUID(), now: start + 600))
+        session.startMonitoring()
     }
 
     /// The titles posted since the last call, sorted.
