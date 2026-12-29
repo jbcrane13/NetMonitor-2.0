@@ -69,7 +69,9 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     /// second survey from a photo, then opens the saved one over it (#1050).
     func testASecondSurveyOpensThroughTheToolbarMenu() {
         openSeededHeatmapSurvey()
-        let points = app.staticTexts.matching(identifier: "heatmap_hud_pointcount").firstMatch
+        // The signal bar's identifier covers its texts, so the point count is the bar's number.
+        let bar = app.staticTexts.matching(identifier: "heatmap_hud_signal")
+        let points = bar.matching(NSPredicate(format: "label MATCHES '[0-9]+'")).firstMatch
         requireExists(points, timeout: 5, message: "The saved survey should be open")
         let savedPoints = points.label
         XCTAssertNotEqual(savedPoints, "0", "The saved survey has measurements")
@@ -80,15 +82,14 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         requireExists(app.buttons["heatmap_button_choosePhoto"], timeout: 5, message: "Import should offer Photos").tap()
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         requireExists(photo, timeout: 10, message: "The photo picker should list the simulator's photos").tap()
-        let empty = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '0'"), object: points)
-        XCTAssertEqual(XCTWaiter().wait(for: [empty], timeout: 10), .completed, "The photo should be a new survey")
+        requireExists(bar.matching(NSPredicate(format: "label == '0'")).firstMatch, timeout: 10, message: "The photo should be a new survey")
 
         openToolbarMenu()
         app.buttons["heatmap_button_openSurveyMenu"].tap()
         let survey = app.staticTexts["UITest Weak Corner"].firstMatch
         requireExists(survey, timeout: 8, message: "Open Survey should list the saved survey").tap()
-        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", savedPoints), object: points)
-        XCTAssertEqual(XCTWaiter().wait(for: [restored], timeout: 10), .completed, "The saved survey should be open again")
+        let restored = bar.matching(NSPredicate(format: "label == %@", savedPoints)).firstMatch
+        requireExists(restored, timeout: 10, message: "The saved survey should be open again")
         captureScreenshot(named: "Heatmap_SecondSurveyOpen")
     }
 
