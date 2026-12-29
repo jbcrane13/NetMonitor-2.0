@@ -26,6 +26,7 @@ class RunTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.lock = self.root / "test.lock"
+        self.addCleanup(self.release_fixture_supervisor)
         runner = (SCRIPTS / "run.sh").read_text().replace("/tmp/nm-node-test.lock", str(self.lock))
         (self.root / "run.sh").write_text(runner)
         self.products = self.root / "dd/Build/Products"
@@ -140,6 +141,13 @@ exit "$MOCK_EXIT"
             time.sleep(0.02)
         logs = [path.read_text() for path in self.root.glob("runs/*/logs/*.log")]
         self.fail(f"timed out waiting for {name}: {logs}")
+
+    def release_fixture_supervisor(self):
+        holds = list(self.root.glob("runs/*/*.holding-lock"))
+        for hold in holds:
+            hold.with_suffix(".release-lock").touch()
+        if holds:
+            subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True, timeout=7)
 
     def try_lock(self):
         return subprocess.run(
@@ -306,6 +314,8 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     self.assertIn("BLOCKED", (run / "results.tsv").read_text())
                     log, = (run / "logs").iterdir()
                     self.assertIn("BLOCKED: cleanup could not verify", log.read_text())
+                    self.assertEqual(self.try_lock(), 75)
+                    self.release_fixture_supervisor()
                 self.assertEqual(self.try_lock(), 0)
 
     def test_failed_tsv_write_fails_the_invocation_in_both_modes(self):
@@ -501,6 +511,8 @@ wait "$!"
         self.assertIn("pgrep could not check for leftover test apps (exit 2)", log.read_text())
         self.assertTrue(marker.is_dir())
         self.assertTrue(blocked.is_dir())
+        self.assertEqual(self.try_lock(), 75)
+        self.release_fixture_supervisor()
         subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", marker, blocked], check=True)
         self.stub("pgrep", "exit 1")
         self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
@@ -517,6 +529,19 @@ wait "$!"
         self.assertIn("could not verify candidate test app", log.read_text())
         self.assertTrue(Path(f"{self.lock}.in-flight").is_dir())
         self.assertTrue(Path(f"{self.lock}.blocked").is_dir())
+        self.assertEqual(self.try_lock(), 75)
+
+    def test_pid_that_exits_between_pgrep_and_ps_is_clean(self):
+        self.stub("pgrep", """
+if [[ -e pgrep-called ]]; then exit 1; fi
+touch pgrep-called
+echo 900001
+""")
+        self.stub("ps", "exit 2")
+        result = self.run_mode("test", UI_PASS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
 
     def test_drained_xctest_group_rejects_the_pass_but_clears_in_flight(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
@@ -577,9 +602,12 @@ exec /bin/mkdir "$@"
             self.assertTrue(marker.is_dir())
             self.assertTrue((self.root / "marker-written-under-lock").exists())
             self.assertEqual(self.try_lock(), 75)
+            hold, = self.root.glob("runs/*/*.holding-lock")
+            hold.with_suffix(".release-lock").touch()
+            self.assertEqual(self.try_lock(), 75)  # The known group still prevents release.
         finally:
             (self.root / "fixture-group-gone").touch()
-        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True)
+        self.release_fixture_supervisor()
 
         wrapper.write_text(normal_wrapper)
         for mode in ("build", "test", "unit"):
@@ -669,6 +697,34 @@ fi
         self.assertFalse(self.ready.exists())
         self.assertEqual(self.run_mode("test", UI_PASS).returncode, 76)
         self.assertFalse((self.root / "wrapper-calls").exists())
+
+    def test_detached_supervisor_keeps_build_lock_after_runner_is_force_killed(self):
+        self.mock_rebuild()
+        self.stub("xcodebuild", """
+touch ../build-running
+deadline=$((SECONDS + 10))
+until [[ -f ../finish-build ]]; do
+    ((SECONDS < deadline)) || exit 99
+    sleep 0.02
+done
+touch ../dd/Build/Products/NetMonitor-macOS_Mock.xctestrun
+""")
+        (self.root / "finish-publication").touch()
+        build = self.start_mode("build")
+        try:
+            self.wait_for_file("build-running")
+            build.kill()
+            self.assertEqual(build.wait(timeout=5), -signal.SIGKILL)
+            contender = subprocess.run(
+                ["lockf", "-k", "-t", "1", self.lock, "/usr/bin/true"], capture_output=True, timeout=3
+            )
+            self.assertEqual(contender.returncode, 75)
+            self.assertFalse(self.ready.exists())
+        finally:
+            (self.root / "finish-build").touch()
+        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True, timeout=7)
+        self.assertTrue(self.ready.exists())
+        self.assertTrue((self.products / "NetMonitor-macOS_Mock.xctestrun").exists())
 
     def test_waiting_test_checks_build_signature_after_acquiring_lock(self):
         self.mock_rebuild()

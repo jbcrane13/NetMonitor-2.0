@@ -5,10 +5,10 @@
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
 # Wait for the operator to clear the host before starting tests.
-# A detached supervisor owns the test lock through cleanup, even if the calling runner is killed.
+# A detached supervisor owns the lock through builds, tests and cleanup, even if the caller is killed.
 # A failed cleanup leaves markers (.blocked and .in-flight) beside the shared lock.
-# This runner refuses builds and tests until an operator verifies leftover processes are gone and clears
-# each marker that is present under the lock:
+# The blocked supervisor keeps the real lock. After verifying that leftovers are gone, an operator creates
+# the release file named in the log. Once the supervisor exits, clear each remaining marker under the lock:
 #   lockf -k /tmp/nm-node-test.lock rmdir <marker-path>
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
@@ -32,13 +32,20 @@ wait_for_group_exit() {
     done
     return 0
 }
-block_host() {
-    host_cleanup_failed=1
+block_host() { host_cleanup_failed=1; }
+hold_blocked_host() {
+    local group release="$artifacts/$f.release-lock"
     if mkdir "$host_blocked" 2>/dev/null || [[ -d "$host_blocked" ]]; then
         echo "BLOCKED: host cleanup required before more runs ($host_blocked)"
     else
         echo "BLOCKED: could not create host block marker ($host_blocked)" >&2
     fi
+    echo "BLOCKED: after verifying all leftovers are gone, create $release to release the shared lock"
+    touch "$artifacts/$f.holding-lock"
+    until [[ -f "$release" ]]; do sleep 1; done
+    for group in "${retained_groups[@]+"${retained_groups[@]}"}"; do
+        until wait_for_group_exit "$group" 2; do :; done
+    done
 }
 stop_group() {
     # A supervisor can exit after its direct child exits, leaving other members in the group.
@@ -97,7 +104,7 @@ sys.exit((held.st_dev, held.st_ino) != (current.st_dev, current.st_ino))
 PYTHON
 }
 locked() {
-    local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining group
+    local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining
     local host_blocked="$lock_path.blocked" in_flight="$lock_path.in-flight" host_cleanup_failed=0
     local lock_child= lock_signal= lock_status=0 status=0 drain_group=
     local retained_groups=()
@@ -121,12 +128,9 @@ locked() {
                 status=76
             elif ((lock_status == 0)); then
                 "$@" || status=$?
-                if [[ -n "${supervised_test:-}" ]] && ((${#retained_groups[@]})); then
-                    echo 'BLOCKED: supervisor is retaining the shared lock until the groups exit'
-                    touch "$artifacts/$f-control/holding-lock"
-                    for group in "${retained_groups[@]}"; do
-                        until wait_for_group_exit "$group" 2; do :; done
-                    done
+                if ((host_cleanup_failed)); then
+                    hold_blocked_host
+                    status=76
                 fi
             fi
             break
@@ -161,42 +165,59 @@ list_test_apps() {
         return 76
     fi
 }
+# A missing ps row may mean the process exited between calls. Check the current list before blocking.
+checked_app_process() {
+    local identity pids
+    if identity="$(app_process "$1")" && [[ -n "$identity" ]]; then
+        printf '%s\n' "$identity"
+        return 0
+    fi
+    pids="$(list_test_apps)" || return 76
+    [[ $'\n'"$pids"$'\n' == *$'\n'"$1"$'\n'* ]] || return 1
+    echo "BLOCKED: could not verify candidate test app ($1)" >&2
+    return 76
+}
 wait_for_app_exit() {
-    local deadline=$((SECONDS + $3)) current pids
+    local deadline=$((SECONDS + $3)) current status
     while true; do
-        if current="$(app_process "$1")" && [[ -n "$current" ]]; then
-            [[ "$current" == "$2" ]] || return 0
-        else
-            # ps also fails when the process has exited. Require a fresh process list to prove it.
-            pids="$(list_test_apps)" || return 76
-            if grep -Fxq "$1" <<<"$pids"; then return 76; fi
-            return 0
-        fi
+        status=0
+        current="$(checked_app_process "$1")" || status=$?
+        case "$status" in
+            0) [[ "$current" == "$2" ]] || return 0 ;;
+            1) return 0 ;;
+            *) return 76 ;;
+        esac
         ((SECONDS < deadline)) || return 1
         sleep 0.2
     done
 }
 # The guard can leave this copy running. Only signal the exact built app.
 close_own() {
-    local p pids identity status=0 waited
+    local p pids identity current status=0 check waited
     pids="$(list_test_apps)" || { block_host; return 76; }
     for p in $pids; do
-        if ! identity="$(app_process "$p")" || [[ -z "$identity" ]]; then
-            echo "BLOCKED: could not verify candidate test app ($p)"
-            block_host
-            status=76
-            continue
-        fi
+        check=0
+        identity="$(checked_app_process "$p")" || check=$?
+        case "$check" in
+            0) ;;
+            1) continue ;;
+            *) block_host; status=76; continue ;;
+        esac
         [[ "$identity" == *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] || continue
         kill -TERM "$p" 2>/dev/null || true
         waited=0
         wait_for_app_exit "$p" "$identity" 5 || waited=$?
         if ((waited == 1)); then
-            if [[ "$(app_process "$p")" == "$identity" ]]; then
+            check=0
+            current="$(checked_app_process "$p")" || check=$?
+            if ((check == 0)) && [[ "$current" == "$identity" ]]; then
                 kill -KILL "$p" 2>/dev/null || true
+                waited=0
+                wait_for_app_exit "$p" "$identity" 2 || waited=$?
+            else
+                waited=0
+                if ((check == 76)); then waited=76; fi
             fi
-            waited=0
-            wait_for_app_exit "$p" "$identity" 2 || waited=$?
         fi
         if ((waited)); then
             echo "BLOCKED: cleanup could not verify the test app stopped ($p)"
@@ -293,7 +314,7 @@ guarded_run() {
     if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
     return "$rc"
 }
-# Run the lock owner in a new session so killing or disconnecting the caller cannot unlock it.
+# Run both locked stages in a new session so losing their caller cannot unlock them.
 supervised_run() {
     local lock_child= lock_signal= lock_status=0 status=0
     trap 'interrupt_locked TERM 143' TERM
@@ -307,12 +328,12 @@ import sys
 os.setsid()
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-os.execv("/bin/bash", ["bash", sys.argv[1], "__supervise-test", *sys.argv[2:]])
+os.execv("/bin/bash", ["bash", sys.argv[1], "__supervise", *sys.argv[2:]])
 ' "$root/run.sh" "$artifacts" "$f" "$@" </dev/null &
     lock_child=$!
     [[ -z "$lock_signal" ]] || kill -s "$lock_signal" "$lock_child" 2>/dev/null || true
     while kill -0 "$lock_child" 2>/dev/null; do
-        if [[ -f "$artifacts/$f-control/holding-lock" ]]; then
+        if [[ -f "$artifacts/$f.holding-lock" ]]; then
             trap - TERM INT HUP QUIT
             return 76
         fi
@@ -370,15 +391,20 @@ guard_verdict() {
 }
 
 case "${1:-}" in
-__supervise-test)
-    artifacts=$2 f=$3 supervised_test=1
-    shift 3
-    locked guarded_run "$@"
+__supervise)
+    artifacts=$2 f=$3 stage=$4
+    shift 4
+    case "$stage" in
+        build) locked build_isolated ;;
+        test) locked guarded_run "$@" ;;
+        *) exit 64 ;;
+    esac
     exit $? ;;
 build)
     create_artifacts || exit 1
     rc=0
-    locked build_isolated > "$artifacts/build.log" 2>&1 || rc=$?
+    f=build
+    supervised_run build > "$artifacts/build.log" 2>&1 || rc=$?
     tail -6 "$artifacts/build.log"
     ((rc == 0)) || exit "$rc"
     echo "BUILD OK $(cat source/SOURCE_SHA)" ;;
@@ -395,7 +421,7 @@ test)
         method="${n#*/}"
         for try in 1 2; do
             f="${n//\//-}-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-            supervised_run 420 0 "$products/no-capture.xctestrun" \
+            supervised_run test 420 0 "$products/no-capture.xctestrun" \
                 -destination 'platform=macOS,arch=arm64' \
                 -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
                 "-only-testing:NetMonitor-macOSUITests/$n" > "$artifacts/logs/$f.log" 2>&1
@@ -429,7 +455,7 @@ unit)
     create_artifacts || exit 1
     for try in 1 2; do
         f="unit-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-        supervised_run 1800 1 "$products/no-capture-unit.xctestrun" \
+        supervised_run test 1800 1 "$products/no-capture-unit.xctestrun" \
             -destination 'platform=macOS,arch=arm64' \
             -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
             > "$artifacts/logs/$f.log" 2>&1
