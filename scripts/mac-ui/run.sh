@@ -307,8 +307,18 @@ guarded_run() {
         echo 'BLOCKED: NOT RUN: rebuild with the verified Xcode before testing'
         return 64
     fi
-    python3 -I prepare-run-file.py --verify "$3" "$target" ||
-        { echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'; return 76; }
+    local verify_args=(--verify "$3" "$target")
+    if [[ "$2" == 0 ]]; then
+        local selectors
+        read -r -a selectors <<< "$4" || return 64
+        verify_args+=(--selectors "${selectors[@]}")
+    fi
+    locked_child python3 -I prepare-run-file.py "${verify_args[@]}" || {
+        rc=$?
+        if ((rc == 64)); then return 64; fi
+        echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'
+        return 76
+    }
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
     mkdir "$control" && touch "$control/launch" || { echo 'NOT RUN: could not create test launch control'; return 76; }
     mkdir "$in_flight" || { echo 'NOT RUN: could not create in-flight marker'; return 76; }
@@ -351,7 +361,7 @@ guarded_run() {
             printf "%s\n" "$status" > "$control/test-exit.tmp" &&
                 mv "$control/test-exit.tmp" "$control/test-exit" || exit 76
             exit "$status"
-        ' _ "$control" "$xcodebuild_path" test-without-building -xctestrun "$3" "${@:4}" || rc=$?
+        ' _ "$control" "$xcodebuild_path" test-without-building -xctestrun "$3" "${@:5}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
     if [[ -f "$control/open-requested" ]]; then
@@ -499,6 +509,8 @@ build_isolated() {
     [[ ${#raw[@]} == 1 ]] || { echo 'Expected one generated Mac .xctestrun'; return 76; }
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
+    locked_child python3 -I prepare-run-file.py --verify "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
+    locked_child python3 -I prepare-run-file.py --verify "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
     ((lock_status == 0)) || return "$lock_status"
     printf '%s\n' "$capture_toolchain" > "$products/.isolated-build-ready"
 }
@@ -552,11 +564,12 @@ test)
         method="${n#*/}"
         for try in 1 2; do
             f="${n//\//-}-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-            supervised_run test 420 0 "$products/no-capture.xctestrun" \
+            supervised_run test 420 0 "$products/no-capture.xctestrun" "$*" \
                 -destination 'platform=macOS,arch=arm64' \
                 -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
                 "-only-testing:NetMonitor-macOSUITests/$n" > "$artifacts/logs/$f.log" 2>&1
             rc=$?
+            if ((rc == 64)); then tail -6 "$artifacts/logs/$f.log"; fi
             if ! verdict="$(guard_verdict "$rc")"; then
                 ran="$(LC_ALL=C grep -aoE "^Test Case '-\\[([[:alnum:]_-]+\\.)?$suite $method\\]' (passed|failed|skipped) \\([0-9.]+ seconds\\)" "$artifacts/logs/$f.log" |
                     tail -1 | grep -oE '(passed|failed|skipped) \([0-9.]+ seconds\)')"
@@ -591,7 +604,7 @@ unit)
     create_artifacts || exit 1
     for try in 1 2; do
         f="unit-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-        supervised_run test 1800 1 "$products/no-capture-unit.xctestrun" \
+        supervised_run test 1800 1 "$products/no-capture-unit.xctestrun" '' \
             -destination 'platform=macOS,arch=arm64' \
             -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
             > "$artifacts/logs/$f.log" 2>&1

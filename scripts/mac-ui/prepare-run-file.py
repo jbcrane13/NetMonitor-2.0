@@ -2,6 +2,8 @@
 
 import argparse
 import plistlib
+import re
+import subprocess
 from pathlib import Path
 
 UI_TARGET = "NetMonitor-macOSUITests"
@@ -53,6 +55,23 @@ def verify_test_products(target, root):
     bundle = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", host)
     if not Path(host).is_dir() or not Path(bundle).is_dir():
         raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
+    return Path(bundle)
+
+
+def verify_ui_selectors(bundle, requested):
+    # Read the Objective-C entry points XCTest discovers, without loading the test bundle.
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    executable = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
+    names = subprocess.check_output(["nm", "-arch", "arm64", "-Uj", executable], timeout=15)
+    demangled = subprocess.check_output(["xcrun", "swift-demangle", "--compact"], input=names, timeout=15)
+    methods = re.findall(
+        rb"^@objc NetMonitor_macOSUITests\.([A-Za-z0-9_]+)\.(test[A-Za-z0-9_]+)\(\)(?: async)?(?: throws)? -> \(\)$",
+        demangled, re.MULTILINE,
+    )
+    available = {f"{suite.decode()}/{method.decode()}" for suite, method in methods}
+    unknown = [selector for selector in requested if selector not in available]
+    if unknown:
+        raise ValueError(f"unknown selectors in the built UI test bundle: {', '.join(unknown)}")
 
 
 def verify_capture(target):
@@ -71,10 +90,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raw", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--selectors", nargs="+")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("target", choices=(UI_TARGET, UNIT_TARGET))
     args = parser.parse_args()
 
+    if args.selectors and (not args.verify or args.target != UI_TARGET):
+        parser.error("--selectors requires --verify with the Mac UI target")
     if args.verify == (args.output is not None):
         parser.error("supply an output to prepare a run file, or use --verify without an output")
 
@@ -86,7 +108,12 @@ def main():
             if original != contents:
                 raise ValueError("run file includes targets other than the selected test target")
             verify_capture(target)
-            verify_test_products(target, args.raw.resolve().parent)
+            bundle = verify_test_products(target, args.raw.resolve().parent)
+            if args.selectors:
+                try:
+                    verify_ui_selectors(bundle, args.selectors)
+                except (KeyError, OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
+                    parser.exit(64, f"BLOCKED: NOT RUN: {error}\n")
             return
         arguments = target.get("CommandLineArguments", [])
         if any(key in arguments for key in CAPTURE_OFF[::2]):

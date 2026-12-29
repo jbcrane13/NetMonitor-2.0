@@ -48,7 +48,15 @@ class RunTests(unittest.TestCase):
         ):
             bundle = f"__TESTHOST__/Contents/PlugIns/{target}.xctest"
             host = paths["TestHostPath"].replace("__TESTROOT__", str(self.products))
-            Path(bundle.replace("__TESTHOST__", host)).mkdir(parents=True)
+            bundle_path = Path(bundle.replace("__TESTHOST__", host))
+            executable = bundle_path / "Contents/MacOS" / target
+            executable.parent.mkdir(parents=True)
+            (bundle_path / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": target}))
+            executable.write_text(
+                "@objc NetMonitor_macOSUITests.ExampleTests.testExample() -> ()\n"
+                "@objc NetMonitor_macOSUITests.OtherTests.testExample() throws -> ()\n"
+                "NetMonitor_macOSUITests.ExampleTests.testSwiftOnly() -> ()\n"
+            )
             fixture = {
                 target: {
                     **paths,
@@ -110,8 +118,12 @@ exit "$MOCK_EXIT"
         shutil.copyfile(SCRIPTS.parent / "ci/check-test-log.sh", self.root / "check-test-log.sh")
         self.stub("xcode-select", 'echo /Applications/Fixture-Xcode.app/Contents/Developer')
         self.stub("xcodebuild", "exit 99")
+        self.stub("nm", '[[ "$1 $2 $3" == "-arch arm64 -Uj" ]] && cat "$4"')
+        self.stub("xcrun", "exit 99")
 
     def stub(self, name, code):
+        if name == "xcrun":
+            code = 'if [[ "$*" == "swift-demangle --compact" ]]; then exec cat; fi\n' + code
         if name == "xcodebuild":
             code = """
 if [[ "$1" == -version ]]; then
@@ -240,6 +252,24 @@ fi
             with self.subTest(log=log):
                 result = self.run_mode("test", log)
                 self.assertEqual(result.returncode, expected, result.stdout)
+
+    def test_unknown_selectors_reject_whole_batch_before_any_launch(self):
+        unknown = ["MissingTests/testExample", "ExampleTests/testSwiftOnly", "ExampleTests/testAbsent"]
+        result = subprocess.run(
+            self.mode_command("test") + unknown,
+            env=self.mode_env(UI_PASS),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 64, result.stdout)
+        for selector in unknown:
+            self.assertIn(selector, result.stdout)
+        self.assertIn("unknown selectors in the built UI test bundle", result.stdout)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 0)
 
     def test_duplicate_selectors_are_rejected_before_any_test_starts(self):
         result = subprocess.run(
@@ -455,7 +485,7 @@ fi
         ):
             with self.subTest(mode=mode):
                 bundle = self.products / f"Debug/{host}.app/Contents/PlugIns/{target}.xctest"
-                bundle.rmdir()
+                shutil.rmtree(bundle)
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 76, result.stdout)
                 self.assertFalse((self.root / "wrapper-calls").exists())
@@ -670,6 +700,8 @@ exec /usr/bin/tee "$@"
         (self.root / "source/scripts/mac-ui/check-internal-space.sh").write_text("exit 0\n")
         (self.root / "source/SOURCE_SHA").write_text("deadbeef\n")
         shutil.copyfile(self.root / "prepare-run-file.py", self.root / "verify-run-file.py")
+        for run_file in self.products.glob("no-capture*.xctestrun"):
+            shutil.copyfile(run_file, self.root / f"fixture-{run_file.name}")
         (self.root / "prepare-run-file.py").write_text("""
 from pathlib import Path
 import os
@@ -690,7 +722,8 @@ if sys.argv[3] == "NetMonitor-macOSTests":
         time.sleep(0.02)
     if os.environ.get("MOCK_INVALID_PUBLICATION") == "1":
         sys.exit(1)
-Path(sys.argv[2]).touch()
+output = Path(sys.argv[2])
+output.write_bytes(Path(f"fixture-{output.name}").read_bytes())
 """)
 
     def test_term_resistant_build_stages_release_the_lock(self):
@@ -1029,6 +1062,27 @@ fi
         self.assertEqual(build.wait(timeout=5), 0)
         self.assertEqual(queued_test.wait(timeout=5), 0)
         self.assertTrue(self.ready.exists())
+
+    def test_build_refuses_publication_if_either_test_product_is_missing(self):
+        self.mock_rebuild()
+        (self.root / "finish-publication").touch()
+        for host, target in (
+            ("NetMonitor-macOSUITests-Runner", "NetMonitor-macOSUITests"),
+            ("NetMonitor-macOS", "NetMonitor-macOSTests"),
+        ):
+            with self.subTest(target=target):
+                bundle = self.products / f"Debug/{host}.app/Contents/PlugIns/{target}.xctest"
+                hidden_bundle = bundle.with_suffix(".hidden")
+                bundle.rename(hidden_bundle)
+                try:
+                    result = self.run_mode("build")
+                    self.assertEqual(result.returncode, 76, result.stdout)
+                    self.assertIn("test host or bundle is missing", result.stdout)
+                    self.assertNotIn("BUILD OK", result.stdout)
+                    self.assertFalse(self.ready.exists())
+                    self.assertEqual(self.try_lock(), 0)
+                finally:
+                    hidden_bundle.rename(bundle)
 
     def test_failed_publication_leaves_stale_run_files_unusable(self):
         self.mock_rebuild()
