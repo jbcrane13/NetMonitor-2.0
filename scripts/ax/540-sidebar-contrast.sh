@@ -6,7 +6,7 @@
 # Also captures one dark-mode window, and the selected row with the window unfocused. Then, with
 # --uitest-increase-contrast standing in for Increase Contrast, it fails unless the selected row's
 # outline is 3:1 against both the row's fill and the sidebar (the fill itself is about 1.09:1).
-#   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/540-sidebar-contrast.sh <Debug NetMonitor-macOS.app> <out-dir>
+#   lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/540-sidebar-contrast.sh <Debug NetMonitor-macOS.app> <out-dir>
 # Launch arguments set the preferences for that process only; no defaults key is written.
 set -uo pipefail
 APP=$1

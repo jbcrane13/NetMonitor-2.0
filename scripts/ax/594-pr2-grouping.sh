@@ -20,7 +20,7 @@
 # Screenshots are the app window cropped to the elements: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the process it started.
 # On macOS 27 two Debug apps break AX for both: run under the AX lock, e.g.
-#   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/594-pr2-grouping.sh <Debug NetMonitor-macOS.app> <out-dir>
+#   lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/594-pr2-grouping.sh <Debug NetMonitor-macOS.app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

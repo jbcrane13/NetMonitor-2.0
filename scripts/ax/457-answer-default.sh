@@ -3,7 +3,7 @@
 # "Answer model requests from iPhone" turned on, with nothing stored by the user.
 # Launches a Debug build with --uitesting --in-memory-store, opens Settings > Companion, reads the
 # toggle's value and captures the toggle only (no network details on screen).
-# Run under the AX lock: lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/457-answer-default.sh <app> <out-dir>
+# Run on mini-pro-2: lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/457-answer-default.sh <app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
@@ -13,9 +13,9 @@ AX=$OUT/axdrive
 swiftc -O "${0:A:h}/axdrive.swift" -o "$AX" 2>/dev/null
 
 # The app has no isolated-defaults launch argument, so the check needs the key unset in the app's
-# real preferences domain. Never lose the owner's saved choice: remember it, and put it back on every
+# own preferences domain. Never lose the owner's saved choice: remember it, and put it back on every
 # exit path (success, failure, signal).
-DOMAIN=com.netmonitor.NetMonitor
+DOMAIN=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
 KEY=netmonitor.companion.answersInsight
 BACKUP=$OUT/457-saved-setting
 # A previous run killed hard (SIGKILL) can't restore; its backup file lets this run do it first.

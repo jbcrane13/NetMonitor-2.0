@@ -10,7 +10,7 @@
 # line gives the connection type and the gateway and public-address (8.8.8.8) pings.
 # Screenshots are the app window cropped to the Ask sheet: only fixture values.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/579-ask-live.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/579-ask-live.sh <Debug NetMonitor-macOS.app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

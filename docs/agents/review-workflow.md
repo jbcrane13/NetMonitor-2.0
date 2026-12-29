@@ -104,11 +104,11 @@ The lead records the tested commit hash with the result.
 - The unit suite of each affected area, once, on macOS 27 (CI runs macOS 26). For `packages`, that is `swift test --no-parallel` in both packages. Check each log with `scripts/ci/check-test-log.sh <log>`.
 - The PR's user-flow tests:
   - iOS: XCUITest with screenshots.
-  - macOS: the AX scripts in `scripts/ax/`.
+  - macOS: the AX scripts in `scripts/ax/`. A flow whose picture macOS refused is not evidence; the driver ends it with `NOIMAGE`.
   - Look at every screenshot.
 - `swiftlint lint --strict` and `swiftformat --lint` clean on **every changed file**, including errors that were already there.
 
-Pick the test host by the Test Execution Policy in `AGENTS.md`: mini-pro-2 first, mini-pro-1 only as that policy allows. On mini-pro-1, run under `lockf -t 7200 /tmp/nm-mini1-test.lock timeout 1200 …`. Use private DerivedData outside the source tree, and a throwaway simulator.
+Pick the test host by the Test Execution Policy in `AGENTS.md`: everything that opens windows, the macOS unit suite included, runs on mini-pro-2 under its shared lock. When one of those runs falls back to mini-pro-1, the result says why. On mini-pro-1, run under `lockf -t 7200 /tmp/nm-mini1-test.lock timeout 1200 …`. Use private DerivedData outside the source tree, and a throwaway simulator.
 
 Timing failures under a load average above about 100 are not evidence (#524). Rerun when the load is below 40.
 
