@@ -31,6 +31,7 @@ final class MacAlertDispatcher {
             currentDevices: { [weak self] in
                 currentDevices?() ?? (self?.discovery?.discoveredDevices ?? [], self?.discovery?.networkProfile?.id)
             },
+            keptDevices: { [weak self] in self?.discovery?.keptDevices ?? [] },
             presence: { [weak self] in self?.discovery?.presence() ?? PresenceSnapshot(lastScans: [:], now: Date()) }
         )
         if let insightService {

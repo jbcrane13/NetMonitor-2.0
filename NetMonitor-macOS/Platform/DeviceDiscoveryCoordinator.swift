@@ -15,7 +15,9 @@ final class DeviceDiscoveryCoordinator {
     /// The scanned network's saved rows, every interface its own row: what matching and
     /// reconciling read. Views read ``projectedDevices``.
     private(set) var discoveredDevices: [LocalDevice] = []
-    /// The network `discoveredDevices` was last read for.
+    /// The rows last read for `loadedNetworkID`, while they can't be read again; otherwise empty. They
+    /// may be out of date: only alert rules match them, and nothing writes, shows or sends them (#1004).
+    private(set) var keptDevices: [LocalDevice] = []
     private var loadedNetworkID: UUID?
     /// The network's devices as every view shows them (#594): `discoveredDevices` (all the
     /// network's rows, so groups are complete) projected, one entry per device, latest first. A row
@@ -602,9 +604,9 @@ final class DeviceDiscoveryCoordinator {
             Logger.discovery.error("Failed to save scanned devices: \(error)")
             return false
         }
-        // Once a scan is saved, older rows mustn't be written to or name its events (#1004).
-        loadPersistedDevices(for: profileID, keepsRows: outcome == .skipped)
+        loadPersistedDevices(for: profileID)
         guard case .applied(let answered, let latencies, _) = outcome else { return false }
+        keptDevices = [] // Read before this scan was saved (#1004).
         presenceRevision += 1
         let inference = DeviceTypeInferenceService()
         for row in discoveredDevices {
@@ -672,17 +674,20 @@ final class DeviceDiscoveryCoordinator {
         return now
     }
 
-    /// A failed read means "can't tell", so the rows loaded for the same network stay (#1004).
-    private func loadPersistedDevices(for profileID: UUID?, keepsRows: Bool = true) {
+    private func loadPersistedDevices(for profileID: UUID?) {
         do {
             discoveredDevices = try readDevices(for: profileID).sorted { $0.lastSeen > $1.lastSeen }
+            keptDevices = []
             loadedNetworkID = profileID
         } catch {
             let error = error as NSError
             Logger.discovery.error("Saved devices unreadable: \(error.domain, privacy: .public) \(error.code, privacy: .public)")
-            if !keepsRows || loadedNetworkID != profileID {
-                discoveredDevices = []
+            if loadedNetworkID != profileID {
+                keptDevices = []
+            } else if keptDevices.isEmpty {
+                keptDevices = discoveredDevices
             }
+            discoveredDevices = []
         }
     }
 

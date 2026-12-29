@@ -172,6 +172,8 @@ final class MacRuleAlerts {
     /// The current network's device rows and ID, used to fill in a monitored target's
     /// MAC, type, maker and network from its host.
     private let currentDevices: @MainActor () -> (devices: [LocalDevice], networkID: UUID?)
+    /// The network's rows as last read, while they can't be read again (#1004).
+    private let keptDevices: @MainActor () -> [LocalDevice]
     /// What the rows' saved statuses mean now (#583): an old status is no evidence of who holds an
     /// address. Without a coordinator there is no scan, so no saved status counts.
     private let presence: @MainActor () -> PresenceSnapshot
@@ -185,6 +187,7 @@ final class MacRuleAlerts {
         service: NotificationService,
         defaults: UserDefaults = .standard,
         currentDevices: @escaping @MainActor () -> (devices: [LocalDevice], networkID: UUID?) = { ([], nil) },
+        keptDevices: @escaping @MainActor () -> [LocalDevice] = { [] },
         presence: @escaping @MainActor () -> PresenceSnapshot = { PresenceSnapshot(lastScans: [:], now: Date()) }
     ) {
         self.store = store
@@ -192,6 +195,7 @@ final class MacRuleAlerts {
         self.defaults = defaults
         self.presence = presence
         self.currentDevices = currentDevices
+        self.keptDevices = keptDevices
     }
 
     /// From a completed scan (#393, #603): one event per device, already judged by Core's reducer.
@@ -223,9 +227,7 @@ final class MacRuleAlerts {
     func movedHost(forTarget targetID: UUID, checkedAt host: String) -> String? {
         guard let linked = store.device(forTarget: targetID),
               let device = DeviceGroupResolver(rows: currentDevices().devices).device(for: linked),
-              !device.members.contains(where: { $0.ipAddress == host }),
-              // Rows kept after a failed read move nothing: that move fails too, and drops every check (#1004).
-              device.primary.modelContext?.canChange(device.primary) != false
+              !device.members.contains(where: { $0.ipAddress == host })
         else { return nil }
         return device.ipAddress
     }
@@ -249,10 +251,7 @@ final class MacRuleAlerts {
             // Only a recent scan says so (#583): on a network not checked recently the saved
             // statuses are old, so the answers count as the device's, as with any target.
             let presence = presence()
-            // A kept row (#1004) may be at another address; then the check isn't known to be the device's.
-            let device = resolver.device(for: linkedID).flatMap { device in
-                device.members.contains { $0.ipAddress == result.host } ? device : nil
-            }
+            let device = resolver.device(for: linkedID)
             let taken = resolver.devices.contains { other in
                 !other.contains(linkedID)
                     && other.members.contains { $0.ipAddress == result.host && presence.freshness(of: $0) == .online }
@@ -303,7 +302,26 @@ final class MacRuleAlerts {
         if let latency = result.latency {
             events.append(AlertRuleEvent(kind: .latency(milliseconds: latency), subject: subject))
         }
-        fire(events)
+        fire(events, kept: keptSubject(for: result, networkID: networkID))
+    }
+
+    /// The checked device as last read, while its rows can't be read again (#1004): the one the target is
+    /// linked to, or the one at the checked address or name. None when it was at another address, or
+    /// another device was online at this one: then the check isn't known to be its.
+    private func keptSubject(for result: TargetCheckOutcome, networkID: UUID?) -> AlertRuleSubject? {
+        let rows = keptDevices().filter { $0.modelContext != nil && !$0.isDeleted }
+        let linked = store.device(forTarget: result.targetID)
+        let row = rows.first { row in
+            linked.map { row.id == $0 }
+                ?? (row.ipAddress == result.host || row.hostname?.caseInsensitiveCompare(result.host) == .orderedSame)
+        }
+        guard let row, let device = DeviceGroupResolver(rows: rows).device(for: row.id),
+              linked == nil || device.members.contains(where: { $0.ipAddress == result.host }),
+              !rows.contains(where: { $0.ipAddress == result.host && $0.status == .online && !device.contains($0.id) })
+        else { return nil }
+        var kept = subject(for: device, linked: row.id, result: result, networkID: networkID)
+        kept.name = result.name
+        return kept
     }
 
     /// The linked device's subject: its name, type and maker; the linked row's MAC and ID.
@@ -329,16 +347,20 @@ final class MacRuleAlerts {
         evaluator.endMonitoredTargetEpisodes()
     }
 
-    private func fire(_ events: [AlertRuleEvent]) {
+    /// `kept` is the events' device from rows that may be out of date (#1004). It only adds rules: the
+    /// events are matched without it first, and a rule both match is posted once.
+    private func fire(_ events: [AlertRuleEvent], kept: AlertRuleSubject? = nil) {
         guard !events.isEmpty else { return }
         if let activeTargets {
             evaluator.retainTargets(activeTargets())
         }
         store.reload()
-        let matches = evaluator.evaluate(events, rules: store.rules)
+        let again = kept.map { kept in events.map { AlertRuleEvent(kind: $0.kind, subject: kept) } } ?? []
+        let matches = evaluator.evaluate(events + again, rules: store.rules)
         // The Mac's "Enable notifications" master switch silences rules too.
         guard defaults.object(forKey: MacAlertNotifier.notificationsEnabledKey) as? Bool ?? true else { return }
-        for match in matches {
+        var posted = Set<UUID>()
+        for match in matches where kept == nil || posted.insert(match.rule.id).inserted {
             service.notifyRuleMatched(
                 ruleName: match.rule.name,
                 detail: Self.detail(for: match.event),
