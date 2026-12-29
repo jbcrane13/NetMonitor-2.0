@@ -38,6 +38,13 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         if pro {
             parts.append(ui("deviceList_label_proMode"))
         }
+        // A scroll can still be settling: the picture and the frames need the header below the bar.
+        let bar = app.navigationBars["Local Devices"]
+        let deadline = Date().addingTimeInterval(5)
+        while count.frame.minY < bar.frame.maxY, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertGreaterThanOrEqual(count.frame.minY, bar.frame.maxY, "The header should be in view")
         captureScreenshot(named: name)
         for (index, part) in parts.enumerated() {
             // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
@@ -141,7 +148,9 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         requireExists(showPast, timeout: 5, message: "The list should offer to show past devices").tap()
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
-        XCTAssertNotNil(count.label.range(of: #"\d{2} devices"#, options: .regularExpression), "Two digits expected: \(count.label)")
+        // The scan can still be finding devices: wait for the count to reach two digits.
+        let twoDigits = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label MATCHES %@", #".*\d{2} devices.*"#), object: count)
+        XCTAssertEqual(XCTWaiter().wait(for: [twoDigits], timeout: 45), .completed, "Two digits expected: \(count.label)")
         assertHeaderIsClear(of: firstRow, pro: true, named: "1025-ten-pro")
         assertHeaderIsClear(of: firstRow, pro: false, named: "1025-ten-compact")
     }
