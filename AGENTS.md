@@ -111,7 +111,7 @@ Package tests and iOS unit tests open none, so they may run on either Mac.
 - **mini-pro-2:** every test run holds the shared lock:
 
   ```bash
-  ssh blakes-mac-mini-2 "cd <own worktree> && lockf -k -t 7200 /tmp/nm-node-test.lock timeout 1800 xcodebuild test …"
+  ssh blakes-mac-mini-2 "cd <own worktree> && lockf -k -t 7200 /tmp/nm-node-test.lock timeout 1800 xcodebuild test -scheme NetMonitor-iOS …"
   ```
 
   Never open a macOS build with the bundle ID `com.netmonitor.NetMonitor` there: it shares the installed app's saved data and settings. Use the isolated test build (`com.netmonitor.NetMonitor.xcuitest`, ad hoc signed; #1053).
@@ -133,7 +133,7 @@ On either host:
 - Before trusting a log, grep it for `Test run with`, `Restarting after unexpected` and `Fatal error`. xcodebuild hides crashing suites, so a green summary alone is not evidence.
 
 ```bash
-# macOS unit tests (add /SuiteName to -only-testing for a single suite)
+# macOS unit tests: mini-pro-1 fallback only; on mini-pro-2 use the isolated test build (#1053). Add /SuiteName to -only-testing for a single suite
 xcodebuild test -scheme NetMonitor-macOS -configuration Debug -destination 'platform=macOS' \
   CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
   -parallel-testing-enabled NO -derivedDataPath <private dir> \
