@@ -208,8 +208,10 @@ close_own() {
         esac
         case "$identity" in
             *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS")
-                if [[ $'\n'"$launch_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then launch_pending=0; fi ;;
-            *" $products/Debug/$runner.app/Contents/MacOS/$runner") ;;
+                if [[ $'\n'"$open_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then open_pending=0; fi
+                if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then test_app_pending=0; fi ;;
+            *" $products/Debug/$runner.app/Contents/MacOS/$runner")
+                if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then runner_pending=0; fi ;;
             *) continue ;;
         esac
         kill -TERM "$p" 2>/dev/null || true
@@ -262,7 +264,8 @@ except OSError:
 PYTHON
 }
 guarded_run() {
-    local before after guard rc=0 cleanup_rc=0 test_group launch_pending=0 launch_deadline launch_existing=
+    local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
+    local open_pending=0 test_app_pending=0 runner_pending=0 open_existing= test_existing=
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
         target=NetMonitor-macOSTests
@@ -293,7 +296,7 @@ guarded_run() {
             local present
             present="$(list_test_apps)" &&
                 [[ -f "$launch_control/launch" ]] &&
-                printf "%s\n" "$present" > "$launch_control/launch-requested" && command open "$@"
+                printf "%s\n" "$present" > "$launch_control/open-requested" && command open "$@"
         }
         source "$0"
     ' source/scripts/mac-ui/with-unlocked-console.sh "$control" "$(declare -f list_test_apps)" \
@@ -304,23 +307,25 @@ guarded_run() {
             [[ "$pgid" == "$$" ]] || { echo "NOT RUN: XCTest has no dedicated process group"; exit 76; }
             printf "%s\n" "$$" > "$control/group.tmp" && mv "$control/group.tmp" "$control/group" || exit 76
             [[ -f "$control/launch" ]] || exit 76
-            if [[ "$NM_MAC_HOSTED_UNIT" == 1 ]]; then
-                # XCTest launches the host itself, after this command starts.
-                present="$(list_test_apps)" &&
-                    printf "%s\n" "$present" > "$control/launch-requested" || exit 76
-            fi
+            # XCTest can launch processes outside this group in both test modes.
+            present="$(list_test_apps)" &&
+                printf "%s\n" "$present" > "$control/test-requested" || exit 76
             unset -f list_test_apps
             exec "$@"
         ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
-    if [[ -f "$control/launch-requested" ]]; then
-        if launch_existing="$(cat "$control/launch-requested")"; then
-            launch_pending=1
-        else
-            echo 'BLOCKED: could not read the app launch receipt'
-            block_host
-            cleanup_rc=76
+    if [[ -f "$control/open-requested" ]]; then
+        open_pending=1
+        open_existing="$(cat "$control/open-requested")" || { block_host; cleanup_rc=76; }
+    fi
+    if [[ -f "$control/test-requested" ]]; then
+        test_existing="$(cat "$control/test-requested")" || { block_host; cleanup_rc=76; }
+        test_app_pending=1
+        if [[ "$2" == 0 ]]; then
+            # The UI guard saw the app window before allowing XCTest to launch.
+            open_pending=0
+            runner_pending=1
         fi
     fi
     if [[ -f "$control/group" ]]; then
@@ -330,13 +335,6 @@ guarded_run() {
             block_host
             cleanup_rc=76
         else
-            # UI mode verifies a window before registration. Hosted mode needs a completed
-            # test run to prove the host actually launched, since registration precedes launch.
-            if [[ "$2" != 1 ]] ||
-                { ((rc == 0 || rc == 65 || rc == 78)) &&
-                    LC_ALL=C grep -aqE 'Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds' "$artifacts/logs/$f.log"; }; then
-                launch_pending=0
-            fi
             if kill -0 -- "-$test_group" 2>/dev/null; then
                 if stop_group "$test_group" XCTest; then
                     # A passing exit with leftover processes is not a clean result.
@@ -347,18 +345,33 @@ guarded_run() {
             fi
         fi
     fi
-    launch_deadline=$((SECONDS + 5))
+    # Require both test output and a terminal XCTest status before treating its launches as settled.
+    if ((lock_status == 0 && cleanup_rc == 0 && (rc == 0 || rc == 65 || rc == 78))) &&
+        LC_ALL=C grep -aqE '^\*\* TEST (SUCCEEDED|FAILED) \*\*' "$artifacts/logs/$f.log"; then
+        local test_summary='Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds'
+        if [[ "$2" == 0 ]]; then test_summary="^Test Case '-\[.+\]' (passed|failed) \("; fi
+        if LC_ALL=C grep -aqE "$test_summary" "$artifacts/logs/$f.log"; then
+            test_app_pending=0
+            runner_pending=0
+        fi
+    fi
+    if ((open_pending || test_app_pending || runner_pending)); then
+        settle_until=$((SECONDS + 5))
+    fi
     while true; do
         close_own || { cleanup_rc=$?; break; }
-        ((launch_pending)) || break
-        if ((SECONDS >= launch_deadline)); then
-            echo 'BLOCKED: could not verify the app launch request settled'
-            block_host
-            cleanup_rc=76
-            break
-        fi
+        ((SECONDS < settle_until)) || break
         sleep 0.2
     done
+    if ((open_pending || test_app_pending || runner_pending)); then
+        local unresolved=()
+        if ((open_pending)); then unresolved+=("wrapper app"); fi
+        if ((test_app_pending)); then unresolved+=("XCTest app or host"); fi
+        if ((runner_pending)); then unresolved+=("UI runner"); fi
+        printf 'BLOCKED: could not verify launch settled for %s\n' "${unresolved[@]}"
+        block_host
+        cleanup_rc=76
+    fi
     if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
         if ! rmdir "$in_flight"; then
             echo 'BLOCKED: could not clear in-flight marker'
@@ -472,8 +485,11 @@ build)
 test)
     shift
     [[ $# -gt 0 ]] || { echo 'Usage: run.sh test <Class/testMethod> ...' >&2; exit 64; }
+    seen=' '
     for n in "$@"; do
         [[ "$n" =~ ^[a-zA-Z0-9_]+/[a-zA-Z0-9_]+$ ]] || { echo "Invalid test selector: $n" >&2; exit 64; }
+        [[ "$seen" != *" $n "* ]] || { echo "Duplicate test selector: $n" >&2; exit 64; }
+        seen+="$n "
     done
     create_artifacts || exit 1
     batch_rc=0

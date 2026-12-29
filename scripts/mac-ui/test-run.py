@@ -151,8 +151,8 @@ exit "$MOCK_EXIT"
             process.terminate()
             process.wait(timeout=5)
 
-    def wait_for_file(self, name):
-        deadline = time.monotonic() + 5
+    def wait_for_file(self, name, timeout=5):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if (self.root / name).exists():
                 return
@@ -192,6 +192,19 @@ exit "$MOCK_EXIT"
             with self.subTest(log=log):
                 result = self.run_mode("test", log)
                 self.assertEqual(result.returncode, expected, result.stdout)
+
+    def test_duplicate_selectors_are_rejected_before_any_test_starts(self):
+        result = subprocess.run(
+            self.mode_command("test") + ["ExampleTests/testOther", "ExampleTests/testExample"],
+            env=self.mode_env(UI_PASS),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertIn("Duplicate test selector: ExampleTests/testExample", result.stderr)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertFalse((self.root / "runs").exists())
 
     def test_skipped_screenshot_marks_evidence_without_changing_xctest_result(self):
         skip = "Screenshot 'Fixture Window' skipped: screen capture unavailable"
@@ -363,18 +376,18 @@ sleep() { SECONDS=$((SECONDS + 1)); }
     def test_interrupted_open_waits_for_the_app_or_blocks_with_the_lock(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         wrapper.write_text("""
-export MOCK_LAUNCH_RECEIPT="$5/launch-requested"
+export MOCK_LAUNCH_RECEIPT="$5/open-requested"
 open -g -a "$NM_MAC_UI_APP" --args --uitesting
 exit $?
 """)
         self.stub("open", self.interrupt_after_launch_request())
         self.check_pending_launch("test")
 
-    def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
+    def mock_xctest_launcher(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         wrapper.write_text("""
-[[ "$NM_MAC_HOSTED_UNIT" == 1 ]] || exit 99
-export MOCK_LAUNCH_RECEIPT="$5/launch-requested"
+# NM_MAC_HOSTED_UNIT is accepted by this fixture in either mode.
+export MOCK_LAUNCH_RECEIPT="$5/test-requested"
 set -m
 "$@" &
 wait "$!"
@@ -386,13 +399,24 @@ if [[ -n "$MOCK_LOG" ]]; then
     exit "$MOCK_EXIT"
 fi
 """ + self.interrupt_after_launch_request())
-        result = self.run_mode("unit", UNIT_PASS)
+
+    def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
+        self.mock_xctest_launcher()
+        result = self.run_mode("unit", f"{UNIT_PASS}\n** TEST SUCCEEDED **")
         self.assertEqual(result.returncode, 0, result.stdout)
         failed_log = UNIT_PASS.replace("passed", "failed")
-        result = self.run_mode("unit", failed_log, status=65)
+        result = self.run_mode("unit", f"{failed_log}\n** TEST FAILED **", status=65)
         self.assertEqual(result.returncode, 65, result.stdout)
         self.assertEqual(self.try_lock(), 0)
         self.check_pending_launch("unit")
+
+    def test_interrupted_ui_xctest_waits_for_both_app_and_runner(self):
+        self.mock_xctest_launcher()
+        for status in (0, 78):
+            result = self.run_mode("test", f"{UI_PASS}\n** TEST SUCCEEDED **", status=status)
+            self.assertEqual(result.returncode, status, result.stdout)
+            self.assertEqual(self.try_lock(), 0)
+        self.check_pending_launch("test", needs_runner=True)
 
     @staticmethod
     def interrupt_after_launch_request():
@@ -402,39 +426,56 @@ touch launch-submitted
 exit 143
 """
 
-    def check_pending_launch(self, mode):
+    def check_pending_launch(self, mode, needs_runner=False):
         self.stub("pgrep", """
 [[ -e launch-submitted ]] || exit 1
 echo poll >> launch-polls
-[[ "$MOCK_APP_APPEARS" == 1 && ! -e app-stopped ]] || exit 1
-[[ $(wc -l < launch-polls) -ge 3 ]] || exit 1
-echo 900005
+polls=$(wc -l < launch-polls)
+if [[ "$MOCK_APP_APPEARS" == 1 && ! -e app-stopped ]] && ((polls >= 2)); then echo 900005; fi
+if [[ "$MOCK_RUNNER_APPEARS" == 1 && ! -e runner-stopped ]] && ((polls >= 4)); then echo 900006; fi
 """)
         self.stub("ps", """
-[[ "$2" == 900005 ]] || exec /bin/ps "$@"
-[[ ! -e app-stopped ]] || exit 1
-echo "Mon Jan 1 00:00:00 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+case "$2" in
+    900005)
+        [[ ! -e app-stopped ]] || exit 1
+        executable="$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ;;
+    900006)
+        [[ ! -e runner-stopped ]] || exit 1
+        runner=NetMonitor-macOSUITests-Runner
+        executable="${NM_MAC_UI_APP%/*}/$runner.app/Contents/MacOS/$runner" ;;
+    *) exec /bin/ps "$@" ;;
+esac
+echo "Mon Jan 1 00:00:00 2024 $executable"
 """)
         mocks = self.root / "launch-mocks.sh"
         mocks.write_text("""
 kill() {
-    if [[ "$*" == "-TERM 900005" ]]; then touch app-stopped; else builtin kill "$@"; fi
+    case "$*" in
+        "-TERM 900005") touch app-stopped ;;
+        "-TERM 900006") touch runner-stopped ;;
+        *) builtin kill "$@" ;;
+    esac
 }
 sleep() { SECONDS=$((SECONDS + 1)); }
 """)
-        for appears, expected in (("1", 143), ("0", 76)):
-            with self.subTest(appears=appears):
-                for name in ("launch-submitted", "launch-polls", "app-stopped"):
+        scenarios = ((True, needs_runner, 143), (needs_runner, False, 76))
+        for app, runner, expected in scenarios:
+            with self.subTest(app=app, runner=runner):
+                for name in ("launch-submitted", "launch-polls", "app-stopped", "runner-stopped"):
                     (self.root / name).unlink(missing_ok=True)
-                result = self.run_mode(mode, MOCK_APP_APPEARS=appears, BASH_ENV=str(mocks))
+                result = self.run_mode(
+                    mode, MOCK_APP_APPEARS=str(int(app)), MOCK_RUNNER_APPEARS=str(int(runner)),
+                    BASH_ENV=str(mocks),
+                )
                 self.assertEqual(result.returncode, expected, result.stdout)
-                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 3)
-                self.assertEqual((self.root / "app-stopped").exists(), appears == "1")
-                self.assertEqual(Path(f"{self.lock}.in-flight").exists(), appears == "0")
-                if appears == "0":
+                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
+                self.assertEqual((self.root / "app-stopped").exists(), app)
+                self.assertEqual((self.root / "runner-stopped").exists(), runner)
+                self.assertEqual(Path(f"{self.lock}.in-flight").exists(), expected == 76)
+                if expected == 76:
                     run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                     log, = (run / "logs").iterdir()
-                    self.assertIn("could not verify the app launch request settled", log.read_text())
+                    self.assertIn("could not verify launch settled", log.read_text())
                     self.assertTrue(Path(f"{self.lock}.blocked").exists())
                     self.assertEqual(self.try_lock(), 75)
                 else:
@@ -627,12 +668,13 @@ wait "$!"
             self.fail("timeout did not force-stop the unresponsive wrapper")
         os.kill(xctest, 0)
         self.assertEqual(self.try_lock(), 75)
-        self.assertIn(run.wait(timeout=6), (124, 137))
+        self.assertEqual(run.wait(timeout=12), 76)
         with self.assertRaises(ProcessLookupError):
             os.kill(xctest, 0)
         log, = (self.root / "runs").glob("*/logs/*.log")
         self.assertIn("XCTest process group", log.read_text())
-        self.assertEqual(self.try_lock(), 0)
+        self.assertIn("could not verify launch settled", log.read_text())
+        self.assertEqual(self.try_lock(), 75)
 
     def test_detached_supervisor_keeps_lock_after_runner_is_force_killed(self):
         self.stub("xcodebuild", """
@@ -666,9 +708,11 @@ wait "$!"
                 os.killpg(xctest, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True)
-        self.assertFalse(marker.exists())
-        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        run_dir, = (self.root / "runs").iterdir()
+        self.wait_for_file(run_dir / "ExampleTests-testExample-1.holding-lock", timeout=8)
+        self.assertTrue(marker.exists())
+        self.assertTrue(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 75)
 
     def test_pgrep_error_leaves_markers_but_no_match_clears_in_flight(self):
         marker = Path(f"{self.lock}.in-flight")
