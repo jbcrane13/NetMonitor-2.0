@@ -268,6 +268,8 @@ guarded_run() {
             grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
                 { echo 'NOT RUN: prepared source predates the hosted-unit window guard'; return 75; }
         done
+        grep -Fxq 'if hostedUnit, NSScreen.screens.count != 1 {' source/scripts/mac-ui/mac-window-preflight.swift ||
+            { echo 'NOT RUN: prepared source predates the hosted-unit single-display guard'; return 75; }
     fi
     if [[ ! -f "$products/.isolated-build-ready" || ! -x "$NM_MAC_WINDOW_GUARD" || ! -s "$3" ]] || ! isolated; then
         echo 'NOT RUN: no verified isolated build and run file'

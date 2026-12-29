@@ -73,7 +73,7 @@ if [[ "$2" == CFBundleIdentifier ]]; then echo com.netmonitor.NetMonitor.xcuites
 
         guard = self.root / "source/scripts/mac-ui"
         guard.mkdir(parents=True)
-        (guard / "mac-window-preflight.swift").write_text("// NM_MAC_HOSTED_UNIT\n")
+        shutil.copyfile(SCRIPTS / "mac-window-preflight.swift", guard / "mac-window-preflight.swift")
         (guard / "with-unlocked-console.sh").write_text('''
 echo "$NM_MAC_HOSTED_UNIT" >> wrapper-calls
 [[ ! -e /dev/fd/9 ]] || exit 99
@@ -215,6 +215,17 @@ exit "$MOCK_EXIT"
         run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
         self.assertEqual((run / "results.tsv").read_text().split("\t")[3], "BLOCKED")
         self.assertFalse((self.root / "wrapper-calls").exists())
+
+    def test_hosted_guard_without_single_display_check_is_refused(self):
+        guard = self.root / "source/scripts/mac-ui/mac-window-preflight.swift"
+        guard.write_text('let hostedUnit = ProcessInfo.processInfo.environment["NM_MAC_HOSTED_UNIT"] == "1"\n')
+        refused = self.run_mode("unit", UNIT_PASS)
+        self.assertEqual(refused.returncode, 75, refused.stdout)
+        run = Path(refused.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        self.assertIn("predates the hosted-unit single-display guard", (run / "logs/unit-1.log").read_text())
+        self.assertEqual((run / "results.tsv").read_text().split("\t")[3], "BLOCKED")
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
 
     def test_missing_and_empty_store_folders_allow_the_runner(self):
         self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
