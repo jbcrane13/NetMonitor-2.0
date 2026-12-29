@@ -563,8 +563,10 @@ private let removeOldStores: Void = {
 struct DeviceSuggestionSaveTests {
     private let answer = DeviceSuggestion(maker: "Lutron", model: "Caseta Smart Bridge", confidence: .high)
 
-    private func store() throws -> DeviceSuggestionStore {
-        try DeviceSuggestionStore(defaults: #require(UserDefaults(suiteName: "DeviceSuggestionSaveTests.\(UUID().uuidString)")))
+    /// A store over its own defaults suite, which the test removes.
+    private func store() throws -> (DeviceSuggestionStore, suite: String) {
+        let suite = "DeviceSuggestionSaveTests.\(UUID().uuidString)"
+        return try (DeviceSuggestionStore(defaults: #require(UserDefaults(suiteName: suite))), suite)
     }
 
     private func device(_ number: Int) -> LocalDevice {
@@ -578,7 +580,8 @@ struct DeviceSuggestionSaveTests {
         ))
         let context = container.mainContext
         context.autosaveEnabled = false
-        let store = try store()
+        let (store, suite) = try store()
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
         let devices = [device(1), device(2)]
         for device in devices {
             context.insert(device)
@@ -617,7 +620,9 @@ struct DeviceSuggestionSaveTests {
         let devices = try container.mainContext.fetch(FetchDescriptor<LocalDevice>())
         #expect(devices.count == 3)
         let service = MockInsightService(suggestion: answer)
-        let suggester = try DeviceSuggester(service: service, store: store())
+        let (records, suite) = try store()
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let suggester = DeviceSuggester(service: service, store: records)
 
         await suggester.suggest(for: devices)
         #expect(devices.map(\.modelName) == Array(repeating: "Caseta Smart Bridge", count: 3))
