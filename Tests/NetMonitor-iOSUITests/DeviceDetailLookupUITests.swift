@@ -103,10 +103,10 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
 /// the DNS server of the network the test host is on.
 @MainActor
 final class DeviceDetailFixtureNameUITests: IOSUITestCase {
-    private let name = "uitest-resolved.example"
+    private let resolvedName = "uitest-resolved.example"
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_RESOLVED_NAME": name]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_RESOLVED_NAME": resolvedName]
     }
 
     func testADevicesPageShowsTheFixturesLookedUpName() {
@@ -117,7 +117,7 @@ final class DeviceDetailFixtureNameUITests: IOSUITestCase {
         requireExists(app.byID("screen_deviceDetail"), timeout: 8, message: "The device's page should open")
 
         let resolved = app.staticTexts.matching(identifier: "deviceDetail_row_resolvedHostname")
-            .matching(NSPredicate(format: "label == %@", name)).firstMatch
+            .matching(NSPredicate(format: "label == %@", resolvedName)).firstMatch
         requireExists(resolved, timeout: 8, message: "The page should show the fixture's looked-up name")
         captureScreenshot(named: "1058-fixture-name")
     }
