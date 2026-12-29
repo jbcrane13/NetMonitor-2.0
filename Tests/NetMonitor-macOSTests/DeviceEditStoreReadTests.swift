@@ -181,6 +181,10 @@ struct UndoWhileEditingTests {
             try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
             #expect(try store.saved(wired).customName == "Renamed")
             #expect(try store.saved(wired).notes == "Typed note")
+            try await HostedWindow.waitUntil("the page, no longer a group, shows the name and the note") {
+                page.element("deviceDetail_row_interface_\(wireless.ipAddress)") == nil
+                    && Self.headerShows("Renamed", on: page) && page.text("deviceDetail_label_notes") == "Typed note"
+            }
         }
     }
 
@@ -369,6 +373,22 @@ struct UndoWhileEditingTests {
         let note = try #require(page.window.contentView.flatMap(editor), "no note being edited reads \(old)")
         #expect(page.window.makeFirstResponder(note))
         note.insertText(text, replacementRange: NSRange(location: 0, length: old.utf16.count))
+    }
+
+    /// Whether the page's header shows `text` as plain text, not in the field being edited.
+    private static func headerShows(_ text: String, on page: HostedWindow) -> Bool {
+        func read(_ name: String, of object: NSObject) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func shows(_ node: Any) -> Bool {
+            guard let element = node as? NSObject else { return false }
+            if read("accessibilityRole", of: element) as? String == NSAccessibility.Role.staticText.rawValue {
+                return ["accessibilityValue", "accessibilityLabel"].contains { read($0, of: element) as? String == text }
+            }
+            return (read("accessibilityChildren", of: element) as? [Any] ?? []).contains(where: shows)
+        }
+        return page.element("deviceDetail_card_header").map(shows) == true
     }
 
     /// Presses Undo in the message, which goes away by itself after ten seconds.
