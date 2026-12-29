@@ -90,8 +90,8 @@ exit "$MOCK_EXIT"
         command.write_text("#!/bin/bash\n" + code + "\n")
         command.chmod(0o755)
 
-    def mode_command(self, mode):
-        command = ["/bin/bash", self.root / "run.sh", mode]
+    def mode_command(self, mode, runner=None):
+        command = ["/bin/bash", runner or self.root / "run.sh", mode]
         if mode == "test":
             command.append("ExampleTests/testExample")
         return command
@@ -106,10 +106,10 @@ exit "$MOCK_EXIT"
             **overrides,
         }
 
-    def run_mode(self, mode, log="", status=0, **env):
+    def run_mode(self, mode, log="", status=0, runner=None, **env):
         (self.root / "wrapper-calls").unlink(missing_ok=True)
         return subprocess.run(
-            self.mode_command(mode),
+            self.mode_command(mode, runner),
             env=self.mode_env(log, status, **env),
             capture_output=True,
             text=True,
@@ -168,7 +168,7 @@ exit "$MOCK_EXIT"
 
     def test_guard_status_is_preserved_in_both_modes(self):
         for mode, passing_log in (("test", UI_PASS), ("unit", UNIT_PASS)):
-            for status in (64, 73, 74, 75, 76, 77, 78, 79, 124, 129, 130, 131, 143):
+            for status in (64, 73, 74, 75, 76, 77, 78, 79, 124, 129, 130, 131, 137, 143):
                 with self.subTest(mode=mode, status=status):
                     result = self.run_mode(mode, passing_log, status)
                     self.assertEqual(result.returncode, status, result.stdout)
@@ -263,7 +263,7 @@ if grep -q -- '-TERM' signals; then
     esac
 fi
 if [[ "$MOCK_CLEANUP" == killed ]] && grep -q -- '-KILL' signals; then exit 1; fi
-echo "$started $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+echo "$started $MOCK_APP_ROOT/dd/Build/Products/Debug/NetMonitor-macOS.app/Contents/MacOS/NetMonitor-macOS"
 """)
         mocks = self.root / "cleanup-mocks.sh"
         mocks.write_text("""
@@ -277,12 +277,17 @@ kill() {
 sleep() { SECONDS=$((SECONDS + 1)); }
 """)
         signals = self.root / "signals"
+        alias = self.root / "symlinked-build"
+        alias.symlink_to(self.root, target_is_directory=True)
         for scenario, expected, escalation in (
             ("exits", 0, False), ("replaced", 0, False), ("killed", 0, True), ("stuck", 76, True)
         ):
             with self.subTest(scenario=scenario):
                 signals.write_text("")
-                result = self.run_mode("test", UI_PASS, BASH_ENV=str(mocks), MOCK_CLEANUP=scenario)
+                result = self.run_mode(
+                    "test", UI_PASS, runner=alias / "run.sh",
+                    BASH_ENV=str(mocks), MOCK_CLEANUP=scenario, MOCK_APP_ROOT=str(self.root.resolve()),
+                )
                 self.assertEqual(result.returncode, expected, result.stdout)
                 calls = ["-TERM 900001"]
                 if escalation:
@@ -392,13 +397,91 @@ wait "$!"
         self.assertFalse(self.ready.exists())
         self.assertEqual(self.try_lock(), 0)
 
-    def test_test_stages_still_use_graceful_timeout(self):
+    def test_test_stages_allow_graceful_timeout_before_escalating(self):
         self.stub("timeout", """
-[[ "$1" == 420 || "$1" == 1800 ]] || exit 99
+[[ "$1" == -k && "$2" == 25 && ( "$3" == 420 || "$3" == 1800 ) ]] || exit 99
 exec /usr/bin/timeout "$@"
 """)
         self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
         self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
+
+    def test_timeout_kills_unresponsive_wrapper_and_separate_xctest_group(self):
+        self.stub("timeout", """
+[[ "$1" == -k && "$2" == 25 ]] || exit 99
+echo "$$" > test-supervisor.pid
+exec /usr/bin/timeout -k 0.25 0.5 "${@:4}"
+""")
+        self.stub("xcodebuild", """
+trap "" TERM
+echo "$$" > xctest.pid.tmp
+mv xctest.pid.tmp xctest.pid
+exec /bin/sleep 20
+""")
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+trap "" TERM
+set -m
+"$@" &
+wait "$!"
+""")
+        run = self.start_mode("test")
+        self.wait_for_file("xctest.pid")
+        xctest = int((self.root / "xctest.pid").read_text())
+        supervisor = int((self.root / "test-supervisor.pid").read_text())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(supervisor, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("timeout did not force-stop the unresponsive wrapper")
+        os.kill(xctest, 0)
+        self.assertEqual(self.try_lock(), 75)
+        self.assertIn(run.wait(timeout=6), (124, 137))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(xctest, 0)
+        log, = (self.root / "runs").glob("*/logs/*.log")
+        self.assertIn("XCTest process group", log.read_text())
+        self.assertEqual(self.try_lock(), 0)
+
+    def test_lock_retries_when_a_path_form_owner_replaces_the_inode(self):
+        self.stub("lockf", """
+if mkdir first-lock-attempt 2>/dev/null; then
+    touch opened-old-inode
+    /usr/bin/lockf "$@" || exit $?
+    deadline=$((SECONDS + 5))
+    until [[ -e replacement-held ]] || ((SECONDS >= deadline)); do sleep 0.02; done
+    [[ -e replacement-held ]]
+else
+    touch opened-new-inode
+    exec /usr/bin/lockf "$@"
+fi
+""")
+        holder = 'touch "$1"; until [[ -e "$2" ]] || ((SECONDS >= 5)); do sleep 0.02; done'
+        with subprocess.Popen(
+            ["/usr/bin/lockf", "-t", "0", self.lock, "/bin/bash", "-c", holder, "_",
+             self.root / "original-held", self.root / "release-original"]
+        ) as original:
+            self.wait_for_file("original-held")
+            waiting_test = self.start_mode("test", log=UI_PASS)
+            self.wait_for_file("opened-old-inode")
+            (self.root / "release-original").touch()
+            self.assertEqual(original.wait(timeout=5), 0)
+        self.assertFalse(self.lock.exists())
+        with subprocess.Popen(
+            ["/usr/bin/lockf", "-k", "-t", "0", self.lock, "/bin/bash", "-c", holder, "_",
+             self.root / "replacement-held", self.root / "release-replacement"]
+        ) as replacement:
+            try:
+                self.wait_for_file("replacement-held")
+                self.wait_for_file("opened-new-inode")
+                self.assertFalse((self.root / "wrapper-calls").exists())
+            finally:
+                (self.root / "release-replacement").touch()
+        self.assertEqual(waiting_test.wait(timeout=5), 0)
+        self.assertTrue((self.root / "wrapper-calls").exists())
 
     def test_rebuild_replaces_the_previous_sdk_run_file(self):
         self.mock_rebuild()

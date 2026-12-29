@@ -7,7 +7,7 @@
 # Wait for the operator to clear the host before starting tests.
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
-root="$(cd "$(dirname "$0")" && pwd)"; cd "$root" || exit 1
+root="$(cd "$(dirname "$0")" && pwd -P)"; cd "$root" || exit 1
 unset NM_MAC_HOSTED_UNIT NETMONITOR_LIVE_TESTS TEST_RUNNER_NETMONITOR_LIVE_TESTS NETMONITOR_LIVE_SCAN TEST_RUNNER_NETMONITOR_LIVE_SCAN
 products="$root/dd/Build/Products"
 export NM_MAC_UI_APP="$products/Debug/NetMonitor-macOS.app" NM_MAC_WINDOW_GUARD="$root/window-check"
@@ -27,14 +27,14 @@ wait_for_group_exit() {
     done
     return 0
 }
-stop_build_group() {
-    # timeout can exit after its direct child exits, leaving a compiler in the same group.
-    echo "Build process group $1 is still running after the command exited"
+stop_group() {
+    # A supervisor can exit after its direct child exits, leaving other members in the group.
+    echo "$2 process group $1 is still running after the command exited"
     kill -TERM -- "-$1" 2>/dev/null || true
     wait_for_group_exit "$1" 2 && return 0
     kill -KILL -- "-$1" 2>/dev/null || true
     wait_for_group_exit "$1" 2 && return 0
-    echo "BLOCKED: build process group $1 did not exit"
+    echo "BLOCKED: $2 process group $1 did not exit"
     return 76
 }
 locked_child() {
@@ -56,29 +56,54 @@ locked_child() {
         # A trapped signal can interrupt wait before the child has finished.
         kill -0 "$lock_child" 2>/dev/null || break
     done
-    if ((check_build_group)) && kill -0 -- "-$lock_child" 2>/dev/null; then
-        # Even if the build returned success, it did not finish cleanly while its children were still running.
-        if ! stop_build_group "$lock_child" || ((status == 0)); then status=76; fi
+    if [[ -n "$drain_group" ]] && kill -0 -- "-$lock_child" 2>/dev/null; then
+        if ! stop_group "$lock_child" "$drain_group" || ((status == 0)); then status=76; fi
     fi
     lock_child=
     return "$status"
 }
 locked_build_stage() {
-    local check_build_group=1
+    local drain_group=Build
     locked_child timeout -k 15 "$@"
 }
+lock_matches_path() {
+    python3 -I - "$1" <<'PYTHON'
+import os
+import sys
+
+try:
+    held = os.fstat(9)
+    current = os.stat(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(1)
+except OSError:
+    sys.exit(73)
+sys.exit((held.st_dev, held.st_ino) != (current.st_dev, current.st_ino))
+PYTHON
+}
 locked() {
-    local lock_child= lock_signal= lock_status=0 status=0 check_build_group=0
-    exec 9>> /tmp/nm-node-test.lock || return 73
+    local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining
+    local lock_child= lock_signal= lock_status=0 status=0 drain_group=
     trap 'interrupt_locked TERM 143' TERM
     trap 'interrupt_locked INT 130' INT
     trap 'interrupt_locked HUP 129' HUP
     # The window wrapper handles TERM and waits for its children. QUIT uses that same cleanup path.
     trap 'interrupt_locked TERM 131' QUIT
-    locked_child lockf -k -t 7200 9 || status=$?
-    if ((status == 0 && lock_status == 0)); then
-        "$@" || status=$?
-    fi
+    while ((lock_status == 0)); do
+        remaining=$((deadline - SECONDS))
+        ((remaining >= 0)) || { status=75; break; }
+        exec 9>> "$lock_path" || { status=73; break; }
+        locked_child lockf -k -t "$remaining" 9 || { status=$?; break; }
+        lock_matches_path "$lock_path" || status=$?
+        if ((status == 0)); then
+            if ((lock_status == 0)); then "$@" || status=$?; fi
+            break
+        fi
+        ((status == 1)) || break
+        # A path-form lockf owner may have unlinked and replaced the inode while we waited.
+        exec 9>&-
+        status=0
+    done
     exec 9>&-
     trap - TERM INT HUP QUIT
     ((lock_status == 0)) || return "$lock_status"
@@ -150,7 +175,8 @@ except OSError:
 PYTHON
 }
 guarded_run() {
-    local before after guard rc=0 cleanup_rc=0
+    local before after guard rc=0 cleanup_rc=0 test_group
+    local control="$artifacts/$f-control" drain_group="Test supervisor"
     if [[ "$2" == 1 ]]; then
         for guard in source/scripts/mac-ui/{with-unlocked-console.sh,mac-window-preflight.swift}; do
             grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
@@ -162,8 +188,29 @@ guarded_run() {
         return 76
     fi
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
-    locked_child timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh \
-        xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
+    mkdir "$control" && touch "$control/launch" || { echo 'NOT RUN: could not create test launch control'; return 76; }
+    # The wrapper gives its command a separate process group. Register it before xcodebuild can run.
+    locked_child timeout -k 25 "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh \
+        bash -c '
+            control=$1
+            shift
+            read -r pgid <<< "$(ps -p "$$" -o pgid=)"
+            [[ "$pgid" == "$$" ]] || { echo "NOT RUN: XCTest has no dedicated process group"; exit 76; }
+            printf "%s\n" "$$" > "$control/group.tmp" && mv "$control/group.tmp" "$control/group" || exit 76
+            [[ -f "$control/launch" ]] || exit 76
+            exec "$@"
+        ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
+    # Disable any delayed launch before reading the registered group.
+    rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; cleanup_rc=76; }
+    if [[ -f "$control/group" ]]; then
+        read -r test_group < "$control/group" || test_group=
+        if [[ ! "$test_group" =~ ^[1-9][0-9]*$ || "$test_group" == 1 ]]; then
+            echo 'BLOCKED: invalid XCTest process group'
+            cleanup_rc=76
+        elif kill -0 -- "-$test_group" 2>/dev/null; then
+            if ! stop_group "$test_group" XCTest || ((rc == 0)); then cleanup_rc=76; fi
+        fi
+    fi
     close_own || cleanup_rc=$?
     after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
     if [[ "$before" != "$after" ]]; then
@@ -215,7 +262,7 @@ guard_verdict() {
     case "$1" in
         78) echo 'NOT COUNTED' ;;
         64|73|74|75|76|77|79) echo 'BLOCKED' ;;
-        124|129|130|131|143) echo 'STOPPED' ;;
+        124|129|130|131|137|143) echo 'STOPPED' ;;
         *) return 1 ;;
     esac
 }
