@@ -27,7 +27,9 @@ struct TargetCheckOutcome: Equatable {
     /// Up (or unchecked) before, down now.
     let wentDown: Bool
     /// Down before, up now.
-    let cameUp: Bool
+    var cameUp: Bool
+    /// Where the Mac was when the check started (#628).
+    var token: JoinToken?
 }
 
 // MARK: - MonitoringSession
@@ -50,6 +52,8 @@ final class MonitoringSession {
     /// Asked before a check is recorded: the address the target's device has moved to, when the
     /// checked one is no longer its. That check is dropped and the target moved there (#450).
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
+    /// Where the Mac is now, read as each check starts (#628).
+    var joinToken: (@MainActor () -> JoinToken?)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
     var onMonitoringStopped: (@MainActor () -> Void)?
 
@@ -280,11 +284,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
+            let token = joinToken?()
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target)
+            updateMeasurement(measurement, for: target, token: token)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -326,7 +331,7 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget) {
+    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
@@ -346,7 +351,8 @@ final class MonitoringSession {
             isReachable: measurement.isReachable,
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
-            cameUp: measurement.isReachable && wasDown
+            cameUp: measurement.isReachable && wasDown,
+            token: token
         ))
 
         // Maintain rolling latency history for live sparklines
