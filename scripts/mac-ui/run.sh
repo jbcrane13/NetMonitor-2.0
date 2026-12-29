@@ -104,6 +104,10 @@ test)
     exit "$batch_rc" ;;
 unit)
     [[ $# == 1 ]] || { echo 'Usage: run.sh unit' >&2; exit 64; }
+    for guard in source/scripts/mac-ui/{with-unlocked-console.sh,mac-window-preflight.swift}; do
+        grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
+            { echo 'NOT RUN: prepared source predates the hosted-unit window guard'; exit 75; }
+    done
     mkdir -p logs results || exit 1
     isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
     for try in 1 2; do
