@@ -409,7 +409,7 @@ exec /usr/bin/timeout "$@"
         self.stub("timeout", """
 [[ "$1" == -k && "$2" == 25 ]] || exit 99
 echo "$$" > test-supervisor.pid
-exec /usr/bin/timeout -k 0.25 0.5 "${@:4}"
+exec /usr/bin/timeout -k 0.25 2 "${@:4}"
 """)
         self.stub("xcodebuild", """
 trap "" TERM
@@ -445,6 +445,52 @@ wait "$!"
         log, = (self.root / "runs").glob("*/logs/*.log")
         self.assertIn("XCTest process group", log.read_text())
         self.assertEqual(self.try_lock(), 0)
+
+    def test_unclean_xctest_group_blocks_later_builds_and_tests(self):
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        normal_wrapper = wrapper.read_text()
+        wrapper.write_text("""
+printf '900009\n' > "$5/group"
+exit 0
+""")
+        mocks = self.root / "stuck-group.sh"
+        mocks.write_text("""
+kill() {
+    if [[ "${@: -1}" != -900009 ]]; then builtin kill "$@"; return; fi
+    case "$1" in
+        -0) return 0 ;;
+        *) printf '%s\n' "$*" >> group-signals; return 1 ;;
+    esac
+}
+sleep() { SECONDS=$((SECONDS + 1)); }
+""")
+        self.stub("mkdir", """
+if [[ "$1" == "$MOCK_FIXTURE_LOCK.blocked" ]]; then
+    /usr/bin/lockf -k -t 0 "$MOCK_FIXTURE_LOCK" /usr/bin/true
+    [[ $? == 75 ]] || exit 99
+    touch marker-written-under-lock
+fi
+exec /bin/mkdir "$@"
+""")
+        failed = self.run_mode("test", BASH_ENV=str(mocks), MOCK_FIXTURE_LOCK=str(self.lock))
+        marker = Path(f"{self.lock}.blocked")
+        self.assertEqual(failed.returncode, 76, failed.stdout)
+        self.assertEqual((self.root / "group-signals").read_text().splitlines(), ["-TERM -- -900009", "-KILL -- -900009"])
+        self.assertTrue(marker.is_dir())
+        self.assertTrue((self.root / "marker-written-under-lock").exists())
+        self.assertEqual(self.try_lock(), 0)
+
+        wrapper.write_text(normal_wrapper)
+        for mode in ("build", "test", "unit"):
+            with self.subTest(mode=mode):
+                refused = self.run_mode(mode)
+                self.assertEqual(refused.returncode, 76, refused.stdout)
+                self.assertFalse((self.root / "wrapper-calls").exists())
+                self.assertTrue(marker.is_dir())
+
+        # Simulate an operator verifying the fixture is gone and clearing the block.
+        subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", marker], check=True)
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
 
     def test_lock_retries_when_a_path_form_owner_replaces_the_inode(self):
         self.stub("lockf", """

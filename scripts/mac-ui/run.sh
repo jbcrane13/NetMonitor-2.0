@@ -5,6 +5,9 @@
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
 # Wait for the operator to clear the host before starting tests.
+# If cleanup fails, this runner refuses further builds and tests on this host. After verifying the leftover
+# processes are gone, clear the marker under the shared lock:
+#   lockf -k /tmp/nm-node-test.lock rmdir /tmp/nm-node-test.lock.blocked
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
 root="$(cd "$(dirname "$0")" && pwd -P)"; cd "$root" || exit 1
@@ -27,6 +30,13 @@ wait_for_group_exit() {
     done
     return 0
 }
+block_host() {
+    if mkdir "$host_blocked" 2>/dev/null || [[ -d "$host_blocked" ]]; then
+        echo "BLOCKED: host cleanup required before more runs ($host_blocked)"
+    else
+        echo "BLOCKED: could not create host block marker ($host_blocked)" >&2
+    fi
+}
 stop_group() {
     # A supervisor can exit after its direct child exits, leaving other members in the group.
     echo "$2 process group $1 is still running after the command exited"
@@ -35,6 +45,7 @@ stop_group() {
     kill -KILL -- "-$1" 2>/dev/null || true
     wait_for_group_exit "$1" 2 && return 0
     echo "BLOCKED: $2 process group $1 did not exit"
+    block_host
     return 76
 }
 locked_child() {
@@ -83,7 +94,7 @@ PYTHON
 }
 locked() {
     local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining
-    local lock_child= lock_signal= lock_status=0 status=0 drain_group=
+    local host_blocked="$lock_path.blocked" lock_child= lock_signal= lock_status=0 status=0 drain_group=
     trap 'interrupt_locked TERM 143' TERM
     trap 'interrupt_locked INT 130' INT
     trap 'interrupt_locked HUP 129' HUP
@@ -96,7 +107,12 @@ locked() {
         locked_child lockf -k -t "$remaining" 9 || { status=$?; break; }
         lock_matches_path "$lock_path" || status=$?
         if ((status == 0)); then
-            if ((lock_status == 0)); then "$@" || status=$?; fi
+            if [[ -e "$host_blocked" || -L "$host_blocked" ]]; then
+                echo "BLOCKED: host cleanup required before more runs ($host_blocked)"
+                status=76
+            elif ((lock_status == 0)); then
+                "$@" || status=$?
+            fi
             break
         fi
         ((status == 1)) || break
@@ -142,6 +158,7 @@ close_own() {
             fi
             if ! wait_for_app_exit "$p" "$identity" 2; then
                 echo "BLOCKED: cleanup could not stop the test app ($p)"
+                block_host
                 status=76
                 continue
             fi
@@ -201,11 +218,12 @@ guarded_run() {
             exec "$@"
         ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
-    rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; cleanup_rc=76; }
+    rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
     if [[ -f "$control/group" ]]; then
         read -r test_group < "$control/group" || test_group=
         if [[ ! "$test_group" =~ ^[1-9][0-9]*$ || "$test_group" == 1 ]]; then
             echo 'BLOCKED: invalid XCTest process group'
+            block_host
             cleanup_rc=76
         elif kill -0 -- "-$test_group" 2>/dev/null; then
             if ! stop_group "$test_group" XCTest || ((rc == 0)); then cleanup_rc=76; fi

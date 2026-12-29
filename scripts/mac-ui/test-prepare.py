@@ -10,7 +10,7 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 class PrepareTests(unittest.TestCase):
-    def test_concurrent_preparations_cannot_claim_the_same_folder(self):
+    def test_capture_floor_and_concurrent_folder_reservation(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             bin_dir = root / "bin"
@@ -29,10 +29,16 @@ class PrepareTests(unittest.TestCase):
             stubs = {
                 "git": '''
 case "$3" in
-    rev-parse) echo deadbeef ;;
+    rev-parse)
+        if [[ "$4" == --verify ]]; then echo "${5%%^*}"; else echo mock-repo; fi ;;
     branch) echo origin/main ;;
-    merge-base) [[ "$4" == --is-ancestor && "$5" == c15aa8132bb5a539802d55c0638a5270b3148738 &&
-                   "${FIXTURE_OLD_SOURCE:-0}" == 0 ]] ;;
+    merge-base)
+        [[ "$4" == --is-ancestor ]] || exit 99
+        case "$5" in
+            c15aa8132bb5a539802d55c0638a5270b3148738) [[ "$6" != 00deadbeef ]] ;;
+            7b5b53bca161786d7130a9b38cbe29376f471f87) [[ "$6" == deadbeef ]] ;;
+            *) exit 99 ;;
+        esac ;;
     archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml ;;
     fetch) ;;
     *) exit 99 ;;
@@ -73,13 +79,18 @@ fi
                 "FIXTURE_REMOTE": str(remote_home),
             }
             command = ["/bin/bash", SCRIPTS / "prepare.sh", "deadbeef", "same-name"]
-            old = subprocess.run(
-                command, env={**env, "FIXTURE_OLD_SOURCE": "1"}, capture_output=True, timeout=10
-            )
-            self.assertEqual(old.returncode, 65, old.stderr)
-            self.assertIn(b"does not contain the notification guard fix", old.stderr)
-            self.assertFalse((remote_home / "Builds").exists())
-            self.assertFalse((local_home / "Builds").exists())
+            for source, reason in (
+                ("00deadbeef", b"does not contain the notification guard fix"),
+                ("c15aa8132bb5a539802d55c0638a5270b3148738", b"does not contain the window-only capture fix"),
+            ):
+                with self.subTest(source=source):
+                    refused = subprocess.run(
+                        [*command[:2], source, command[3]], env=env, capture_output=True, timeout=10
+                    )
+                    self.assertEqual(refused.returncode, 65, refused.stderr)
+                    self.assertIn(reason, refused.stderr)
+                    self.assertFalse((remote_home / "Builds").exists())
+                    self.assertFalse((local_home / "Builds").exists())
             with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
                 with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as second:
                     outputs = [process.communicate(timeout=10)[0] for process in (first, second)]

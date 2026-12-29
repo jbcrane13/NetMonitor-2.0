@@ -16,6 +16,8 @@ full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
 # The archived guard must recognize notifications before it can count a result.
 git -C "$repo" merge-base --is-ancestor c15aa8132bb5a539802d55c0638a5270b3148738 "$full" ||
     { echo "REFUSED: $full does not contain the notification guard fix c15aa813" >&2; exit 65; }
+git -C "$repo" merge-base --is-ancestor 7b5b53bca161786d7130a9b38cbe29376f471f87 "$full" ||
+    { echo "REFUSED: $full does not contain the window-only capture fix 7b5b53bc" >&2; exit 65; }
 mkdir -p "$HOME/Builds/NetMonitor"
 tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
