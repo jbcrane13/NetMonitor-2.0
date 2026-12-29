@@ -265,6 +265,7 @@ PYTHON
 }
 guarded_run() {
     local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
+    local test_exit= test_exited=0
     local open_pending=0 test_app_pending=0 runner_pending=0 open_existing= test_existing=
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
@@ -311,7 +312,11 @@ guarded_run() {
             present="$(list_test_apps)" &&
                 printf "%s\n" "$present" > "$control/test-requested" || exit 76
             unset -f list_test_apps
-            exec "$@"
+            status=0
+            "$@" || status=$?
+            printf "%s\n" "$status" > "$control/test-exit.tmp" &&
+                mv "$control/test-exit.tmp" "$control/test-exit" || exit 76
+            exit "$status"
         ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
@@ -345,8 +350,16 @@ guarded_run() {
             fi
         fi
     fi
-    # Require both test output and a terminal XCTest status before treating its launches as settled.
-    if ((lock_status == 0 && cleanup_rc == 0 && (rc == 0 || rc == 65 || rc == 78))) &&
+    # A startup failure can exit normally without ever creating an app or runner.
+    # The launcher records xcodebuild's own exit before the window wrapper can change it.
+    if [[ -f "$control/test-exit" ]] && read -r test_exit < "$control/test-exit" &&
+        [[ "$test_exit" =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
+        ((test_exit < 128 && test_exit != 124 && lock_status == 0 && (rc == test_exit || rc == 78))) &&
+        ! LC_ALL=C grep -aqF 'STOPPED: the command was running' "$artifacts/logs/$f.log"; then
+        test_exited=1
+    fi
+    # A completed suite can skip the bounded poll, but still gets a fresh cleanup scan.
+    if ((test_exited && cleanup_rc == 0)) &&
         LC_ALL=C grep -aqE '^\*\* TEST (SUCCEEDED|FAILED) \*\*' "$artifacts/logs/$f.log"; then
         local test_summary='Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds'
         if [[ "$2" == 0 ]]; then test_summary="^Test Case '-\[.+\]' (passed|failed) \("; fi
@@ -363,6 +376,10 @@ guarded_run() {
         ((SECONDS < settle_until)) || break
         sleep 0.2
     done
+    if ((test_exited && cleanup_rc == 0)); then
+        test_app_pending=0
+        runner_pending=0
+    fi
     if ((open_pending || test_app_pending || runner_pending)); then
         local unresolved=()
         if ((open_pending)); then unresolved+=("wrapper app"); fi

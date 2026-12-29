@@ -400,6 +400,34 @@ if [[ -n "$MOCK_LOG" ]]; then
 fi
 """ + self.interrupt_after_launch_request())
 
+    def test_normal_prelaunch_failure_polls_and_releases_the_lock(self):
+        self.mock_xctest_launcher()
+        self.stub("pgrep", """
+if [[ -e launch-submitted ]]; then echo poll >> launch-polls; fi
+exit 1
+""")
+        self.stub("xcodebuild", """
+[[ -f "$MOCK_LAUNCH_RECEIPT" ]] || exit 99
+touch launch-submitted
+echo 'Fixture test bundle missing'
+exit 65
+""")
+        mocks = self.root / "fast-poll.sh"
+        mocks.write_text("sleep() { SECONDS=$((SECONDS + 1)); }\n")
+        for mode in ("test", "unit"):
+            with self.subTest(mode=mode):
+                for name in ("launch-submitted", "launch-polls"):
+                    (self.root / name).unlink(missing_ok=True)
+                result = self.run_mode(mode, BASH_ENV=str(mocks))
+                self.assertEqual(result.returncode, 65, result.stdout)
+                run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                log, = (run / "logs").iterdir()
+                self.assertIn("Fixture test bundle missing", log.read_text())
+                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
+                self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                self.assertEqual(self.try_lock(), 0)
+
     def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
         self.mock_xctest_launcher()
         result = self.run_mode("unit", f"{UNIT_PASS}\n** TEST SUCCEEDED **")
@@ -705,7 +733,7 @@ wait "$!"
             self.assertTrue(marker.is_dir())
         finally:
             try:
-                os.killpg(xctest, signal.SIGKILL)
+                os.killpg(os.getpgid(xctest), signal.SIGKILL)
             except ProcessLookupError:
                 pass
         run_dir, = (self.root / "runs").iterdir()
