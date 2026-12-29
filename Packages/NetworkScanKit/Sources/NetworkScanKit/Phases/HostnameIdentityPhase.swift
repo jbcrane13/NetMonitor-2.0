@@ -4,7 +4,7 @@ import Foundation
 /// named `unifi-pro-max-16-switch` becomes Ubiquiti, "UniFi Pro Max 16 Switch".
 ///
 /// A device can carry a Bonjour name, a UPnP name and a DNS name. The accumulator keeps the
-/// first name it hears, so a Bonjour name like `12A9007389F1@Living room` hides a DNS name
+/// first name it hears, so a Bonjour name like `02A1B2C3D4E5@Living room` hides a DNS name
 /// like `u7-pro.lan`. The phase reads the hostname, then the UPnP name, then, when neither
 /// identifies the device, asks `lookUpName` for its DNS name.
 ///

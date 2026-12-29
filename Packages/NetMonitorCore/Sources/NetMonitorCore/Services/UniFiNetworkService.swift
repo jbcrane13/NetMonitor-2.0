@@ -4,7 +4,7 @@ import Foundation
 /// client connected to the network.
 public struct UniFiInventoryEntry: Equatable, Sendable {
     public let ipAddress: String
-    /// The name UniFi shows, without the MAC tail it appends ("Meross Smart Bulb 1f:57" →
+    /// The name UniFi shows, without the MAC tail it appends ("Meross Smart Bulb b2:c3" →
     /// "Meross Smart Bulb"). Nil when the name was only a MAC.
     public let name: String?
     /// The product model, for UniFi devices only ("USW Pro Max 16 PoE", "U7 Pro").
@@ -123,7 +123,7 @@ public struct UniFiNetworkService: UniFiNetworkServiceProtocol {
         return fromDevices + fromClients
     }
 
-    /// Drops the "1f:57" MAC tail UniFi adds to generated names, and names that are only a MAC.
+    /// Drops the "b2:c3" MAC tail UniFi adds to generated names, and names that are only a MAC.
     static func cleanName(_ name: String?) -> String? {
         guard var name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return nil }
         if let range = name.range(of: #"\s+[0-9a-fA-F]{2}:[0-9a-fA-F]{2}$"#, options: .regularExpression) {

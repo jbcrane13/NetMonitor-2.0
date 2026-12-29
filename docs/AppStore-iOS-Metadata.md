@@ -115,7 +115,7 @@ Professional network diagnostics in your pocket. 10 tools, WiFi heatmapping, vis
 
 - Format: PNG
 - Dimensions: 1320 × 2868 px (iPhone 6.7" — iPhone 16 Pro Max)
-- Location: `docs/AppStore Images/`
+- Location: `docs/AppStore Images/` (only some of the ten are kept there)
 
 ---
 

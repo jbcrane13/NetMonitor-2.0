@@ -126,7 +126,7 @@ struct IdentityPrecedenceMergeTests {
     func staleRowIsFilledFromItsName() throws {
         let (container, context, coordinator) = try makeCoordinator()
         _ = container
-        context.insert(LocalDevice(ipAddress: "192.168.2.108", macAddress: "", hostname: "wiz_fcd4aa.lan", status: .offline))
+        context.insert(LocalDevice(ipAddress: "192.168.2.108", macAddress: "", hostname: "wiz_a1b2c3.lan", status: .offline))
         context.insert(LocalDevice(ipAddress: "192.168.2.2", macAddress: "", hostname: "unifi-pro-max-16-switch.lan", status: .offline))
         // An unranked maker from an older build, and a MAC-prefix maker: neither is replaced.
         let legacy = LocalDevice(ipAddress: "192.168.2.154", macAddress: "", hostname: "samsung-microwave.lan", status: .offline)
