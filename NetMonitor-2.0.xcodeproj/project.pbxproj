@@ -672,6 +672,7 @@
 		DB72C0F71A811980D48A2B55 /* DeviceGroupReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAF7A364EF2D99820E45C3BC /* DeviceGroupReviewTests.swift */; };
 		DBF706693023362544495469 /* CompanionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30C2EB59EAE07282EC6C58EF /* CompanionService.swift */; };
 		DC249EFDFF959929A1A975D1 /* NoShortcutsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 605031445C3B645F98E5D869 /* NoShortcutsProvider.swift */; };
+		DCEF21467251F8B0C9551B7C /* MonitoringMovedWhileDownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72209554318BA9A0F8B0B943 /* MonitoringMovedWhileDownTests.swift */; };
 		DD662EDF2E1C33972E6BCC58 /* AcknowledgementsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E678FCAC5AC181A1C62585D /* AcknowledgementsView.swift */; };
 		DD9702E4A201DEC52A645FE6 /* UptimeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 926AB2C0DCBFD54EFD5480B8 /* UptimeViewModel.swift */; };
 		DDB9CB792F522B464C563C42 /* BackgroundTaskService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF59316A7FACA0F164BBDD46 /* BackgroundTaskService.swift */; };
@@ -1176,6 +1177,7 @@
 		70771A36E2D8C3A8C4690FD2 /* BonjourBrowserToolUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourBrowserToolUITests.swift; sourceTree = "<group>"; };
 		7131A027D282A33038C63F8A /* MacModelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacModelUITests.swift; sourceTree = "<group>"; };
 		71D98F5D26A99B862E6F6E0B /* HostedWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedWindow.swift; sourceTree = "<group>"; };
+		72209554318BA9A0F8B0B943 /* MonitoringMovedWhileDownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitoringMovedWhileDownTests.swift; sourceTree = "<group>"; };
 		73097F8F710C2A27FD573CC4 /* BonjourDiscoveryServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourDiscoveryServiceTests.swift; sourceTree = "<group>"; };
 		736117C31AEAA6A6722541A3 /* ScanRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanRecovery.swift; sourceTree = "<group>"; };
 		73B245EBBD812A14EEC14EB5 /* DevicesPageFetchFailureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesPageFetchFailureTests.swift; sourceTree = "<group>"; };
@@ -2750,6 +2752,7 @@
 				924B23AC42D421DFB39C1155 /* MacSpeedTestHistoryTests.swift */,
 				44AADB70157B20E77264BBC0 /* MacThemeContrastTests.swift */,
 				77227A0A26D9811D50A24DBC /* MeasurementMainThreadTests.swift */,
+				72209554318BA9A0F8B0B943 /* MonitoringMovedWhileDownTests.swift */,
 				46243D19F39198B48EDB4240 /* MonitoringSessionExtendedTests.swift */,
 				85EADE9676FF124E9D257FBC /* MonitoringSessionSaveErrorTests.swift */,
 				6BBFE7CC50A46396D181EF17 /* MonitoringSessionTests.swift */,
@@ -3794,6 +3797,7 @@
 				9A3A2E61B0BDF6934A1C007C /* MockCommandRunner.swift in Sources */,
 				68E4127FE0A2601831C17E32 /* MockInsightService.swift in Sources */,
 				3F829B2262F2CC4A2BC72D14 /* MockURLProtocol.swift in Sources */,
+				DCEF21467251F8B0C9551B7C /* MonitoringMovedWhileDownTests.swift in Sources */,
 				0F7C5332AD20C1698CEA471F /* MonitoringSessionExtendedTests.swift in Sources */,
 				70B6BCE0269CC96E02CC719D /* MonitoringSessionSaveErrorTests.swift in Sources */,
 				7844CF3AB567BCBF79545A01 /* MonitoringSessionTests.swift in Sources */,
