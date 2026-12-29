@@ -43,6 +43,7 @@ struct DeviceDetailStoreReadTests {
         try store.add(owner)
         let viewModel = try await labelReview(device, in: store)
         #expect(viewModel.macOutcome == .belongsTo(.saved(owner.id)))
+        viewModel.values.model = "NW-AC1200" // Something the owner doesn't have, so a save would show.
 
         try store.breakIt()
         viewModel.saveToOwner()
@@ -189,6 +190,8 @@ struct DeviceDetailStoreReadTests {
             row.deviceType = .storage
             try store.add(row)
         }
+        // Only the field's binding may save what is typed.
+        store.context.autosaveEnabled = false
         let typedInto = secondInterface ? member : primary
         let before = secondInterface ? "Member" : "Main"
 
@@ -215,7 +218,7 @@ struct DeviceDetailStoreReadTests {
         text.becomeFirstResponder()
         text.selectedRange = NSRange(location: text.text.utf16.count, length: 0)
         text.insertText("!")
-        await waitUntil({ (try? store.saved(typedInto).notes) == before + "!" }, timeout: stallTolerance)
+        // Read at once, with no await: no other task can have saved it in between.
         #expect(try store.saved(typedInto).notes == before + "!")
         #expect(hosting.presentedViewController == nil)
 
