@@ -281,6 +281,17 @@ final class MapFixtureDevicesUITests: IOSUITestCase {
 
     override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
 
+    /// Its own check, so that this test can't scan even without the base class's default and guard.
+    override func validateLaunchEnvironment() throws {
+        guard app.launchEnvironment["UITEST_FAKE_DEVICES"] == "1" else {
+            throw MissingFixtureDevices()
+        }
+    }
+
+    private struct MissingFixtureDevices: Error, CustomStringConvertible {
+        var description: String { "The default fixture devices are missing. Refusing to launch the app." }
+    }
+
     func testTheMapListsTheFixtureDevicesByDefault() {
         requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
         for index in 0 ..< 5 {
