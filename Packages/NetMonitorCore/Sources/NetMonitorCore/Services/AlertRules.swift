@@ -274,10 +274,6 @@ public struct AlertRuleEvaluator: Sendable {
     /// away, no target recovery will come, so the scan's recovery ends them then.
     private var heldRecoveries: Set<RuleDevice> = []
 
-    /// Online rules a scan alerted for while a target was failing (#1059). That target's next check
-    /// ends the same outage, so its recovery doesn't alert for them again.
-    private var scanRecoveries: Set<TargetTimed> = []
-
     /// Offline rules that already alerted for a device's current outage, by rule and device. A
     /// device's outage alerts once, whichever of a scan or a target reported it first, until the
     /// device comes back (#574 review: a scan alert, then monitoring starts).
@@ -331,9 +327,7 @@ public struct AlertRuleEvaluator: Sendable {
             }
         }
         var matches: [Match] = []
-        let checked = Set(events.compactMap(\.subject.monitoredTargetID))
-        var recovered = Set(scanRecoveries.filter { checked.contains($0.target) }.map { RuleDevice(rule: $0.rule, device: $0.device) })
-        scanRecoveries = scanRecoveries.filter { !checked.contains($0.target) }
+        var recovered = Set<RuleDevice>()
         for event in events {
             if event.kind == .cameOnline {
                 // The first sign the device is back ends its outage (#576): the target's recovery, or
@@ -355,7 +349,6 @@ public struct AlertRuleEvaluator: Sendable {
                 }
                 if shouldFire(rule, for: event, now: now), isFirstAlertOfOutage(rule, event) {
                     matches.append(Match(rule: rule, event: event))
-                    recordScanRecovery(rule, event)
                 }
             }
         }
@@ -367,7 +360,6 @@ public struct AlertRuleEvaluator: Sendable {
     public mutating func retainTargets(_ active: Set<UUID>) {
         targetTimed = targetTimed.filter { active.contains($0.target) }
         failingTargets = failingTargets.filter(active.contains)
-        scanRecoveries = scanRecoveries.filter { active.contains($0.target) }
         conditionSince = conditionSince.filter { $0.key.target.map(active.contains) ?? true }
         firedEpisodes = firedEpisodes.filter { $0.target.map(active.contains) ?? true }
         aboveThreshold = aboveThreshold.filter { $0.target.map(active.contains) ?? true }
@@ -381,7 +373,6 @@ public struct AlertRuleEvaluator: Sendable {
         firedEpisodes = firedEpisodes.filter { $0.target == nil }
         targetTimed = []
         failingTargets = []
-        scanRecoveries = []
         releaseHeldRecoveries()
     }
 
@@ -411,7 +402,6 @@ public struct AlertRuleEvaluator: Sendable {
             alertedOutages = alertedOutages.filter { !changed.contains($0.key.rule) }
             heldRecoveries = heldRecoveries.filter { !changed.contains($0.rule) }
             targetTimed = targetTimed.filter { !changed.contains($0.rule) }
-            scanRecoveries = scanRecoveries.filter { !changed.contains($0.rule) }
         }
         definitions = current
     }
@@ -424,11 +414,6 @@ public struct AlertRuleEvaluator: Sendable {
         alertedOutages[RuleDevice(rule: rule.id, device: device)] = identities
         heldRecoveries.remove(RuleDevice(rule: rule.id, device: device))
         return true
-    }
-
-    private mutating func recordScanRecovery(_ rule: AlertRule, _ event: AlertRuleEvent) {
-        guard event.kind == .cameOnline, event.subject.monitoredTargetID == nil, let device = event.subject.deviceKey else { return }
-        scanRecoveries.formUnion(failingTargets.map { TargetTimed(rule: rule.id, device: device, target: $0) })
     }
 
     /// A scan's offline, still-offline or online report about a device a target covers for `rule`:

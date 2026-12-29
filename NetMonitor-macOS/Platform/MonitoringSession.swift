@@ -39,8 +39,8 @@ final class MonitoringSession {
     private(set) var isMonitoring: Bool = false
     private(set) var startTime: Date?
     private(set) var latestResults: [UUID: TargetMeasurement] = [:]
-    /// Targets whose last check in this run failed, with `pathChanges` then. A move drops the result but not
-    /// this: the outage goes on at the new address, unless the network has changed since.
+    /// Targets whose last check in this run failed, with `pathChanges` when it started. A move drops the result
+    /// but not this: the outage goes on at the new address, unless the network has changed since.
     private var failedChecks: [UUID: UInt64] = [:]
     /// Counts network changes and wakes (#628).
     var pathChanges = NetworkJoinClock.shared.generation
@@ -286,11 +286,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
+            let path = pathChanges.value
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target)
+            updateMeasurement(measurement, for: target, startedOn: path)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -332,7 +333,7 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget) {
+    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, startedOn path: UInt64) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
@@ -340,8 +341,7 @@ final class MonitoringSession {
             return
         }
         let previous = latestResults[target.id]
-        let path = pathChanges.value
-        let wasDown = previous.map { !$0.isReachable } ?? (failedChecks[target.id] == path)
+        let wasDown = previous.map { !$0.isReachable } ?? (failedChecks[target.id] == pathChanges.value)
         failedChecks[target.id] = measurement.isReachable ? nil : path
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
