@@ -9,8 +9,7 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
     /// The Map lists the fixture's devices only on their own network (#1056).
     override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
 
-    /// Long enough to see a scan run.
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SCAN_HOLD_SECONDS": "3"] }
+    override var additionalLaunchEnvironment: [String: String] { Self.datedScans }
 
     // MARK: - Helpers
 

@@ -57,8 +57,9 @@ final class ComponentsUITests: IOSUITestCase {
     func testEmptyStateOnNetworkMapShowsContent() throws {
         app.tabBars.buttons["Map"].tap()
         // The fixture's devices are on the fixture's network, which this class doesn't select, so the
-        // Map lists none and says so.
-        requireExists(app.staticTexts["No Nodes Active"], timeout: 20, message: "The Map should say it has no devices")
+        // Map lists none and says so. It says that before its own scan too, so wait until that is over.
+        XCTAssertTrue(waitForMapToSettle(), "The Map should stay empty once its own scan is over")
+        XCTAssertTrue(app.staticTexts["No Nodes Active"].exists, "The Map should say it has no devices")
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
         XCTAssertFalse(rows.firstMatch.exists, "The Map should list no device")
     }

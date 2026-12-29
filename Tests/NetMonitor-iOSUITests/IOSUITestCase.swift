@@ -347,16 +347,36 @@ extension IOSUITestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 8), "The page should show the device's address", file: file, line: line)
     }
 
-    /// Taps the Map's Scan button, sees that scan run and end, and finds the devices still listed. The
-    /// class has to hold scans long enough to see (`UITEST_SCAN_HOLD_SECONDS`).
+    /// For `scanFromTheMap()`: each scan runs long enough to see, and is saved with a time 10 minutes
+    /// after the one before.
+    static var datedScans: [String: String] { ["UITEST_SCAN_HOLD_SECONDS": "3", "UITEST_SCAN_CLOCK": "1"] }
+
+    /// Taps the Map's Scan button, sees that scan run and end, and finds its result: uitest-device-0's
+    /// Last Seen has moved on. The Map's own scan already listed the devices, so their rows alone don't
+    /// show that this one finished. The class has to launch with `datedScans`.
     func scanFromTheMap(file: StaticString = #filePath, line: UInt = #line) {
+        let before = fixtureDeviceLastSeen(file: file, line: line)
         let row = openMapWithFixtureDevices(file: file, line: line)
         let spinner = app.activityIndicators.firstMatch
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 10), "The Map's own scan should end", file: file, line: line)
         app.buttons["networkMap_button_scan"].tap()
         XCTAssertTrue(spinner.waitForExistence(timeout: Self.scanStartTimeout), "The tapped scan should run", file: file, line: line)
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 20), "The tapped scan should end", file: file, line: line)
+        let after = fixtureDeviceLastSeen(file: file, line: line)
+        XCTAssertNotEqual(after, before, "The tapped scan should have saved uitest-device-0 again", file: file, line: line)
         XCTAssertTrue(row.exists, "The Map should list uitest-device-0 after the scan", file: file, line: line)
+    }
+
+    /// Reads Last Seen on uitest-device-0's page and goes back to the Map.
+    private func fixtureDeviceLastSeen(file: StaticString, line: UInt) -> String {
+        openFixtureDevice(file: file, line: line)
+        let value = app.staticTexts.matching(identifier: "deviceDetail_row_lastSeen")
+            .matching(NSPredicate(format: "label != 'Last Seen'")).firstMatch
+        XCTAssertTrue(value.waitForExistence(timeout: 5), "The page should say when the device was last seen", file: file, line: line)
+        let text = value.label
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(waitForDisappearance(app.byID("screen_deviceDetail"), timeout: 5), "Back should show the Map", file: file, line: line)
+        return text
     }
 
     /// Sends the Wake tool's packet to this Mac only. Throws before Send unless the address field reads
@@ -419,7 +439,7 @@ extension IOSUITestCase {
     /// With the fake-devices fixture on the detected network, the Map lists nothing and says so
     /// whenever no scan runs. That includes the gateway check before its own scan (about 9 s when
     /// the router ignores pings), which a single sighting can't tell from the end of that scan.
-    private func waitForMapToSettle() -> Bool {
+    func waitForMapToSettle() -> Bool {
         let empty = app.byID("networkMap_label_empty")
         // One gateway check, the scan's hold (12 s) and the settle time, with room to spare.
         let deadline = Date().addingTimeInterval(Self.scanStartTimeout * 2 + 12)
