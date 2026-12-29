@@ -65,6 +65,25 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         )
     }
 
+    /// With a survey open, every item of the "…" menu can be tapped at once, and Open Survey
+    /// opens a survey over it (#1050).
+    func testSurveyOpensThroughTheToolbarMenu() {
+        openSeededHeatmapSurvey()
+        requireExists(ui("heatmap_menu_more"), message: "A survey is open").tap()
+        let items = ["importNew", "openSurveyMenu", "save", "shortcutSetup"].map { app.buttons["heatmap_button_\($0)"] }
+        for item in items {
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(item) should be tappable")
+        }
+        captureScreenshot(named: "Heatmap_ToolbarMenu")
+
+        items[1].tap()
+        let survey = app.staticTexts["UITest Weak Corner"].firstMatch
+        requireExists(survey, timeout: 8, message: "Open Survey should list the saved survey").tap()
+        XCTAssertTrue(waitForDisappearance(ui("screen_heatmapProjects"), timeout: 5), "The list should close")
+        requireExists(ui("heatmap_menu_more"), message: "The survey should be open")
+    }
+
     // MARK: - Sidebar Sheet
 
     func testSidebarSheetOpens() throws {
