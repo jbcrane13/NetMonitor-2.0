@@ -18,6 +18,10 @@ import XCTest
 ///   - Network-tolerant — accepts results OR meaningful error states
 @MainActor
 final class FunctionalSmokeTests: IOSUITestCase {
+    /// The Map lists the fixture's devices only on their own network (#1056).
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    override var additionalLaunchEnvironment: [String: String] { Self.datedScans }
 
     /// Shorthand for `app.descendants(matching: .any)[identifier]`.
     /// Resolves an identifier to one element. `firstMatch` is deliberate: on iOS 26 a Liquid Glass
@@ -91,13 +95,7 @@ final class FunctionalSmokeTests: IOSUITestCase {
 
         captureScreenshot(named: "02_Dashboard_LocalDevices")
 
-        // Functional check: devices card shows either device rows or searching state
-        let hasDeviceContent = screenContainsText("192.168")
-            || screenContainsText("10.0.")
-            || screenContainsText("172.")
-            || screenContainsText("SEARCHING")
-            || screenContainsText("total")
-        XCTAssertTrue(hasDeviceContent, "Devices card should show device IPs or searching state")
+        XCTAssertTrue(screenContainsText("· 5 total"), "Devices card should count the fixture's five devices")
     }
 
     func test03_DashboardSettingsNavigation() {
@@ -117,9 +115,7 @@ final class FunctionalSmokeTests: IOSUITestCase {
     // MARK: - Network Map
 
     func test04_NetworkMapShowsDevices() {
-        app.tabBars.buttons["Map"].tap()
-        let mapScreen = ui("screen_networkMap")
-        requireExists(mapScreen, timeout: 8, message: "Network Map screen should appear")
+        openMapWithFixtureDevices()
 
         // Verify network summary renders
         let summary = ui("networkMap_label_summary")
@@ -127,34 +123,12 @@ final class FunctionalSmokeTests: IOSUITestCase {
 
         captureScreenshot(named: "04_NetworkMap_Overview")
 
-        // Functional check: summary shows gateway info or network name
-        let summaryHasContent = screenContainsText("Gateway")
-            || screenContainsText("192.168")
-            || screenContainsText("10.0.")
-            || screenContainsText("SIGNAL GRID")
-            || screenContainsText("No Nodes")
-        XCTAssertTrue(summaryHasContent, "Network map should show network info or empty state")
+        XCTAssertTrue(screenContainsText("UI Test Network"), "The summary should name the network")
     }
 
     func test05_NetworkMapScanAction() {
-        app.tabBars.buttons["Map"].tap()
-        requireExists(ui("screen_networkMap"), timeout: 5, message: "Network Map should be visible")
-
-        let scanButton = ui("networkMap_button_scan")
-        if scanButton.exists && scanButton.isHittable {
-            scanButton.tap()
-            // Wait briefly for scan to start
-            sleep(2)
-            captureScreenshot(named: "05_NetworkMap_Scanning")
-
-            // Functional check: scan produces visible activity or device rows
-            let hasActivity = screenContainsText("192.168")
-                || screenContainsText("10.0.")
-                || screenContainsText("Scanning")
-                || screenContainsText("SIGNAL GRID")
-                || screenContainsText("No Nodes")
-            XCTAssertTrue(hasActivity, "Scan should produce visible network activity or state")
-        }
+        scanFromTheMap()
+        captureScreenshot(named: "05_NetworkMap_Scanned")
     }
 
     // MARK: - Settings
@@ -547,7 +521,7 @@ extension FunctionalSmokeTests {
 
     // MARK: - Tools: Actions
 
-    func test20_WakeOnLANValidatesAndSends() {
+    func test20_WakeOnLANValidatesAndSends() throws {
         openTool(card: "tools_card_wake_on_lan", screen: "screen_wolTool")
 
         let sendButton = app.buttons["wol_button_send"]
@@ -565,14 +539,7 @@ extension FunctionalSmokeTests {
         let hasValidation = screenContainsText("Valid MAC")
         XCTAssertTrue(hasValidation, "Should show 'Valid MAC address' indicator")
 
-        sendButton.tap()
-
-        let gotOutcome = waitForEither([
-            ui("wol_label_success"),
-            ui("wol_label_error")
-        ], timeout: 10)
-
-        XCTAssertTrue(gotOutcome, "WoL should show success or error after sending")
+        try sendWakePacketToThisMac()
 
         captureScreenshot(named: "20_WakeOnLAN_Result")
         goBackToTools()
