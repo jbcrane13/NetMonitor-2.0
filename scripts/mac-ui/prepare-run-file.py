@@ -46,6 +46,15 @@ def verify_app(target, name):
         raise ValueError("unexpected app bundle identifier in run file")
 
 
+def verify_test_products(target, root):
+    # Expand the placeholders documented by xcodebuild.xctestrun(5).
+    host = target["TestHostPath"].removesuffix("/Contents/MacOS/NetMonitor-macOS")
+    host = host.replace("__TESTROOT__", str(root))
+    bundle = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", host)
+    if not Path(host).is_dir() or not Path(bundle).is_dir():
+        raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
+
+
 def verify_capture(target):
     arguments = target.get("CommandLineArguments", [])
     if arguments[-len(CAPTURE_OFF):] != CAPTURE_OFF or any(
@@ -77,6 +86,7 @@ def main():
             if original != contents:
                 raise ValueError("run file includes targets other than the selected test target")
             verify_capture(target)
+            verify_test_products(target, args.raw.resolve().parent)
             return
         arguments = target.get("CommandLineArguments", [])
         if any(key in arguments for key in CAPTURE_OFF[::2]):

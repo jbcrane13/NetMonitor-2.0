@@ -43,9 +43,13 @@ class RunTests(unittest.TestCase):
             }),
             ("no-capture-unit.xctestrun", "NetMonitor-macOSTests", {"TestHostPath": app}),
         ):
+            bundle = f"__TESTHOST__/Contents/PlugIns/{target}.xctest"
+            host = paths["TestHostPath"].replace("__TESTROOT__", str(self.products))
+            Path(bundle.replace("__TESTHOST__", host)).mkdir(parents=True)
             fixture = {
                 target: {
                     **paths,
+                    "TestBundlePath": bundle,
                     "CommandLineArguments": ["-DisableDiagnosticScreenshots", "YES", "-DisableDiagnosticScreenRecordings", "YES"],
                     "SystemAttachmentLifetime": "keepNever",
                     "PreferredScreenCaptureFormat": "screenshots",
@@ -400,33 +404,51 @@ if [[ -n "$MOCK_LOG" ]]; then
 fi
 """ + self.interrupt_after_launch_request())
 
-    def test_normal_prelaunch_failure_polls_and_releases_the_lock(self):
-        self.mock_xctest_launcher()
-        self.stub("pgrep", """
-if [[ -e launch-submitted ]]; then echo poll >> launch-polls; fi
-exit 1
-""")
-        self.stub("xcodebuild", """
-[[ -f "$MOCK_LAUNCH_RECEIPT" ]] || exit 99
-touch launch-submitted
-echo 'Fixture test bundle missing'
-exit 65
-""")
-        mocks = self.root / "fast-poll.sh"
-        mocks.write_text("sleep() { SECONDS=$((SECONDS + 1)); }\n")
-        for mode in ("test", "unit"):
+    def test_missing_test_bundle_is_refused_before_any_launch(self):
+        for mode, host, target in (
+            ("test", "NetMonitor-macOSUITests-Runner", "NetMonitor-macOSUITests"),
+            ("unit", "NetMonitor-macOS", "NetMonitor-macOSTests"),
+        ):
             with self.subTest(mode=mode):
-                for name in ("launch-submitted", "launch-polls"):
-                    (self.root / name).unlink(missing_ok=True)
-                result = self.run_mode(mode, BASH_ENV=str(mocks))
-                self.assertEqual(result.returncode, 65, result.stdout)
+                bundle = self.products / f"Debug/{host}.app/Contents/PlugIns/{target}.xctest"
+                bundle.rmdir()
+                result = self.run_mode(mode)
+                self.assertEqual(result.returncode, 76, result.stdout)
+                self.assertFalse((self.root / "wrapper-calls").exists())
                 run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                 log, = (run / "logs").iterdir()
-                self.assertIn("Fixture test bundle missing", log.read_text())
-                self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
+                self.assertIn("test host or bundle is missing", log.read_text())
                 self.assertFalse(Path(f"{self.lock}.in-flight").exists())
                 self.assertFalse(Path(f"{self.lock}.blocked").exists())
                 self.assertEqual(self.try_lock(), 0)
+
+    def test_normal_xcodebuild_error_does_not_settle_unobserved_launches(self):
+        self.mock_xctest_launcher()
+        interruption = self.interrupt_after_launch_request()
+        self.stub("xcodebuild", interruption.replace("exit 143", "exit 65"))
+        self.check_pending_launch("test", needs_runner=True, exit_code=65)
+
+    def test_definite_open_rejection_releases_the_lock_after_cleanup(self):
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+open -g -a "$NM_MAC_UI_APP" --args --uitesting
+exit $?
+""")
+        self.stub("open", """
+printf "Unable to find application named \047%s\047\n" "$NM_MAC_UI_APP" >&2
+exit 1
+""")
+        self.stub("pgrep", "echo poll >> launch-polls; exit 1")
+        mocks = self.root / "fast-poll.sh"
+        mocks.write_text("sleep() { SECONDS=$((SECONDS + 1)); }\n")
+        result = self.run_mode("test", BASH_ENV=str(mocks))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        self.assertTrue((run / "ExampleTests-testExample-1-control/open-rejected").is_file())
+        self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 0)
 
     def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
         self.mock_xctest_launcher()
@@ -454,7 +476,7 @@ touch launch-submitted
 exit 143
 """
 
-    def check_pending_launch(self, mode, needs_runner=False):
+    def check_pending_launch(self, mode, needs_runner=False, exit_code=143):
         self.stub("pgrep", """
 [[ -e launch-submitted ]] || exit 1
 echo poll >> launch-polls
@@ -486,7 +508,7 @@ kill() {
 }
 sleep() { SECONDS=$((SECONDS + 1)); }
 """)
-        scenarios = ((True, needs_runner, 143), (needs_runner, False, 76))
+        scenarios = ((True, needs_runner, exit_code), (needs_runner, False, 76))
         for app, runner, expected in scenarios:
             with self.subTest(app=app, runner=runner):
                 for name in ("launch-submitted", "launch-polls", "app-stopped", "runner-stopped"):

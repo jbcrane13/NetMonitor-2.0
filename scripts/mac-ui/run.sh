@@ -294,10 +294,18 @@ guarded_run() {
         shift 2
         export -f list_test_apps
         open() {
-            local present
+            local present message rejection status=0
             present="$(list_test_apps)" &&
                 [[ -f "$launch_control/launch" ]] &&
-                printf "%s\n" "$present" > "$launch_control/open-requested" && command open "$@"
+                printf "%s\n" "$present" > "$launch_control/open-requested" || return 76
+            message="$(command open "$@" 2>&1)" || status=$?
+            if [[ -n "$message" ]]; then printf "%s\n" "$message" >&2; fi
+            # This exact lookup error occurs before open submits a Launch Services request.
+            printf -v rejection "Unable to find application named \047%s\047" "$NM_MAC_UI_APP"
+            if ((status == 1)) && [[ "$message" == "$rejection" ]]; then
+                touch "$launch_control/open-rejected" || return 76
+            fi
+            return "$status"
         }
         source "$0"
     ' source/scripts/mac-ui/with-unlocked-console.sh "$control" "$(declare -f list_test_apps)" \
@@ -350,8 +358,8 @@ guarded_run() {
             fi
         fi
     fi
-    # A startup failure can exit normally without ever creating an app or runner.
     # The launcher records xcodebuild's own exit before the window wrapper can change it.
+    # An ordinary exit alone does not prove that a launch request settled.
     if [[ -f "$control/test-exit" ]] && read -r test_exit < "$control/test-exit" &&
         [[ "$test_exit" =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
         ((test_exit < 128 && test_exit != 124 && lock_status == 0 && (rc == test_exit || rc == 78))) &&
@@ -376,9 +384,8 @@ guarded_run() {
         ((SECONDS < settle_until)) || break
         sleep 0.2
     done
-    if ((test_exited && cleanup_rc == 0)); then
-        test_app_pending=0
-        runner_pending=0
+    if ((cleanup_rc == 0)) && [[ -f "$control/open-rejected" ]]; then
+        open_pending=0
     fi
     if ((open_pending || test_app_pending || runner_pending)); then
         local unresolved=()

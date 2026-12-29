@@ -19,6 +19,7 @@ class RunFileTests(unittest.TestCase):
             {
                 "BlueprintName": name,
                 "TestHostPath": host_path,
+                "TestBundlePath": f"__TESTHOST__/Contents/PlugIns/{name}.xctest",
                 "UITargetAppPath": APP_PATH,
                 "CommandLineArguments": ["--fixture"],
                 "UITargetAppCommandLineArguments": ["--uitesting"],
@@ -37,6 +38,9 @@ class RunFileTests(unittest.TestCase):
         ):
             for name in (UI_TARGET, UNIT_TARGET):
                 with self.subTest(name=name, format=tuple(contents)), tempfile.TemporaryDirectory() as tmp:
+                    for target in targets:
+                        host = target["TestHostPath"].replace("__TESTROOT__", tmp)
+                        Path(target["TestBundlePath"].replace("__TESTHOST__", host)).mkdir(parents=True)
                     raw = Path(tmp) / "raw.xctestrun"
                     cooked = Path(tmp) / "no-capture.xctestrun"
                     raw.write_bytes(plistlib.dumps(contents))
