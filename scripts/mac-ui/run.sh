@@ -290,6 +290,14 @@ except OSError:
     sys.exit(1)
 PYTHON
 }
+verify_run_file() {
+    local rc=0
+    locked_child python3 -I prepare-run-file.py --verify "$@" || rc=$?
+    case "$rc" in
+        0|64) return "$rc" ;;
+        *) return 76 ;;
+    esac
+}
 guarded_run() {
     local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
     local test_exit= test_exited=0 xcodebuild_path= capture_toolchain=unknown
@@ -315,13 +323,13 @@ guarded_run() {
         echo 'BLOCKED: NOT RUN: rebuild with the verified Xcode before testing'
         return 64
     fi
-    local verify_args=(--verify "$3" "$target")
+    local verify_args=("$3" "$target")
     if [[ "$2" == 0 ]]; then
         local selectors
         read -r -a selectors <<< "$4" || return 64
         verify_args+=(--selectors "${selectors[@]}")
     fi
-    locked_child python3 -I prepare-run-file.py "${verify_args[@]}" || {
+    verify_run_file "${verify_args[@]}" || {
         rc=$?
         if ((rc == 64)); then return 64; fi
         echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'
@@ -517,8 +525,8 @@ build_isolated() {
     [[ ${#raw[@]} == 1 ]] || { echo 'Expected one generated Mac .xctestrun'; return 76; }
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
-    locked_child python3 -I prepare-run-file.py --verify "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
-    locked_child python3 -I prepare-run-file.py --verify "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
+    verify_run_file "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return $?
+    verify_run_file "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return $?
     ((lock_status == 0)) || return "$lock_status"
     printf '%s\n' "$capture_toolchain" > "$products/.isolated-build-ready"
 }

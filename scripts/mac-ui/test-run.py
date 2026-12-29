@@ -543,6 +543,41 @@ fi
                 finally:
                     hidden.rename(executable)
 
+    def test_mixed_build_bundles_are_refused_before_launch_and_publication(self):
+        for mode, run_name, host, target in (
+            ("test", "no-capture.xctestrun", "NetMonitor-macOSUITests-Runner", "NetMonitor-macOSUITests"),
+            ("unit", "no-capture-unit.xctestrun", "NetMonitor-macOS", "NetMonitor-macOSTests"),
+        ):
+            plugins = self.products / f"Debug/{host}.app/Contents/PlugIns"
+            foreign_root = self.products.with_name("Products-other") if mode == "test" else self.products / "OtherHost"
+            foreign = foreign_root / f"{target}.xctest"
+            shutil.copytree(plugins / foreign.name, foreign)
+            (plugins / "Linked.xctest").symlink_to(foreign, target_is_directory=True)
+            allowed = self.products if mode == "test" else plugins
+            run_file = self.products / run_name
+            contents = plistlib.loads(run_file.read_bytes())
+            for bundle_path in (str(foreign), "__TESTHOST__/Contents/PlugIns/Linked.xctest"):
+                with self.subTest(mode=mode, bundle_path=bundle_path):
+                    contents[target]["TestBundlePath"] = bundle_path
+                    run_file.write_bytes(plistlib.dumps(contents))
+                    result = self.run_mode(mode)
+                    self.assertEqual(result.returncode, 64, result.stdout)
+                    self.assertIn(str(foreign.resolve()), result.stdout)
+                    self.assertIn(f"outside the verified build path {allowed.resolve()}", result.stdout)
+                    self.assertFalse((self.root / "wrapper-calls").exists())
+                    self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                    self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                    self.assertEqual(self.try_lock(), 0)
+
+        self.mock_rebuild()
+        (self.root / "finish-publication").touch()
+        result = self.run_mode("build")
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertIn("outside the verified build path", result.stdout)
+        self.assertNotIn("BUILD OK", result.stdout)
+        self.assertFalse(self.ready.exists())
+        self.assertEqual(self.try_lock(), 0)
+
     def test_normal_xcodebuild_error_does_not_settle_unobserved_launches(self):
         self.mock_xctest_launcher()
         interruption = self.interrupt_after_launch_request()

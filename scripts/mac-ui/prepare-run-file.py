@@ -49,6 +49,17 @@ def verify_app(target, name):
         raise ValueError("unexpected app bundle identifier in run file")
 
 
+class BuildPathMismatch(ValueError):
+    pass
+
+
+def require_inside(path, parent):
+    resolved = path.resolve()
+    if parent not in resolved.parents:
+        raise BuildPathMismatch(f"{resolved} is outside the verified build path {parent}")
+    return resolved
+
+
 def bundle_executable(bundle):
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     name = info["CFBundleExecutable"]
@@ -57,22 +68,25 @@ def bundle_executable(bundle):
     executable = bundle / "Contents/MacOS" / name
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError(f"missing or non-executable bundle executable: {executable}")
-    return executable
+    return require_inside(executable, bundle)
 
 
 def verify_test_products(target, root, name):
     # Expand the placeholders documented by xcodebuild.xctestrun(5).
     host_path = target["TestHostPath"].replace("__TESTROOT__", str(root))
-    host = host_path.removesuffix("/Contents/MacOS/NetMonitor-macOS")
-    bundle = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", host)
-    if not Path(host).is_dir() or not Path(bundle).is_dir():
+    host_bundle = host_path.removesuffix("/Contents/MacOS/NetMonitor-macOS")
+    host = require_inside(Path(host_bundle), root)
+    bundle_path = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", str(host))
+    bundle = require_inside(Path(bundle_path), root if name == UI_TARGET else host / "Contents/PlugIns")
+    if not host.is_dir() or not bundle.is_dir():
         raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
-    host_executable = bundle_executable(Path(host))
-    if host_path != host and Path(host_path) != host_executable:
+    host_executable = bundle_executable(host)
+    if host_path != host_bundle and Path(host_path).resolve() != host_executable:
         raise ValueError(f"test host executable does not match CFBundleExecutable: {host_path}")
     if name == UI_TARGET:
-        bundle_executable(Path(target["UITargetAppPath"].replace("__TESTROOT__", str(root))))
-    return bundle_executable(Path(bundle))
+        app = Path(target["UITargetAppPath"].replace("__TESTROOT__", str(root)))
+        bundle_executable(require_inside(app, root))
+    return bundle_executable(bundle)
 
 
 def verify_ui_selectors(executable, requested):
@@ -123,7 +137,9 @@ def main():
             if original != contents:
                 raise ValueError("run file includes targets other than the selected test target")
             verify_capture(target)
-            executable = verify_test_products(target, args.raw.resolve().parent, args.target)
+            products = args.raw.parent.resolve()
+            require_inside(args.raw, products)
+            executable = verify_test_products(target, products, args.target)
             if args.selectors:
                 try:
                     verify_ui_selectors(executable, args.selectors)
@@ -138,6 +154,8 @@ def main():
         target["PreferredScreenCaptureFormat"] = "screenshots"
         verify_capture(target)
         args.output.write_bytes(plistlib.dumps(contents))
+    except BuildPathMismatch as error:
+        parser.exit(64, f"BLOCKED: NOT RUN: {error}\n")
     except (KeyError, OSError, ValueError, plistlib.InvalidFileException) as error:
         parser.exit(1, f"REFUSED: {error}\n")
 
