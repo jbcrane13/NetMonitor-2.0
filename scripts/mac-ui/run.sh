@@ -31,20 +31,35 @@ close_own() {
     done
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
-realstate() (
-    shopt -s nullglob
-    local dir="$HOME/Library/Containers/com.netmonitor.NetMonitor/Data/Library/Application Support"
-    local stores=("$dir"/default.store*)
-    if ((${#stores[@]})); then
-        stat -f '%N %z %m' "${stores[@]}"
-    fi
-)
+realstate() {
+    python3 -I - "$HOME/Library/Containers/com.netmonitor.NetMonitor/Data/Library/Application Support" <<'PYTHON'
+import json
+import os
+import sys
+
+try:
+    entries = os.scandir(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+
+try:
+    with entries:
+        stores = sorted((entry for entry in entries if entry.name.startswith("default.store")), key=lambda entry: entry.name)
+        for entry in stores:
+            info = entry.stat(follow_symlinks=False)
+            print(json.dumps((entry.name, info.st_size, info.st_mtime_ns)))
+except OSError:
+    sys.exit(1)
+PYTHON
+}
 guarded_run() {
     local before after rc=0
-    before="$(realstate)" || { echo 'NOT RUN: could not stat the real store'; return 76; }
+    before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
     timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh "${@:3}" || rc=$?
     close_own
-    after="$(realstate)" || { echo 'BLOCKED: could not stat the real store after the run'; return 76; }
+    after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
     if [[ "$before" != "$after" ]]; then
         echo 'FAILED: real store changed'
         return 1
@@ -83,6 +98,8 @@ test)
     isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
     batch_rc=0
     for n in "$@"; do
+        suite="${n%/*}"
+        method="${n#*/}"
         for try in 1 2; do
             f="${n//\//-}-$try"; [[ ! -e logs/$f.log ]] || { echo "already there: $f"; exit 1; }
             run_locked 420 0 xcodebuild test-without-building \
@@ -90,8 +107,16 @@ test)
                 -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
                 "-only-testing:NetMonitor-macOSUITests/$n" > "logs/$f.log" 2>&1
             rc=$?
-            ran="$(grep -oE "Test Case .* (passed|failed|skipped) \([0-9.]+ seconds\)" "logs/$f.log" | tail -1 | grep -oE '(passed|failed|skipped).*')"
-            grep -q 'Restarting after unexpected exit' "logs/$f.log" && ran="CRASHED: see the log"
+            ran="$(LC_ALL=C grep -aoE "^Test Case '-\\[([[:alnum:]_-]+\\.)?$suite $method\\]' (passed|failed|skipped) \\([0-9.]+ seconds\\)" "logs/$f.log" |
+                tail -1 | grep -oE '(passed|failed|skipped) \([0-9.]+ seconds\)')"
+            if LC_ALL=C grep -aqE 'Restarting after unexpected|Fatal error(:|$)|Precondition failed|Assertion failed' "logs/$f.log"; then
+                ran="CRASHED: see the log"
+            fi
+            if ((rc == 0)) && [[ "$ran" != passed* ]]; then
+                echo "FAILED: no clean passing result for $n" | tee -a "logs/$f.log"
+                ran="${ran:-NO PASS: missing result}"
+                rc=1
+            fi
             printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "${ran:-NOT RUN: blocked}" "$(date +%H:%M:%S)" | tee -a results.tsv
             [[ $rc == 78 && $try == 1 ]] || break
         done
@@ -117,6 +142,9 @@ unit)
             -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
             > "logs/$f.log" 2>&1
         rc=$?
+        if ((rc == 0)); then
+            bash source/scripts/ci/check-test-log.sh "logs/$f.log" >> "logs/$f.log" 2>&1 || rc=$?
+        fi
         tail -6 "logs/$f.log"
         printf 'Unit suite\ttry %s\texit %s\t%s\n' "$try" "$rc" "logs/$f.log" | tee -a results.tsv
         [[ $rc == 78 && $try == 1 ]] || exit "$rc"
