@@ -215,8 +215,8 @@ wait_for_app_exit() {
     done
 }
 # Xcode can leave the app or its separately launched UI runner behind. Match only this build.
-close_own() {
-    local p pids identity current status=0 check waited
+check_own_processes() {
+    local mode=$1 p pids identity current kind status=0 check waited
     local runner=NetMonitor-macOSUITests-Runner
     pids="$(list_test_apps)" || { block_host; return 76; }
     for p in $pids; do
@@ -228,12 +228,22 @@ close_own() {
             *) block_host; status=76; continue ;;
         esac
         case "$identity" in
-            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS")
+            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS") kind=app ;;
+            *" $products/Debug/$runner.app/Contents/MacOS/$runner") kind=runner ;;
+            *) continue ;;
+        esac
+        if [[ "$mode" == verify ]]; then
+            echo "BLOCKED: a test $kind is still running after cleanup ($p)"
+            block_host
+            status=76
+            continue
+        fi
+        case "$kind" in
+            app)
                 if [[ $'\n'"$open_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then open_pending=0; fi
                 if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then test_app_pending=0; fi ;;
-            *" $products/Debug/$runner.app/Contents/MacOS/$runner")
+            runner)
                 if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then runner_pending=0; fi ;;
-            *) continue ;;
         esac
         kill -TERM "$p" 2>/dev/null || true
         waited=0
@@ -456,10 +466,12 @@ guarded_run() {
         settle_until=$((SECONDS + 5))
     fi
     while true; do
-        close_own || { cleanup_rc=$?; break; }
+        check_own_processes stop || { cleanup_rc=$?; break; }
         ((SECONDS < settle_until)) || break
         sleep 0.2
     done
+    # A relaunch may have appeared while waiting for a PID from the last snapshot to exit.
+    check_own_processes verify || cleanup_rc=$?
     if ((cleanup_rc == 0)) && [[ -f "$control/open-rejected" ]]; then
         open_pending=0
     fi

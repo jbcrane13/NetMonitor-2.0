@@ -443,7 +443,9 @@ started='Mon Jan 1 00:00:00 2024'
 if grep -q -- '-TERM' signals; then
     case "$MOCK_CLEANUP" in
         exits) exit 1 ;;
-        replaced) started='Mon Jan 1 00:00:01 2024' ;;
+        replaced)
+            echo 'Mon Jan 1 00:00:01 2024 /Applications/OtherFixture.app/Contents/MacOS/NetMonitor-macOS'
+            exit 0 ;;
     esac
 fi
 if [[ "$MOCK_CLEANUP" == killed ]] && grep -q -- '-KILL' signals; then exit 1; fi
@@ -771,6 +773,47 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     self.assertEqual(self.try_lock(), 75)
                 else:
                     self.assertEqual(self.try_lock(), 0)
+
+    def test_replacement_during_last_app_exit_wait_keeps_the_lock(self):
+        self.mock_xctest_launcher()
+        self.stub("pgrep", """
+[[ -e launch-submitted ]] || exit 1
+if [[ -e replacement-appeared ]]; then echo 900008; else echo 900007; fi
+""")
+        self.stub("ps", """
+case "$2" in
+    900007)
+        [[ ! -e replacement-appeared ]] || exit 1
+        started='Mon Jan 1 00:00:00 2024' ;;
+    900008) started='Mon Jan 1 00:00:01 2024' ;;
+    *) exec /bin/ps "$@" ;;
+esac
+echo "$started $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+""")
+        mocks = self.root / "relaunch-mocks.sh"
+        mocks.write_text("""
+kill() {
+    if [[ "$*" == "-TERM 900007" ]]; then touch first-signalled; else builtin kill "$@"; fi
+}
+sleep() {
+    if [[ -e first-signalled && ! -e replacement-appeared ]]; then
+        touch replacement-appeared
+        SECONDS=$((SECONDS + 6))
+    else
+        /bin/sleep "$@"
+    fi
+}
+""")
+        result = self.run_mode("unit", BASH_ENV=str(mocks))
+        self.assertEqual(result.returncode, 76, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log = (run / "logs/unit-1.log").read_text()
+        self.assertTrue((self.root / "replacement-appeared").exists())
+        self.assertIn("Closed the leftover test app (900007)", log)
+        self.assertIn("a test app is still running after cleanup (900008)", log)
+        self.assertTrue(Path(f"{self.lock}.in-flight").exists())
+        self.assertTrue(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 75)
 
     def test_cleanup_stops_only_the_ui_runner_from_this_build(self):
         self.stub("pgrep", """
