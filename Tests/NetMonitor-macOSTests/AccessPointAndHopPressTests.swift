@@ -92,6 +92,33 @@ struct AccessPointAndHopPressTests {
         }
     }
 
+    /// The first map after Start Survey is still being drawn when Undo takes the last point away (#1028).
+    @Test func pressingUndoDuringTheFirstDrawKeepsThePointOutOfTheMap() async throws {
+        let model = try surveyedModel()
+        try await withPage(WiFiHeatmapView(pendingSurveyURL: .constant(nil), viewModel: model)) { hosted in
+            model.startSurvey()
+            let four = try #require(rendered(model, from: nil))
+            model.state.recordMeasurement(MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.9, rssi: -85, bssid: "02:00:00:00:00:82"))
+            let five = try #require(rendered(model, from: nil))
+            #expect(four != five)
+            // The canvas and the button are updated together, so Undo can be pressed once the map is gone.
+            try await HostedWindow.waitUntil("the map is cleared") {
+                hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil && hosted.element("heatmap_button_undo") != nil
+            }
+
+            model.stopSurvey()
+            let firstDraw = try #require(model.renderTask)
+            press(hosted.element("heatmap_button_undo"))
+            // No `await` since the draw began, so it hasn't landed.
+            try #require(model.measurementPoints.count == 4, "the press took the point away")
+            #expect(!model.isHeatmapGenerated)
+            await firstDraw.value
+
+            try await HostedWindow.waitUntil("the page shows the map of the four points left") { picture(hosted.canvas?.heatmapCGImage) == four }
+            try save(hosted, as: "1028-undone-point")
+        }
+    }
+
     /// A page with Apple's map asks Apple for tiles, so this isn't in the default run (#985).
     @Test(.liveNetwork) func pressingTheSecondHopShowsItsDetails() async throws {
         let hops = [hop(1, latitude: 40, longitude: -100), hop(2, latitude: 48, longitude: 5)]
