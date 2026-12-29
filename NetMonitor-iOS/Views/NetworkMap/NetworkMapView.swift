@@ -14,7 +14,9 @@ struct NetworkMapView: View {
     init(env: AppEnvironment) {
         _viewModel = State(initialValue: NetworkMapViewModel(
             deviceDiscoveryService: env.deviceDiscovery,
-            gatewayService: UITestBootstrap.usesScanDeadlineFixture ? GatewayService(gatewayIPProvider: { nil }) : GatewayService(),
+            gatewayService: UITestBootstrap.usesScanDeadlineFixture
+                ? GatewayService(gatewayIPProvider: { nil })
+                : GatewayService.uiTestFixture ?? GatewayService(),
             macConnectionService: env.macConnection,
             reviewPrompt: RateAppService.reviewPrompt
         ))
@@ -230,8 +232,14 @@ struct NetworkMapView: View {
                 HStack {
                     Label("\(viewModel.activeNetworkDeviceCount ?? 0) Devices", systemImage: "cpu")
                     Spacer()
-                    Label("Gateway: Reachable", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.Colors.success)
+                    let header = viewModel.gatewayHeader
+                    if header.tone == .success {
+                        Label(header.text, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.Colors.success)
+                    } else {
+                        Text(header.text)
+                            .foregroundStyle(header.tone == .warning ? Theme.Colors.warning : Theme.Colors.textTertiary)
+                    }
                 }
                 .font(.system(.caption2, weight: .bold))
                 .foregroundStyle(Theme.Colors.textSecondary)

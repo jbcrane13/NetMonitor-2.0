@@ -139,6 +139,61 @@ struct NetworkMapViewModelTests {
         #expect(vm.gateway?.ipAddress == "10.0.0.1")
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func gatewayHeaderShowsTheLastCheck(answers: Bool, isGuessed: Bool) async {
+        let service = MockGatewayService()
+        service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: answers ? 2 : nil, isAssumed: isGuessed)
+        let vm = makeVM(gatewayService: service)
+        await vm.startScan(forceRefresh: true)
+
+        let expectedText: String
+        switch (answers, isGuessed) {
+        case (true, false): expectedText = "Gateway: Reachable"
+        case (true, true): expectedText = "Gateway: Reachable (guessed)"
+        case (false, false): expectedText = "Gateway: No reply"
+        case (false, true): expectedText = "Gateway: No reply (guessed)"
+        }
+        #expect(vm.gatewayHeader.text == expectedText)
+        #expect(vm.gatewayHeader.tone == (answers && !isGuessed ? .success : .warning))
+    }
+
+    @Test func completedCheckWithoutGatewayShowsAWarning() async {
+        let vm = makeVM()
+        await vm.startScan()
+
+        #expect(vm.gatewayHeader.text == "No gateway found")
+        #expect(vm.gatewayHeader.tone == .warning)
+    }
+
+    @Test(arguments: [false, true])
+    func gatewayHeaderIsNeutralWhileTheFirstCheckOrRecheckIsHeld(hasEarlierResult: Bool) async {
+        let service = MockGatewayService()
+        let vm = makeVM(gatewayService: service)
+        if hasEarlierResult {
+            service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 2)
+            await vm.startScan(forceRefresh: true)
+            #expect(vm.gatewayHeader.text == "Gateway: Reachable")
+            #expect(vm.gatewayHeader.tone == .success)
+        } else {
+            #expect(vm.gatewayHeader.text == "Gateway: Checking…")
+            #expect(vm.gatewayHeader.tone == .neutral)
+        }
+
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        service.onDetect = { [weak service] in
+            service?.isLoading = true
+            for await _ in release {}
+            service?.isLoading = false
+        }
+        let check = Task { await vm.startScan(forceRefresh: true) }
+        await waitUntil({ service.isLoading }, timeout: .seconds(2))
+        #expect(service.isLoading, "The gateway check must still be held")
+        #expect(vm.gatewayHeader.text == "Gateway: Checking…")
+        #expect(vm.gatewayHeader.tone == .neutral)
+        continuation.finish()
+        await check.value
+    }
+
     @Test func bonjourServicesDelegatesToBonjourService() {
         let bonjour = MockBonjourDiscoveryService()
         bonjour.discoveredServices = [

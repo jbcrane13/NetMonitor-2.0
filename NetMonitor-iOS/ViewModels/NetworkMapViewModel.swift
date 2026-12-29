@@ -5,11 +5,16 @@ import NetworkScanKit
 @MainActor
 @Observable
 final class NetworkMapViewModel {
+    enum GatewayTone {
+        case neutral, warning, success
+    }
+
     var selectedDeviceIP: String?
     private let networkProfileManager: NetworkProfileManager
     private let pingService: any PingServiceProtocol
     private let userDefaults: UserDefaults
     private let reviewPrompt: ReviewPromptPolicy?
+    private var hasCheckedGateway = false
 
     let deviceDiscoveryService: any DeviceDiscoveryServiceProtocol
     let gatewayService: any GatewayServiceProtocol
@@ -119,6 +124,14 @@ final class NetworkMapViewModel {
         nodes.count
     }
 
+    var gatewayHeader: (text: String, tone: GatewayTone) {
+        guard hasCheckedGateway, !gatewayService.isLoading else { return ("Gateway: Checking…", .neutral) }
+        guard let gateway else { return ("No gateway found", .warning) }
+        let suffix = gateway.isAssumed ? " (guessed)" : ""
+        if gateway.latency == nil { return ("Gateway: No reply\(suffix)", .warning) }
+        return gateway.isAssumed ? ("Gateway: Reachable (guessed)", .warning) : ("Gateway: Reachable", .success)
+    }
+
     var gateway: GatewayInfo? {
         gatewayService.gateway
     }
@@ -159,6 +172,7 @@ final class NetworkMapViewModel {
         // because the gateway changes with the network.
         if forceRefresh || gatewayService.gateway == nil {
             await gatewayService.detectGateway()
+            hasCheckedGateway = true
         }
 
         // Skip device scan if we already have cached results and not forcing refresh
