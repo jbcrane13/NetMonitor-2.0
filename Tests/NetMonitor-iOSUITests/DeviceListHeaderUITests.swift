@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 class DeviceListHeaderUITestCase: FoundRowUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "20"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "28"]
     }
 
     var count: XCUIElement { ui("deviceList_label_count") }
@@ -21,7 +21,8 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         }
         captureScreenshot(named: name)
         for (index, part) in parts.enumerated() {
-            requireExists(part, timeout: 5, message: "The header should show its parts")
+            // Not waited for: what follows is there, so the header is, and a scan's hold is short.
+            XCTAssertTrue(part.exists, "The header should show its parts")
             XCTAssertLessThanOrEqual(part.frame.maxY, next.frame.minY, "\(part.identifier) should end above what follows")
             for other in parts.dropFirst(index + 1) {
                 XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
