@@ -170,9 +170,9 @@ final class NetworkMapViewModel {
 
         // Always detect gateway so the summary card shows it; a forced scan re-detects it,
         // because the gateway changes with the network.
-        if forceRefresh || gatewayService.gateway == nil {
+        if forceRefresh || !hasCheckedGateway || gatewayService.gateway == nil {
             await gatewayService.detectGateway()
-            hasCheckedGateway = true
+            hasCheckedGateway = !Task.isCancelled
         }
 
         // Skip device scan if we already have cached results and not forcing refresh

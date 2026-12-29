@@ -194,6 +194,40 @@ struct NetworkMapViewModelTests {
         await check.value
     }
 
+    @Test func reopeningAfterACancelledGatewayCheckRetriesIt() async {
+        let service = MockGatewayService()
+        let vm = makeVM(gatewayService: service)
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        service.onDetect = { [weak service] in
+            service?.isLoading = true
+            for await _ in release {}
+            service?.gateway = GatewayInfo(ipAddress: "192.0.2.1")
+            service?.isLoading = false
+        }
+
+        let check = Task { await vm.startScan() }
+        await waitUntil({ service.isLoading }, timeout: .seconds(2))
+        #expect(service.isLoading, "The check must be held before leaving the Map")
+        check.cancel()
+        continuation.finish()
+        await check.value
+
+        #expect(service.gateway?.ipAddress == "192.0.2.1")
+        #expect(service.gateway?.latency == nil)
+        #expect(vm.gatewayHeader.text == "Gateway: Checking…")
+        #expect(vm.gatewayHeader.tone == .neutral)
+
+        service.onDetect = { [weak service] in
+            service?.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 2)
+        }
+        await vm.startScan()
+
+        #expect(service.detectCallCount == 2)
+        #expect(vm.gateway?.latency == 2)
+        #expect(vm.gatewayHeader.text == "Gateway: Reachable")
+        #expect(vm.gatewayHeader.tone == .success)
+    }
+
     @Test func bonjourServicesDelegatesToBonjourService() {
         let bonjour = MockBonjourDiscoveryService()
         bonjour.discoveredServices = [
