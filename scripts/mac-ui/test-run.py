@@ -156,6 +156,7 @@ fi
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "MOCK_LOG": log,
             "MOCK_EXIT": str(status),
+            "BASH_ENV": str(self.fast_ui_quiet_clock()),
             **overrides,
         }
 
@@ -248,6 +249,22 @@ fi
                     self.assertFalse((self.root / "wrapper-calls").exists())
                     self.assertFalse(Path(f"{self.lock}.in-flight").exists())
                     self.assertEqual(self.try_lock(), 0)
+
+    def test_symlinked_build_ancestors_are_refused_before_build_and_test(self):
+        for path in (self.products, self.products.parent, self.root / "dd"):
+            with self.subTest(path=path.name):
+                alternate = path.with_name("Fixture-" + path.name)
+                path.rename(alternate)
+                path.symlink_to(alternate, target_is_directory=True)
+                try:
+                    for mode in ("build", "test", "unit"):
+                        result = self.run_mode(mode)
+                        self.assert_prelaunch_refusal(
+                            result, f"build ancestor is a symlink: {path.parent.resolve() / path.name}",
+                        )
+                finally:
+                    path.unlink()
+                    alternate.rename(path)
 
     def test_old_build_without_verified_toolchain_stamp_requires_rebuild(self):
         self.ready.write_text("")
@@ -676,7 +693,8 @@ exit 1
         result = self.run_mode("test", BASH_ENV=str(mocks))
         self.assertEqual(result.returncode, 1, result.stdout)
         run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
-        self.assertTrue((run / "ExampleTests-testExample-1-control/open-rejected").is_file())
+        log, = (run / "logs").iterdir()
+        self.assertIn("Verified a 20-second quiet window", log.read_text())
         self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 4)
         self.assertFalse(Path(f"{self.lock}.in-flight").exists())
         self.assertFalse(Path(f"{self.lock}.blocked").exists())
@@ -807,7 +825,7 @@ sleep() { SECONDS=$((SECONDS + 1)); }
         if relaunch_poll:
             scenarios = ((True, True, 76 if relaunch_poll > 6 else exit_code),)
         else:
-            scenarios = ((True, needs_runner, exit_code), (needs_runner, False, 76))
+            scenarios = ((True, needs_runner, exit_code), (needs_runner, False, exit_code))
         for app, runner, expected in scenarios:
             with self.subTest(app=app, runner=runner):
                 for name in ("launch-submitted", "launch-polls", "app-stopped", "runner-stopped"):
@@ -831,27 +849,30 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                     log, = (run / "logs").iterdir()
                     log_text = log.read_text()
-                    self.assertIn("could not verify launch settled", log_text)
-                    if relaunch_poll:
-                        self.assertIn("possible XCTest app relaunch", log_text)
-                        self.assertIn("did not reach a 20-second quiet window", log_text)
+                    self.assertIn("did not reach a 20-second quiet window", log_text)
                     self.assertTrue(Path(f"{self.lock}.blocked").exists())
                     self.assertEqual(self.try_lock(), 75)
                 else:
                     self.assertEqual(self.try_lock(), 0)
 
-    def test_replacement_during_last_app_exit_wait_keeps_the_lock(self):
+    def test_replacement_during_app_exit_wait_is_stopped_before_quiet(self):
         self.mock_xctest_launcher()
         self.stub("pgrep", """
 [[ -e launch-submitted ]] || exit 1
-if [[ -e replacement-appeared ]]; then echo 900008; else echo 900007; fi
+if [[ -e replacement-appeared ]]; then
+    [[ -e replacement-stopped ]] || echo 900008
+else
+    echo 900007
+fi
 """)
         self.stub("ps", """
 case "$2" in
     900007)
         [[ ! -e replacement-appeared ]] || exit 1
         started='Mon Jan 1 00:00:00 2024' ;;
-    900008) started='Mon Jan 1 00:00:01 2024' ;;
+    900008)
+        [[ ! -e replacement-stopped ]] || exit 1
+        started='Mon Jan 1 00:00:01 2024' ;;
     *) exec /bin/ps "$@" ;;
 esac
 echo "$started $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
@@ -859,27 +880,32 @@ echo "$started $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
         mocks = self.root / "relaunch-mocks.sh"
         mocks.write_text("""
 kill() {
-    if [[ "$*" == "-TERM 900007" ]]; then touch first-signalled; else builtin kill "$@"; fi
+    case "$*" in
+        "-TERM 900007") touch first-signalled ;;
+        "-TERM 900008") touch replacement-stopped ;;
+        *) builtin kill "$@" ;;
+    esac
 }
 sleep() {
     if [[ -e first-signalled && ! -e replacement-appeared ]]; then
         touch replacement-appeared
-        SECONDS=$((SECONDS + 6))
+        SECONDS=$((SECONDS + 3))
     else
-        /bin/sleep "$@"
+        SECONDS=$((SECONDS + 1))
     fi
 }
 """)
         result = self.run_mode("unit", BASH_ENV=str(mocks))
-        self.assertEqual(result.returncode, 76, result.stdout)
+        self.assertEqual(result.returncode, 143, result.stdout)
         run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
         log = (run / "logs/unit-1.log").read_text()
         self.assertTrue((self.root / "replacement-appeared").exists())
         self.assertIn("Closed the leftover test app (900007)", log)
-        self.assertIn("a test app is still running after cleanup (900008)", log)
-        self.assertTrue(Path(f"{self.lock}.in-flight").exists())
-        self.assertTrue(Path(f"{self.lock}.blocked").exists())
-        self.assertEqual(self.try_lock(), 75)
+        self.assertIn("Closed the leftover test app (900008)", log)
+        self.assertIn("Verified a 20-second quiet window", log)
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 0)
 
     def test_cleanup_stops_only_the_ui_runner_from_this_build(self):
         self.stub("pgrep", """
@@ -1095,8 +1121,7 @@ exec /bin/sleep 30
         for name in ("probe.pid", "xctest.pid"):
             with self.assertRaises(ProcessLookupError):
                 os.kill(int((self.root / name).read_text()), 0)
-        self.assertEqual(self.try_lock(), 75)
-        self.release_fixture_supervisor()
+        self.assertIn("Verified a 20-second quiet window", log.read_text())
         self.assertEqual(self.try_lock(), 0)
 
     def test_timeout_kills_unresponsive_wrapper_and_separate_xctest_group(self):
@@ -1221,12 +1246,35 @@ echo 900001
         self.assertFalse(Path(f"{self.lock}.blocked").exists())
         self.assertFalse(Path(f"{self.lock}.in-flight").exists())
 
-    def test_drained_xctest_group_rejects_the_pass_but_clears_in_flight(self):
+    def test_final_scan_restarts_when_a_candidate_is_replaced_after_enumeration(self):
+        self.stub("python3", """
+if [[ "$2" == - && "$3" == */"Application Support" ]]; then echo snapshot >> snapshots; fi
+exec "$MOCK_PYTHON" "$@"
+""")
+        self.stub("pgrep", """
+[[ $(wc -l < snapshots) -ge 2 ]] || exit 1
+if [[ -e replacement-appeared ]]; then echo 900008; else echo 900007; fi
+""")
+        self.stub("ps", """
+case "$2" in
+    900007) touch replacement-appeared; exit 1 ;;
+    900008) echo "Mon Jan 1 00:00:01 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ;;
+    *) exec /bin/ps "$@" ;;
+esac
+""")
+        result = self.run_mode("unit", UNIT_PASS, MOCK_PYTHON=os.sys.executable)
+        self.assertEqual(result.returncode, 76, result.stdout)
+        self.assertTrue((self.root / "replacement-appeared").exists())
+        self.assertIn("a test app is still running after cleanup (900008)", result.stdout)
+        self.assertTrue(Path(f"{self.lock}.in-flight").exists())
+        self.assertEqual(self.try_lock(), 75)
+
+    def test_drained_xctest_group_requires_quiet_for_pass_and_exit_65(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         wrapper.write_text("""
 printf '900009\n' > "$5/group"
 printf '%s\n' "$MOCK_LOG"
-exit 0
+exit "$MOCK_EXIT"
 """)
         mocks = self.root / "drained-group.sh"
         mocks.write_text("""
@@ -1238,13 +1286,32 @@ kill() {
         *) return 1 ;;
     esac
 }
+sleep() {
+    if [[ "$1" == 0.5 ]]; then
+        local contender=0
+        lockf -k -t 0 "$MOCK_PRIVATE_LOCK" /usr/bin/true 9>&- || contender=$?
+        echo "$contender" >> quiet-contenders
+        SECONDS=$((SECONDS + 1))
+    else
+        /bin/sleep "$@"
+    fi
+}
 """)
-        result = self.run_mode("test", UI_PASS, BASH_ENV=str(mocks))
-        self.assertEqual(result.returncode, 76, result.stdout)
-        self.assertTrue((self.root / "group-drained").exists())
-        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
-        self.assertFalse(Path(f"{self.lock}.blocked").exists())
-        self.assertEqual(self.try_lock(), 0)
+        for status, expected in ((0, 76), (65, 65)):
+            with self.subTest(status=status):
+                for name in ("group-drained", "quiet-contenders"):
+                    (self.root / name).unlink(missing_ok=True)
+                result = self.run_mode(
+                    "test", UI_PASS, status=status, BASH_ENV=str(mocks), MOCK_PRIVATE_LOCK=str(self.lock),
+                )
+                self.assertEqual(result.returncode, expected, result.stdout)
+                self.assertTrue((self.root / "group-drained").exists())
+                self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                contenders = (self.root / "quiet-contenders").read_text().splitlines()
+                self.assertGreaterEqual(len(contenders), 20)
+                self.assertEqual(set(contenders), {"75"})
+                self.assertEqual(self.try_lock(), 0)
 
     def test_unclean_xctest_group_blocks_later_builds_and_tests(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"

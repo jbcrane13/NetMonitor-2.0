@@ -167,6 +167,15 @@ verified_capture_toolchain() {
     return 64
 }
 
+check_product_paths() {
+    local path
+    for path in "$root/dd" "$root/dd/Build" "$products"; do
+        if [[ -L "$path" ]]; then
+            echo "BLOCKED: NOT RUN: build ancestor is a symlink: $path"
+            return 64
+        fi
+    done
+}
 # Fails closed: a build with the real bundle ID, a team signature, no sandbox or a Keychain group is refused.
 isolated() {
     local ent sig
@@ -224,7 +233,10 @@ check_own_processes() {
         identity="$(checked_app_process "$p")" || check=$?
         case "$check" in
             0) ;;
-            1) continue ;;
+            1)
+                # This snapshot lost a candidate. Start over with a new list.
+                ((status == 0)) && return 1
+                return "$status" ;;
             *) block_host; status=76; continue ;;
         esac
         case "$identity" in
@@ -239,13 +251,6 @@ check_own_processes() {
             continue
         fi
         own_process_seen=1
-        case "$kind" in
-            app)
-                if [[ $'\n'"$open_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then open_pending=0; fi
-                if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then test_app_pending=0; fi ;;
-            runner)
-                if [[ $'\n'"$test_existing"$'\n' != *$'\n'"$p"$'\n'* ]]; then runner_pending=0; fi ;;
-        esac
         kill -TERM "$p" 2>/dev/null || true
         waited=0
         wait_for_app_exit "$p" "$identity" 5 || waited=$?
@@ -271,25 +276,51 @@ check_own_processes() {
     done
     return "$status"
 }
-# Add the quiet window to the existing five-second settle budget.
-wait_for_ui_quiet() {
-    local group=$1 quiet_until=$((SECONDS + 20)) deadline=$((SECONDS + 25))
+verify_test_group_stopped() {
+    if [[ -n "$1" ]] && kill -0 -- "-$1" 2>/dev/null; then
+        echo "BLOCKED: XCTest process group $1 is still running"
+        return 76
+    fi
+}
+# The 20-second quiet window gets the existing five-second settle allowance.
+wait_for_quiet() {
+    local required=$1 group=$2 quiet_until=$SECONDS deadline=$((SECONDS + 25)) scan_rc
+    if ((required)); then quiet_until=$((SECONDS + 20)); fi
     while ((SECONDS <= deadline)); do
-        if kill -0 -- "-$group" 2>/dev/null; then
-            echo "BLOCKED: XCTest process group $group is still running"
-            return 76
-        fi
+        verify_test_group_stopped "$group" || return $?
         own_process_seen=0
-        check_own_processes stop || return 76
-        if ((own_process_seen)); then quiet_until=$((SECONDS + 20)); fi
+        scan_rc=0
+        check_own_processes stop || scan_rc=$?
+        ((scan_rc <= 1)) || return "$scan_rc"
+        if ((required && (own_process_seen || scan_rc))); then
+            quiet_until=$((SECONDS + 20))
+        fi
         ((quiet_until <= deadline && SECONDS <= deadline)) || break
-        if ((SECONDS >= quiet_until)); then
-            echo 'Verified a 20-second quiet window after interrupted UI test'
+        if ((scan_rc == 0 && SECONDS >= quiet_until)); then
+            if ((required)); then echo 'Verified a 20-second quiet window after test cleanup'; fi
             return 0
         fi
         sleep 0.5
     done
-    echo 'BLOCKED: interrupted UI run did not reach a 20-second quiet window'
+    echo 'BLOCKED: test cleanup did not reach a 20-second quiet window'
+    return 76
+}
+
+verify_stable_cleanup() {
+    local group=$1 deadline=$((SECONDS + 5)) clean_scans=0 scan_rc
+    while ((SECONDS <= deadline)); do
+        verify_test_group_stopped "$group" || return $?
+        scan_rc=0
+        check_own_processes verify || scan_rc=$?
+        case "$scan_rc" in
+            0) clean_scans=$((clean_scans + 1)) ;;
+            1) clean_scans=0 ;;
+            *) return "$scan_rc" ;;
+        esac
+        ((clean_scans < 2)) || return 0
+        sleep 0.5
+    done
+    echo 'BLOCKED: final process list did not stabilize'
     return 76
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
@@ -333,11 +364,10 @@ run_file_tool() {
     esac
 }
 guarded_run() {
-    local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
-    local test_exit= test_exited=0 xcodebuild_path= capture_toolchain=unknown
-    local open_pending=0 test_app_pending=0 runner_pending=0 relaunch_pending=0 open_existing= test_existing=
-    local own_process_seen=0
+    local before after guard rc=0 cleanup_rc=0 state_rc=0 test_group=
+    local xcodebuild_path= capture_toolchain=unknown own_process_seen=0 quiet_required=0
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
+    check_product_paths || return $?
     if [[ "$2" == 1 ]]; then
         target=NetMonitor-macOSTests
         [[ -r "$root/check-test-log.sh" ]] ||
@@ -377,9 +407,7 @@ guarded_run() {
     # Record the open attempt before submitting it, even if Launch Services hasn't started the app yet.
     locked_child timeout -k 25 "$1" env NM_MAC_HOSTED_UNIT="$2" bash -c '
         launch_control=$1
-        eval "$2"  # Function definition from this runner, not the archived source.
-        shift 2
-        export -f list_test_apps
+        shift
         window_check=$NM_MAC_WINDOW_GUARD
         # A nested probe may run in a command substitution whose status the guard ignores.
         # Notify this wrapper directly so every probe deadline reaches the same cleanup.
@@ -403,21 +431,12 @@ guarded_run() {
         NM_MAC_WINDOW_GUARD=window_probe
         export -n NM_MAC_WINDOW_GUARD
         open() {
-            local present message rejection status=0
-            present="$(list_test_apps)" &&
-                [[ -f "$launch_control/launch" ]] &&
-                printf "%s\n" "$present" > "$launch_control/open-requested" || return 76
-            message="$(command open "$@" 2>&1)" || status=$?
-            if [[ -n "$message" ]]; then printf "%s\n" "$message" >&2; fi
-            # This exact lookup error occurs before open submits a Launch Services request.
-            printf -v rejection "Unable to find application named \047%s\047" "$NM_MAC_UI_APP"
-            if ((status == 1)) && [[ "$message" == "$rejection" ]]; then
-                touch "$launch_control/open-rejected" || return 76
-            fi
-            return "$status"
+            [[ -f "$launch_control/launch" ]] &&
+                touch "$launch_control/open-requested" || return 76
+            command open "$@"
         }
         source "$0"
-    ' source/scripts/mac-ui/with-unlocked-console.sh "$control" "$(declare -f list_test_apps)" \
+    ' source/scripts/mac-ui/with-unlocked-console.sh "$control" \
         bash -c '
             control=$1
             shift
@@ -426,29 +445,13 @@ guarded_run() {
             printf "%s\n" "$$" > "$control/group.tmp" && mv "$control/group.tmp" "$control/group" || exit 76
             [[ -f "$control/launch" ]] || exit 76
             # XCTest can launch processes outside this group in both test modes.
-            present="$(list_test_apps)" &&
-                printf "%s\n" "$present" > "$control/test-requested" || exit 76
-            unset -f list_test_apps
-            status=0
-            "$@" || status=$?
-            printf "%s\n" "$status" > "$control/test-exit.tmp" &&
-                mv "$control/test-exit.tmp" "$control/test-exit" || exit 76
-            exit "$status"
+            touch "$control/test-requested" || exit 76
+            exec "$@"
         ' _ "$control" "$xcodebuild_path" test-without-building -xctestrun "$3" "${@:5}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
-    if [[ -f "$control/open-requested" ]]; then
-        open_pending=1
-        open_existing="$(cat "$control/open-requested")" || { block_host; cleanup_rc=76; }
-    fi
-    if [[ -f "$control/test-requested" ]]; then
-        test_existing="$(cat "$control/test-requested")" || { block_host; cleanup_rc=76; }
-        test_app_pending=1
-        if [[ "$2" == 0 ]]; then
-            # The UI guard saw the app window before allowing XCTest to launch.
-            open_pending=0
-            runner_pending=1
-        fi
+    if [[ -f "$control/open-requested" || -f "$control/test-requested" ]]; then
+        quiet_required=1
     fi
     if [[ -f "$control/group" ]]; then
         read -r test_group < "$control/group" || test_group=
@@ -458,6 +461,7 @@ guarded_run() {
             cleanup_rc=76
         else
             if kill -0 -- "-$test_group" 2>/dev/null; then
+                quiet_required=1
                 if stop_group "$test_group" XCTest; then
                     # A passing exit with leftover processes is not a clean result.
                     if ((rc == 0)); then rc=76; fi
@@ -467,59 +471,11 @@ guarded_run() {
             fi
         fi
     fi
-    # The launcher records xcodebuild's own exit before the window wrapper can change it.
-    # An ordinary exit alone does not prove that a launch request settled.
-    if [[ -f "$control/test-exit" ]] && read -r test_exit < "$control/test-exit" &&
-        [[ "$test_exit" =~ ^(0|[1-9][0-9]{0,2})$ ]] &&
-        ((test_exit < 128 && test_exit != 124 && lock_status == 0 && (rc == test_exit || rc == 78))) &&
-        ! LC_ALL=C grep -aqE 'STOPPED: the command was running|^\*\* TEST (EXECUTE )?INTERRUPTED \*\*' "$artifacts/logs/$f.log"; then
-        test_exited=1
+    if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
+        wait_for_quiet "$quiet_required" "$test_group" || { cleanup_rc=$?; block_host; }
     fi
-    # Seeing a UI test's app exit cannot settle a second launch queued before interruption.
-    if [[ "$2" == 0 && -f "$control/test-requested" ]] && ((test_exited == 0)); then
-        relaunch_pending=1
-    fi
-    # A completed suite can skip the bounded poll, but still gets a fresh cleanup scan.
-    if ((test_exited && cleanup_rc == 0)) &&
-        LC_ALL=C grep -aqE '^\*\* TEST (EXECUTE )?(SUCCEEDED|FAILED) \*\*[[:space:]]*$' "$artifacts/logs/$f.log"; then
-        local test_summary='Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds'
-        if [[ "$2" == 0 ]]; then test_summary="^Test Case '-\[.+\]' (passed|failed|skipped) \("; fi
-        if LC_ALL=C grep -aqE "$test_summary" "$artifacts/logs/$f.log"; then
-            test_app_pending=0
-            runner_pending=0
-        fi
-    fi
-    if ((relaunch_pending)); then
-        if ((cleanup_rc == 0 && host_cleanup_failed == 0)) && wait_for_ui_quiet "$test_group"; then
-            test_app_pending=0
-            runner_pending=0
-            relaunch_pending=0
-        fi
-    else
-        if ((open_pending || test_app_pending || runner_pending)); then
-            settle_until=$((SECONDS + 5))
-        fi
-        while true; do
-            check_own_processes stop || { cleanup_rc=$?; break; }
-            ((SECONDS < settle_until)) || break
-            sleep 0.2
-        done
-    fi
-    # A relaunch may have appeared while waiting for a PID from the last snapshot to exit.
-    check_own_processes verify || cleanup_rc=$?
-    if ((cleanup_rc == 0)) && [[ -f "$control/open-rejected" ]]; then
-        open_pending=0
-    fi
-    if ((open_pending || test_app_pending || runner_pending || relaunch_pending)); then
-        local unresolved=()
-        if ((open_pending)); then unresolved+=("wrapper app"); fi
-        if ((test_app_pending)); then unresolved+=("XCTest app or host"); fi
-        if ((runner_pending)); then unresolved+=("UI runner"); fi
-        if ((relaunch_pending)); then unresolved+=("possible XCTest app relaunch"); fi
-        printf 'BLOCKED: could not verify launch settled for %s\n' "${unresolved[@]}"
-        block_host
-        cleanup_rc=76
-    fi
+    after="$(realstate)" || state_rc=76
+    verify_stable_cleanup "$test_group" || { cleanup_rc=$?; block_host; }
     if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
         if ! rmdir "$in_flight"; then
             echo 'BLOCKED: could not clear in-flight marker'
@@ -527,12 +483,12 @@ guarded_run() {
             cleanup_rc=76
         fi
     fi
-    after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
+    ((cleanup_rc == 0)) || return "$cleanup_rc"
+    ((state_rc == 0)) || { echo 'BLOCKED: could not list or stat the real store after the run'; return "$state_rc"; }
     if [[ "$before" != "$after" ]]; then
         echo 'FAILED: real store changed'
         return 1
     fi
-    ((cleanup_rc == 0)) || return "$cleanup_rc"
     if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
     return "$rc"
 }
@@ -576,6 +532,7 @@ create_artifacts() {
 # Invalidate any old publication before touching the build. Publish only after both run files are ready.
 build_isolated() {
     local xcodebuild_path= capture_toolchain=unknown
+    check_product_paths || return $?
     verified_capture_toolchain || return $?
     rm -f -- "$products/.isolated-build-ready" || return 76
     # Xcode puts the SDK version in this filename. Only the current build's output can count.
