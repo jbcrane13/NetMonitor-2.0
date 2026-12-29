@@ -334,6 +334,47 @@ if sys.argv[3] == "NetMonitor-macOSTests":
 Path(sys.argv[2]).write_text("new mock run file")
 """)
 
+    def test_term_resistant_build_stages_release_the_lock(self):
+        self.mock_rebuild()
+        self.stub("timeout", """
+[[ "$1" == -k && "$2" == 15 ]] || exit 99
+exec /usr/bin/timeout -k 0.25 0.25 "${@:4}"
+""")
+        resistant = 'trap "" TERM; touch "$MOCK_STARTED"; exec /bin/sleep 30'
+        for command in ("xcrun", "xcodebuild"):
+            with self.subTest(command=command):
+                self.mock_rebuild()
+                self.stub(command, resistant)
+                marker = self.root / f"{command}-started"
+                build = self.start_mode("build", MOCK_STARTED=str(marker))
+                self.assertIn(build.wait(timeout=5), (124, 137))
+                self.assertTrue(marker.exists())
+                self.assertFalse(self.ready.exists())
+                self.assertEqual(self.try_lock(), 0)
+
+    def test_test_stages_still_use_graceful_timeout(self):
+        self.stub("timeout", """
+[[ "$1" == 420 || "$1" == 1800 ]] || exit 99
+exec /usr/bin/timeout "$@"
+""")
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
+        self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
+
+    def test_rebuild_replaces_the_previous_sdk_run_file(self):
+        self.mock_rebuild()
+        stale = self.products / "NetMonitor-macOS_OldSDK.xctestrun"
+        unrelated = self.products / "OtherScheme_OldSDK.xctestrun"
+        stale.touch()
+        unrelated.touch()
+        (self.root / "finish-publication").touch()
+        build = self.start_mode("build")
+        self.assertEqual(build.wait(timeout=5), 0)
+        self.assertFalse(stale.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertTrue((self.products / "NetMonitor-macOS_Mock.xctestrun").exists())
+        self.assertTrue(self.ready.exists())
+        self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
+
     def test_rebuild_holds_lock_until_both_run_files_are_published(self):
         self.mock_rebuild()
         build = self.start_mode("build")

@@ -158,8 +158,10 @@ create_artifacts() {
 # Invalidate any old publication before touching the build. Publish only after both run files are ready.
 build_isolated() {
     rm -f -- "$products/.isolated-build-ready" || return 76
-    locked_child timeout 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || return $?
-    locked_child timeout 1500 bash -c '
+    # Xcode puts the SDK version in this filename. Only the current build's output can count.
+    rm -f -- "$products"/NetMonitor-macOS_*.xctestrun || return 76
+    locked_child timeout -k 15 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || return $?
+    locked_child timeout -k 15 1500 bash -c '
         cd source && bash scripts/mac-ui/check-internal-space.sh && exec xcodebuild "$@"
     ' _ build-for-testing -project NetMonitor-2.0.xcodeproj -scheme NetMonitor-macOS \
         -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$root/dd" \
