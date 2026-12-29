@@ -21,7 +21,10 @@ struct SavedDeviceFetchFailureTests {
             #expect(frame.text.contains("load devices"))
             #expect(frame.text.contains("retry"))
             #expect(!frame.text.contains("no devices found"))
-            #expect(!Self.hasZeroCount(frame.text))
+            // Apart from the title and the error, nothing says "devices". A count would, even with "0 online" misread
+            // or the title missed.
+            let otherText = frame.text.replacing("local devices", with: "").replacing("load devices", with: "")
+            #expect(!otherText.contains("devices"))
             if ProcessInfo.processInfo.environment["NETMONITOR_681_RENDER_EVIDENCE"] == "1" {
                 let png = try #require(frame.image.pngData())
                 Attachment.record(Array(png), named: "681-ios-device-fetch-error.png")
@@ -144,10 +147,7 @@ struct SavedDeviceFetchFailureTests {
         try context.save()
         faults.mode = .all
 
-        let suite = "DevicesRetryControls.\(UUID())"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
-        let controls = RetryTarget(preferences: preferences)
+        let controls = RetryTarget()
         try await withMountedList(network: network, context: context, discovered: [], retryTarget: controls) { _, target in
             let target = try #require(target)
             var inspected: Set<UUID> = []
@@ -188,11 +188,8 @@ struct SavedDeviceFetchFailureTests {
 
     @MainActor
     private final class RetryTarget {
-        let preferences: UserDefaults
         var actions: [UUID: () -> Void] = [:]
         var presentedDestination: AppDestination?
-
-        init(preferences: UserDefaults) { self.preferences = preferences }
     }
 
     private struct RetryNavigation<Content: View>: View {
@@ -202,7 +199,6 @@ struct SavedDeviceFetchFailureTests {
         var body: some View {
             NavigationStack {
                 content
-                    .defaultAppStorage(target.preferences)
                     .toolbar(.hidden, for: .navigationBar)
                     .buttonStyle(MountedActionStyle(target: target))
                     .navigationDestination(for: AppDestination.self) { destination in
@@ -241,7 +237,12 @@ struct SavedDeviceFetchFailureTests {
     ) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
+        // Its own preferences, so the view mode saved on this simulator can't change what is drawn.
+        let suite = "SavedDeviceFetchFailureTests.list.\(UUID())"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
         let page = DeviceListView(discoveredDevices: discovered, networkProfile: nil, networkID: network, isScanning: isScanning)
+            .defaultAppStorage(preferences)
             .environment(\.modelContext, context)
             .environment(inventory)
             .environment(presence)
