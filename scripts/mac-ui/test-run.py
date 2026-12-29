@@ -14,6 +14,9 @@ SCRIPTS = Path(__file__).resolve().parent
 UI_PASS = "Test Case '-[NetMonitor_macOSUITests.ExampleTests testExample]' passed (0.100 seconds)"
 UNIT_PASS = "Test run with 1 test in 1 suite passed after 0.100 seconds."
 CRASH = "Restarting after unexpected exit, crash, or test timeout"
+# The macOS test-without-building logs from #900 end with these banners.
+EXECUTE_SUCCEEDED = "** TEST EXECUTE SUCCEEDED **"
+EXECUTE_FAILED = "** TEST EXECUTE FAILED **"
 STORE = Path("Library/Containers/com.netmonitor.NetMonitor/Data/Library/Application Support")
 
 
@@ -452,10 +455,13 @@ exit 1
 
     def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
         self.mock_xctest_launcher()
-        result = self.run_mode("unit", f"{UNIT_PASS}\n** TEST SUCCEEDED **")
+        result = self.run_mode("unit", f"{UNIT_PASS}\n{EXECUTE_SUCCEEDED}")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        known_issue = UNIT_PASS.removesuffix(".") + " with 1 known issue."
+        result = self.run_mode("unit", f"{known_issue}\n{EXECUTE_SUCCEEDED}")
         self.assertEqual(result.returncode, 0, result.stdout)
         failed_log = UNIT_PASS.replace("passed", "failed")
-        result = self.run_mode("unit", f"{failed_log}\n** TEST FAILED **", status=65)
+        result = self.run_mode("unit", f"{failed_log}\n{EXECUTE_FAILED}", status=65)
         self.assertEqual(result.returncode, 65, result.stdout)
         self.assertEqual(self.try_lock(), 0)
         self.check_pending_launch("unit")
@@ -463,10 +469,38 @@ exit 1
     def test_interrupted_ui_xctest_waits_for_both_app_and_runner(self):
         self.mock_xctest_launcher()
         for status in (0, 78):
-            result = self.run_mode("test", f"{UI_PASS}\n** TEST SUCCEEDED **", status=status)
+            result = self.run_mode("test", f"{UI_PASS}\n{EXECUTE_SUCCEEDED}", status=status)
             self.assertEqual(result.returncode, status, result.stdout)
             self.assertEqual(self.try_lock(), 0)
         self.check_pending_launch("test", needs_runner=True)
+
+    def test_completed_ui_outcomes_release_lock_without_promoting_skips(self):
+        self.mock_xctest_launcher()
+        for case, banner, command_status, expected_status, verdict in (
+            (UI_PASS, "** TEST SUCCEEDED **", 0, 0, "passed"),
+            (UI_PASS.replace("passed", "failed"), "** TEST FAILED **", 65, 65, "failed"),
+            (UI_PASS.replace("passed", "failed"), EXECUTE_FAILED, 65, 65, "failed"),
+            (UI_PASS.replace("passed", "skipped"), EXECUTE_SUCCEEDED, 0, 1, "skipped"),
+            (f"Expected failure in Fixture: fixture issue\n{UI_PASS}", EXECUTE_SUCCEEDED, 0, 0, "passed"),
+        ):
+            with self.subTest(banner=banner, verdict=verdict):
+                result = self.run_mode("test", f"{case}\n{banner}", command_status)
+                self.assertEqual(result.returncode, expected_status, result.stdout)
+                run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                fields = (run / "results.tsv").read_text().split("\t")
+                self.assertEqual(fields[3], f"{verdict} (0.100 seconds)")
+                self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                self.assertEqual(self.try_lock(), 0)
+
+    def test_interrupted_execution_is_not_settled_by_completion_text(self):
+        self.mock_xctest_launcher()
+        mocks = self.root / "fast-poll.sh"
+        mocks.write_text("sleep() { SECONDS=$((SECONDS + 1)); }\n")
+        result = self.run_mode("test", f"{UI_PASS}\n{EXECUTE_SUCCEEDED}", 143, BASH_ENV=str(mocks))
+        self.assertEqual(result.returncode, 76, result.stdout)
+        self.assertTrue(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 75)
 
     @staticmethod
     def interrupt_after_launch_request():

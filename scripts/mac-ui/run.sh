@@ -368,9 +368,9 @@ guarded_run() {
     fi
     # A completed suite can skip the bounded poll, but still gets a fresh cleanup scan.
     if ((test_exited && cleanup_rc == 0)) &&
-        LC_ALL=C grep -aqE '^\*\* TEST (SUCCEEDED|FAILED) \*\*' "$artifacts/logs/$f.log"; then
+        LC_ALL=C grep -aqE '^\*\* TEST (EXECUTE )?(SUCCEEDED|FAILED) \*\*[[:space:]]*$' "$artifacts/logs/$f.log"; then
         local test_summary='Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds'
-        if [[ "$2" == 0 ]]; then test_summary="^Test Case '-\[.+\]' (passed|failed) \("; fi
+        if [[ "$2" == 0 ]]; then test_summary="^Test Case '-\[.+\]' (passed|failed|skipped) \("; fi
         if LC_ALL=C grep -aqE "$test_summary" "$artifacts/logs/$f.log"; then
             test_app_pending=0
             runner_pending=0
