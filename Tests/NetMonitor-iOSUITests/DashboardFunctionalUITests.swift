@@ -246,9 +246,7 @@ final class DashboardWANCardUITests: IOSUITestCase {
     }
 
     func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() {
-        let card = requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should exist on dashboard")
-        scrollToElement(card)
-        XCTAssertTrue(card.isHittable, "The WAN card should be visible")
+        requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should exist on dashboard")
         // The card's texts carry its id.
         let isp = requireExists(
             app.text(carrying: "dashboard_card_wan", matching: "^Example Test ISP$"),
@@ -270,11 +268,13 @@ final class DashboardWANCardUITests: IOSUITestCase {
             "The DNS value should be \"Auto\" or a list of addresses"
         )
 
-        attachFixtureValue(publicIP, named: "1026-fixture-public-ip")
         attachFixtureValue(isp, named: "1026-fixture-isp")
+        attachFixtureValue(publicIP, named: "1026-fixture-public-ip")
     }
 
     private func attachFixtureValue(_ element: XCUIElement, named name: String) {
+        scrollToElement(element)
+        XCTAssertTrue(element.isHittable, "The fixture label should be visible before capture")
         let attachment = XCTAttachment(screenshot: element.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
