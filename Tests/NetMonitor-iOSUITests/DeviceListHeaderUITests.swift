@@ -13,15 +13,20 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     /// The count, the PRO badge, the network label and the sort label overlap neither each other nor
     /// `next`, and the sort label, `sortHeight` high at most, is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
-        setProMode(pro)
         if pro {
-            // Pro view is saved on the simulator, so turn it off again even when a check fails.
+            // Pro view is saved on the simulator, so turn it off again even when a check fails. Set up
+            // before turning it on, which can fail after the tap.
             addTeardownBlock { @MainActor [self] in
-                if ui("deviceList_button_toggleViewMode").exists {
-                    setProMode(false)
+                let toggle = ui("deviceList_button_toggleViewMode")
+                // A check can fail with the Map in front; the list is still open on the Dashboard tab.
+                if !toggle.exists {
+                    app.tabBars.buttons["Dashboard"].tap()
                 }
+                requireExists(toggle, timeout: 5, message: "The list should be there to turn Pro view off")
+                setProMode(false)
             }
         }
+        setProMode(pro)
         requireExists(next, timeout: 10, message: "The list should show what follows the header")
         var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
         if pro {
