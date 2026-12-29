@@ -292,9 +292,9 @@ except OSError:
     sys.exit(1)
 PYTHON
 }
-verify_run_file() {
+run_file_tool() {
     local rc=0
-    locked_child python3 -I prepare-run-file.py --verify "$@" || rc=$?
+    locked_child python3 -I prepare-run-file.py "$@" || rc=$?
     case "$rc" in
         0|64) return "$rc" ;;
         *) return 76 ;;
@@ -331,7 +331,7 @@ guarded_run() {
         read -r -a selectors <<< "$4" || return 64
         verify_args+=(--selectors "${selectors[@]}")
     fi
-    verify_run_file "${verify_args[@]}" || {
+    run_file_tool --verify "${verify_args[@]}" || {
         rc=$?
         if ((rc == 64)); then return 64; fi
         echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'
@@ -547,10 +547,10 @@ build_isolated() {
     raw=("$products"/NetMonitor-macOS_*.xctestrun)
     shopt -u nullglob
     [[ ${#raw[@]} == 1 ]] || { echo 'Expected one generated Mac .xctestrun'; return 76; }
-    locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
-    locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
-    verify_run_file "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return $?
-    verify_run_file "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return $?
+    run_file_tool "${raw[0]}" "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return $?
+    run_file_tool "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return $?
+    run_file_tool --verify "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return $?
+    run_file_tool --verify "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return $?
     ((lock_status == 0)) || return "$lock_status"
     printf '%s\n' "$capture_toolchain" > "$products/.isolated-build-ready"
 }

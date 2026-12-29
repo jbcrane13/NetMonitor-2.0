@@ -14,10 +14,35 @@ APP_PATH = "__TESTROOT__/Debug/NetMonitor-macOS.app"
 
 
 class RunFileTests(unittest.TestCase):
+    def test_hosted_unit_filters_are_refused_during_prepare_and_verify(self):
+        for key, at_configuration in (
+            ("OnlyTestIdentifiers", False),
+            ("SkipTestIdentifiers", False),
+            ("SelectedTests", False),
+            ("TestFilters", True),
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                raw = Path(tmp) / "raw.xctestrun"
+                cooked = Path(tmp) / "no-capture.xctestrun"
+                target = {"BlueprintName": UNIT_TARGET, "TestHostPath": APP_PATH}
+                configuration = {"Name": "Fixture", "TestTargets": [target]}
+                contents = {"TestConfigurations": [configuration]}
+                (configuration if at_configuration else target)[key] = ["ExampleTests/testExample"]
+                for verify in (False, True):
+                    raw.write_bytes(plistlib.dumps(contents))
+                    command = [sys.executable, "-I", SCRIPT]
+                    arguments = ["--verify", raw, UNIT_TARGET] if verify else [raw, cooked, UNIT_TARGET]
+                    result = subprocess.run(command + arguments, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 64, result.stderr)
+                    self.assertIn(f"nonempty {key}", result.stderr)
+                    self.assertFalse(cooked.exists())
+
     def test_capture_flags_reach_the_test_host_and_preserve_explicit_attachments(self):
         targets = [
             {
                 "BlueprintName": name,
+                "OnlyTestIdentifiers": [] if name == UNIT_TARGET else ["ExampleTests/testExample"],
+                "SkipTestIdentifiers": [],
                 "TestHostPath": host_path,
                 "TestBundlePath": f"__TESTHOST__/Contents/PlugIns/{name}.xctest",
                 "UITargetAppPath": APP_PATH,
@@ -61,6 +86,7 @@ class RunFileTests(unittest.TestCase):
                         self.assertEqual(set(data), {name, "__xctestrun_metadata__"})
                         target = data[name]
                     self.assertEqual(target["BlueprintName"], name)
+                    self.assertEqual(target["OnlyTestIdentifiers"], targets[0 if name == UI_TARGET else 1]["OnlyTestIdentifiers"])
                     self.assertEqual(target["UITargetAppCommandLineArguments"], ["--uitesting"])
                     self.assertEqual(target["UserAttachmentLifetime"], "keepAlways")
                     self.assertEqual(target["SystemAttachmentLifetime"], "keepNever")

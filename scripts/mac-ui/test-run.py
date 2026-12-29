@@ -214,6 +214,18 @@ fi
                 result = self.run_mode("unit", log)
                 self.assertEqual(result.returncode, expected, result.stdout)
 
+    def test_unit_refuses_filtered_run_file_before_the_wrapper(self):
+        run_file = self.products / "no-capture-unit.xctestrun"
+        contents = plistlib.loads(run_file.read_bytes())
+        contents["NetMonitor-macOSTests"]["SkipTestIdentifiers"] = ["ExampleTests/testExample"]
+        run_file.write_bytes(plistlib.dumps(contents))
+        result = self.run_mode("unit", UNIT_PASS)
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertIn("nonempty SkipTestIdentifiers", result.stdout)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertEqual(self.try_lock(), 0)
+
     def test_unit_log_checker_is_staged_outside_the_old_archive(self):
         self.assertFalse((self.root / "source/scripts/ci/check-test-log.sh").exists())
         result = self.run_mode("unit", UNIT_PASS)

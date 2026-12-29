@@ -49,14 +49,14 @@ def verify_app(target, name):
         raise ValueError("unexpected app bundle identifier in run file")
 
 
-class BuildPathMismatch(ValueError):
+class RunFileRefusal(ValueError):
     pass
 
 
 def require_inside(path, parent):
     resolved = path.resolve()
     if parent not in resolved.parents:
-        raise BuildPathMismatch(f"{resolved} is outside the verified build path {parent}")
+        raise RunFileRefusal(f"{resolved} is outside the verified build path {parent}")
     return resolved
 
 
@@ -103,6 +103,27 @@ def verify_ui_selectors(executable, requested):
         raise ValueError(f"unknown selectors in the built UI test bundle: {', '.join(unknown)}")
 
 
+def refuse_unit_filters(contents):
+    # The documented identifier lists and equivalent test-selection keys may
+    # appear in a target or in a test-plan configuration.
+    filter_key = re.compile(
+        r"(?:only|skip|includ|exclud|select|filter).*test|test.*(?:only|skip|includ|exclud|select|filter)"
+    )
+
+    def check(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+                if item and filter_key.search(normalized):
+                    raise RunFileRefusal(f"hosted unit run requires the full suite; nonempty {key}")
+                check(item)
+        elif isinstance(value, list):
+            for item in value:
+                check(item)
+
+    check(contents)
+
+
 def verify_capture(target):
     arguments = target.get("CommandLineArguments", [])
     if arguments[-len(CAPTURE_OFF):] != CAPTURE_OFF or any(
@@ -133,6 +154,8 @@ def main():
         original = plistlib.loads(args.raw.read_bytes())
         contents, target = select_target(original, args.target)
         verify_app(target, args.target)
+        if args.target == UNIT_TARGET:
+            refuse_unit_filters(contents)
         if args.verify:
             if original != contents:
                 raise ValueError("run file includes targets other than the selected test target")
@@ -154,7 +177,7 @@ def main():
         target["PreferredScreenCaptureFormat"] = "screenshots"
         verify_capture(target)
         args.output.write_bytes(plistlib.dumps(contents))
-    except BuildPathMismatch as error:
+    except RunFileRefusal as error:
         parser.exit(64, f"BLOCKED: NOT RUN: {error}\n")
     except (KeyError, OSError, ValueError, plistlib.InvalidFileException) as error:
         parser.exit(1, f"REFUSED: {error}\n")
