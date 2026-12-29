@@ -1,0 +1,89 @@
+import XCTest
+
+/// #1026: the Dashboard, the Map, Ping Gateway and the Ping tool ping a stand-in in UI tests. With
+/// `UITEST_FAKE_PING=1`, the default, every host answers in 73 ms and the gateway is 192.0.2.1. A real
+/// gateway has another address, and nobody has a 192.0.2.x one (TEST-NET), so none of this shows with
+/// real pings.
+@MainActor
+final class FakePingUITests: IOSUITestCase {
+    private func openMap() {
+        requireExists(app.tabBars.buttons["Map"], message: "The Map tab should exist").tap()
+    }
+
+    func testTheDashboardShowsTheStandInGateway() {
+        requireExists(
+            app.text(carrying: "dashboard_label_network", matching: "192\\.0\\.2\\.1"), timeout: 20,
+            message: "The Dashboard's gateway should be the stand-in's"
+        )
+        captureScreenshot(named: "1026-dashboard-gateway")
+    }
+
+    func testTheDashboardShowsTheStandInInternetLatencies() {
+        let card = app.byID("dashboard_card_anchorLatency")
+        scrollToElement(card)
+        let values = app.texts(carrying: "dashboard_card_anchorLatency").matching(NSPredicate(format: "label == '73'"))
+        let all = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 3"), object: values)
+        XCTAssertEqual(XCTWaiter().wait(for: [all], timeout: 20), .completed, "Google, Cloudflare and Apple should all show 73")
+        captureScreenshot(named: "1026-internet-latency")
+    }
+
+    /// 73 ms with nothing lost scores 81. A fast real network scores 100.
+    func testTheHealthScoreUsesTheStandIn() {
+        requireExists(
+            app.text(carrying: "dashboard_card_healthScore", matching: "81"), timeout: 20,
+            message: "The health score should be the stand-in's 81"
+        )
+        captureScreenshot(named: "1026-health-score")
+    }
+
+    func testTheMapShowsTheStandInGateway() {
+        openMap()
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "192\\.0\\.2\\.1"), timeout: 20,
+            message: "The Map's gateway should be the stand-in's"
+        )
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "Gateway: Reachable"), timeout: 5,
+            message: "The Map should say the gateway answered"
+        )
+        captureScreenshot(named: "1026-map-gateway")
+    }
+
+    /// The sheet adds a network only when its gateway answers a ping.
+    func testAddingANetworkPingsTheStandIn() {
+        openAddNetworkSheetFromMap()
+        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        requireExists(manualTab, message: "The sheet should offer a Manual tab").tap()
+        clearAndTypeText("192.0.2.2", into: app.byID("addNetwork_textfield_gateway"))
+        clearAndTypeText("192.0.2.0/24", into: app.byID("addNetwork_textfield_subnet"))
+        clearAndTypeText("Example Office", into: app.byID("addNetwork_textfield_name"))
+        requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
+        XCTAssertTrue(
+            waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "192.0.2.2 should answer, so the sheet should close"
+        )
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "Example Office"), message: "The Map should show the added network"
+        )
+        captureScreenshot(named: "1026-network-added")
+    }
+
+    func testPingGatewayUsesTheStandIn() {
+        assertGatewayPingShows("192.0.2.1 • 73 ms")
+    }
+
+    func testThePingToolUsesTheStandIn() {
+        openTool(card: "tools_card_ping", screen: "screen_pingTool")
+        clearAndTypeText("192.0.2.3", into: app.textFields["pingTool_input_host"])
+        app.buttons["pingTool_button_run"].tap()
+        let statistics = app.byID("pingTool_card_statistics")
+        requireExists(
+            statistics.staticTexts.matching(NSPredicate(format: "label == '73.0 ms'")).firstMatch, timeout: 20,
+            message: "The replies should average the stand-in's 73 ms"
+        )
+        requireExists(
+            app.staticTexts.matching(NSPredicate(format: "label == '0.0%%'")).firstMatch, message: "No reply should be lost"
+        )
+        captureScreenshot(named: "1026-ping-tool")
+    }
+}

@@ -60,6 +60,7 @@ class IOSUITestCase: XCTestCase {
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
         app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_PING"] = "1"
         app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
         for (key, value) in additionalLaunchEnvironment {
             app.launchEnvironment[key] = value

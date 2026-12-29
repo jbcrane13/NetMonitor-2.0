@@ -20,6 +20,7 @@ final class NotificationTextUITests: XCTestCase {
             app.launchArguments.append("--uitesting-model-unavailable")
         }
         app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_PING"] = "1"
         app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
         try app.launchWithFixtureDevices()
 
