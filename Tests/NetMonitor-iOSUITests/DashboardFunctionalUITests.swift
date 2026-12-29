@@ -269,14 +269,7 @@ final class DashboardWANCardUITests: IOSUITestCase {
         )
 
         // Keep only the synthetic values, above the DNS row.
-        scrollToElement(publicIP)
-        let bounds = isp.frame.union(publicIP.frame)
-        let screen = app.frame
-        let navigationBar = app.navigationBars.firstMatch
-        let tabBar = app.tabBars.firstMatch
-        let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
-        let bottom = tabBar.exists ? tabBar.frame.minY : screen.maxY
-        XCTAssertTrue(screen.contains(bounds) && bounds.minY >= top && bounds.maxY <= bottom, "Both fixture values must be visible")
+        let bounds = try XCTUnwrap(revealFixtureValues(isp, publicIP), "Both fixture values must be fully visible")
         let screenshot = app.screenshot().image
         let pixels = bounds.applying(CGAffineTransform(scaleX: screenshot.scale, y: screenshot.scale))
         let cropped = try XCTUnwrap(screenshot.cgImage?.cropping(to: pixels), "Crop the two fixture values")
@@ -284,5 +277,27 @@ final class DashboardWANCardUITests: IOSUITestCase {
         attachment.name = "1026-default-isp"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    private func revealFixtureValues(_ isp: XCUIElement, _ publicIP: XCUIElement) -> CGRect? {
+        let dashboard = app.scrollViews.matching(identifier: "screen_dashboard").firstMatch
+        let navigationBar = app.navigationBars.firstMatch
+        let tabBar = app.tabBars.firstMatch
+        for attempt in 0 ... 12 {
+            let bounds = isp.frame.union(publicIP.frame)
+            let screen = app.frame
+            let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
+            let bottom = tabBar.exists ? tabBar.frame.minY : screen.maxY
+            let visible = CGRect(x: screen.minX, y: top, width: screen.width, height: bottom - top)
+            if !bounds.isEmpty, visible.contains(bounds) { return bounds }
+            guard attempt < 12, dashboard.exists, visible.height >= bounds.height else { return nil }
+
+            let dy = bounds.minY < top ? min(60, top - bounds.minY + 8) : -min(60, bounds.maxY - bottom + 8)
+            let middle = dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let from = middle.withOffset(CGVector(dx: 0, dy: -dy / 2))
+            let to = middle.withOffset(CGVector(dx: 0, dy: dy / 2))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        return nil
     }
 }
