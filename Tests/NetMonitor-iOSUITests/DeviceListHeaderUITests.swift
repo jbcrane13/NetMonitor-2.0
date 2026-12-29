@@ -51,8 +51,10 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
     }
 
     private func assertHeaderIsClearDuringAScan(pro: Bool, named name: String) {
-        startScanFromMapAndReturnToDashboard()
         openDeviceList()
+        // With the list already open, coming back from the Map shows it at once: none of the scan's
+        // hold goes on finding the way there.
+        startScanFromMapAndReturnToDashboard()
         assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: pro, named: name)
     }
 
@@ -71,9 +73,10 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
         app.terminate()
         app.launchArguments.removeAll { $0 == "--uitesting-reset" }
         app.launch()
-        startScanFromMapAndReturnToDashboard()
-
         openDeviceList()
+        // With the list already open, coming back from the Map shows it at once: none of the scan's
+        // hold goes on finding the way there.
+        startScanFromMapAndReturnToDashboard()
         let network = ui("deviceList_label_network")
         requireExists(network, timeout: 10, message: "The list should name its network")
         XCTAssertTrue(network.label.contains("Upstairs Workshop"), "The list should be on the added network: \(network.label)")
