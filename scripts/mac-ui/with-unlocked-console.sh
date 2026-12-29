@@ -104,7 +104,7 @@ if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
         { echo 'BLOCKED: NM_MAC_UI_APP is not the full path of a built app'; not_run 64; }
     printf 'App under test: %s\n' "$NM_MAC_UI_APP"
     wait_for_clear_window --prelaunch || not_run $?
-    open_app || not_run $?
+    [[ "${NM_MAC_HOSTED_UNIT:-}" == 1 ]] || open_app || not_run $?
 else
     echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
 fi

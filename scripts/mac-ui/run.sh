@@ -2,11 +2,12 @@
 # Run on mini-pro-2, from the folder prepare.sh made.
 #   run.sh build                         build both test bundles and verify the isolated app
 #   run.sh test <Class/testMethod>...    one method per run, through the window guard
+#   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Wait for the operator to clear the host before starting tests.
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"; cd "$root" || exit 1
-unset NETMONITOR_LIVE_TESTS TEST_RUNNER_NETMONITOR_LIVE_TESTS NETMONITOR_LIVE_SCAN TEST_RUNNER_NETMONITOR_LIVE_SCAN
+unset NM_MAC_HOSTED_UNIT NETMONITOR_LIVE_TESTS TEST_RUNNER_NETMONITOR_LIVE_TESTS NETMONITOR_LIVE_SCAN TEST_RUNNER_NETMONITOR_LIVE_SCAN
 products="$root/dd/Build/Products"
 export NM_MAC_UI_APP="$products/Debug/NetMonitor-macOS.app" NM_MAC_WINDOW_GUARD="$root/window-check"
 testid=com.netmonitor.NetMonitor.xcuitest
@@ -29,6 +30,33 @@ close_own() {
         [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] && kill -TERM "$p" && echo "closed the leftover test app ($p)"
     done
 }
+# Compare only path, size and mtime metadata. Never open the installed app's files.
+realstate() (
+    shopt -s nullglob
+    local dir="$HOME/Library/Containers/com.netmonitor.NetMonitor/Data/Library/Application Support"
+    local stores=("$dir"/default.store*)
+    if ((${#stores[@]})); then
+        stat -f '%N %z %m' "${stores[@]}"
+    fi
+)
+guarded_run() {
+    local before after rc=0
+    before="$(realstate)" || { echo 'NOT RUN: could not stat the real store'; return 76; }
+    timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh "${@:3}" || rc=$?
+    close_own
+    after="$(realstate)" || { echo 'BLOCKED: could not stat the real store after the run'; return 76; }
+    if [[ "$before" != "$after" ]]; then
+        echo 'FAILED: real store changed'
+        return 1
+    fi
+    if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
+    return "$rc"
+}
+# Hold the lock across the metadata checks, the guarded command and cleanup.
+run_locked() {
+    locked bash -c "$(declare -f realstate close_own guarded_run)"'; guarded_run "$@"' _ "$@"
+}
+
 case "${1:-}" in
 build)
     locked timeout 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || exit $?
@@ -57,7 +85,7 @@ test)
     for n in "$@"; do
         for try in 1 2; do
             f="${n//\//-}-$try"; [[ ! -e logs/$f.log ]] || { echo "already there: $f"; exit 1; }
-            locked timeout 420 bash source/scripts/mac-ui/with-unlocked-console.sh xcodebuild test-without-building \
+            run_locked 420 0 xcodebuild test-without-building \
                 -xctestrun "$products/no-capture.xctestrun" -destination 'platform=macOS,arch=arm64' \
                 -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
                 "-only-testing:NetMonitor-macOSUITests/$n" > "logs/$f.log" 2>&1
@@ -73,10 +101,21 @@ test)
             *) echo "STOPPED at $n: exit $rc"; batch_rc=$rc; break ;;
         esac
     done
-    locked bash -c "$(declare -f close_own); close_own"
     exit "$batch_rc" ;;
 unit)
-    echo 'BLOCKED: the hosted-unit console guard is pending approval'
-    exit 75 ;;
+    [[ $# == 1 ]] || { echo 'Usage: run.sh unit' >&2; exit 64; }
+    mkdir -p logs results || exit 1
+    isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
+    for try in 1 2; do
+        f="unit-$try"; [[ ! -e logs/$f.log ]] || { echo "already there: $f"; exit 1; }
+        run_locked 1800 1 xcodebuild test-without-building \
+            -xctestrun "$products/no-capture-unit.xctestrun" -destination 'platform=macOS,arch=arm64' \
+            -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
+            > "logs/$f.log" 2>&1
+        rc=$?
+        tail -6 "logs/$f.log"
+        printf 'Unit suite\ttry %s\texit %s\t%s\n' "$try" "$rc" "logs/$f.log" | tee -a results.tsv
+        [[ $rc == 78 && $try == 1 ]] || exit "$rc"
+    done ;;
 *) echo 'Usage: run.sh build | test <Class/testMethod> ... | unit' >&2; exit 64 ;;
 esac

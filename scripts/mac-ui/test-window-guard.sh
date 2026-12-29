@@ -5,6 +5,7 @@
 # same screen would see these windows, and this script would see theirs. A real notification banner can fail a
 # check: the printed log then names Notification Center where the script had no such window open. Run it again.
 set -euo pipefail
+unset NM_MAC_HOSTED_UNIT
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 # As a UI test does when it ends, close the app under test.
@@ -84,6 +85,7 @@ last_line() { grep -qE "$1" <<< "$(tail -n 1 "$work/log")"; }
 lacks() { ! grep -q "$1" "$2"; }
 stopped() { ! kill -0 "$1" 2>/dev/null; }
 app_running() { pgrep -f "$NM_MAC_UI_APP/" > /dev/null; }
+app_not_running() { ! app_running; }
 # look: runs the window check alone. run COMMAND...: runs COMMAND under the wrapper.
 # Both set $status and $work/log.
 look() {
@@ -134,6 +136,41 @@ check 'the ordinary window was on screen' grep -q 'Allowed ordinary app window: 
 check 'the distant alert was on screen' grep -q 'Nonblocking window: FarAlert' "$work/log"
 hide "$ordinary"
 hide "$far"
+
+quit_app
+show FarAlert 700 120 8
+far=$shown
+NM_MAC_HOSTED_UNIT=1 run touch "$work/ran-unit-blocked"
+check 'a distant alert blocks the hosted unit run: exit 79' test "$status" = 79
+check 'the hosted unit command did not start' test ! -e "$work/ran-unit-blocked"
+check 'the guard names the distant alert' grep -q 'Overlapping higher-layer window: FarAlert' "$work/log"
+hide "$far"
+
+NM_MAC_HOSTED_UNIT=1 run touch "$work/ran-unit-clear"
+check 'a clear screen allows the hosted unit run' test "$status" = 0
+check 'the hosted unit command ran' test -e "$work/ran-unit-clear"
+check 'the unit wrapper did not open the app' app_not_running
+
+NM_MAC_HOSTED_UNIT=1 timeout 45 bash "$here/with-unlocked-console.sh" bash -c \
+    'echo "$$" > "$1"; exec sleep 60' _ "$work/unit.pid" > "$work/log" 2>&1 &
+unit_wrapper=$!
+for _ in {1..15}; do
+    [[ ! -s "$work/unit.pid" ]] || break
+    sleep 1
+done
+if [[ -s "$work/unit.pid" ]]; then
+    show FarAlert 700 120 8
+    far=$shown
+    status=0
+    wait "$unit_wrapper" || status=$?
+    check 'a distant alert stops the running hosted unit command: exit 79' test "$status" = 79
+    check 'the hosted unit command is stopped' stopped "$(cat "$work/unit.pid")"
+    hide "$far"
+else
+    wait "$unit_wrapper" || true
+    check 'the hosted unit command started before the alert' test -s "$work/unit.pid"
+fi
+run true
 
 show Alert 60 140 8
 alert=$shown
