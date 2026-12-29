@@ -3,6 +3,7 @@
 #   run.sh build                         build both test bundles and verify the isolated app
 #   run.sh test <Class/testMethod>...    one method per run, through the window guard
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
+# Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
 # Wait for the operator to clear the host before starting tests.
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
@@ -11,8 +12,48 @@ unset NM_MAC_HOSTED_UNIT NETMONITOR_LIVE_TESTS TEST_RUNNER_NETMONITOR_LIVE_TESTS
 products="$root/dd/Build/Products"
 export NM_MAC_UI_APP="$products/Debug/NetMonitor-macOS.app" NM_MAC_WINDOW_GUARD="$root/window-check"
 testid=com.netmonitor.NetMonitor.xcuitest
-# The one lock all projects share on this Mac. -k keeps the file, or two waiting runs can both get the lock.
-locked() { lockf -k -t 7200 /tmp/nm-node-test.lock "$@"; }
+# The shell owns the shared lock through cleanup. The descriptor form of lockf keeps the lock file.
+interrupt_locked() {
+    lock_signal=$1
+    lock_status=$2
+    [[ -z "$lock_child" ]] || kill -s "$lock_signal" "$lock_child" 2>/dev/null || true
+}
+locked_child() {
+    local status=0
+    ((lock_status == 0)) || return "$lock_status"
+    # Job control lets the asynchronous child receive SIGINT instead of inheriting it ignored.
+    set -m
+    if [[ "$1" == lockf ]]; then
+        "$@" &
+    else
+        "$@" 9>&- &
+    fi
+    lock_child=$!
+    set +m
+    [[ -z "$lock_signal" ]] || kill -s "$lock_signal" "$lock_child" 2>/dev/null || true
+    while true; do
+        wait "$lock_child"
+        status=$?
+        # A trapped signal can interrupt wait before the child has finished.
+        kill -0 "$lock_child" 2>/dev/null || break
+    done
+    lock_child=
+    return "$status"
+}
+locked() {
+    local lock_child= lock_signal= lock_status=0 status=0
+    exec 9>> /tmp/nm-node-test.lock || return 73
+    trap 'interrupt_locked TERM 143' TERM
+    trap 'interrupt_locked INT 130' INT
+    locked_child lockf -k -t 7200 9 || status=$?
+    if ((status == 0 && lock_status == 0)); then
+        "$@" || status=$?
+    fi
+    exec 9>&-
+    trap - TERM INT
+    ((lock_status == 0)) || return "$lock_status"
+    return "$status"
+}
 # Fails closed: a build with the real bundle ID, a team signature, no sandbox or a Keychain group is refused.
 isolated() {
     local ent sig
@@ -27,7 +68,10 @@ isolated() {
 close_own() {
     local p
     for p in $(pgrep -x NetMonitor-macOS); do
-        [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] && kill -TERM "$p" && echo "closed the leftover test app ($p)"
+        if [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] && kill -TERM "$p"; then
+            while [[ "$(ps -p "$p" -o comm=)" == "$NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]]; do sleep 0.2; done
+            echo "closed the leftover test app ($p)"
+        fi
     done
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
@@ -57,7 +101,7 @@ PYTHON
 guarded_run() {
     local before after rc=0
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
-    timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh "${@:3}" || rc=$?
+    locked_child timeout "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh "${@:3}" || rc=$?
     close_own
     after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
     if [[ "$before" != "$after" ]]; then
@@ -67,20 +111,22 @@ guarded_run() {
     if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
     return "$rc"
 }
-# Hold the lock across the metadata checks, the guarded command and cleanup.
-run_locked() {
-    locked bash -c "$(declare -f realstate close_own guarded_run)"'; guarded_run "$@"' _ "$@"
+create_artifacts() {
+    mkdir -p "$root/runs" || return 1
+    artifacts="$(mktemp -d "$root/runs/$(date -u +%Y%m%dT%H%M%SZ)-$$.XXXXXX")" || return 1
+    mkdir "$artifacts/logs" "$artifacts/results" || return 1
+    printf 'Artifacts: %s\n' "$artifacts"
 }
 
 case "${1:-}" in
 build)
-    locked timeout 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || exit $?
-    (cd source && locked timeout 1500 bash -c '
-        bash scripts/mac-ui/check-internal-space.sh && exec xcodebuild "$@"
+    locked locked_child timeout 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || exit $?
+    locked locked_child timeout 1500 bash -c '
+        cd source && bash scripts/mac-ui/check-internal-space.sh && exec xcodebuild "$@"
     ' _ build-for-testing -project NetMonitor-2.0.xcodeproj -scheme NetMonitor-macOS \
         -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$root/dd" \
         CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
-        -parallel-testing-enabled NO) > build.log 2>&1
+        -parallel-testing-enabled NO > build.log 2>&1
     rc=$?; tail -3 build.log; ((rc == 0)) || exit $rc
     isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
     shopt -s nullglob
@@ -94,30 +140,31 @@ test)
     for n in "$@"; do
         [[ "$n" =~ ^[a-zA-Z0-9_]+/[a-zA-Z0-9_]+$ ]] || { echo "Invalid test selector: $n" >&2; exit 64; }
     done
-    mkdir -p logs results || exit 1
     isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
+    create_artifacts || exit 1
     batch_rc=0
     for n in "$@"; do
         suite="${n%/*}"
         method="${n#*/}"
         for try in 1 2; do
-            f="${n//\//-}-$try"; [[ ! -e logs/$f.log ]] || { echo "already there: $f"; exit 1; }
-            run_locked 420 0 xcodebuild test-without-building \
+            f="${n//\//-}-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
+            locked guarded_run 420 0 xcodebuild test-without-building \
                 -xctestrun "$products/no-capture.xctestrun" -destination 'platform=macOS,arch=arm64' \
-                -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
-                "-only-testing:NetMonitor-macOSUITests/$n" > "logs/$f.log" 2>&1
+                -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
+                "-only-testing:NetMonitor-macOSUITests/$n" > "$artifacts/logs/$f.log" 2>&1
             rc=$?
-            ran="$(LC_ALL=C grep -aoE "^Test Case '-\\[([[:alnum:]_-]+\\.)?$suite $method\\]' (passed|failed|skipped) \\([0-9.]+ seconds\\)" "logs/$f.log" |
+            ran="$(LC_ALL=C grep -aoE "^Test Case '-\\[([[:alnum:]_-]+\\.)?$suite $method\\]' (passed|failed|skipped) \\([0-9.]+ seconds\\)" "$artifacts/logs/$f.log" |
                 tail -1 | grep -oE '(passed|failed|skipped) \([0-9.]+ seconds\)')"
-            if LC_ALL=C grep -aqE 'Restarting after unexpected|Fatal error(:|$)|Precondition failed|Assertion failed' "logs/$f.log"; then
+            if LC_ALL=C grep -aqE 'Restarting after unexpected|Fatal error(:|$)|Precondition failed|Assertion failed' "$artifacts/logs/$f.log"; then
                 ran="CRASHED: see the log"
             fi
             if ((rc == 0)) && [[ "$ran" != passed* ]]; then
-                echo "FAILED: no clean passing result for $n" | tee -a "logs/$f.log"
+                echo "FAILED: no clean passing result for $n" | tee -a "$artifacts/logs/$f.log"
                 ran="${ran:-NO PASS: missing result}"
                 rc=1
             fi
-            printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "${ran:-NOT RUN: blocked}" "$(date +%H:%M:%S)" | tee -a results.tsv
+            if ((rc == 78)); then ran='NOT COUNTED'; fi
+            printf '%s\ttry %s\texit %s\t%s\t%s\n' "$n" "$try" "$rc" "${ran:-NOT RUN: blocked}" "$(date +%H:%M:%S)" | tee -a "$artifacts/results.tsv"
             [[ $rc == 78 && $try == 1 ]] || break
         done
         case $rc in
@@ -133,20 +180,22 @@ unit)
         grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
             { echo 'NOT RUN: prepared source predates the hosted-unit window guard'; exit 75; }
     done
-    mkdir -p logs results || exit 1
     isolated || { echo 'REFUSED: this build could reach the real container'; exit 76; }
+    create_artifacts || exit 1
     for try in 1 2; do
-        f="unit-$try"; [[ ! -e logs/$f.log ]] || { echo "already there: $f"; exit 1; }
-        run_locked 1800 1 xcodebuild test-without-building \
+        f="unit-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
+        locked guarded_run 1800 1 xcodebuild test-without-building \
             -xctestrun "$products/no-capture-unit.xctestrun" -destination 'platform=macOS,arch=arm64' \
-            -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "results/$f.xcresult" \
-            > "logs/$f.log" 2>&1
+            -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
+            > "$artifacts/logs/$f.log" 2>&1
         rc=$?
         if ((rc == 0)); then
-            bash source/scripts/ci/check-test-log.sh "logs/$f.log" >> "logs/$f.log" 2>&1 || rc=$?
+            bash source/scripts/ci/check-test-log.sh "$artifacts/logs/$f.log" >> "$artifacts/logs/$f.log" 2>&1 || rc=$?
         fi
-        tail -6 "logs/$f.log"
-        printf 'Unit suite\ttry %s\texit %s\t%s\n' "$try" "$rc" "logs/$f.log" | tee -a results.tsv
+        tail -6 "$artifacts/logs/$f.log"
+        ran=
+        if ((rc == 78)); then ran='NOT COUNTED'; fi
+        printf 'Unit suite\ttry %s\texit %s\t%s\t%s\n' "$try" "$rc" "$ran" "$artifacts/logs/$f.log" | tee -a "$artifacts/results.tsv"
         [[ $rc == 78 && $try == 1 ]] || exit "$rc"
     done ;;
 *) echo 'Usage: run.sh build | test <Class/testMethod> ... | unit' >&2; exit 64 ;;
