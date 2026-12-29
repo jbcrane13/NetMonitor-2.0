@@ -1,5 +1,6 @@
 import Foundation
 import NetworkScanKit
+import SwiftData
 import Synchronization
 import Testing
 @testable import NetMonitorCore
@@ -539,5 +540,78 @@ struct SuggestionClaimTests {
 
         let open = DeviceEvidence(hostname: "printer.lan")
         #expect(claim.checked(against: open) == claim, "nothing settled: every claim stays, unverified until accepted")
+    }
+}
+
+@Suite("Suggestions on saved devices (#1032)")
+@MainActor
+struct DeviceSuggestionSaveTests {
+    private let answer = DeviceSuggestion(maker: "Lutron", model: "Caseta Smart Bridge", confidence: .high)
+
+    private func store() throws -> DeviceSuggestionStore {
+        try DeviceSuggestionStore(defaults: #require(UserDefaults(suiteName: "DeviceSuggestionSaveTests.\(UUID().uuidString)")))
+    }
+
+    private func device(_ number: Int) -> LocalDevice {
+        LocalDevice(ipAddress: "192.0.2.\(number)", macAddress: "02:00:00:00:00:0\(number)", hostname: "example-bridge-\(number)")
+    }
+
+    @Test("each change is in the store before the model is asked about the next device")
+    func savedBeforeTheNextAsk() async throws {
+        let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(
+            UUID().uuidString, isStoredInMemoryOnly: true, cloudKitDatabase: .none
+        ))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let store = try store()
+        let devices = [device(1), device(2)]
+        for device in devices {
+            context.insert(device)
+            device.identity = DeviceIdentity(model: IdentityValue("Old Model", source: .modelSuggestion))
+            store.setRecord(DeviceSuggestionStore.Record(fingerprint: "old-evidence", suggestion: answer), for: device.id)
+        }
+        try context.save()
+        var saved: [[String]] = []
+        let service = ActingInsightService(answer: answer)
+        service.during = {
+            let rows = (try? ModelContext(container).fetch(FetchDescriptor<LocalDevice>())) ?? []
+            saved.append(rows.map { $0.modelName ?? "none" }.sorted())
+        }
+
+        await DeviceSuggester(service: service, store: store).suggest(for: devices)
+
+        // The device being asked about has lost its old suggestion; the one before it has its new one.
+        #expect(saved == [["Old Model", "none"], ["Caseta Smart Bridge", "none"]])
+    }
+
+    @Test("a save that fails doesn't stop the pass, and nobody is asked twice")
+    func failedSaveKeepsGoing() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "DeviceSuggestionSaveTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "rows.store")
+        do {
+            let seed = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(url: url, cloudKitDatabase: .none))
+            for number in 1 ... 3 {
+                seed.mainContext.insert(device(number))
+            }
+            try seed.mainContext.save()
+        }
+        let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(
+            url: url, allowsSave: false, cloudKitDatabase: .none
+        ))
+        let devices = try container.mainContext.fetch(FetchDescriptor<LocalDevice>())
+        #expect(devices.count == 3)
+        let service = MockInsightService(suggestion: answer)
+        let suggester = try DeviceSuggester(service: service, store: store())
+
+        await suggester.suggest(for: devices)
+        #expect(devices.map(\.modelName) == Array(repeating: "Caseta Smart Bridge", count: 3))
+        #expect(throws: (any Error).self, "the store must refuse saves, or the test proves nothing") {
+            try container.mainContext.save()
+        }
+
+        await suggester.suggest(for: devices)
+        #expect(service.suggestionRequests.count == 3)
     }
 }
