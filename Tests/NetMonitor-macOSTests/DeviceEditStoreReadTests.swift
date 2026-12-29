@@ -210,7 +210,8 @@ struct UndoWhileEditingTests {
             try await Self.group(with: wireless, on: page)
             try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
             DeviceEditStoreReadTests.press("deviceDetail_button_sameDeviceAs", on: page)
-            try await HostedWindow.waitUntil("the picker opens and is cancelled") { page.pressInDialog("Cancel") }
+            try await HostedWindow.waitUntil("the picker opens") { page.window.attachedSheet != nil }
+            try await HostedWindow.waitUntil("Escape reaches the picker's Cancel") { Self.pressEscape(on: page) }
             try await HostedWindow.waitUntil("the picker is gone") { page.window.attachedSheet == nil }
 
             try Self.chooseEditUndo(on: page)
@@ -245,20 +246,20 @@ struct UndoWhileEditingTests {
         }
     }
 
-    @Test func theProPagesUndoSavesTheTypedNameAndNotes() async throws {
+    @Test func theProPagesUndoSavesTheTypedNameAndNote() async throws {
         let store = try FileStore(hostsAPage: true)
         defer { store.close() }
         let (wired, wireless) = try Self.addPair(to: store)
         try await Self.withPage(DeviceEditStoreReadTests.proPage(wired), store) { page in
-            try await Self.group(with: wireless, on: page)
+            try await Self.group(with: wireless, on: page, showsInterfaces: false)
             try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
-            try Self.typeNote("Typed note", over: "Wireless note", on: page)
+            try Self.typeNote("Typed note", over: "Wired note", on: page)
 
             try Self.pressUndo(on: page)
 
             try #require(store.saved(wired).deviceGroupID == nil, "Undo didn't separate the devices, so this proves nothing")
             #expect(try store.saved(wired).customName == "Renamed")
-            #expect(try store.saved(wireless).notes == "Typed note")
+            #expect(try store.saved(wired).notes == "Typed note")
         }
     }
 
@@ -291,7 +292,7 @@ struct UndoWhileEditingTests {
         defer { store.close() }
         let (wired, wireless) = try Self.addPair(to: store)
         try await Self.withPage(DeviceEditStoreReadTests.proPage(wired), store) { page in
-            try await Self.group(with: wireless, on: page)
+            try await Self.group(with: wireless, on: page, showsInterfaces: false)
             try await DeviceEditStoreReadTests.startEditing(page, typing: "Renamed")
             try store.breakIt()
 
@@ -341,13 +342,16 @@ struct UndoWhileEditingTests {
         DeviceEditStoreReadTests.press(card, on: page)
     }
 
-    /// Presses "Same device" on the suggestion of `other`.
-    private static func group(with other: LocalDevice, on page: HostedWindow) async throws {
+    /// Presses "Same device" on the suggestion of `other`. The Pro page on its own isn't built again for the group,
+    /// as the Devices page does, so there only the message shows it.
+    private static func group(with other: LocalDevice, on page: HostedWindow, showsInterfaces: Bool = true) async throws {
         let same = "deviceDetail_button_suggestionSameDevice_\(other.id)"
         try await HostedWindow.waitUntil("the page suggests the other device") { page.element(same) != nil }
         DeviceEditStoreReadTests.press(same, on: page)
-        try await HostedWindow.waitUntil("the page shows the group, and its message offers Undo") {
-            page.element("deviceDetail_row_interface_\(other.ipAddress)") != nil && page.element("deviceDetail_button_undo") != nil
+        try await HostedWindow.waitUntil("the message offers Undo") { page.element("deviceDetail_button_undo") != nil }
+        guard showsInterfaces else { return }
+        try await HostedWindow.waitUntil("the page shows the group") {
+            page.element("deviceDetail_row_interface_\(other.ipAddress)") != nil
         }
     }
 
@@ -368,6 +372,16 @@ struct UndoWhileEditingTests {
     private static func pressUndo(on page: HostedWindow) throws {
         try #require(page.element("deviceDetail_button_undo") != nil, "the message was gone before Undo was pressed")
         DeviceEditStoreReadTests.press("deviceDetail_button_undo", on: page)
+    }
+
+    /// Presses Escape in the sheet on top of the window. False if nothing takes it.
+    private static func pressEscape(on page: HostedWindow) -> Bool {
+        guard let sheet = page.window.attachedSheet, let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        )
+        else { return false }
+        return sheet.performKeyEquivalent(with: event)
     }
 
     /// Chooses Edit › Undo with no text field focused. The menu sends `undo:` to the window's responders.
