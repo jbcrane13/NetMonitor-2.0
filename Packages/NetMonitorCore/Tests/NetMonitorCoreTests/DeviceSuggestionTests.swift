@@ -543,6 +543,21 @@ struct SuggestionClaimTests {
     }
 }
 
+/// The file stores' own folder, so the sweep below never meets anyone else's files.
+private let storeFolder = FileManager.default.temporaryDirectory.appending(path: "NetMonitorCoreTests-Suggestions", directoryHint: .isDirectory)
+
+/// Deletes the stores that earlier test processes left. A test can't delete its own: SwiftData may
+/// still hold it open, and SQLite calls deleting an open one an API violation.
+private let removeOldStores: Void = {
+    let storeName = /Suggestions-([0-9]+)-[0-9A-F-]{36}\.store(-wal|-shm)?/
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: storeFolder.path(percentEncoded: false))) ?? [] {
+        // Signal 0 only asks whether the process is there; ESRCH alone says it isn't.
+        if let match = name.wholeMatch(of: storeName), let owner = pid_t(match.1), kill(owner, 0) == -1, errno == ESRCH {
+            unlink(storeFolder.appending(path: name).path(percentEncoded: false)) // Removes a file, never a folder.
+        }
+    }
+}()
+
 @Suite("Suggestions on saved devices (#1032)")
 @MainActor
 struct DeviceSuggestionSaveTests {
@@ -586,10 +601,9 @@ struct DeviceSuggestionSaveTests {
 
     @Test("a save that fails doesn't stop the pass, and nobody is asked twice")
     func failedSaveKeepsGoing() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "DeviceSuggestionSaveTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appending(path: "rows.store")
+        removeOldStores
+        try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
+        let url = storeFolder.appending(path: "Suggestions-\(getpid())-\(UUID().uuidString).store")
         do {
             let seed = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(url: url, cloudKitDatabase: .none))
             for number in 1 ... 3 {
