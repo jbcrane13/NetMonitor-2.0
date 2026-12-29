@@ -555,6 +555,48 @@ fi
                 finally:
                     hidden.rename(executable)
 
+    def test_unit_refuses_a_different_bundle_in_the_verified_host(self):
+        plugins = self.products / "Debug/NetMonitor-macOS.app/Contents/PlugIns"
+        expected = plugins / "NetMonitor-macOSTests.xctest"
+        other = plugins / "OtherTests.xctest"
+        shutil.copytree(expected, other)
+        run_file = self.products / "no-capture-unit.xctestrun"
+        contents = plistlib.loads(run_file.read_bytes())
+        contents["NetMonitor-macOSTests"]["TestBundlePath"] = "__TESTHOST__/Contents/PlugIns/OtherTests.xctest"
+        run_file.write_bytes(plistlib.dumps(contents))
+        result = self.run_mode("unit", UNIT_PASS)
+        self.assert_prelaunch_refusal(result, f"resolves to {other.resolve()}; expected {expected.resolve()}")
+
+    def test_app_and_runner_executable_names_must_match_cleanup(self):
+        for mode, name in (
+            ("test", "NetMonitor-macOS"),
+            ("unit", "NetMonitor-macOS"),
+            ("test", "NetMonitor-macOSUITests-Runner"),
+        ):
+            with self.subTest(mode=mode, executable=name):
+                contents = self.products / f"Debug/{name}.app/Contents"
+                plist = contents / "Info.plist"
+                original = plist.read_bytes()
+                binary = contents / "MacOS" / name
+                renamed = binary.with_name("FixtureRunner")
+                binary.rename(renamed)
+                plist.write_bytes(plistlib.dumps({"CFBundleExecutable": renamed.name}))
+                try:
+                    result = self.run_mode(mode)
+                    self.assert_prelaunch_refusal(
+                        result, f"CFBundleExecutable {renamed.name!r} does not match cleanup name {name!r}",
+                    )
+                finally:
+                    plist.write_bytes(original)
+                    renamed.rename(binary)
+
+    def assert_prelaunch_refusal(self, result, diagnostic):
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertIn(diagnostic, result.stdout)
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertEqual(self.try_lock(), 0)
+
     def test_mixed_build_bundles_are_refused_before_launch_and_publication(self):
         for mode, run_name, host, target in (
             ("test", "no-capture.xctestrun", "NetMonitor-macOSUITests-Runner", "NetMonitor-macOSUITests"),

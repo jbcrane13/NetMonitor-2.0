@@ -60,11 +60,13 @@ def require_inside(path, parent):
     return resolved
 
 
-def bundle_executable(bundle):
+def bundle_executable(bundle, expected_name=None):
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     name = info["CFBundleExecutable"]
     if not isinstance(name, str) or not name or Path(name).name != name:
         raise ValueError(f"invalid CFBundleExecutable in {bundle}")
+    if expected_name is not None and name != expected_name:
+        raise RunFileRefusal(f"{bundle}: CFBundleExecutable {name!r} does not match cleanup name {expected_name!r}")
     executable = bundle / "Contents/MacOS" / name
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError(f"missing or non-executable bundle executable: {executable}")
@@ -78,14 +80,19 @@ def verify_test_products(target, root, name):
     host = require_inside(Path(host_bundle), root)
     bundle_path = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", str(host))
     bundle = require_inside(Path(bundle_path), root if name == UI_TARGET else host / "Contents/PlugIns")
+    if name == UNIT_TARGET:
+        expected_bundle = host / "Contents/PlugIns" / f"{UNIT_TARGET}.xctest"
+        if bundle != expected_bundle:
+            raise RunFileRefusal(f"hosted unit TestBundlePath resolves to {bundle}; expected {expected_bundle}")
     if not host.is_dir() or not bundle.is_dir():
         raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
-    host_executable = bundle_executable(host)
+    host_name = "NetMonitor-macOSUITests-Runner" if name == UI_TARGET else "NetMonitor-macOS"
+    host_executable = bundle_executable(host, host_name)
     if host_path != host_bundle and Path(host_path).resolve() != host_executable:
         raise ValueError(f"test host executable does not match CFBundleExecutable: {host_path}")
     if name == UI_TARGET:
         app = Path(target["UITargetAppPath"].replace("__TESTROOT__", str(root)))
-        bundle_executable(require_inside(app, root))
+        bundle_executable(require_inside(app, root), "NetMonitor-macOS")
     return bundle_executable(bundle)
 
 
