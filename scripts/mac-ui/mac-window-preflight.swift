@@ -66,7 +66,7 @@ else {
     exit(77)
 }
 
-let guardedBounds = hostedUnit ? [display.divided(atDistance: 40, from: .minYEdge).remainder] : testAppBounds
+let guardedBounds = testAppBounds + (hostedUnit ? [display.divided(atDistance: 40, from: .minYEdge).remainder] : [])
 var blocked = false
 var bannerOverlaps = false
 var automationOverlays = 0
