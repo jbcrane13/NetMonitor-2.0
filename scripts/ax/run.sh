@@ -5,7 +5,7 @@
 # where it runs only as the fallback in AGENTS.md, do put that Mac's own lock in front:
 #   lockf -t 7200 /tmp/nm-mini1-test.lock scripts/ax/run.sh ...
 # To stop a run, signal run.sh and not a lockf in front of it (see take_lock). kill -9 leaves the flow running.
-# Exit: the flow's own status, 64 wrong arguments or build, 72 the app did not close or the flow could not be tracked,
+# Exit: the flow's own status, 64 wrong arguments or build, 72 the app or the flow did not stop or could not be tracked,
 # 75 no lock within 2 h, 124 stopped after 20 minutes, 129, 130 or 143 run.sh was told to stop, 137 the guard hung and
 # was killed, or the guard's codes (scripts/mac-ui/with-unlocked-console.sh; its 75 is a login prompt, and the log says
 # BLOCKED). 72, 75, 137 and a last line that says NOT RUN, STOPPED or NOT COUNTED mean blocked, not failed.
@@ -40,11 +40,15 @@ close_app() {
 # Stops what is left of the flow. The guard has normally done that, but one that was killed has not, and the flow has its
 # own process group. It gets 10 s before the kill, because some flows put back a setting they changed.
 stop_flow() {
-    local group
-    group="$(cat "$out/flow.pid" 2>/dev/null)" || return 0
-    kill -TERM -- "-$group" 2>/dev/null || return 0
-    for _ in {1..20}; do kill -0 -- "-$group" 2>/dev/null || return 0; sleep 0.5; done
-    kill -KILL -- "-$group" 2>/dev/null || true
+    local group signal
+    : > "$track/over" # first, so that a flow that hasn't recorded itself yet sees it and doesn't start
+    group="$(cat "$track/group" 2>/dev/null)" && [[ -n "$group" ]] || return 0
+    for signal in TERM KILL; do
+        kill "-$signal" -- "-$group" 2>/dev/null || return 0
+        for _ in {1..20}; do kill -0 -- "-$group" 2>/dev/null || return 0; sleep 0.5; done
+    done
+    echo "NOT COUNTED: the flow (process group $group) did not stop"
+    return 1
 }
 # Told to stop, this shell passes that on to the job it runs and waits for it, so that the lock goes last.
 stopped=0
@@ -83,15 +87,17 @@ take_lock() {
 # guard's copy is closed first. A run the guard blocks leaves its copy open, so it is closed again at the end.
 run_flow() {
     local rc=0
-    rm -f "$out/flow.pid" || true
+    track="$(mktemp -d "$out/flow.XXXXXX")" || { echo 'NOT RUN: no way to track the flow'; return 72; }
+    export track
     # The guard needs up to 16 s to stop the flow. One that hangs is killed after 60 s, so that it can't keep the lock.
     # `timeout` holds the lock too, in case this shell is killed. The flow doesn't: what it leaves behind would keep it.
     run_job timeout -k 60 1200 bash -c 'exec 9>&-; exec bash "$@"' guard "$guard" bash -c '
-        echo $$ > "$out/flow.pid" || { echo "NOT RUN: no way to track the flow"; exit 72; }
+        echo $$ > "$track/group" && [[ ! -e "$track/over" ]] || { echo "NOT RUN: the run is over, or no way to track the flow"; exit 72; }
         close_app || exit 72
         exec "$@"' run "$@" || rc=$?
-    stop_flow
+    stop_flow || rc=72
     close_app || rc=72
+    rm -rf -- "$track"
     return "$rc"
 }
 export -f close_app
