@@ -39,16 +39,25 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
         assertHeaderIsClear(of: firstRow, pro: false, named: "1025-compact")
     }
 
-    func testTheHeaderIsClearOfScanningDuringAScan() {
+    /// One view a scan: looking at both outlasts the scan's hold.
+    func testTheHeaderIsClearOfScanningInProView() {
+        assertHeaderIsClearDuringAScan(pro: true, named: "1025-scanning-pro")
+        setProMode(false)
+    }
+
+    func testTheHeaderIsClearOfScanningInCompactView() {
+        assertHeaderIsClearDuringAScan(pro: false, named: "1025-scanning-compact")
+    }
+
+    private func assertHeaderIsClearDuringAScan(pro: Bool, named name: String) {
         startScanFromMapAndReturnToDashboard()
         openDeviceList()
-        let scanning = ui("deviceList_label_scanning")
-        assertHeaderIsClear(of: scanning, pro: true, named: "1025-scanning-pro")
-        assertHeaderIsClear(of: scanning, pro: false, named: "1025-scanning-compact")
+        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: pro, named: name)
     }
 
     /// A network added by hand, on the loopback so the check of its gateway leaves this machine alone.
-    /// Its scan is held, so the header is over "Scanning…".
+    /// The dashboard takes up the added network when the app next opens. A scan is held, so the header is
+    /// over "Scanning…": the fixtures' devices are on another network.
     func testALongNetworkNameLeavesTheHeaderClear() {
         openAddNetworkSheetFromMap()
         requireExists(app.segmentedControls.buttons["Manual"], message: "The sheet should offer a Manual tab").tap()
@@ -57,6 +66,11 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
         clearAndTypeText("The Upstairs Workshop And Garden Office Network", into: app.byID("addNetwork_textfield_name"))
         requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
         XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "The network should be added")
+
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--uitesting-reset" }
+        app.launch()
+        startScanFromMapAndReturnToDashboard()
 
         openDeviceList()
         let network = ui("deviceList_label_network")
@@ -81,15 +95,16 @@ final class DeviceListHeaderLargeTextUITests: DeviceListHeaderUITestCase {
     }
 }
 
-/// Ten devices: the fixtures' saved and found rows, with the past one shown.
+/// Ten devices or more: the fixtures' saved and found rows, with the past one shown.
 @MainActor
 final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
         ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_SEED_PAST_DEVICE": "1",
-         "UITEST_SEED_RULE_DEVICES": "1", "UITEST_SEED_DEVICE_GROUP": "1"]
+         "UITEST_SEED_RULE_DEVICES": "1", "UITEST_SEED_DEVICE_GROUP": "1", "UITEST_RULE_SCAN_DEVICES": "1"]
     }
 
     func testATwoDigitCountLeavesTheHeaderClear() {
+        scan()
         openDeviceList()
         setProMode(true)
         let showPast = ui("deviceList_button_showPast")
@@ -97,7 +112,7 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         requireExists(showPast, timeout: 5, message: "The list should offer to show past devices").tap()
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
-        XCTAssertTrue(count.label.contains("10 devices"), "The count should have two digits: \(count.label)")
+        XCTAssertNotNil(count.label.range(of: #"\d{2} devices"#, options: .regularExpression), "Two digits expected: \(count.label)")
         assertHeaderIsClear(of: firstRow, pro: true, named: "1025-ten-pro")
         setProMode(false)
     }
