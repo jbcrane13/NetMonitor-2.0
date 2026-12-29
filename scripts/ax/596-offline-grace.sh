@@ -7,7 +7,7 @@
 # third scans, and Offline only after the fourth (3 misses, 30 minutes). Screenshots are the
 # app window cropped to the two device cards: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/596-offline-grace.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 596-offline-grace.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

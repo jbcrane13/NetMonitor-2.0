@@ -313,6 +313,33 @@ func windowID() -> CGWindowID? {
     return (biggest?[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
 }
 
+/// Takes a picture with screencapture and returns it. Without one it stops the driver, so that no flow passes with
+/// a missing or empty picture: macOS refuses an SSH session that has no Screen Recording permission.
+@discardableResult
+func screencapture(_ options: [String], to path: String) throws -> CGImage {
+    // removeItem deletes a whole folder, so one given by mistake stops here.
+    var isFolder: ObjCBool = false
+    if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
+        print("NOIMAGE \(path) is a folder")
+        exit(1)
+    }
+    try? FileManager.default.removeItem(atPath: path)
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    task.arguments = options + [path]
+    try task.run()
+    task.waitUntilExit()
+    guard task.terminationStatus == 0,
+          let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else {
+        try? FileManager.default.removeItem(atPath: path)
+        print("NOIMAGE \(path)")
+        exit(1)
+    }
+    return image
+}
+
 checkSingleInstance()
 // AX_NOACTIVATE=1 leaves the app in the background, such as to capture its unfocused window.
 if ProcessInfo.processInfo.environment["AX_NOACTIVATE"] == nil {
@@ -452,11 +479,7 @@ case "capture-element":
     AXValueGetValue(posValue as! AXValue, .cgPoint, &pos)
     AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
     // swiftlint:enable force_cast
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-R\(Int(pos.x)),\(Int(pos.y)),\(Int(size.width)),\(Int(size.height))", args[3]]
-    try task.run()
-    task.waitUntilExit()
+    try screencapture(["-x", "-R\(Int(pos.x)),\(Int(pos.y)),\(Int(size.width)),\(Int(size.height))"], to: args[3])
     print("captured \(args[2]) to \(args[3])")
 case "pressin":
     guard let root = find(args[2]), let el = descendant(of: root, titled: args[3]) else {
@@ -520,15 +543,7 @@ case "capture-in":
     AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
     // swiftlint:enable force_cast
     let full = args[3] + ".window.png"
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-o", "-l\(wid)", full]
-    try task.run()
-    task.waitUntilExit()
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: full) as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("NOIMAGE")
-        exit(1)
-    }
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
     let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
     let rect = CGRect(x: (pos.x - (bounds["X"] ?? 0)) * scale, y: (pos.y - (bounds["Y"] ?? 0)) * scale,
                       width: size.width * scale, height: size.height * scale)
@@ -552,15 +567,7 @@ case "capture-union":
         exit(1)
     }
     let full = args[2] + ".window.png"
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-o", "-l\(wid)", full]
-    try task.run()
-    task.waitUntilExit()
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: full) as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("NOIMAGE")
-        exit(1)
-    }
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
     let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
     let rect = CGRect(x: (union.minX - (bounds["X"] ?? 0)) * scale, y: (union.minY - (bounds["Y"] ?? 0)) * scale,
                       width: union.width * scale, height: union.height * scale)
@@ -599,11 +606,7 @@ case "capture":
     guard let wid = windowID() else { print("NOWINDOW")
     exit(1)
     }
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-o", "-l\(wid)", args[2]]
-    try task.run()
-    task.waitUntilExit()
+    try screencapture(["-x", "-o", "-l\(wid)"], to: args[2])
     print("captured \(args[2])")
 default:
     print("unknown")

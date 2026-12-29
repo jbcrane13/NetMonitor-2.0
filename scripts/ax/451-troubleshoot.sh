@@ -7,7 +7,7 @@
 # to your router", and the model's explanation and the generated marker show.
 # Screenshots are the app window cropped to the troubleshooter: only fixture values.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/451-troubleshoot.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 451-troubleshoot.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
