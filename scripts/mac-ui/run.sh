@@ -19,6 +19,24 @@ interrupt_locked() {
     lock_status=$2
     [[ -z "$lock_child" ]] || kill -s "$lock_signal" "$lock_child" 2>/dev/null || true
 }
+wait_for_group_exit() {
+    local deadline=$((SECONDS + $2))
+    while kill -0 -- "-$1" 2>/dev/null; do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.1
+    done
+    return 0
+}
+stop_build_group() {
+    # timeout can exit after its direct child exits, leaving a compiler in the same group.
+    echo "Build process group $1 is still running after the command exited"
+    kill -TERM -- "-$1" 2>/dev/null || true
+    wait_for_group_exit "$1" 2 && return 0
+    kill -KILL -- "-$1" 2>/dev/null || true
+    wait_for_group_exit "$1" 2 && return 0
+    echo "BLOCKED: build process group $1 did not exit"
+    return 76
+}
 locked_child() {
     local status=0
     ((lock_status == 0)) || return "$lock_status"
@@ -38,11 +56,19 @@ locked_child() {
         # A trapped signal can interrupt wait before the child has finished.
         kill -0 "$lock_child" 2>/dev/null || break
     done
+    if ((check_build_group)) && kill -0 -- "-$lock_child" 2>/dev/null; then
+        # Even if the build returned success, it did not finish cleanly while its children were still running.
+        if ! stop_build_group "$lock_child" || ((status == 0)); then status=76; fi
+    fi
     lock_child=
     return "$status"
 }
+locked_build_stage() {
+    local check_build_group=1
+    locked_child timeout -k 15 "$@"
+}
 locked() {
-    local lock_child= lock_signal= lock_status=0 status=0
+    local lock_child= lock_signal= lock_status=0 status=0 check_build_group=0
     exec 9>> /tmp/nm-node-test.lock || return 73
     trap 'interrupt_locked TERM 143' TERM
     trap 'interrupt_locked INT 130' INT
@@ -160,8 +186,8 @@ build_isolated() {
     rm -f -- "$products/.isolated-build-ready" || return 76
     # Xcode puts the SDK version in this filename. Only the current build's output can count.
     rm -f -- "$products"/NetMonitor-macOS_*.xctestrun || return 76
-    locked_child timeout -k 15 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || return $?
-    locked_child timeout -k 15 1500 bash -c '
+    locked_build_stage 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || return $?
+    locked_build_stage 1500 bash -c '
         cd source && bash scripts/mac-ui/check-internal-space.sh && exec xcodebuild "$@"
     ' _ build-for-testing -project NetMonitor-2.0.xcodeproj -scheme NetMonitor-macOS \
         -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$root/dd" \

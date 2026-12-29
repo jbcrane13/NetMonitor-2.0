@@ -352,6 +352,46 @@ exec /usr/bin/timeout -k 0.25 0.25 "${@:4}"
                 self.assertFalse(self.ready.exists())
                 self.assertEqual(self.try_lock(), 0)
 
+    def test_build_lock_outlives_timeout_parent_with_term_resistant_child(self):
+        self.mock_rebuild()
+        self.stub("timeout", """
+if [[ "$3" == 1500 ]]; then
+    echo "$$" > "$MOCK_TIMEOUT_PID"
+    exec /usr/bin/timeout -k 5 0.5 "${@:4}"
+fi
+exec /usr/bin/timeout "$@"
+""")
+        self.stub("xcodebuild", """
+trap 'exit 0' TERM
+/bin/bash -c 'trap "" TERM; echo "$$" > "$MOCK_COMPILER_PID.tmp"; mv "$MOCK_COMPILER_PID.tmp" "$MOCK_COMPILER_PID"; exec /bin/sleep 30' &
+wait "$!"
+""")
+        timeout_pid = self.root / "timeout.pid"
+        compiler_pid = self.root / "compiler.pid"
+        build = self.start_mode(
+            "build", MOCK_TIMEOUT_PID=str(timeout_pid), MOCK_COMPILER_PID=str(compiler_pid)
+        )
+        self.wait_for_file("compiler.pid")
+        compiler = int(compiler_pid.read_text())
+        supervisor = int(timeout_pid.read_text())
+        # Wait for the timeout program itself to exit, before attempting to take the lock.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(supervisor, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("timeout did not exit when its direct child exited on TERM")
+        os.kill(compiler, 0)
+        self.assertEqual(self.try_lock(), 75)
+        self.assertEqual(build.wait(timeout=6), 124)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(compiler, 0)
+        self.assertFalse(self.ready.exists())
+        self.assertEqual(self.try_lock(), 0)
+
     def test_test_stages_still_use_graceful_timeout(self):
         self.stub("timeout", """
 [[ "$1" == 420 || "$1" == 1800 ]] || exit 99

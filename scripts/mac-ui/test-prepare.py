@@ -31,6 +31,8 @@ class PrepareTests(unittest.TestCase):
 case "$3" in
     rev-parse) echo deadbeef ;;
     branch) echo origin/main ;;
+    merge-base) [[ "$4" == --is-ancestor && "$5" == c15aa8132bb5a539802d55c0638a5270b3148738 &&
+                   "${FIXTURE_OLD_SOURCE:-0}" == 0 ]] ;;
     archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml ;;
     fetch) ;;
     *) exit 99 ;;
@@ -71,6 +73,13 @@ fi
                 "FIXTURE_REMOTE": str(remote_home),
             }
             command = ["/bin/bash", SCRIPTS / "prepare.sh", "deadbeef", "same-name"]
+            old = subprocess.run(
+                command, env={**env, "FIXTURE_OLD_SOURCE": "1"}, capture_output=True, timeout=10
+            )
+            self.assertEqual(old.returncode, 65, old.stderr)
+            self.assertIn(b"does not contain the notification guard fix", old.stderr)
+            self.assertFalse((remote_home / "Builds").exists())
+            self.assertFalse((local_home / "Builds").exists())
             with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
                 with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as second:
                     outputs = [process.communicate(timeout=10)[0] for process in (first, second)]

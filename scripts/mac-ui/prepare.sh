@@ -13,6 +13,9 @@ repo="$(git -C "$here" rev-parse --show-toplevel)"
 git -C "$repo" fetch -q origin
 full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
 [[ -n "$(git -C "$repo" branch -r --contains "$full" --list 'origin/*')" ]] || { echo "NOT PUSHED: $full"; exit 65; }
+# The archived guard must recognize notifications before it can count a result.
+git -C "$repo" merge-base --is-ancestor c15aa8132bb5a539802d55c0638a5270b3148738 "$full" ||
+    { echo "REFUSED: $full does not contain the notification guard fix c15aa813" >&2; exit 65; }
 mkdir -p "$HOME/Builds/NetMonitor"
 tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
