@@ -95,6 +95,7 @@ ssh -o BatchMode=yes "$host" "set -e
     mkdir \"\$d/source\""
 rsync -a -e 'ssh -o BatchMode=yes' "$tmp/" "$host:Builds/NetMonitor/$name/source/"
 rsync -a -e 'ssh -o BatchMode=yes' "$here/prepare-run-file.py" "$host:Builds/NetMonitor/$name/"
+rsync -a -e 'ssh -o BatchMode=yes' "$here/../ci/check-test-log.sh" "$host:Builds/NetMonitor/$name/"
 # Publish the entry point last. A failed copy leaves a reserved folder without a runnable entry point.
 rsync -a -e 'ssh -o BatchMode=yes' "$here/run.sh" "$host:Builds/NetMonitor/$name/"
 echo "READY $host:~/Builds/NetMonitor/$name at $full"

@@ -73,7 +73,7 @@ if [[ "$source" == */ ]]; then
     cp -R "$source." "$dest"
 else
     if [[ "$source" == */run.sh ]]; then
-        [[ -f "$dest/source/SOURCE_SHA" && -f "$dest/prepare-run-file.py" ]]
+        [[ -f "$dest/source/SOURCE_SHA" && -f "$dest/prepare-run-file.py" && -f "$dest/check-test-log.sh" ]]
     fi
     cp "$source" "$dest"
 fi
@@ -123,6 +123,11 @@ fi
             self.assertEqual(list((local_home / "Builds/NetMonitor").iterdir()), [])
             prepared = remote_home / "Builds/NetMonitor/same-name"
             self.assertTrue((prepared / "run.sh").is_file())
+            self.assertFalse((prepared / "source/scripts/ci/check-test-log.sh").exists())
+            self.assertEqual(
+                (prepared / "check-test-log.sh").read_bytes(),
+                (SCRIPTS.parent / "ci/check-test-log.sh").read_bytes(),
+            )
             for name, reverted in reverted_guards.items():
                 staged = prepared / "source/scripts/mac-ui" / name
                 self.assertNotEqual(staged.read_text(), reverted)

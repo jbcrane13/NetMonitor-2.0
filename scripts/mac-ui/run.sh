@@ -146,6 +146,25 @@ locked() {
     ((lock_status == 0)) || return "$lock_status"
     return "$status"
 }
+# Check the same selected xcodebuild that the stage will execute, including DEVELOPER_DIR.
+verified_capture_toolchain() {
+    local output="$artifacts/$f-xcode-version" drain_group="Xcode version check"
+    local selected="${DEVELOPER_DIR:-}"
+    if [[ -z "$selected" ]]; then selected="$(xcode-select -p)" || selected=; fi
+    if [[ -n "$selected" && "$selected" != /* ]]; then selected="$root/$selected"; fi
+    export DEVELOPER_DIR="$selected"
+    if [[ -n "$selected" ]] && xcodebuild_path="$(type -P xcodebuild)" &&
+        locked_child timeout -k 15 15 "$xcodebuild_path" -version > "$output" &&
+        capture_toolchain="$(cat "$output")"; then
+        case "$capture_toolchain" in
+            $'Xcode 27.3\nBuild version 27C47') return 0 ;;
+        esac
+    fi
+    printf 'BLOCKED: NOT RUN: unverified Xcode for capture-disabled testing (%s)\n' \
+        "${capture_toolchain//$'\n'/, }"
+    return 64
+}
+
 # Fails closed: a build with the real bundle ID, a team signature, no sandbox or a Keychain group is refused.
 isolated() {
     local ent sig
@@ -265,11 +284,13 @@ PYTHON
 }
 guarded_run() {
     local before after guard rc=0 cleanup_rc=0 test_group settle_until=$SECONDS
-    local test_exit= test_exited=0
+    local test_exit= test_exited=0 xcodebuild_path= capture_toolchain=unknown
     local open_pending=0 test_app_pending=0 runner_pending=0 open_existing= test_existing=
     local control="$artifacts/$f-control" drain_group="Test supervisor" target=NetMonitor-macOSUITests
     if [[ "$2" == 1 ]]; then
         target=NetMonitor-macOSTests
+        [[ -r "$root/check-test-log.sh" ]] ||
+            { echo 'BLOCKED: NOT RUN: prepare again to stage the reviewed test-log checker'; return 64; }
         for guard in source/scripts/mac-ui/{with-unlocked-console.sh,mac-window-preflight.swift}; do
             grep -Fq NM_MAC_HOSTED_UNIT "$guard" ||
                 { echo 'NOT RUN: prepared source predates the hosted-unit window guard'; return 75; }
@@ -280,6 +301,11 @@ guarded_run() {
     if [[ ! -f "$products/.isolated-build-ready" || ! -x "$NM_MAC_WINDOW_GUARD" || ! -s "$3" ]] || ! isolated; then
         echo 'NOT RUN: no verified isolated build and run file'
         return 76
+    fi
+    verified_capture_toolchain || return $?
+    if [[ "$(cat "$products/.isolated-build-ready")" != "$capture_toolchain" ]]; then
+        echo 'BLOCKED: NOT RUN: rebuild with the verified Xcode before testing'
+        return 64
     fi
     python3 -I prepare-run-file.py --verify "$3" "$target" ||
         { echo 'NOT RUN: rebuild to publish a verified capture-disabled run file'; return 76; }
@@ -325,7 +351,7 @@ guarded_run() {
             printf "%s\n" "$status" > "$control/test-exit.tmp" &&
                 mv "$control/test-exit.tmp" "$control/test-exit" || exit 76
             exit "$status"
-        ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
+        ' _ "$control" "$xcodebuild_path" test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
     if [[ -f "$control/open-requested" ]]; then
@@ -451,13 +477,17 @@ create_artifacts() {
 
 # Invalidate any old publication before touching the build. Publish only after both run files are ready.
 build_isolated() {
+    local xcodebuild_path= capture_toolchain=unknown
+    verified_capture_toolchain || return $?
     rm -f -- "$products/.isolated-build-ready" || return 76
     # Xcode puts the SDK version in this filename. Only the current build's output can count.
     rm -f -- "$products"/NetMonitor-macOS_*.xctestrun || return 76
     locked_build_stage 120 xcrun swiftc source/scripts/mac-ui/mac-window-preflight.swift -o window-check || return $?
     locked_build_stage 1500 bash -c '
-        cd source && bash scripts/mac-ui/check-internal-space.sh && exec xcodebuild "$@"
-    ' _ build-for-testing -project NetMonitor-2.0.xcodeproj -scheme NetMonitor-macOS \
+        xcodebuild_path=$1
+        shift
+        cd source && bash scripts/mac-ui/check-internal-space.sh && exec "$xcodebuild_path" "$@"
+    ' _ "$xcodebuild_path" build-for-testing -project NetMonitor-2.0.xcodeproj -scheme NetMonitor-macOS \
         -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$root/dd" \
         CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
         -parallel-testing-enabled NO || return $?
@@ -470,7 +500,7 @@ build_isolated() {
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture.xctestrun" NetMonitor-macOSUITests || return 76
     locked_child python3 -I prepare-run-file.py "${raw[0]}" "$products/no-capture-unit.xctestrun" NetMonitor-macOSTests || return 76
     ((lock_status == 0)) || return "$lock_status"
-    touch "$products/.isolated-build-ready"
+    printf '%s\n' "$capture_toolchain" > "$products/.isolated-build-ready"
 }
 
 record_result() {
@@ -567,7 +597,7 @@ unit)
             > "$artifacts/logs/$f.log" 2>&1
         rc=$?
         if ((rc == 0)); then
-            bash source/scripts/ci/check-test-log.sh "$artifacts/logs/$f.log" >> "$artifacts/logs/$f.log" 2>&1 || rc=$?
+            bash "$root/check-test-log.sh" "$artifacts/logs/$f.log" >> "$artifacts/logs/$f.log" 2>&1 || rc=$?
         fi
         tail -6 "$artifacts/logs/$f.log"
         ran=FAILED

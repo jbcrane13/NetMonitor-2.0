@@ -36,7 +36,7 @@ class RunTests(unittest.TestCase):
         self.products = self.root / "dd/Build/Products"
         self.products.mkdir(parents=True)
         self.ready = self.products / ".isolated-build-ready"
-        self.ready.touch()
+        self.ready.write_text("Xcode 27.3\nBuild version 27C47\n")
         shutil.copyfile(SCRIPTS / "prepare-run-file.py", self.root / "prepare-run-file.py")
         app = "__TESTROOT__/Debug/NetMonitor-macOS.app"
         for name, target, paths in (
@@ -107,11 +107,19 @@ fi
 printf '%s\\n' "$MOCK_LOG"
 exit "$MOCK_EXIT"
 ''')
-        ci = guard.parent / "ci"
-        ci.mkdir()
-        shutil.copyfile(SCRIPTS.parent / "ci/check-test-log.sh", ci / "check-test-log.sh")
+        shutil.copyfile(SCRIPTS.parent / "ci/check-test-log.sh", self.root / "check-test-log.sh")
+        self.stub("xcode-select", 'echo /Applications/Fixture-Xcode.app/Contents/Developer')
+        self.stub("xcodebuild", "exit 99")
 
     def stub(self, name, code):
+        if name == "xcodebuild":
+            code = """
+if [[ "$1" == -version ]]; then
+    [[ -n "$DEVELOPER_DIR" ]] || exit 99
+    printf 'Xcode %s\nBuild version %s\n' "${MOCK_XCODE_VERSION:-27.3}" "${MOCK_XCODE_BUILD:-27C47}"
+    exit 0
+fi
+""" + code
         command = self.bin / name
         command.write_text("#!/bin/bash\n" + code + "\n")
         command.chmod(0o755)
@@ -186,6 +194,39 @@ exit "$MOCK_EXIT"
             with self.subTest(log=log):
                 result = self.run_mode("unit", log)
                 self.assertEqual(result.returncode, expected, result.stdout)
+
+    def test_unit_log_checker_is_staged_outside_the_old_archive(self):
+        self.assertFalse((self.root / "source/scripts/ci/check-test-log.sh").exists())
+        result = self.run_mode("unit", UNIT_PASS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASSED", result.stdout)
+
+    def test_unverified_xcode_version_or_build_refuses_before_launch(self):
+        for mode in ("test", "unit", "build"):
+            for version, build in (("27.4", "27C47"), ("27.3", "27C99")):
+                with self.subTest(mode=mode, version=version, build=build):
+                    result = self.run_mode(
+                        mode, DEVELOPER_DIR="/Applications/Fixture-Xcode.app/Contents/Developer",
+                        MOCK_XCODE_VERSION=version, MOCK_XCODE_BUILD=build,
+                    )
+                    self.assertEqual(result.returncode, 64, result.stdout)
+                    run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                    log, = run.glob("build.log" if mode == "build" else "logs/*.log")
+                    self.assertIn(f"BLOCKED: NOT RUN: unverified Xcode for capture-disabled testing "
+                                  f"(Xcode {version}, Build version {build})", log.read_text())
+                    self.assertFalse((self.root / "wrapper-calls").exists())
+                    self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                    self.assertEqual(self.try_lock(), 0)
+
+    def test_old_build_without_verified_toolchain_stamp_requires_rebuild(self):
+        self.ready.write_text("")
+        result = self.run_mode("test", UI_PASS)
+        self.assertEqual(result.returncode, 64, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log, = (run / "logs").iterdir()
+        self.assertIn("rebuild with the verified Xcode", log.read_text())
+        self.assertFalse((self.root / "wrapper-calls").exists())
+        self.assertEqual(self.try_lock(), 0)
 
     def test_ui_requires_a_clean_pass_for_the_selected_method(self):
         for log, expected in (
@@ -712,6 +753,7 @@ wait "$!"
 
     def test_test_stages_allow_graceful_timeout_before_escalating(self):
         self.stub("timeout", """
+if [[ "$3" == 15 ]]; then exec /usr/bin/timeout "$@"; fi
 [[ "$1" == -k && "$2" == 25 && ( "$3" == 420 || "$3" == 1800 ) ]] || exit 99
 exec /usr/bin/timeout "$@"
 """)
@@ -720,6 +762,7 @@ exec /usr/bin/timeout "$@"
 
     def test_timeout_kills_unresponsive_wrapper_and_separate_xctest_group(self):
         self.stub("timeout", """
+if [[ "$3" == 15 ]]; then exec /usr/bin/timeout "$@"; fi
 [[ "$1" == -k && "$2" == 25 ]] || exit 99
 echo "$$" > test-supervisor.pid
 exec /usr/bin/timeout -k 0.25 2 "${@:4}"
