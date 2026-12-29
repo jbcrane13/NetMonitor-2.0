@@ -52,7 +52,7 @@ final class DeviceDetailUITests: IOSUITestCase {
 
     func testDeviceDetailServicesSectionExists() throws {
         openFixtureDevice()
-        requireExists(app.byID("deviceDetail_label_servicesTitle"), message: "The page should have a services section")
+        requireExists(app.staticTexts["Services & Ports"], message: "The page should have a services section")
     }
 
     /// Checks the actions without pressing them: they would reach for the device.
@@ -65,7 +65,8 @@ final class DeviceDetailUITests: IOSUITestCase {
 
     func testDeviceDetailScanPortsButtonIsEnabled() throws {
         openFixtureDevice()
-        requireTappable(app.buttons["deviceDetail_button_scanPorts"])
+        // By its label: on iOS 26 the services card's identifier replaces the button's own.
+        requireTappable(app.buttons["Scan Ports"])
     }
 
     // MARK: - Functional Tests

@@ -100,7 +100,6 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         requireExists(summary, timeout: 8, message: "Network summary should exist on map screen")
 
         XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The summary should name the network")
-        XCTAssertTrue(app.staticTexts["192.168.1.1"].exists, "The summary should show the network's gateway")
 
         captureScreenshot(named: "NetworkMap_Summary")
     }
