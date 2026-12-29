@@ -190,6 +190,29 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 }
 
+// MARK: - Name lookup on a device's page (#1058)
+
+extension UITestBootstrap {
+    /// Under `UITEST_FAKE_DEVICES=1` (Debug builds), a device's page asks no DNS server for its name:
+    /// it gets `UITEST_RESOLVED_NAME`, or no name without it. Nil otherwise: the real lookup.
+    static var nameResolver: (any DeviceNameResolverProtocol)? {
+        #if DEBUG
+        guard UITestFakeDeviceFeed.isEnabled else { return nil }
+        return UITestNameResolver(name: ProcessInfo.processInfo.environment["UITEST_RESOLVED_NAME"])
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if DEBUG
+struct UITestNameResolver: DeviceNameResolverProtocol {
+    let name: String?
+
+    func resolve(ipAddress _: String) async -> String? { name }
+}
+#endif
+
 #if DEBUG
 /// A fixed network path, so a test doesn't read the test host's (#722). `UITEST_OFFLINE=1` gives the
 /// app no path, which the simulator can't otherwise show; `UITEST_WIFI=1` a connected Wi-Fi one.

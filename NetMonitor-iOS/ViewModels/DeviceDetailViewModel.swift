@@ -75,7 +75,7 @@ final class DeviceDetailViewModel {
 
     init(
         macLookupService: any MACVendorLookupServiceProtocol = MACVendorLookupService(),
-        nameResolver: any DeviceNameResolverProtocol = DeviceNameResolver(),
+        nameResolver: any DeviceNameResolverProtocol = UITestBootstrap.nameResolver ?? DeviceNameResolver(),
         portScanner: any PortScannerServiceProtocol = PortScannerService(),
         bonjourService: any BonjourDiscoveryServiceProtocol = BonjourDiscoveryService(),
         deviceDiscoveryService: any DeviceDiscoveryServiceProtocol = DeviceDetailViewModel.appDiscovery,
