@@ -288,11 +288,12 @@ guarded_run() {
         launch_control=$1
         eval "$2"  # Function definition from this runner, not the archived source.
         shift 2
+        export -f list_test_apps
         open() {
             local present
             present="$(list_test_apps)" &&
                 [[ -f "$launch_control/launch" ]] &&
-                printf "%s\n" "$present" > "$launch_control/open-requested" && command open "$@"
+                printf "%s\n" "$present" > "$launch_control/launch-requested" && command open "$@"
         }
         source "$0"
     ' source/scripts/mac-ui/with-unlocked-console.sh "$control" "$(declare -f list_test_apps)" \
@@ -303,12 +304,18 @@ guarded_run() {
             [[ "$pgid" == "$$" ]] || { echo "NOT RUN: XCTest has no dedicated process group"; exit 76; }
             printf "%s\n" "$$" > "$control/group.tmp" && mv "$control/group.tmp" "$control/group" || exit 76
             [[ -f "$control/launch" ]] || exit 76
+            if [[ "$NM_MAC_HOSTED_UNIT" == 1 ]]; then
+                # XCTest launches the host itself, after this command starts.
+                present="$(list_test_apps)" &&
+                    printf "%s\n" "$present" > "$control/launch-requested" || exit 76
+            fi
+            unset -f list_test_apps
             exec "$@"
         ' _ "$control" xcodebuild test-without-building -xctestrun "$3" "${@:4}" || rc=$?
     # Disable any delayed launch before reading the registered group.
     rm -f -- "$control/launch" || { echo 'BLOCKED: could not close test launch control'; block_host; cleanup_rc=76; }
-    if [[ -f "$control/open-requested" ]]; then
-        if launch_existing="$(cat "$control/open-requested")"; then
+    if [[ -f "$control/launch-requested" ]]; then
+        if launch_existing="$(cat "$control/launch-requested")"; then
             launch_pending=1
         else
             echo 'BLOCKED: could not read the app launch receipt'
@@ -323,8 +330,13 @@ guarded_run() {
             block_host
             cleanup_rc=76
         else
-            # The wrapper must see the app window before the XCTest launcher can register.
-            launch_pending=0
+            # UI mode verifies a window before registration. Hosted mode needs a completed
+            # test run to prove the host actually launched, since registration precedes launch.
+            if [[ "$2" != 1 ]] ||
+                { ((rc == 0 || rc == 65 || rc == 78)) &&
+                    LC_ALL=C grep -aqE 'Test run with [1-9][0-9]* tests? .*(passed|failed) after [0-9.]+ seconds' "$artifacts/logs/$f.log"; }; then
+                launch_pending=0
+            fi
             if kill -0 -- "-$test_group" 2>/dev/null; then
                 if stop_group "$test_group" XCTest; then
                     # A passing exit with leftover processes is not a clean result.

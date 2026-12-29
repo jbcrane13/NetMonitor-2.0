@@ -363,16 +363,48 @@ sleep() { SECONDS=$((SECONDS + 1)); }
     def test_interrupted_open_waits_for_the_app_or_blocks_with_the_lock(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         wrapper.write_text("""
-export MOCK_OPEN_RECEIPT="$5/open-requested"
-open -g -a "$NM_MAC_UI_APP" --args --uitesting || exit 99
+export MOCK_LAUNCH_RECEIPT="$5/launch-requested"
+open -g -a "$NM_MAC_UI_APP" --args --uitesting
+exit $?
+""")
+        self.stub("open", self.interrupt_after_launch_request())
+        self.check_pending_launch("test")
+
+    def test_interrupted_hosted_unit_waits_for_the_host_or_blocks_with_the_lock(self):
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+[[ "$NM_MAC_HOSTED_UNIT" == 1 ]] || exit 99
+export MOCK_LAUNCH_RECEIPT="$5/launch-requested"
+set -m
+"$@" &
+wait "$!"
+""")
+        self.stub("xcodebuild", """
+if [[ -n "$MOCK_LOG" ]]; then
+    [[ -f "$MOCK_LAUNCH_RECEIPT" ]] || exit 99
+    printf '%s\n' "$MOCK_LOG"
+    exit "$MOCK_EXIT"
+fi
+""" + self.interrupt_after_launch_request())
+        result = self.run_mode("unit", UNIT_PASS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        failed_log = UNIT_PASS.replace("passed", "failed")
+        result = self.run_mode("unit", failed_log, status=65)
+        self.assertEqual(result.returncode, 65, result.stdout)
+        self.assertEqual(self.try_lock(), 0)
+        self.check_pending_launch("unit")
+
+    @staticmethod
+    def interrupt_after_launch_request():
+        return """
+[[ -f "$MOCK_LAUNCH_RECEIPT" ]] || exit 99
+touch launch-submitted
 exit 143
-""")
-        self.stub("open", """
-[[ -f "$MOCK_OPEN_RECEIPT" ]] || exit 99
-touch open-called
-""")
+"""
+
+    def check_pending_launch(self, mode):
         self.stub("pgrep", """
-[[ -e open-called ]] || exit 1
+[[ -e launch-submitted ]] || exit 1
 echo poll >> launch-polls
 [[ "$MOCK_APP_APPEARS" == 1 && ! -e app-stopped ]] || exit 1
 [[ $(wc -l < launch-polls) -ge 3 ]] || exit 1
@@ -392,9 +424,9 @@ sleep() { SECONDS=$((SECONDS + 1)); }
 """)
         for appears, expected in (("1", 143), ("0", 76)):
             with self.subTest(appears=appears):
-                for name in ("open-called", "launch-polls", "app-stopped"):
+                for name in ("launch-submitted", "launch-polls", "app-stopped"):
                     (self.root / name).unlink(missing_ok=True)
-                result = self.run_mode("test", MOCK_APP_APPEARS=appears, BASH_ENV=str(mocks))
+                result = self.run_mode(mode, MOCK_APP_APPEARS=appears, BASH_ENV=str(mocks))
                 self.assertEqual(result.returncode, expected, result.stdout)
                 self.assertGreaterEqual(len((self.root / "launch-polls").read_text().splitlines()), 3)
                 self.assertEqual((self.root / "app-stopped").exists(), appears == "1")
