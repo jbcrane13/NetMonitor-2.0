@@ -13,11 +13,6 @@ repo="$(git -C "$here" rev-parse --show-toplevel)"
 git -C "$repo" fetch -q origin
 full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
 [[ -n "$(git -C "$repo" branch -r --contains "$full" --list 'origin/*')" ]] || { echo "NOT PUSHED: $full"; exit 65; }
-# The archived guard must recognize notifications before it can count a result.
-git -C "$repo" merge-base --is-ancestor c15aa8132bb5a539802d55c0638a5270b3148738 "$full" ||
-    { echo "REFUSED: $full does not contain the notification guard fix c15aa813" >&2; exit 65; }
-git -C "$repo" merge-base --is-ancestor 7b5b53bca161786d7130a9b38cbe29376f471f87 "$full" ||
-    { echo "REFUSED: $full does not contain the window-only capture fix 7b5b53bc" >&2; exit 65; }
 mkdir -p "$HOME/Builds/NetMonitor"
 tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -27,22 +22,52 @@ trap 'exit 131' QUIT
 trap 'exit 143' TERM
 git -C "$repo" archive "$full" | tar -xf - -C "$tmp"
 cd "$tmp"
-python3 -I - <<'PY'
+python3 -I - "$here" <<'PY'
 from pathlib import Path
 import re
+import shutil
+import sys
 
-# Ancestry alone permits a revert. Inspect the helper in the archive that will actually be built.
-helper = Path("Tests/NetMonitor-macOSUITests/MacOSUITestCase.swift")
-source = helper.read_text() if helper.is_file() and not helper.is_symlink() else ""
-code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+# Stage the runner's reviewed guards, regardless of the archived revision's guard contents.
+guard_dir = Path("scripts/mac-ui")
+if guard_dir.is_symlink() or guard_dir.parent.is_symlink():
+    raise SystemExit("REFUSED: archived guard directory is a symlink")
+guard_dir.mkdir(parents=True, exist_ok=True)
+for name in ("mac-window-preflight.swift", "with-unlocked-console.sh"):
+    destination = guard_dir / name
+    destination.unlink(missing_ok=True)
+    shutil.copy2(Path(sys.argv[1]) / name, destination)
+
+def source_code(path):
+    return "\n".join(line for line in path.read_text(errors="replace").splitlines() if not line.lstrip().startswith("//"))
+
+
+# Check the source tree that will actually be built, including tests that bypass the helper.
+test_root = Path("Tests/NetMonitor-macOSUITests")
+helper = test_root / "MacOSUITestCase.swift"
+if test_root.is_symlink() or test_root.parent.is_symlink():
+    raise SystemExit("REFUSED: archived Mac UI test directory is a symlink")
+code = source_code(helper) if helper.is_file() and not helper.is_symlink() else ""
 window_args = r'capture.arguments = ["-x", "-o", "-l\(windowID)", file.path]'
 if (code.count('capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")') != 1
         or code.count('"/usr/sbin/screencapture"') != 1 or code.count("capture.arguments") != 1
         or window_args not in code or "try capture.run()" not in code
-        or re.search(r"\.\s*screenshot\b|CGDisplayCreateImage|SCScreenshotManager", code)):
+        or re.search(r"\.\s*screenshot\b|CGDisplayCreateImage|CGWindowListCreateImage|CGDisplayStream|SCScreenshotManager|\bSCStream\b", code)):
     raise SystemExit("REFUSED: selected source lacks a safe window-only capture helper")
 
+direct_capture = re.compile(r"\bscreenshot\b|\bscreencapture\b|CGDisplayCreateImage|CGWindowListCreateImage|CGDisplayStream|SCScreenshotManager|\bSCStream\b")
+for source in test_root.rglob("*"):
+    if source.is_symlink():
+        raise SystemExit(f"REFUSED: symlink in archived Mac UI test target: {source}")
+    if source != helper and source.is_file() and direct_capture.search(source_code(source)):
+        raise SystemExit(f"REFUSED: direct capture outside the window-only helper: {source}")
+
 p = Path("project.yml"); s = p.read_text()
+ui_target = re.search(r"(?m)^  NetMonitor-macOSUITests:\n((?:    .*\n|\n)*)", s)
+if not ui_target or not re.search(
+    r"(?m)^    sources:\n      - path: Tests/NetMonitor-macOSUITests\n(?=    \S|\Z)", ui_target[1]
+):
+    raise SystemExit("REFUSED: Mac UI test sources differ from the checked directory")
 def once(old, new):
     global s
     assert s.count(old) == 1, (s.count(old), old)

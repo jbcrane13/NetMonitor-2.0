@@ -10,7 +10,7 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 class PrepareTests(unittest.TestCase):
-    def test_capture_floor_and_concurrent_folder_reservation(self):
+    def test_archived_safety_checks_and_concurrent_folder_reservation(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             bin_dir = root / "bin"
@@ -21,9 +21,19 @@ class PrepareTests(unittest.TestCase):
                 '  NetMonitor-macOS:\n    type: application\n    platform: macOS\n    deploymentTarget: "15.0"\n'
                 '        PRODUCT_BUNDLE_IDENTIFIER: com.netmonitor.NetMonitor\n'
                 '        keychain-access-groups:\n          - $(AppIdentifierPrefix)com.netmonitor.NetMonitor\n'
+                '  NetMonitor-macOSUITests:\n    type: bundle.ui-testing\n'
+                '    sources:\n      - path: Tests/NetMonitor-macOSUITests\n'
             )
             helper = archive / "Tests/NetMonitor-macOSUITests/MacOSUITestCase.swift"
             helper.parent.mkdir(parents=True)
+            guard_dir = archive / "scripts/mac-ui"
+            guard_dir.mkdir(parents=True)
+            reverted_guards = {
+                "mac-window-preflight.swift": "// Reverted Notification Center guard\n",
+                "with-unlocked-console.sh": "# Reverted console wrapper\n",
+            }
+            for name, contents in reverted_guards.items():
+                (guard_dir / name).write_text(contents)
             window_only = r'''
 // Documentation can mention app.screenshot().
 let capture = Process()
@@ -41,14 +51,7 @@ case "$3" in
     rev-parse)
         if [[ "$4" == --verify ]]; then echo "${5%%^*}"; else echo mock-repo; fi ;;
     branch) echo origin/main ;;
-    merge-base)
-        [[ "$4" == --is-ancestor ]] || exit 99
-        case "$5" in
-            c15aa8132bb5a539802d55c0638a5270b3148738) [[ "$6" != 00deadbeef ]] ;;
-            7b5b53bca161786d7130a9b38cbe29376f471f87) [[ "$6" == deadbeef || "$6" == badc0ffee ]] ;;
-            *) exit 99 ;;
-        esac ;;
-    archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml Tests ;;
+    archive) exec tar -cf - -C "$FIXTURE_ARCHIVE" project.yml Tests scripts ;;
     fetch) ;;
     *) exit 99 ;;
 esac
@@ -88,18 +91,6 @@ fi
                 "FIXTURE_REMOTE": str(remote_home),
             }
             command = ["/bin/bash", SCRIPTS / "prepare.sh", "deadbeef", "same-name"]
-            for source, reason in (
-                ("00deadbeef", b"does not contain the notification guard fix"),
-                ("c15aa8132bb5a539802d55c0638a5270b3148738", b"does not contain the window-only capture fix"),
-            ):
-                with self.subTest(source=source):
-                    refused = subprocess.run(
-                        [*command[:2], source, command[3]], env=env, capture_output=True, timeout=10
-                    )
-                    self.assertEqual(refused.returncode, 65, refused.stderr)
-                    self.assertIn(reason, refused.stderr)
-                    self.assertFalse((remote_home / "Builds").exists())
-                    self.assertFalse((local_home / "Builds").exists())
             for contents in (
                 "let screenshot = app.screenshot()\n",
                 window_only + "let screenshot = XCUIScreen.main.screenshot()\n",
@@ -115,6 +106,14 @@ fi
                     self.assertFalse((remote_home / "Builds").exists())
                     self.assertEqual(list((local_home / "Builds/NetMonitor").iterdir()), [])
             helper.write_text(window_only)
+            second = helper.with_name("SecondUITests.swift")
+            second.write_text("let evidence = XCUIScreen.main.screenshot()\n")
+            refused = subprocess.run(command, env=env, capture_output=True, timeout=10)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"direct capture outside the window-only helper", refused.stderr)
+            self.assertIn(b"SecondUITests.swift", refused.stderr)
+            self.assertFalse((remote_home / "Builds").exists())
+            second.write_text('captureScreenshot(named: "Example Window")\n')
             with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
                 with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as second:
                     outputs = [process.communicate(timeout=10)[0] for process in (first, second)]
@@ -122,7 +121,12 @@ fi
             self.assertEqual(sum(b"READY" in output for output in outputs), 1)
             self.assertEqual(sum(b"COULD NOT RESERVE" in output for output in outputs), 1)
             self.assertEqual(list((local_home / "Builds/NetMonitor").iterdir()), [])
-            self.assertTrue((remote_home / "Builds/NetMonitor/same-name/run.sh").is_file())
+            prepared = remote_home / "Builds/NetMonitor/same-name"
+            self.assertTrue((prepared / "run.sh").is_file())
+            for name, reverted in reverted_guards.items():
+                staged = prepared / "source/scripts/mac-ui" / name
+                self.assertNotEqual(staged.read_text(), reverted)
+                self.assertEqual(staged.read_bytes(), (SCRIPTS / name).read_bytes())
 
 
 if __name__ == "__main__":
