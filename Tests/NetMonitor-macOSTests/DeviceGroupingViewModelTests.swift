@@ -11,7 +11,7 @@ import Testing
 @Suite("Device grouping actions (#594 PR2)", .serialized)
 @MainActor
 struct DeviceGroupingViewModelTests {
-    static let host = "blakes-studio.local"
+    static let host = "studio-mac.local"
     static let now = Date()
 
     struct Store {
