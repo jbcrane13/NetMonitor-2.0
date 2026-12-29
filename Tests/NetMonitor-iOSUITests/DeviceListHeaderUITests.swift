@@ -13,19 +13,9 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     /// The count, the PRO badge, the network label and the sort label overlap neither each other nor
     /// `next`, and the sort label, `sortHeight` high at most, is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
-        if pro {
-            // Pro view is saved on the simulator, so turn it off again even when a check fails. A failed
-            // check can leave any screen, or none with a header to read the view from, so start over.
-            addTeardownBlock { @MainActor [self] in
-                app.terminate()
-                if !app.launchArguments.contains("--uitesting-reset") {
-                    app.launchArguments.append("--uitesting-reset")
-                }
-                app.launch()
-                openDeviceList()
-                setProMode(false)
-            }
-        }
+        // The PRO badge is part of the header, so read it only once the header is drawn. Each check sets
+        // the view it needs, so one left in Pro view by a failed test doesn't affect the next.
+        requireExists(count, timeout: 10, message: "The list should show its header")
         setProMode(pro)
         requireExists(next, timeout: 10, message: "The list should show what follows the header")
         var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
@@ -42,6 +32,14 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
             }
         }
         XCTAssertLessThanOrEqual(parts[2].frame.height, sortHeight, "The sort label should be one line")
+        if pro {
+            // Only tidying, so it asserts nothing: Pro view is saved on the simulator.
+            addTeardownBlock { @MainActor [self] in
+                if ui("deviceList_label_proMode").exists {
+                    ui("deviceList_button_toggleViewMode").tap()
+                }
+            }
+        }
     }
 }
 
