@@ -26,8 +26,8 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     var count: XCUIElement { ui("deviceList_label_count") }
     var firstRow: XCUIElement { row("192.168.1.10") }
 
-    /// The sort label is one line, and it, the count, the PRO badge and the network label overlap
-    /// neither each other nor `next`.
+    /// The count, the PRO badge, the network label and the sort label are wholly on screen and overlap
+    /// neither each other nor `next`, and the sort label is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, named name: String) {
         // The PRO badge is part of the header, so read it only once the header is drawn. Each check sets
         // the view it needs, so one left in Pro view by a failed test doesn't affect the next.
@@ -45,17 +45,20 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         XCTAssertGreaterThanOrEqual(count.frame.minY, bar.frame.maxY, "The header should be in view")
+        // A part can be clipped at a screen edge and still overlap nothing.
+        let window = app.windows.firstMatch.frame
+        for part in parts {
+            // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
+            XCTAssertTrue(part.exists || part.waitForExistence(timeout: 5), "The header should show its parts")
+            XCTAssertTrue(window.contains(part.frame), "\(part.identifier) should be on screen: \(part.frame) in \(window)")
+        }
         captureScreenshot(named: name)
         // The network name is held to one line, so its height is the measure of one. Checked first: the
         // position checks below would otherwise stop a run before it.
         let network = parts[1]
         let sort = parts[2]
-        XCTAssertTrue(network.exists || network.waitForExistence(timeout: 5), "The header should name its network")
-        XCTAssertTrue(sort.exists || sort.waitForExistence(timeout: 5), "The header should offer to sort")
         XCTAssertLessThanOrEqual(sort.frame.height, network.frame.height * 1.5, "The sort label should be one line")
         for (index, part) in parts.enumerated() {
-            // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
-            XCTAssertTrue(part.exists || part.waitForExistence(timeout: 5), "The header should show its parts")
             XCTAssertLessThanOrEqual(part.frame.maxY, next.frame.minY, "\(part.identifier) should end above what follows")
             for other in parts.dropFirst(index + 1) {
                 XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
