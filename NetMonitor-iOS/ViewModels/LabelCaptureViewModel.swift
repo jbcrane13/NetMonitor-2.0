@@ -170,8 +170,7 @@ final class LabelCaptureViewModel: PhotoReading {
     /// MAC (when it is written) to the current member only (#594). Returns whether the sheet can
     /// close.
     func save() -> Bool {
-        guard canSave, let device, let macTarget else { return false }
-        let rows = savedRows()
+        guard canSave, let device, let macTarget, let rows = rowsToChange() else { return false }
         var identity = values
         identity.mac = ""
         LabelCapture.save(identity, to: device, among: rows, scanned: scan(for: device))
@@ -185,7 +184,8 @@ final class LabelCaptureViewModel: PhotoReading {
     /// its saved row through the device match if the scan saw it but it has none yet. The
     /// review then names the device it updated.
     func saveToOwner() {
-        guard case let .belongsTo(owner) = macOutcome, let device, let context else { return }
+        // Read first: with no rows to compare, `macOutcome` would name no owner and this would say nothing.
+        guard rowsToChange() != nil, case let .belongsTo(owner) = macOutcome, let device, let context else { return }
         let target: LocalDevice?
         switch owner {
         case let .saved(id):
@@ -233,8 +233,21 @@ final class LabelCaptureViewModel: PhotoReading {
             try context?.save()
             return true
         } catch {
-            saveError = "The details couldn't be saved. Try again."
+            saveError = Self.notSavedMessage
             return false
+        }
+    }
+
+    private static let notSavedMessage = "The details couldn't be saved. Try again."
+
+    /// Every saved row, read before a save changes one: after a failed read, changing a row ends the app
+    /// (#1020). Nil, with the message, when they can't be read.
+    private func rowsToChange() -> [LocalDevice]? {
+        do {
+            return try context?.fetch(FetchDescriptor<LocalDevice>()) ?? []
+        } catch {
+            saveError = Self.notSavedMessage
+            return nil
         }
     }
 
