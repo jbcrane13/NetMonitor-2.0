@@ -161,15 +161,18 @@ struct DeviceEditStoreReadTests {
 
 // MARK: - Fixtures
 
+/// The stores' own folder, so the sweep below never meets anyone else's files.
+private let storeFolder = FileManager.default.temporaryDirectory.appending(path: "NetMonitorTests-DeviceEdit", directoryHint: .isDirectory)
+
 /// Deletes the stores that earlier test processes left. A test can't delete its own: SwiftData keeps
 /// a store open for as long as the process runs, and SQLite calls deleting an open one an API violation.
 private let removeOldStores: Void = {
-    let folder = FileManager.default.temporaryDirectory
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-    for name in names where name.hasPrefix("DeviceEdit-") {
-        // Signal 0 only asks whether the process is there.
-        if let owner = name.split(separator: "-").dropFirst().first.flatMap({ pid_t($0) }), kill(owner, 0) != 0 {
-            try? FileManager.default.removeItem(at: folder.appending(path: name))
+    let folder = storeFolder.path(percentEncoded: false)
+    let storeName = /DeviceEdit-([0-9]+)-[0-9A-F-]{36}\.store(-wal|-shm)?/
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+        // Signal 0 only asks whether the process is there; ESRCH alone says it isn't.
+        if let match = name.wholeMatch(of: storeName), let owner = pid_t(match.1), kill(owner, 0) == -1, errno == ESRCH {
+            unlink(storeFolder.appending(path: name).path(percentEncoded: false)) // Removes a file, never a folder.
         }
     }
 }()
@@ -184,7 +187,8 @@ private final class FileStore {
     /// A hosted page can outlive its test, so only its container is kept.
     init(hostsAPage: Bool = false) throws {
         removeOldStores
-        let url = FileManager.default.temporaryDirectory.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
+        try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
+        let url = storeFolder.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         if hostsAPage {
