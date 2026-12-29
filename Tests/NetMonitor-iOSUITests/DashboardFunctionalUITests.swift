@@ -270,9 +270,13 @@ final class DashboardWANCardUITests: IOSUITestCase {
 
         // Keep only the synthetic values, above the DNS row.
         scrollToElement(publicIP)
-        let tabBar = app.tabBars.firstMatch
         let bounds = isp.frame.union(publicIP.frame)
-        XCTAssertTrue(app.frame.contains(bounds) && bounds.maxY <= tabBar.frame.minY, "Show both fixture values above the tab bar")
+        let screen = app.frame
+        let navigationBar = app.navigationBars.firstMatch
+        let tabBar = app.tabBars.firstMatch
+        let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
+        let bottom = tabBar.exists ? tabBar.frame.minY : screen.maxY
+        XCTAssertTrue(screen.contains(bounds) && bounds.minY >= top && bounds.maxY <= bottom, "Both fixture values must be visible")
         let screenshot = app.screenshot().image
         let pixels = bounds.applying(CGAffineTransform(scaleX: screenshot.scale, y: screenshot.scale))
         let cropped = try XCTUnwrap(screenshot.cgImage?.cropping(to: pixels), "Crop the two fixture values")
