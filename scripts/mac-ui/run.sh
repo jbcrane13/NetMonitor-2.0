@@ -5,9 +5,10 @@
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
 # Wait for the operator to clear the host before starting tests.
-# If cleanup fails, this runner refuses further builds and tests on this host. After verifying the leftover
-# processes are gone, clear the marker under the shared lock:
-#   lockf -k /tmp/nm-node-test.lock rmdir /tmp/nm-node-test.lock.blocked
+# A failed cleanup or an abandoned test leaves a marker (.blocked or .in-flight) beside the shared lock.
+# This runner refuses builds and tests until an operator verifies leftover processes are gone and clears
+# each marker that is present under the lock:
+#   lockf -k /tmp/nm-node-test.lock rmdir <marker-path>
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
 set -uo pipefail
 root="$(cd "$(dirname "$0")" && pwd -P)"; cd "$root" || exit 1
@@ -31,6 +32,7 @@ wait_for_group_exit() {
     return 0
 }
 block_host() {
+    host_cleanup_failed=1
     if mkdir "$host_blocked" 2>/dev/null || [[ -d "$host_blocked" ]]; then
         echo "BLOCKED: host cleanup required before more runs ($host_blocked)"
     else
@@ -94,7 +96,8 @@ PYTHON
 }
 locked() {
     local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining
-    local host_blocked="$lock_path.blocked" lock_child= lock_signal= lock_status=0 status=0 drain_group=
+    local host_blocked="$lock_path.blocked" in_flight="$lock_path.in-flight" host_cleanup_failed=0
+    local lock_child= lock_signal= lock_status=0 status=0 drain_group=
     trap 'interrupt_locked TERM 143' TERM
     trap 'interrupt_locked INT 130' INT
     trap 'interrupt_locked HUP 129' HUP
@@ -109,6 +112,9 @@ locked() {
         if ((status == 0)); then
             if [[ -e "$host_blocked" || -L "$host_blocked" ]]; then
                 echo "BLOCKED: host cleanup required before more runs ($host_blocked)"
+                status=76
+            elif [[ -e "$in_flight" || -L "$in_flight" ]]; then
+                echo "BLOCKED: unfinished test cleanup ($in_flight)"
                 status=76
             elif ((lock_status == 0)); then
                 "$@" || status=$?
@@ -147,8 +153,16 @@ wait_for_app_exit() {
 }
 # The guard can leave this copy running. Only signal the exact built app.
 close_own() {
-    local p identity status=0
-    for p in $(pgrep -x NetMonitor-macOS); do
+    local p pids identity status=0
+    pids="$(pgrep -x NetMonitor-macOS)" || status=$?
+    case "$status" in
+        0) ;;
+        1) return 0 ;;
+        *) echo "BLOCKED: pgrep could not check for leftover test apps (exit $status)"
+           block_host
+           return 76 ;;
+    esac
+    for p in $pids; do
         identity="$(app_process "$p")"
         [[ "$identity" == *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] || continue
         kill -TERM "$p" 2>/dev/null || true
@@ -206,6 +220,7 @@ guarded_run() {
     fi
     before="$(realstate)" || { echo 'NOT RUN: could not list or stat the real store'; return 76; }
     mkdir "$control" && touch "$control/launch" || { echo 'NOT RUN: could not create test launch control'; return 76; }
+    mkdir "$in_flight" || { echo 'NOT RUN: could not create in-flight marker'; return 76; }
     # The wrapper gives its command a separate process group. Register it before xcodebuild can run.
     locked_child timeout -k 25 "$1" env NM_MAC_HOSTED_UNIT="$2" bash source/scripts/mac-ui/with-unlocked-console.sh \
         bash -c '
@@ -230,6 +245,13 @@ guarded_run() {
         fi
     fi
     close_own || cleanup_rc=$?
+    if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
+        if ! rmdir "$in_flight"; then
+            echo 'BLOCKED: could not clear in-flight marker'
+            block_host
+            cleanup_rc=76
+        fi
+    fi
     after="$(realstate)" || { echo 'BLOCKED: could not list or stat the real store after the run'; return 76; }
     if [[ "$before" != "$after" ]]; then
         echo 'FAILED: real store changed'

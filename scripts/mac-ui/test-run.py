@@ -138,7 +138,8 @@ exit "$MOCK_EXIT"
             if (self.root / name).exists():
                 return
             time.sleep(0.02)
-        self.fail(f"timed out waiting for {name}")
+        logs = [path.read_text() for path in self.root.glob("runs/*/logs/*.log")]
+        self.fail(f"timed out waiting for {name}: {logs}")
 
     def try_lock(self):
         return subprocess.run(
@@ -446,6 +447,60 @@ wait "$!"
         self.assertIn("XCTest process group", log.read_text())
         self.assertEqual(self.try_lock(), 0)
 
+    def test_force_killed_runner_leaves_in_flight_marker(self):
+        self.stub("xcodebuild", """
+echo "$$" > xctest.pid.tmp
+mv xctest.pid.tmp xctest.pid
+exec /bin/sleep 20
+""")
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+echo launched >> wrapper-calls
+set -m
+"$@" &
+wait "$!"
+""")
+        run = self.start_mode("test")
+        self.wait_for_file("xctest.pid")
+        xctest = int((self.root / "xctest.pid").read_text())
+        marker = Path(f"{self.lock}.in-flight")
+        try:
+            self.assertTrue(marker.is_dir())
+            self.assertEqual(self.try_lock(), 75)
+            run.kill()
+            self.assertEqual(run.wait(timeout=5), -signal.SIGKILL)
+            os.kill(xctest, 0)
+            self.assertEqual(self.try_lock(), 0)
+            self.assertFalse(Path(f"{self.lock}.blocked").exists())
+            for mode in ("build", "test", "unit"):
+                with self.subTest(mode=mode):
+                    refused = self.run_mode(mode)
+                    self.assertEqual(refused.returncode, 76, refused.stdout)
+                    self.assertFalse((self.root / "wrapper-calls").exists())
+                    self.assertTrue(marker.is_dir())
+        finally:
+            try:
+                os.killpg(xctest, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_pgrep_error_leaves_markers_but_no_match_clears_in_flight(self):
+        marker = Path(f"{self.lock}.in-flight")
+        blocked = Path(f"{self.lock}.blocked")
+        self.stub("pgrep", "exit 2")
+        failed = self.run_mode("test", UI_PASS)
+        self.assertEqual(failed.returncode, 76, failed.stdout)
+        run = Path(failed.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log, = (run / "logs").iterdir()
+        self.assertIn("pgrep could not check for leftover test apps (exit 2)", log.read_text())
+        self.assertTrue(marker.is_dir())
+        self.assertTrue(blocked.is_dir())
+        subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", marker, blocked], check=True)
+        self.stub("pgrep", "exit 1")
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(blocked.exists())
+
     def test_unclean_xctest_group_blocks_later_builds_and_tests(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         normal_wrapper = wrapper.read_text()
@@ -488,8 +543,11 @@ exec /bin/mkdir "$@"
                 self.assertFalse((self.root / "wrapper-calls").exists())
                 self.assertTrue(marker.is_dir())
 
-        # Simulate an operator verifying the fixture is gone and clearing the block.
+        # Clearing only the cleanup-failed marker still leaves the unfinished run blocked.
         subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", marker], check=True)
+        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 76)
+        in_flight = Path(f"{self.lock}.in-flight")
+        subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", in_flight], check=True)
         self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
 
     def test_lock_retries_when_a_path_form_owner_replaces_the_inode(self):
