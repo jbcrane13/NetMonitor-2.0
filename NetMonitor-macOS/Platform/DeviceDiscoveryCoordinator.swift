@@ -15,6 +15,8 @@ final class DeviceDiscoveryCoordinator {
     /// The scanned network's saved rows, every interface its own row: what matching and
     /// reconciling read. Views read ``projectedDevices``.
     private(set) var discoveredDevices: [LocalDevice] = []
+    /// The network `discoveredDevices` was last read for.
+    private var loadedNetworkID: UUID?
     /// The network's devices as every view shows them (#594): `discoveredDevices` (all the
     /// network's rows, so groups are complete) projected, one entry per device, latest first. A row
     /// deleted since the last load (Remove this interface) is left out.
@@ -600,7 +602,8 @@ final class DeviceDiscoveryCoordinator {
             Logger.discovery.error("Failed to save scanned devices: \(error)")
             return false
         }
-        loadPersistedDevices(for: profileID)
+        // Once a scan is saved, older rows mustn't be written to or name its events (#1004).
+        loadPersistedDevices(for: profileID, keepsRows: outcome == .skipped)
         guard case .applied(let answered, let latencies, _) = outcome else { return false }
         presenceRevision += 1
         let inference = DeviceTypeInferenceService()
@@ -669,12 +672,25 @@ final class DeviceDiscoveryCoordinator {
         return now
     }
 
-    private func loadPersistedDevices(for profileID: UUID?) {
-        let devices = fetchDevices(for: profileID)
-        discoveredDevices = devices.sorted { $0.lastSeen > $1.lastSeen }
+    /// A failed read means "can't tell", so the rows loaded for the same network stay (#1004).
+    private func loadPersistedDevices(for profileID: UUID?, keepsRows: Bool = true) {
+        do {
+            discoveredDevices = try readDevices(for: profileID).sorted { $0.lastSeen > $1.lastSeen }
+            loadedNetworkID = profileID
+        } catch {
+            let error = error as NSError
+            Logger.discovery.error("Saved devices unreadable: \(error.domain, privacy: .public) \(error.code, privacy: .public)")
+            if !keepsRows || loadedNetworkID != profileID {
+                discoveredDevices = []
+            }
+        }
     }
 
     func fetchDevices(for profileID: UUID?) -> [LocalDevice] {
+        (try? readDevices(for: profileID)) ?? []
+    }
+
+    private func readDevices(for profileID: UUID?) throws -> [LocalDevice] {
         let descriptor: FetchDescriptor<LocalDevice>
         if let profileID {
             let predicate = #Predicate<LocalDevice> { $0.networkProfileID == profileID }
@@ -684,7 +700,7 @@ final class DeviceDiscoveryCoordinator {
             descriptor = FetchDescriptor<LocalDevice>(predicate: predicate)
         }
 
-        return (try? modelContext.fetch(descriptor)) ?? []
+        return try modelContext.fetch(descriptor)
     }
 
     /// Builds the `ScanContext` for a scan, deriving `hosts` and the subnet filter the
