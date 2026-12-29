@@ -33,6 +33,7 @@ struct HeatmapSurveyView: View {
 
     var body: some View {
         @Bindable var viewModel = viewModel
+        let _ = shareItems // swiftlint:disable:this redundant_discardable_let - without this read the share sheet can open empty (#1050)
         ZStack {
             if viewModel.hasFloorPlan {
                 surveyContent
