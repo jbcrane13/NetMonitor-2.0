@@ -248,6 +248,19 @@ struct HeatmapReplaceSurveyPageTests {
         #expect(page.window.canvas?.measurementPoints.count == 25)
     }
 
+    @Test func aDamagedBlueprintSaysWhatIsWrongWithIt() async throws {
+        let page = try HostedHeatmap()
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the seeded survey") { page.window.canvas?.measurementPoints.count == 25 }
+        let damaged = files.temporaryURL("netmonblueprint")
+        try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: true)
+
+        page.finder.url = damaged
+        try await HostedWindow.waitUntil("the error") { page.window.dialogTexts.contains("Error") }
+        #expect(page.window.dialogTexts.contains("blueprint.json is missing from the blueprint bundle"))
+        #expect(page.window.canvas?.measurementPoints.count == 25)
+    }
+
     @Test func aFailedSaveSaysWhy() async throws {
         let page = try HostedHeatmap()
         defer { page.close() }

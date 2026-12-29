@@ -265,7 +265,7 @@ struct BlueprintLoadErrorTests {
         }
     }
 
-    @Test("load from bundle missing blueprint.json throws blueprintJSONMissing")
+    @Test("load without blueprint.json explains the missing file")
     func loadMissingBlueprintJSON() throws {
         let tempDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -276,10 +276,12 @@ struct BlueprintLoadErrorTests {
         try Data("<svg/>".utf8).write(to: bundleURL.appendingPathComponent("floor-1.svg"))
 
         let manager = BlueprintSaveLoadManager()
-        #expect {
-            try manager.load(from: bundleURL)
-        } throws: { error in
-            (error as? BlueprintFileError) == .blueprintJSONMissing
+        do {
+            _ = try manager.load(from: bundleURL)
+            Issue.record("Expected the load to reject a bundle missing blueprint.json")
+        } catch {
+            #expect((error as? BlueprintFileError) == .blueprintJSONMissing)
+            #expect(error.localizedDescription == "blueprint.json is missing from the blueprint bundle")
         }
     }
 

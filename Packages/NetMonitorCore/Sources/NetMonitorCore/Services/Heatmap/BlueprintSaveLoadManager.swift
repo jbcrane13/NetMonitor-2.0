@@ -3,7 +3,7 @@ import ZIPFoundation
 
 // MARK: - BlueprintFileError
 
-public enum BlueprintFileError: Error, Sendable, Equatable {
+public enum BlueprintFileError: LocalizedError, Sendable, Equatable {
     case bundleNotFound(URL)
     case blueprintJSONMissing
     case svgMissing(String)
@@ -11,7 +11,7 @@ public enum BlueprintFileError: Error, Sendable, Equatable {
     case writeFailed(String)
     case archiveExtractionFailed(String)
 
-    public var localizedDescription: String {
+    public var errorDescription: String? {
         switch self {
         case .bundleNotFound(let url):
             "Blueprint bundle not found at \(url.lastPathComponent)"
