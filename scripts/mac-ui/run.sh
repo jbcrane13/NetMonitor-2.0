@@ -5,7 +5,8 @@
 #   run.sh unit                         run the full hosted Mac unit suite through the window guard
 # Each test invocation writes logs, result bundles and results.tsv beneath a unique runs/ folder.
 # Wait for the operator to clear the host before starting tests.
-# A failed cleanup or an abandoned test leaves a marker (.blocked or .in-flight) beside the shared lock.
+# A detached supervisor owns the test lock through cleanup, even if the calling runner is killed.
+# A failed cleanup leaves markers (.blocked and .in-flight) beside the shared lock.
 # This runner refuses builds and tests until an operator verifies leftover processes are gone and clears
 # each marker that is present under the lock:
 #   lockf -k /tmp/nm-node-test.lock rmdir <marker-path>
@@ -47,6 +48,7 @@ stop_group() {
     kill -KILL -- "-$1" 2>/dev/null || true
     wait_for_group_exit "$1" 2 && return 0
     echo "BLOCKED: $2 process group $1 did not exit"
+    retained_groups+=("$1")
     block_host
     return 76
 }
@@ -95,9 +97,10 @@ sys.exit((held.st_dev, held.st_ino) != (current.st_dev, current.st_ino))
 PYTHON
 }
 locked() {
-    local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining
+    local lock_path=/tmp/nm-node-test.lock deadline=$((SECONDS + 7200)) remaining group
     local host_blocked="$lock_path.blocked" in_flight="$lock_path.in-flight" host_cleanup_failed=0
     local lock_child= lock_signal= lock_status=0 status=0 drain_group=
+    local retained_groups=()
     trap 'interrupt_locked TERM 143' TERM
     trap 'interrupt_locked INT 130' INT
     trap 'interrupt_locked HUP 129' HUP
@@ -118,6 +121,13 @@ locked() {
                 status=76
             elif ((lock_status == 0)); then
                 "$@" || status=$?
+                if [[ -n "${supervised_test:-}" ]] && ((${#retained_groups[@]})); then
+                    echo 'BLOCKED: supervisor is retaining the shared lock until the groups exit'
+                    touch "$artifacts/$f-control/holding-lock"
+                    for group in "${retained_groups[@]}"; do
+                        until wait_for_group_exit "$group" 2; do :; done
+                    done
+                fi
             fi
             break
         fi
@@ -143,41 +153,58 @@ isolated() {
 }
 # Match both the executable path and process start time before escalating.
 app_process() { ps -p "$1" -o lstart= -o comm=; }
+list_test_apps() {
+    local status=0
+    pgrep -x NetMonitor-macOS || status=$?
+    if ((status != 0 && status != 1)); then
+        echo "BLOCKED: pgrep could not check for leftover test apps (exit $status)" >&2
+        return 76
+    fi
+}
 wait_for_app_exit() {
-    local deadline=$((SECONDS + $3))
-    while [[ "$(app_process "$1")" == "$2" ]]; do
+    local deadline=$((SECONDS + $3)) current pids
+    while true; do
+        if current="$(app_process "$1")" && [[ -n "$current" ]]; then
+            [[ "$current" == "$2" ]] || return 0
+        else
+            # ps also fails when the process has exited. Require a fresh process list to prove it.
+            pids="$(list_test_apps)" || return 76
+            if grep -Fxq "$1" <<<"$pids"; then return 76; fi
+            return 0
+        fi
         ((SECONDS < deadline)) || return 1
         sleep 0.2
     done
-    return 0
 }
 # The guard can leave this copy running. Only signal the exact built app.
 close_own() {
-    local p pids identity status=0
-    pids="$(pgrep -x NetMonitor-macOS)" || status=$?
-    case "$status" in
-        0) ;;
-        1) return 0 ;;
-        *) echo "BLOCKED: pgrep could not check for leftover test apps (exit $status)"
-           block_host
-           return 76 ;;
-    esac
+    local p pids identity status=0 waited
+    pids="$(list_test_apps)" || { block_host; return 76; }
     for p in $pids; do
-        identity="$(app_process "$p")"
+        if ! identity="$(app_process "$p")" || [[ -z "$identity" ]]; then
+            echo "BLOCKED: could not verify candidate test app ($p)"
+            block_host
+            status=76
+            continue
+        fi
         [[ "$identity" == *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ]] || continue
         kill -TERM "$p" 2>/dev/null || true
-        if ! wait_for_app_exit "$p" "$identity" 5; then
+        waited=0
+        wait_for_app_exit "$p" "$identity" 5 || waited=$?
+        if ((waited == 1)); then
             if [[ "$(app_process "$p")" == "$identity" ]]; then
                 kill -KILL "$p" 2>/dev/null || true
             fi
-            if ! wait_for_app_exit "$p" "$identity" 2; then
-                echo "BLOCKED: cleanup could not stop the test app ($p)"
-                block_host
-                status=76
-                continue
-            fi
+            waited=0
+            wait_for_app_exit "$p" "$identity" 2 || waited=$?
         fi
-        echo "Closed the leftover test app ($p)"
+        if ((waited)); then
+            echo "BLOCKED: cleanup could not verify the test app stopped ($p)"
+            block_host
+            status=76
+        else
+            echo "Closed the leftover test app ($p)"
+        fi
     done
     return "$status"
 }
@@ -241,7 +268,12 @@ guarded_run() {
             block_host
             cleanup_rc=76
         elif kill -0 -- "-$test_group" 2>/dev/null; then
-            if ! stop_group "$test_group" XCTest || ((rc == 0)); then cleanup_rc=76; fi
+            if stop_group "$test_group" XCTest; then
+                # A passing exit with leftover processes is not a clean result.
+                if ((rc == 0)); then rc=76; fi
+            else
+                cleanup_rc=76
+            fi
         fi
     fi
     close_own || cleanup_rc=$?
@@ -260,6 +292,36 @@ guarded_run() {
     ((cleanup_rc == 0)) || return "$cleanup_rc"
     if ((rc == 0)); then echo 'Real store metadata unchanged'; fi
     return "$rc"
+}
+# Run the lock owner in a new session so killing or disconnecting the caller cannot unlock it.
+supervised_run() {
+    local lock_child= lock_signal= lock_status=0 status=0
+    trap 'interrupt_locked TERM 143' TERM
+    trap 'interrupt_locked INT 130' INT
+    trap 'interrupt_locked HUP 129' HUP
+    trap 'interrupt_locked TERM 131' QUIT
+    python3 -I -c '
+import os
+import signal
+import sys
+os.setsid()
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.execv("/bin/bash", ["bash", sys.argv[1], "__supervise-test", *sys.argv[2:]])
+' "$root/run.sh" "$artifacts" "$f" "$@" </dev/null &
+    lock_child=$!
+    [[ -z "$lock_signal" ]] || kill -s "$lock_signal" "$lock_child" 2>/dev/null || true
+    while kill -0 "$lock_child" 2>/dev/null; do
+        if [[ -f "$artifacts/$f-control/holding-lock" ]]; then
+            trap - TERM INT HUP QUIT
+            return 76
+        fi
+        sleep 0.1
+    done
+    wait "$lock_child" || status=$?
+    trap - TERM INT HUP QUIT
+    ((lock_status == 0)) || return "$lock_status"
+    return "$status"
 }
 create_artifacts() {
     mkdir -p "$root/runs" || return 1
@@ -308,6 +370,11 @@ guard_verdict() {
 }
 
 case "${1:-}" in
+__supervise-test)
+    artifacts=$2 f=$3 supervised_test=1
+    shift 3
+    locked guarded_run "$@"
+    exit $? ;;
 build)
     create_artifacts || exit 1
     rc=0
@@ -328,7 +395,7 @@ test)
         method="${n#*/}"
         for try in 1 2; do
             f="${n//\//-}-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-            locked guarded_run 420 0 "$products/no-capture.xctestrun" \
+            supervised_run 420 0 "$products/no-capture.xctestrun" \
                 -destination 'platform=macOS,arch=arm64' \
                 -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
                 "-only-testing:NetMonitor-macOSUITests/$n" > "$artifacts/logs/$f.log" 2>&1
@@ -362,7 +429,7 @@ unit)
     create_artifacts || exit 1
     for try in 1 2; do
         f="unit-$try"; [[ ! -e "$artifacts/logs/$f.log" ]] || { echo "already there: $f"; exit 1; }
-        locked guarded_run 1800 1 "$products/no-capture-unit.xctestrun" \
+        supervised_run 1800 1 "$products/no-capture-unit.xctestrun" \
             -destination 'platform=macOS,arch=arm64' \
             -parallel-testing-enabled NO -derivedDataPath "$root/dd" -resultBundlePath "$artifacts/results/$f.xcresult" \
             > "$artifacts/logs/$f.log" 2>&1

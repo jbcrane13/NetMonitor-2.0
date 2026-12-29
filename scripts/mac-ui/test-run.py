@@ -250,7 +250,14 @@ exit "$MOCK_EXIT"
             self.assertTrue((run / "results.tsv").is_file())
 
     def test_cleanup_escalates_only_for_the_same_test_process(self):
-        self.stub("pgrep", "printf '%s\\n' 900001 900002")
+        self.stub("pgrep", """
+case "$MOCK_CLEANUP" in
+    exits) grep -q -- '-TERM' signals || echo 900001 ;;
+    killed) grep -q -- '-KILL' signals || echo 900001 ;;
+    *) echo 900001 ;;
+esac
+echo 900002
+""")
         self.stub("ps", """
 if [[ "$2" == 900002 ]]; then
     echo 'Mon Jan 1 00:00:00 2024 /Applications/Fixture.app/Contents/MacOS/NetMonitor-macOS'
@@ -298,7 +305,7 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                     self.assertIn("BLOCKED", (run / "results.tsv").read_text())
                     log, = (run / "logs").iterdir()
-                    self.assertIn("BLOCKED: cleanup could not stop", log.read_text())
+                    self.assertIn("BLOCKED: cleanup could not verify", log.read_text())
                 self.assertEqual(self.try_lock(), 0)
 
     def test_failed_tsv_write_fails_the_invocation_in_both_modes(self):
@@ -447,7 +454,7 @@ wait "$!"
         self.assertIn("XCTest process group", log.read_text())
         self.assertEqual(self.try_lock(), 0)
 
-    def test_force_killed_runner_leaves_in_flight_marker(self):
+    def test_detached_supervisor_keeps_lock_after_runner_is_force_killed(self):
         self.stub("xcodebuild", """
 echo "$$" > xctest.pid.tmp
 mv xctest.pid.tmp xctest.pid
@@ -455,7 +462,6 @@ exec /bin/sleep 20
 """)
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         wrapper.write_text("""
-echo launched >> wrapper-calls
 set -m
 "$@" &
 wait "$!"
@@ -470,19 +476,19 @@ wait "$!"
             run.kill()
             self.assertEqual(run.wait(timeout=5), -signal.SIGKILL)
             os.kill(xctest, 0)
-            self.assertEqual(self.try_lock(), 0)
-            self.assertFalse(Path(f"{self.lock}.blocked").exists())
-            for mode in ("build", "test", "unit"):
-                with self.subTest(mode=mode):
-                    refused = self.run_mode(mode)
-                    self.assertEqual(refused.returncode, 76, refused.stdout)
-                    self.assertFalse((self.root / "wrapper-calls").exists())
-                    self.assertTrue(marker.is_dir())
+            contender = subprocess.run(
+                ["lockf", "-k", "-t", "1", self.lock, "/usr/bin/true"], capture_output=True, timeout=3
+            )
+            self.assertEqual(contender.returncode, 75)
+            self.assertTrue(marker.is_dir())
         finally:
             try:
                 os.killpg(xctest, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True)
+        self.assertFalse(marker.exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
 
     def test_pgrep_error_leaves_markers_but_no_match_clears_in_flight(self):
         marker = Path(f"{self.lock}.in-flight")
@@ -501,6 +507,42 @@ wait "$!"
         self.assertFalse(marker.exists())
         self.assertFalse(blocked.exists())
 
+    def test_unverified_candidate_pid_blocks_the_host(self):
+        self.stub("pgrep", "echo 900001")
+        self.stub("ps", "exit 2")
+        failed = self.run_mode("test", UI_PASS)
+        self.assertEqual(failed.returncode, 76, failed.stdout)
+        run = Path(failed.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log, = (run / "logs").iterdir()
+        self.assertIn("could not verify candidate test app", log.read_text())
+        self.assertTrue(Path(f"{self.lock}.in-flight").is_dir())
+        self.assertTrue(Path(f"{self.lock}.blocked").is_dir())
+
+    def test_drained_xctest_group_rejects_the_pass_but_clears_in_flight(self):
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text("""
+printf '900009\n' > "$5/group"
+printf '%s\n' "$MOCK_LOG"
+exit 0
+""")
+        mocks = self.root / "drained-group.sh"
+        mocks.write_text("""
+kill() {
+    if [[ "${@: -1}" != -900009 ]]; then builtin kill "$@"; return; fi
+    case "$1" in
+        -0) [[ ! -e group-drained ]] ;;
+        -TERM) touch group-drained ;;
+        *) return 1 ;;
+    esac
+}
+""")
+        result = self.run_mode("test", UI_PASS, BASH_ENV=str(mocks))
+        self.assertEqual(result.returncode, 76, result.stdout)
+        self.assertTrue((self.root / "group-drained").exists())
+        self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+        self.assertFalse(Path(f"{self.lock}.blocked").exists())
+        self.assertEqual(self.try_lock(), 0)
+
     def test_unclean_xctest_group_blocks_later_builds_and_tests(self):
         wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
         normal_wrapper = wrapper.read_text()
@@ -513,11 +555,11 @@ exit 0
 kill() {
     if [[ "${@: -1}" != -900009 ]]; then builtin kill "$@"; return; fi
     case "$1" in
-        -0) return 0 ;;
+        -0) [[ ! -e fixture-group-gone ]] ;;
         *) printf '%s\n' "$*" >> group-signals; return 1 ;;
     esac
 }
-sleep() { SECONDS=$((SECONDS + 1)); }
+sleep() { SECONDS=$((SECONDS + 1)); /bin/sleep 0.02; }
 """)
         self.stub("mkdir", """
 if [[ "$1" == "$MOCK_FIXTURE_LOCK.blocked" ]]; then
@@ -527,13 +569,17 @@ if [[ "$1" == "$MOCK_FIXTURE_LOCK.blocked" ]]; then
 fi
 exec /bin/mkdir "$@"
 """)
-        failed = self.run_mode("test", BASH_ENV=str(mocks), MOCK_FIXTURE_LOCK=str(self.lock))
-        marker = Path(f"{self.lock}.blocked")
-        self.assertEqual(failed.returncode, 76, failed.stdout)
-        self.assertEqual((self.root / "group-signals").read_text().splitlines(), ["-TERM -- -900009", "-KILL -- -900009"])
-        self.assertTrue(marker.is_dir())
-        self.assertTrue((self.root / "marker-written-under-lock").exists())
-        self.assertEqual(self.try_lock(), 0)
+        try:
+            failed = self.run_mode("test", BASH_ENV=str(mocks), MOCK_FIXTURE_LOCK=str(self.lock))
+            marker = Path(f"{self.lock}.blocked")
+            self.assertEqual(failed.returncode, 76, failed.stdout)
+            self.assertEqual((self.root / "group-signals").read_text().splitlines(), ["-TERM -- -900009", "-KILL -- -900009"])
+            self.assertTrue(marker.is_dir())
+            self.assertTrue((self.root / "marker-written-under-lock").exists())
+            self.assertEqual(self.try_lock(), 75)
+        finally:
+            (self.root / "fixture-group-gone").touch()
+        subprocess.run(["lockf", "-k", "-t", "5", self.lock, "/usr/bin/true"], check=True)
 
         wrapper.write_text(normal_wrapper)
         for mode in ("build", "test", "unit"):
