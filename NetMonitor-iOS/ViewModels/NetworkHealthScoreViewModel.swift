@@ -32,7 +32,7 @@ final class NetworkHealthScoreViewModel {
 
     init(
         service: any NetworkHealthScoreServiceProtocol = NetworkHealthScoreService(),
-        pingService: any PingServiceProtocol = PingService(),
+        pingService: any PingServiceProtocol = UITestBootstrap.pingService ?? PingService(),
         networkMonitor: any NetworkMonitorServiceProtocol = NetworkMonitorService(),
         vpnService: any VPNDetectionServiceProtocol = VPNDetectionService(),
         readDNSServers: @escaping @Sendable () -> HealthCheckInputs.DNSServers = { SystemDNSConfiguration.current() },

@@ -272,6 +272,7 @@
 		5A9D921D5C2B7FD7A63D0956 /* SSLCertificateMonitorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F926C3FC5F8F8EB0137E505 /* SSLCertificateMonitorViewModel.swift */; };
 		5B0A2BAF6478EEB53BBD4EAE /* DigReplies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53EBA1ECD04DEC02B9AE521E /* DigReplies.swift */; };
 		5B429B69CACFA95FAAA067D7 /* SecurityReadoutMacViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF00D4886C61A37F2D9DA0D /* SecurityReadoutMacViewModelTests.swift */; };
+		5B575296001588EA661C0A48 /* UITestFakePingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA25DB44BD2FF60C7FEA10A6 /* UITestFakePingService.swift */; };
 		5B717313F69059A0EE708968 /* ExportPDFUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C7966052F5A865065D57EED /* ExportPDFUITests.swift */; };
 		5B741E94E2272DCF651DA501 /* ShellCommandRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8CC68CA1629217A3CE5A80F /* ShellCommandRunner.swift */; };
 		5B787473C223C0FCFF5A148D /* WiFiShortcutSetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F4C3C52B75ED936E81CA6E /* WiFiShortcutSetupTests.swift */; };
@@ -292,6 +293,7 @@
 		5F6FB0694DC8F6D44CBE4501 /* VPNInfoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04EA4B2B980CA11E3A52CE1C /* VPNInfoView.swift */; };
 		5FC64C5871664175BBE36AF6 /* GeoFenceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A26AEE62C6261706D57D1A /* GeoFenceSettingsView.swift */; };
 		60931C746FE7A160AB5FB0F1 /* AskUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 081DE809670B34D4C90171C0 /* AskUITestFixture.swift */; };
+		61A39411A5E664FCA0D276F4 /* UITestFakePingServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FACBA0EA84A15D5EBECF583 /* UITestFakePingServiceTests.swift */; };
 		61E0FD28166607C0503A7769 /* NetworkHealthScoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AAC604B1E0F72FE3F484FF1 /* NetworkHealthScoreView.swift */; };
 		621CF38C8A4FED939C7E7E15 /* UITestFakeISPServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83C9A77ED48C1C6B6515549D /* UITestFakeISPServiceTests.swift */; };
 		62890D4885B0E8AB374CD402 /* PortForwardsToolRegistrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3A1C0B35DB6AAB7B866EFB /* PortForwardsToolRegistrationTests.swift */; };
@@ -883,6 +885,7 @@
 		0E678FCAC5AC181A1C62585D /* AcknowledgementsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcknowledgementsView.swift; sourceTree = "<group>"; };
 		0F14EF1F24FAD8E279C5F619 /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 		0F4E240196669D5FE16C2B11 /* DataExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataExporter.swift; sourceTree = "<group>"; };
+		0FACBA0EA84A15D5EBECF583 /* UITestFakePingServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestFakePingServiceTests.swift; sourceTree = "<group>"; };
 		0FCE51303E1119E639A5B8C2 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
 		100DA1301E9CD4089559CD15 /* SchemaV5MigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaV5MigrationTests.swift; sourceTree = "<group>"; };
 		101EF594B6858D3F18BCD641 /* DashboardUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardUITests.swift; sourceTree = "<group>"; };
@@ -1353,6 +1356,7 @@
 		A94A509C9AB17BFD1DA84AD2 /* DeviceDiscoveryCoordinatorIdentityQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDiscoveryCoordinatorIdentityQueueTests.swift; sourceTree = "<group>"; };
 		A980FAAF1EB5E1BBEF24816A /* ICMPMonitorServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICMPMonitorServiceTests.swift; sourceTree = "<group>"; };
 		A9CB2F9032D1B7A94C87B962 /* TroubleshootToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TroubleshootToolView.swift; sourceTree = "<group>"; };
+		AA25DB44BD2FF60C7FEA10A6 /* UITestFakePingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestFakePingService.swift; sourceTree = "<group>"; };
 		AAC70B725BCEFC1440388E60 /* DeviceDetailJoinTokenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDetailJoinTokenTests.swift; sourceTree = "<group>"; };
 		AAE65435D045DE3913F261E2 /* MacConnectionServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConnectionServiceTests.swift; sourceTree = "<group>"; };
 		AB0C1F769116D43592853084 /* UITestFakeDeviceFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestFakeDeviceFeed.swift; sourceTree = "<group>"; };
@@ -1847,6 +1851,7 @@
 				CD27EDA91F54A322B88ED392 /* UITestFakeISPService.swift */,
 				30C8306353001F3B0A3E7286 /* UITestFakeMacInsight.swift */,
 				6A7BF2688249B6ABE1A6465E /* UITestFakeMacPairing.swift */,
+				AA25DB44BD2FF60C7FEA10A6 /* UITestFakePingService.swift */,
 				0391B34AEEB1213DF40B6BC1 /* UITestGeoTrace.swift */,
 				3FE1A85A0AC80D9B08D16B53 /* WiFiInfoService.swift */,
 				4E608F81DA0D4B9CBDB79D37 /* WiFiReadingBridge.swift */,
@@ -2294,6 +2299,7 @@
 				D06BEFF5D13AB04413ED57E5 /* TroubleshootToolViewModelTests.swift */,
 				1A0D47CF9B46B67CBE4E1772 /* UITestEarlierScanSeedTests.swift */,
 				83C9A77ED48C1C6B6515549D /* UITestFakeISPServiceTests.swift */,
+				0FACBA0EA84A15D5EBECF583 /* UITestFakePingServiceTests.swift */,
 				C6C4E18706CE2F296CD72278 /* UITestGeoTraceTests.swift */,
 				DA5FD1B08685EFEC9DBB7A93 /* VPNInfoViewModelTests.swift */,
 				F3F836FFF7AB7CE62A5F3CBD /* WakeOnLANToolViewModelTests.swift */,
@@ -3509,6 +3515,7 @@
 				F4B0D82A9C6EB02A5A998F14 /* TroubleshootToolViewModelTests.swift in Sources */,
 				343488D0311D8D0DF8A22DA3 /* UITestEarlierScanSeedTests.swift in Sources */,
 				621CF38C8A4FED939C7E7E15 /* UITestFakeISPServiceTests.swift in Sources */,
+				61A39411A5E664FCA0D276F4 /* UITestFakePingServiceTests.swift in Sources */,
 				A63938885B071A9A4F6E0EA3 /* UITestGeoTraceTests.swift in Sources */,
 				D6C15D561B87806E63B34868 /* VPNInfoViewModelTests.swift in Sources */,
 				7181C3E0AD5DC39866618310 /* WHOISToolViewModelDetailFieldsTests.swift in Sources */,
@@ -3693,6 +3700,7 @@
 				EC466F2D1EF5634D6409813D /* UITestFakeISPService.swift in Sources */,
 				B6EA2093AA9B6BD251C0FD73 /* UITestFakeMacInsight.swift in Sources */,
 				01D42681669E9790A6498173 /* UITestFakeMacPairing.swift in Sources */,
+				5B575296001588EA661C0A48 /* UITestFakePingService.swift in Sources */,
 				215C848DEEDA6BB50C7EEE4A /* UITestGeoTrace.swift in Sources */,
 				220559AD26383537339F5E03 /* UniFiSettingsSection.swift in Sources */,
 				5F6FB0694DC8F6D44CBE4501 /* VPNInfoView.swift in Sources */,
