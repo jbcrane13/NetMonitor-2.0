@@ -13,7 +13,7 @@ import Foundation
 // hosted unit run without exactly one display, 77 no window of the app under test, 78 only a notification banner
 // overlaps the app under test, 79 another higher-layer window does.
 // XCTest opens a hosted unit suite's app itself and shows its window only for moments. So the app may have no
-// window, and the whole screen below the menu bar is judged instead.
+// window, and the whole screen below the menu bar is judged instead. The bar is 31 pt high on both test Macs.
 let hostedUnit = ProcessInfo.processInfo.environment["NM_MAC_HOSTED_UNIT"] == "1"
 let prelaunch = hostedUnit || CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
@@ -71,7 +71,7 @@ else {
     exit(77)
 }
 
-let guardedBounds = testAppBounds + (hostedUnit ? [display.divided(atDistance: 40, from: .minYEdge).remainder] : [])
+let guardedBounds = testAppBounds + (hostedUnit ? [display.divided(atDistance: 31, from: .minYEdge).remainder] : [])
 var blocked = false
 var bannerOverlaps = false
 var automationOverlays = 0

@@ -307,6 +307,9 @@ run cat <<< 'typed text'
 export NM_MAC_WINDOW_GUARD=$guard_path
 check 'a run without the window check says so' grep -q 'WARNING: NM_MAC_WINDOW_GUARD is not set' "$work/log"
 check 'the command does not read the terminal' lacks 'typed text' "$work/log"
+NM_MAC_WINDOW_GUARD='' NM_MAC_HOSTED_UNIT=1 run touch "$work/ran-unguarded"
+check 'a hosted unit run without the window check is refused: exit 64' test "$status" = 64
+check 'and the command did not run' test ! -e "$work/ran-unguarded"
 
 # Between two tests the app is closed. An alert that sits where it opens must keep the next test from
 # starting, say why, and let the same test run once it is gone.

@@ -7,18 +7,20 @@
 # NM_MAC_UI_APP: full path of the built .app the test launches. The wrapper opens it first, because a UI test closes its
 # app when it ends and the check needs the app's window to see what is on top of it.
 # NM_MAC_HOSTED_UNIT=1: the command is a hosted unit suite. XCTest opens its app, so the wrapper doesn't, and the
-# whole screen below the menu bar is judged. Refuses to run unless exactly one display is active.
+# whole screen below the menu bar is judged. Refuses to run without the window check, or unless exactly one display
+# is active.
 # Before the command starts, a window over the app gets 120 s to go away. Once it runs, only a notification
 # banner does; any other window stops the command. The check runs about every 2 s, so a click can still land on a
 # new window between two checks: this lowers that risk, it does not remove it. Any Notification Center window over
 # the app counts as a banner: over SSH on mini-pro-2 its title cannot be read, and it is as big as the screen
 # wherever the notification is (#796). So a notification that stays until someone dismisses it blocks every run
 # after 120 s, and the log names Notification Center.
-# Exits with the command's status, or: 64 no app given, 73 low disk space, 74 screen locked, 75 authentication
-# prompt, 76 window list unavailable or a hosted unit suite without exactly one display, 77 the app opened no
-# window, 79 a window was in the way, 78 the command ended by itself but the screen was not clear all the time,
-# 129, 130 or 143 the wrapper itself was stopped. The last line then says NOT RUN, STOPPED or NOT COUNTED: report
-# the test as blocked, not as passed or failed. Run a NOT COUNTED test again once.
+# Exits with the command's status, or: 64 no app given or a hosted unit suite without the window check, 73 low disk
+# space, 74 screen locked, 75 authentication prompt, 76 window list unavailable or a hosted unit suite without
+# exactly one display, 77 the app opened no window, 79 a window was in the way, 78 the command ended by itself but
+# the screen was not clear all the time, 129, 130 or 143 the wrapper itself was stopped. The last line then says
+# NOT RUN, STOPPED or NOT COUNTED: report the test as blocked, not as passed or failed. Run a NOT COUNTED test
+# again once.
 # `timeout -k` can kill this wrapper before it has stopped the command, which then runs on unguarded.
 set -euo pipefail
 
@@ -108,6 +110,7 @@ if [[ -n "${NM_MAC_WINDOW_GUARD:-}" ]]; then
     wait_for_clear_window --prelaunch || not_run $?
     [[ "${NM_MAC_HOSTED_UNIT:-}" == 1 ]] || open_app || not_run $?
 else
+    [[ "${NM_MAC_HOSTED_UNIT:-}" != 1 ]] || { echo 'BLOCKED: a hosted unit run needs NM_MAC_WINDOW_GUARD'; not_run 64; }
     echo 'WARNING: NM_MAC_WINDOW_GUARD is not set; overlapping windows are not checked'
 fi
 wait_for_clear_window || not_run $?
