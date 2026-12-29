@@ -65,23 +65,40 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         )
     }
 
-    /// With a survey open, every item of the "…" menu can be tapped at once, and Open Survey
-    /// opens a survey over it (#1050).
-    func testSurveyOpensThroughTheToolbarMenu() {
+    /// With a survey open, every item of the "…" menu can be tapped at once. The menu starts a
+    /// second survey from a photo, then opens the saved one over it (#1050).
+    func testASecondSurveyOpensThroughTheToolbarMenu() {
         openSeededHeatmapSurvey()
-        requireExists(ui("heatmap_menu_more"), message: "A survey is open").tap()
-        let items = ["importNew", "openSurveyMenu", "save", "shortcutSetup"].map { app.buttons["heatmap_button_\($0)"] }
-        for item in items {
-            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
-            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(item) should be tappable")
-        }
-        captureScreenshot(named: "Heatmap_ToolbarMenu")
+        let points = app.staticTexts.matching(identifier: "heatmap_hud_pointcount").firstMatch
+        requireExists(points, timeout: 5, message: "The saved survey should be open")
+        let savedPoints = points.label
+        XCTAssertNotEqual(savedPoints, "0", "The saved survey has measurements")
 
-        items[1].tap()
+        openToolbarMenu()
+        captureScreenshot(named: "Heatmap_ToolbarMenu")
+        app.buttons["heatmap_button_importNew"].tap()
+        requireExists(app.buttons["heatmap_button_choosePhoto"], timeout: 5, message: "Import should offer Photos").tap()
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        requireExists(photo, timeout: 10, message: "The photo picker should list the simulator's photos").tap()
+        let empty = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '0'"), object: points)
+        XCTAssertEqual(XCTWaiter().wait(for: [empty], timeout: 10), .completed, "The photo should be a new survey")
+
+        openToolbarMenu()
+        app.buttons["heatmap_button_openSurveyMenu"].tap()
         let survey = app.staticTexts["UITest Weak Corner"].firstMatch
         requireExists(survey, timeout: 8, message: "Open Survey should list the saved survey").tap()
-        XCTAssertTrue(waitForDisappearance(ui("screen_heatmapProjects"), timeout: 5), "The list should close")
-        requireExists(ui("heatmap_menu_more"), message: "The survey should be open")
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", savedPoints), object: points)
+        XCTAssertEqual(XCTWaiter().wait(for: [restored], timeout: 10), .completed, "The saved survey should be open again")
+        captureScreenshot(named: "Heatmap_SecondSurveyOpen")
+    }
+
+    private func openToolbarMenu(file: StaticString = #filePath, line: UInt = #line) {
+        requireExists(ui("heatmap_menu_more"), message: "A survey is open").tap()
+        for name in ["importNew", "openSurveyMenu", "save", "shortcutSetup"] {
+            let item = app.buttons["heatmap_button_\(name)"]
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(name) should be tappable", file: file, line: line)
+        }
     }
 
     // MARK: - Sidebar Sheet
