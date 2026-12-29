@@ -81,7 +81,10 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         app.buttons["heatmap_button_importNew"].tap()
         requireExists(app.buttons["heatmap_button_choosePhoto"].firstMatch, timeout: 5, message: "Import should offer Photos").tap()
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-        requireExists(photo, timeout: 10, message: "The photo picker should list the simulator's photos").tap()
+        // The picker is another process, and lists a photo before it can be tapped.
+        let listed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: photo)
+        XCTAssertEqual(XCTWaiter().wait(for: [listed], timeout: 10), .completed, "The photo picker should offer a photo")
+        photo.tap()
         requireExists(bar.matching(NSPredicate(format: "label == '0'")).firstMatch, timeout: 10, message: "The photo should be a new survey")
 
         openToolbarMenu()
