@@ -64,6 +64,9 @@ final class WiFiHeatmapViewModel {
     var isSaving = false { didSet { openIfNothingUnsaved() } }
     /// Counts the surveys shown: a measurement or render that ends under a later one is dropped.
     private var surveyNumber = 0
+    /// Counts the renders asked for; `shownRender` is the newest one shown or cleared. An older one is dropped (#999).
+    private var renderNumber = 0
+    private var shownRender = 0
     /// The heatmap being drawn.
     private(set) var renderTask: Task<Void, Never>?
 
@@ -247,8 +250,7 @@ final class WiFiHeatmapViewModel {
         guard state.surveyProject != nil, state.isCalibrated else { return }
         state.isSurveying = true
         sidebarMode = .survey
-        isHeatmapGenerated = false
-        heatmapCGImage = nil
+        clearHeatmap()
         if isContinuousScan {
             startContinuousScanTimer()
         }
@@ -318,8 +320,7 @@ final class WiFiHeatmapViewModel {
     func generateHeatmap() {
         let pointsToRender = state.filteredPoints
         guard !pointsToRender.isEmpty else {
-            heatmapCGImage = nil
-            isHeatmapGenerated = false
+            clearHeatmap()
             return
         }
 
@@ -328,6 +329,8 @@ final class WiFiHeatmapViewModel {
         let visualization = state.selectedVisualization
         let scheme = state.selectedColorScheme
         let rendered = surveyNumber
+        renderNumber += 1
+        let number = renderNumber
 
         renderTask = Task.detached {
             let image = localRenderer.render(
@@ -336,9 +339,10 @@ final class WiFiHeatmapViewModel {
                 colorScheme: scheme
             )
             await MainActor.run { [weak self] in
-                guard self?.surveyNumber == rendered else { return }
-                self?.heatmapCGImage = image
-                self?.isHeatmapGenerated = true
+                guard let self, surveyNumber == rendered, number > shownRender else { return }
+                shownRender = number
+                heatmapCGImage = image
+                isHeatmapGenerated = true
             }
         }
     }
@@ -454,8 +458,7 @@ final class WiFiHeatmapViewModel {
 
     func clearMeasurements() {
         state.clearMeasurements()
-        heatmapCGImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 
     // MARK: - Project Save/Load
@@ -560,6 +563,13 @@ extension WiFiHeatmapViewModel {
         }
     }
 
+    /// A render still running can't bring the map back.
+    private func clearHeatmap() {
+        shownRender = renderNumber
+        heatmapCGImage = nil
+        isHeatmapGenerated = false
+    }
+
     private func replaceSurvey(with project: SurveyProject) throws {
         guard NSImage(data: project.floorPlan.imageData)?.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil
         else { throw HeatmapError.invalidImage }
@@ -570,8 +580,7 @@ extension WiFiHeatmapViewModel {
         state.pendingMeasurementLocation = nil
         state.setProject(project)
         savedSurvey = project
-        heatmapCGImage = nil
-        isHeatmapGenerated = false
+        clearHeatmap()
     }
 }
 
