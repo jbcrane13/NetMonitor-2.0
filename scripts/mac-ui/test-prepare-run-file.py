@@ -40,7 +40,14 @@ class RunFileTests(unittest.TestCase):
                 with self.subTest(name=name, format=tuple(contents)), tempfile.TemporaryDirectory() as tmp:
                     for target in targets:
                         host = target["TestHostPath"].replace("__TESTROOT__", tmp)
-                        Path(target["TestBundlePath"].replace("__TESTHOST__", host)).mkdir(parents=True)
+                        for bundle in (Path(host), Path(target["TestBundlePath"].replace("__TESTHOST__", host))):
+                            executable = bundle / "Contents/MacOS" / bundle.stem
+                            executable.parent.mkdir(parents=True, exist_ok=True)
+                            executable.touch()
+                            executable.chmod(0o755)
+                            (bundle / "Contents/Info.plist").write_bytes(
+                                plistlib.dumps({"CFBundleExecutable": bundle.stem})
+                            )
                     raw = Path(tmp) / "raw.xctestrun"
                     cooked = Path(tmp) / "no-capture.xctestrun"
                     raw.write_bytes(plistlib.dumps(contents))

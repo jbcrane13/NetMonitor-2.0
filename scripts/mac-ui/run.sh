@@ -278,6 +278,14 @@ try:
         for entry in stores:
             info = entry.stat(follow_symlinks=False)
             print(json.dumps((entry.name, info.st_size, info.st_mtime_ns)))
+
+    identity = "NetMonitor/network-identity.json"
+    try:
+        info = os.stat(os.path.join(sys.argv[1], identity), follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        print(json.dumps((identity, info.st_size, info.st_mtime_ns)))
 except OSError:
     sys.exit(1)
 PYTHON

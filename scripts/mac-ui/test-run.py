@@ -49,13 +49,12 @@ class RunTests(unittest.TestCase):
             bundle = f"__TESTHOST__/Contents/PlugIns/{target}.xctest"
             host = paths["TestHostPath"].replace("__TESTROOT__", str(self.products))
             bundle_path = Path(bundle.replace("__TESTHOST__", host))
-            executable = bundle_path / "Contents/MacOS" / target
-            executable.parent.mkdir(parents=True)
-            (bundle_path / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": target}))
-            executable.write_text(
+            self.write_fixture_executable(Path(host))
+            self.write_fixture_executable(
+                bundle_path,
                 "@objc NetMonitor_macOSUITests.ExampleTests.testExample() -> ()\n"
                 "@objc NetMonitor_macOSUITests.OtherTests.testExample() throws -> ()\n"
-                "NetMonitor_macOSUITests.ExampleTests.testSwiftOnly() -> ()\n"
+                "NetMonitor_macOSUITests.ExampleTests.testSwiftOnly() -> ()\n",
             )
             fixture = {
                 target: {
@@ -120,6 +119,14 @@ exit "$MOCK_EXIT"
         self.stub("xcodebuild", "exit 99")
         self.stub("nm", '[[ "$1 $2 $3" == "-arch arm64 -Uj" ]] && cat "$4"')
         self.stub("xcrun", "exit 99")
+
+    @staticmethod
+    def write_fixture_executable(bundle, contents=""):
+        executable = bundle / "Contents/MacOS" / bundle.stem
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": bundle.stem}))
+        executable.write_text(contents)
+        executable.chmod(0o755)
 
     def stub(self, name, code):
         if name == "xcrun":
@@ -336,6 +343,22 @@ fi
         self.store.mkdir(parents=True)
         self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
 
+    def test_network_identity_metadata_is_checked_without_reading_contents(self):
+        identity = self.store / "NetMonitor/network-identity.json"
+        identity.parent.mkdir(parents=True)
+        identity.write_text("fixture data")
+        identity.chmod(0)
+        unchanged = self.run_mode("test", UI_PASS)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stdout)
+        wrapper = self.root / "source/scripts/mac-ui/with-unlocked-console.sh"
+        wrapper.write_text('touch -t 202001020304 "$MOCK_IDENTITY" || exit 99\n' + wrapper.read_text())
+        result = self.run_mode("test", UI_PASS, MOCK_IDENTITY=str(identity))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+        log, = (run / "logs").iterdir()
+        self.assertIn("FAILED: real store changed", log.read_text())
+        self.assertEqual(self.try_lock(), 0)
+
     @unittest.skipIf(os.geteuid() == 0, "root can read a mode-000 directory")
     def test_unreadable_store_folder_blocks_before_the_wrapper(self):
         self.store.mkdir(parents=True)
@@ -495,6 +518,30 @@ fi
                 self.assertFalse(Path(f"{self.lock}.in-flight").exists())
                 self.assertFalse(Path(f"{self.lock}.blocked").exists())
                 self.assertEqual(self.try_lock(), 0)
+
+    def test_missing_bundle_executables_are_refused_before_the_wrapper(self):
+        debug = self.products / "Debug"
+        app = debug / "NetMonitor-macOS.app"
+        runner = debug / "NetMonitor-macOSUITests-Runner.app"
+        unit_bundle = app / "Contents/PlugIns/NetMonitor-macOSTests.xctest"
+        ui_bundle = runner / "Contents/PlugIns/NetMonitor-macOSUITests.xctest"
+        for mode, bundle in (("test", app), ("test", runner), ("test", ui_bundle), ("unit", unit_bundle)):
+            with self.subTest(mode=mode, bundle=bundle.name):
+                executable = bundle / "Contents/MacOS" / bundle.stem
+                hidden = executable.with_suffix(".hidden")
+                executable.rename(hidden)
+                try:
+                    result = self.run_mode(mode)
+                    self.assertEqual(result.returncode, 76, result.stdout)
+                    self.assertFalse((self.root / "wrapper-calls").exists())
+                    run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
+                    log, = (run / "logs").iterdir()
+                    self.assertIn(f"missing or non-executable bundle executable: {executable.resolve()}", log.read_text())
+                    self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                    self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                    self.assertEqual(self.try_lock(), 0)
+                finally:
+                    hidden.rename(executable)
 
     def test_normal_xcodebuild_error_does_not_settle_unobserved_launches(self):
         self.mock_xctest_launcher()

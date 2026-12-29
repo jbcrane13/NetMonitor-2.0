@@ -1,6 +1,7 @@
 """Keep one isolated Mac test target and disable automatic screen capture."""
 
 import argparse
+import os
 import plistlib
 import re
 import subprocess
@@ -48,20 +49,34 @@ def verify_app(target, name):
         raise ValueError("unexpected app bundle identifier in run file")
 
 
-def verify_test_products(target, root):
+def bundle_executable(bundle):
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    name = info["CFBundleExecutable"]
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        raise ValueError(f"invalid CFBundleExecutable in {bundle}")
+    executable = bundle / "Contents/MacOS" / name
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise ValueError(f"missing or non-executable bundle executable: {executable}")
+    return executable
+
+
+def verify_test_products(target, root, name):
     # Expand the placeholders documented by xcodebuild.xctestrun(5).
-    host = target["TestHostPath"].removesuffix("/Contents/MacOS/NetMonitor-macOS")
-    host = host.replace("__TESTROOT__", str(root))
+    host_path = target["TestHostPath"].replace("__TESTROOT__", str(root))
+    host = host_path.removesuffix("/Contents/MacOS/NetMonitor-macOS")
     bundle = target["TestBundlePath"].replace("__TESTROOT__", str(root)).replace("__TESTHOST__", host)
     if not Path(host).is_dir() or not Path(bundle).is_dir():
         raise ValueError(f"test host or bundle is missing: {host}, {bundle}")
-    return Path(bundle)
+    host_executable = bundle_executable(Path(host))
+    if host_path != host and Path(host_path) != host_executable:
+        raise ValueError(f"test host executable does not match CFBundleExecutable: {host_path}")
+    if name == UI_TARGET:
+        bundle_executable(Path(target["UITargetAppPath"].replace("__TESTROOT__", str(root))))
+    return bundle_executable(Path(bundle))
 
 
-def verify_ui_selectors(bundle, requested):
+def verify_ui_selectors(executable, requested):
     # Read the Objective-C entry points XCTest discovers, without loading the test bundle.
-    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
-    executable = bundle / "Contents/MacOS" / info["CFBundleExecutable"]
     names = subprocess.check_output(["nm", "-arch", "arm64", "-Uj", executable], timeout=15)
     demangled = subprocess.check_output(["xcrun", "swift-demangle", "--compact"], input=names, timeout=15)
     methods = re.findall(
@@ -108,10 +123,10 @@ def main():
             if original != contents:
                 raise ValueError("run file includes targets other than the selected test target")
             verify_capture(target)
-            bundle = verify_test_products(target, args.raw.resolve().parent)
+            executable = verify_test_products(target, args.raw.resolve().parent, args.target)
             if args.selectors:
                 try:
-                    verify_ui_selectors(bundle, args.selectors)
+                    verify_ui_selectors(executable, args.selectors)
                 except (KeyError, OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
                     parser.exit(64, f"BLOCKED: NOT RUN: {error}\n")
             return
