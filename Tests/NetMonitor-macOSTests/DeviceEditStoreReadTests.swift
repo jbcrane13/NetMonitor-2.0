@@ -404,7 +404,10 @@ private final class SecondRequestService: InsightServiceProtocol, @unchecked Sen
         await MainActor.run {
             asked.append(evidence.hostname ?? "")
             if asked.count == 2 {
-                onSecondRequest?()
+                // Cleared first: the callback holds the rig, which holds this service.
+                let callback = onSecondRequest
+                onSecondRequest = nil
+                callback?()
             }
         }
         return DeviceSuggestion(maker: "Lutron", model: "Caseta Smart Bridge", confidence: .high)
