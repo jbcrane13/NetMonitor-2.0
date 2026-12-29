@@ -153,12 +153,14 @@ verified_capture_toolchain() {
     if [[ -z "$selected" ]]; then selected="$(xcode-select -p)" || selected=; fi
     if [[ -n "$selected" && "$selected" != /* ]]; then selected="$root/$selected"; fi
     export DEVELOPER_DIR="$selected"
-    if [[ -n "$selected" ]] && xcodebuild_path="$(type -P xcodebuild)" &&
-        locked_child timeout -k 15 15 "$xcodebuild_path" -version > "$output" &&
-        capture_toolchain="$(cat "$output")"; then
-        case "$capture_toolchain" in
-            $'Xcode 27.3\nBuild version 27C47') return 0 ;;
-        esac
+    if [[ -n "$selected" ]] && xcodebuild_path="$(type -P xcodebuild)"; then
+        [[ "$xcodebuild_path" == /* ]] || xcodebuild_path="$root/$xcodebuild_path"
+        if locked_child timeout -k 15 15 "$xcodebuild_path" -version > "$output" &&
+            capture_toolchain="$(cat "$output")"; then
+            case "$capture_toolchain" in
+                $'Xcode 27.3\nBuild version 27C47') return 0 ;;
+            esac
+        fi
     fi
     printf 'BLOCKED: NOT RUN: unverified Xcode for capture-disabled testing (%s)\n' \
         "${capture_toolchain//$'\n'/, }"
@@ -345,6 +347,28 @@ guarded_run() {
         eval "$2"  # Function definition from this runner, not the archived source.
         shift 2
         export -f list_test_apps
+        window_check=$NM_MAC_WINDOW_GUARD
+        # A nested probe may run in a command substitution whose status the guard ignores.
+        # Notify this wrapper directly so every probe deadline reaches the same cleanup.
+        probe_timeout() {
+            trap "" USR1
+            echo "BLOCKED: console or window probe timed out"
+            if [[ -n "${test_pid:-}" ]]; then stop_test; else echo "NOT RUN: the command was not started"; fi
+            exit 76
+        }
+        trap probe_timeout USR1
+        bounded_probe() {
+            local rc=0
+            timeout --foreground -k 1 3 "$@" || rc=$?
+            if ((rc == 124 || rc == 137)); then kill -USR1 "$$"; fi
+            return "$rc"
+        }
+        ioreg() { bounded_probe ioreg "$@"; }
+        plutil() { bounded_probe plutil "$@"; }
+        lsappinfo() { bounded_probe lsappinfo "$@"; }
+        window_probe() { bounded_probe "$window_check" "$@"; }
+        NM_MAC_WINDOW_GUARD=window_probe
+        export -n NM_MAC_WINDOW_GUARD
         open() {
             local present message rejection status=0
             present="$(list_test_apps)" &&

@@ -875,6 +875,67 @@ exec /usr/bin/timeout "$@"
         self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
         self.assertEqual(self.run_mode("unit", UNIT_PASS).returncode, 0)
 
+    def test_hung_window_probe_stops_active_xctest(self):
+        self.check_hung_probe("window")
+
+    def test_hung_foreground_probe_stops_active_xctest(self):
+        self.check_hung_probe("foreground")
+
+    def check_hung_probe(self, probe):
+        guards = self.root / "source/scripts/mac-ui"
+        shutil.copyfile(SCRIPTS / "with-unlocked-console.sh", guards / "with-unlocked-console.sh")
+        (guards / "check-internal-space.sh").write_text("exit 0\n")
+        self.stub("ioreg", "echo fixture")
+        self.stub("plutil", """
+if [[ "$1" == -p ]]; then
+    cat >/dev/null
+    echo '"kCGSSessionOnConsoleKey" => true'
+elif [[ "$2" == CFBundleIdentifier ]]; then
+    echo com.netmonitor.NetMonitor.xcuitest
+else
+    echo true
+fi
+""")
+        hang = """
+while [[ ! -e xctest.pid ]]; do sleep 0.02; done
+echo "$$" > probe.pid
+exec /bin/sleep 30
+"""
+        self.stub("lsappinfo", """
+if [[ "$1" == info ]]; then
+    echo probe >> front-probes
+    if [[ "$MOCK_HANG" == foreground ]] && (($(wc -l < front-probes) >= 3)); then
+""" + hang + """
+    fi
+fi
+echo com.example.fixture
+""")
+        (self.root / "window-check").write_text("""
+#!/bin/bash
+if [[ "$MOCK_HANG" == window && "$*" == *--xcodebuild-active* ]]; then
+""" + hang + """
+fi
+exit 0
+""".lstrip())
+        self.stub("xcodebuild", """
+echo "$$" > xctest.pid.tmp
+mv xctest.pid.tmp xctest.pid
+exec /bin/sleep 30
+""")
+        process = self.start_mode("unit", MOCK_HANG=probe)
+        self.wait_for_file("probe.pid")
+        self.assertEqual(self.try_lock(), 75)
+        self.assertEqual(process.wait(timeout=15), 76)
+        log, = self.root.glob("runs/*/logs/unit-1.log")
+        self.assertIn("BLOCKED: console or window probe timed out", log.read_text())
+        self.assertIn("STOPPED: the command was running", log.read_text())
+        for name in ("probe.pid", "xctest.pid"):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((self.root / name).read_text()), 0)
+        self.assertEqual(self.try_lock(), 75)
+        self.release_fixture_supervisor()
+        self.assertEqual(self.try_lock(), 0)
+
     def test_timeout_kills_unresponsive_wrapper_and_separate_xctest_group(self):
         self.stub("timeout", """
 if [[ "$3" == 15 ]]; then exec /usr/bin/timeout "$@"; fi
@@ -1116,6 +1177,14 @@ fi
                 (self.root / "release-replacement").touch()
         self.assertEqual(waiting_test.wait(timeout=5), 0)
         self.assertTrue((self.root / "wrapper-calls").exists())
+
+    def test_build_pins_xcodebuild_from_relative_path_before_changing_directory(self):
+        self.mock_rebuild()
+        (self.root / "finish-publication").touch()
+        result = self.run_mode("build", PATH=f"bin:{os.environ['PATH']}")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("BUILD OK", result.stdout)
+        self.assertTrue(self.ready.exists())
 
     def test_rebuild_replaces_the_previous_sdk_run_file(self):
         self.mock_rebuild()
