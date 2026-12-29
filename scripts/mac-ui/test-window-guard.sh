@@ -151,6 +151,16 @@ check 'a clear screen allows the hosted unit run' test "$status" = 0
 check 'the hosted unit command ran' test -e "$work/ran-unit-clear"
 check 'the unit wrapper did not open the app' app_not_running
 
+# Only the main display is judged, so any other number of displays must refuse the run. A copy of the check that
+# takes one display for the wrong number stands in for a second one.
+sed 's/NSScreen.screens.count != 1/NSScreen.screens.count == 1/' "$here/mac-window-preflight.swift" > "$work/displays.swift"
+swiftc "$work/displays.swift" -o "$work/check-displays"
+NM_MAC_WINDOW_GUARD="$work/check-displays" NM_MAC_HOSTED_UNIT=1 run touch "$work/ran-displays"
+check 'the wrong number of displays refuses the hosted unit run: exit 76' test "$status" = 76
+check 'and the command did not run' test ! -e "$work/ran-displays"
+NM_MAC_WINDOW_GUARD="$work/check-displays" look
+check 'a UI run does not count displays: exit 77' test "$status" = 77
+
 NM_MAC_HOSTED_UNIT=1 timeout 45 bash "$here/with-unlocked-console.sh" bash -c \
     'echo "$$" > "$1"; exec sleep 60' _ "$work/unit.pid" > "$work/log" 2>&1 &
 unit_wrapper=$!

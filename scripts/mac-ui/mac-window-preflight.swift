@@ -9,9 +9,9 @@ import Foundation
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
 // NM_MAC_UI_APP: full path of the .app under test. Overlaps are judged against that copy's windows.
-// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable,
-// 77 no window of the app under test, 78 only a notification banner overlaps the app under test, 79 another
-// higher-layer window does.
+// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable or a
+// hosted unit run without exactly one display, 77 no window of the app under test, 78 only a notification banner
+// overlaps the app under test, 79 another higher-layer window does.
 // XCTest opens a hosted unit suite's app itself and shows its window only for moments. So the app may have no
 // window, and the whole screen below the menu bar is judged instead.
 let hostedUnit = ProcessInfo.processInfo.environment["NM_MAC_HOSTED_UNIT"] == "1"
@@ -21,6 +21,11 @@ let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
 guard let windows = CGWindowListCopyWindowInfo(filter, kCGNullWindowID) as? [[String: Any]], !windows.isEmpty
 else {
     print("BLOCKED: on-screen window metadata unavailable")
+    exit(76)
+}
+
+if hostedUnit, NSScreen.screens.count != 1 {
+    print("BLOCKED: a hosted unit run needs exactly one display")
     exit(76)
 }
 

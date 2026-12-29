@@ -6,6 +6,8 @@
 # NM_MAC_WINDOW_GUARD: the built window check. Without it only the screen lock and login prompts are checked.
 # NM_MAC_UI_APP: full path of the built .app the test launches. The wrapper opens it first, because a UI test closes its
 # app when it ends and the check needs the app's window to see what is on top of it.
+# NM_MAC_HOSTED_UNIT=1: the command is a hosted unit suite. XCTest opens its app, so the wrapper doesn't, and the
+# whole screen below the menu bar is judged. Refuses to run unless exactly one display is active.
 # Before the command starts, a window over the app gets 120 s to go away. Once it runs, only a notification
 # banner does; any other window stops the command. The check runs about every 2 s, so a click can still land on a
 # new window between two checks: this lowers that risk, it does not remove it. Any Notification Center window over
@@ -13,10 +15,10 @@
 # wherever the notification is (#796). So a notification that stays until someone dismisses it blocks every run
 # after 120 s, and the log names Notification Center.
 # Exits with the command's status, or: 64 no app given, 73 low disk space, 74 screen locked, 75 authentication
-# prompt, 76 window list unavailable, 77 the app opened no window, 79 a window was in the way, 78 the command
-# ended by itself but the screen was not clear all the time, 129, 130 or 143 the wrapper itself was stopped. The
-# last line then says NOT RUN, STOPPED or NOT COUNTED: report the test as blocked, not as passed or failed. Run a
-# NOT COUNTED test again once.
+# prompt, 76 window list unavailable or a hosted unit suite without exactly one display, 77 the app opened no
+# window, 79 a window was in the way, 78 the command ended by itself but the screen was not clear all the time,
+# 129, 130 or 143 the wrapper itself was stopped. The last line then says NOT RUN, STOPPED or NOT COUNTED: report
+# the test as blocked, not as passed or failed. Run a NOT COUNTED test again once.
 # `timeout -k` can kill this wrapper before it has stopped the command, which then runs on unguarded.
 set -euo pipefail
 
@@ -110,16 +112,10 @@ else
 fi
 wait_for_clear_window || not_run $?
 printf 'Unlocked console on %s at %s\n' "$(hostname)" "$(date)"
-# Its own process group, so that stopping it also stops its children, even those that outlive it. A closing
-# terminal then signals only the wrapper, so HUP is trapped below, and reading from the terminal would suspend
-# the command, so it reads /dev/null.
-set -m
-"$@" < /dev/null &
-test_pid=$!
-set +m
 # Asks the command's process group to stop, 8 s for each signal, then kills whatever is left of it.
 stop_test() {
     local signal
+    test_pid="${test_pid:-$(jobs -p)}" # the signal can come before the line that sets it
     for signal in INT TERM; do
         kill "-$signal" -- "-$test_pid" 2>/dev/null || true
         for _ in {1..8}; do
@@ -135,6 +131,13 @@ stop_test() {
 trap 'stop_test; exit 129' HUP
 trap 'stop_test; exit 130' INT
 trap 'stop_test; exit 143' TERM
+# Its own process group, so that stopping it also stops its children, even those that outlive it. A closing
+# terminal then signals only the wrapper, so HUP is trapped above, and reading from the terminal would suspend
+# the command, so it reads /dev/null.
+set -m
+"$@" < /dev/null &
+test_pid=$!
+set +m
 while running; do
     code=0
     wait_for_clear_window --prelaunch --xcodebuild-active || code=$?
