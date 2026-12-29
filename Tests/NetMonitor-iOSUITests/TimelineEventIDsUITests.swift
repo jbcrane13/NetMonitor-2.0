@@ -14,11 +14,11 @@ final class TimelineEventIDsUITests: IOSUITestCase {
         ["UITEST_FAKE_DEVICES": "1"]
     }
 
-    private func relaunchRecordingEvents() {
+    private func relaunchRecordingEvents() throws {
         app.terminate()
         // `--uitesting-reset` also empties the event history, so nothing from an earlier run shows.
         app.launchArguments = ["--uitesting", "--uitesting-reset", "--uitesting-events", "--seed-timeline-device"]
-        app.launch()
+        try app.launchWithFixtureDevices()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should relaunch to foreground")
     }
 
@@ -37,8 +37,8 @@ final class TimelineEventIDsUITests: IOSUITestCase {
         add(attachment)
     }
 
-    func testAScanLogsTheSavedCustomNameInTheTimeline() {
-        relaunchRecordingEvents()
+    func testAScanLogsTheSavedCustomNameInTheTimeline() throws {
+        try relaunchRecordingEvents()
         let joined = app.staticTexts["Device Back Online: UITest Office Printer"]
 
         openTimeline()

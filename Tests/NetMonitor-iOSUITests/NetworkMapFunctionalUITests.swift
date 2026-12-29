@@ -4,9 +4,13 @@ import XCTest
 ///
 /// Tests verify **outcomes** of network map interactions: scan triggers,
 /// device discovery state changes, and device detail navigation.
-/// Existing tests in NetworkMapUITests are NOT modified.
 @MainActor
 final class NetworkMapFunctionalUITests: IOSUITestCase {
+    /// The Map lists the fixture's devices only on their own network (#1056).
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    /// Long enough to see a scan run.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SCAN_HOLD_SECONDS": "3"] }
 
     // MARK: - Helpers
 
@@ -20,124 +24,27 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
                       message: "Network Map screen should appear after tapping Map tab")
     }
 
-    // MARK: - 1. Tap Scan Button -> Verify Scan Starts (Progress Appears)
+    // MARK: - 1. Tap Scan Button -> Verify Scan Runs
 
     func testScanButtonTriggersScanWithProgressIndicator() {
-        openNetworkMap()
-
-        let scanButton = app.buttons["networkMap_button_scan"]
-        requireExists(scanButton, timeout: 5, message: "Scan button should exist on network map")
-
-        scanButton.tap()
-
-        // Scan should start: look for stop button, progress indicator, or activity
-        let scanStarted = waitForEither([
-            app.buttons["networkMap_button_stop"],
-            app.activityIndicators.firstMatch,
-            app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'Scanning'")
-            ).firstMatch,
-            app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'scanning'")
-            ).firstMatch
-        ], timeout: 10)
-
-        // Also accept the scan completing instantly (scan button reappears)
-        let scanCompleted = app.buttons["networkMap_button_scan"].exists
-        let deviceFound = app.otherElements.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")
-        ).firstMatch.exists
-
-        XCTAssertTrue(
-            scanStarted || scanCompleted || deviceFound,
-            "Tapping scan should trigger scanning state (stop button, progress indicator, device rows, or completed)"
-        )
-
+        scanFromTheMap()
         captureScreenshot(named: "NetworkMap_ScanTriggered")
     }
 
     // MARK: - 2. Tap Device in Map -> Verify Device Detail Navigation
 
     func testTapDeviceRowNavigatesToDeviceDetail() {
-        openNetworkMap()
-
-        // Trigger a scan to populate device rows
-        let scanButton = app.buttons["networkMap_button_scan"]
-        if scanButton.waitForExistence(timeout: 5) {
-            scanButton.tap()
-        }
-
-        // Wait for at least one device row to appear
-        let firstDeviceRow = app.otherElements.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")
-        ).firstMatch
-
-        if firstDeviceRow.waitForExistence(timeout: 20) {
-            firstDeviceRow.tap()
-
-            // Should navigate to device detail screen
-            let deviceDetail = ui("screen_deviceDetail")
-            requireExists(deviceDetail, timeout: 8,
-                          message: "Device detail screen should appear after tapping device row")
-
-            // Verify device detail has meaningful content
-            let hasDetailContent = waitForEither([
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] '192.168'")
-                ).firstMatch,
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] '10.0.'")
-                ).firstMatch,
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] 'IP'")
-                ).firstMatch,
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] 'MAC'")
-                ).firstMatch
-            ], timeout: 5)
-
-            XCTAssertTrue(hasDetailContent,
-                         "Device detail should show IP, MAC, or device information")
-
-            captureScreenshot(named: "NetworkMap_DeviceDetail")
-        } else {
-            // No devices found after scan - acceptable on simulator without network
-            captureScreenshot(named: "NetworkMap_NoDevicesFound")
-        }
+        openFixtureDevice()
+        captureScreenshot(named: "NetworkMap_DeviceDetail")
     }
 
-    // MARK: - 3. Scan Produces Devices or Shows Empty State
+    // MARK: - 3. Scan Lists the Fixture's Devices
 
-    func testScanProducesDevicesOrEmptyState() {
-        openNetworkMap()
-
-        let scanButton = app.buttons["networkMap_button_scan"]
-        if scanButton.waitForExistence(timeout: 5) {
-            scanButton.tap()
-        }
-
-        // Wait for scan to complete (stop button disappears or scan button returns)
-        let scanComplete = app.buttons["networkMap_button_scan"].waitForExistence(timeout: 30)
-
-        if scanComplete {
-            // After scan, should show devices or empty state
-            let hasOutcome = waitForEither([
-                app.otherElements.matching(
-                    NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")
-                ).firstMatch,
-                ui("networkMap_label_empty"),
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] 'No Nodes'")
-                ).firstMatch,
-                app.staticTexts.matching(
-                    NSPredicate(format: "label CONTAINS[c] 'SIGNAL GRID'")
-                ).firstMatch
-            ], timeout: 8)
-
-            XCTAssertTrue(hasOutcome,
-                         "Scan should produce device rows, empty state, or signal grid label")
-        }
-
+    func testScanListsEveryFixtureDevice() {
+        scanFromTheMap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
+        XCTAssertEqual(rows.count, 5, "The scan should list the fixture's five devices")
+        XCTAssertTrue(app.staticTexts["5 active nodes"].exists, "The Map should count the five devices")
         captureScreenshot(named: "NetworkMap_ScanResults")
     }
 
@@ -192,25 +99,8 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         let summary = ui("networkMap_label_summary")
         requireExists(summary, timeout: 8, message: "Network summary should exist on map screen")
 
-        // Summary should contain gateway, network, or signal information
-        let summaryHasContent = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] 'Gateway'")
-        ).firstMatch.waitForExistence(timeout: 3)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] '192.168'")
-            ).firstMatch.waitForExistence(timeout: 2)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] '10.0.'")
-            ).firstMatch.waitForExistence(timeout: 2)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'SIGNAL GRID'")
-            ).firstMatch.waitForExistence(timeout: 2)
-            || app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'No Nodes'")
-            ).firstMatch.waitForExistence(timeout: 2)
-
-        XCTAssertTrue(summaryHasContent,
-                     "Network summary should show gateway, IP, or network state information")
+        XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The summary should name the network")
+        XCTAssertTrue(app.staticTexts["192.168.1.1"].exists, "The summary should show the network's gateway")
 
         captureScreenshot(named: "NetworkMap_Summary")
     }
@@ -258,7 +148,7 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
     // MARK: - 7. Map Screen Tab Round-Trip
 
     func testMapTabRoundTrip() {
-        openNetworkMap()
+        openMapWithFixtureDevices()
 
         // Navigate to Tools
         app.tabBars.buttons["Tools"].tap()
@@ -270,14 +160,7 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         requireExists(ui("screen_networkMap"), timeout: 5,
                       message: "Network Map should reappear after tab round-trip")
 
-        // Map content should still be present
-        let hasContent = waitForEither([
-            ui("networkMap_summary"),
-            app.buttons["networkMap_button_scan"]
-        ], timeout: 5)
-
-        XCTAssertTrue(hasContent,
-                     "Network map should retain its content after tab round-trip")
+        requireExists(app.buttons["networkMap_row_192.168.1.10"], message: "The Map should still list its devices")
 
         captureScreenshot(named: "NetworkMap_TabRoundTrip")
     }

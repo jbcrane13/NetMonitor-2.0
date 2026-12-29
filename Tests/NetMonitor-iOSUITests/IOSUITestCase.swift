@@ -4,7 +4,7 @@ import XCTest
 class IOSUITestCase: XCTestCase {
     var app: XCUIApplication!
 
-    /// Extra launch-environment entries applied before `app.launch()`.
+    /// Extra launch-environment entries applied before the app launches.
     /// Override in a subclass that needs a special app configuration for
     /// one test file (e.g. a deterministic device fixture) instead of
     /// duplicating this class's `setUp()`.
@@ -64,23 +64,14 @@ class IOSUITestCase: XCTestCase {
         for (key, value) in additionalLaunchEnvironment {
             app.launchEnvironment[key] = value
         }
-        // The Map scans when it opens. Without one of these its scan is a real one, of the network the
-        // test host is on (#1056).
-        guard ["UITEST_FAKE_DEVICES", "UITEST_SCAN_DEADLINE"].contains(where: { app.launchEnvironment[$0] == "1" }) else {
-            throw RealScanner()
-        }
         try validateLaunchEnvironment()
-        app.launch()
+        try app.launchWithFixtureDevices()
         // Throw rather than assert: an assertion failure recorded in an async `setUp()` stalls the run
         // after "Tear Down" until the xcodebuild timeout, while a thrown error fails the test at once.
         // So subclasses do their per-test navigation in `setUpWithError()` or in the test, not here.
         guard app.wait(for: .runningForeground, timeout: 10) else {
             throw LaunchFailure()
         }
-    }
-
-    private struct RealScanner: Error, CustomStringConvertible {
-        var description: String { "Without fixture devices the app would scan the real network. Refusing to launch it." }
     }
 
     private struct LaunchFailure: Error, CustomStringConvertible {
@@ -333,6 +324,66 @@ extension XCUIElement {
     }
 }
 
+// MARK: - Fixture devices and local sends (#1056)
+
+extension IOSUITestCase {
+    /// Opens the Map and returns the row of the fixture's first device, uitest-device-0. The class has
+    /// to select the fixture's network (`fixtureNetworkArguments`): on another one the Map hides them.
+    @discardableResult
+    func openMapWithFixtureDevices(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        app.tabBars.buttons["Map"].tap()
+        let row = app.buttons["networkMap_row_192.168.1.10"]
+        XCTAssertTrue(row.waitForExistence(timeout: Self.scanStartTimeout), "The Map should list uitest-device-0", file: file, line: line)
+        return row
+    }
+
+    /// Opens uitest-device-0's page from the Map. Scan Ports, Discover Services and Wake there are
+    /// real: a test may check them but never press them.
+    func openFixtureDevice(file: StaticString = #filePath, line: UInt = #line) {
+        openMapWithFixtureDevices(file: file, line: line).tap()
+        let page = app.byID("screen_deviceDetail")
+        XCTAssertTrue(page.waitForExistence(timeout: 8), "The device's page should open", file: file, line: line)
+        let address = app.text(carrying: "deviceDetail_row_ipAddress", matching: "192\\.168\\.1\\.10")
+        XCTAssertTrue(address.waitForExistence(timeout: 8), "The page should show the device's address", file: file, line: line)
+    }
+
+    /// Taps the Map's Scan button, sees that scan run and end, and finds the devices still listed. The
+    /// class has to hold scans long enough to see (`UITEST_SCAN_HOLD_SECONDS`).
+    func scanFromTheMap(file: StaticString = #filePath, line: UInt = #line) {
+        let row = openMapWithFixtureDevices(file: file, line: line)
+        let spinner = app.activityIndicators.firstMatch
+        XCTAssertTrue(waitForDisappearance(spinner, timeout: 10), "The Map's own scan should end", file: file, line: line)
+        app.buttons["networkMap_button_scan"].tap()
+        XCTAssertTrue(spinner.waitForExistence(timeout: Self.scanStartTimeout), "The tapped scan should run", file: file, line: line)
+        XCTAssertTrue(waitForDisappearance(spinner, timeout: 20), "The tapped scan should end", file: file, line: line)
+        XCTAssertTrue(row.exists, "The Map should list uitest-device-0 after the scan", file: file, line: line)
+    }
+
+    /// Sends the Wake tool's packet to this Mac only. Throws before Send unless the address field reads
+    /// exactly 127.0.0.1: its default is a broadcast to the real network.
+    func sendWakePacketToThisMac(file: StaticString = #filePath, line: UInt = #line) throws {
+        requireExists(app.buttons["wol_input_broadcast_button_clear"], message: "The broadcast field should offer Clear").tap()
+        let field = app.textFields["wol_input_broadcast"]
+        field.tap()
+        field.typeText("127.0.0.1")
+        guard field.value as? String == "127.0.0.1" else {
+            throw UnsafeUITest("The Wake packet would go to \(field.value ?? "nothing"), not to this Mac. Refusing to send it.")
+        }
+        app.buttons["wol_button_send"].tap()
+        XCTAssertTrue(
+            app.staticTexts["Wake packet sent!"].waitForExistence(timeout: 10), "The packet should be sent", file: file, line: line
+        )
+    }
+}
+
+struct UnsafeUITest: Error, CustomStringConvertible {
+    let description: String
+
+    init(_ description: String) {
+        self.description = description
+    }
+}
+
 // MARK: - Home badge (#722)
 
 extension IOSUITestCase {
@@ -416,6 +467,18 @@ extension IOSUITestCase {
 }
 
 extension XCUIApplication {
+    /// The only place a UI test launches the app (#1056). The Map scans when it opens, so without
+    /// fixture devices the app would scan the network the test host is on. The app's other stand-ins,
+    /// such as the one for its search for Macs, need `--uitesting`.
+    func launchWithFixtureDevices() throws {
+        guard launchArguments.contains("--uitesting"),
+              ["UITEST_FAKE_DEVICES", "UITEST_SCAN_DEADLINE"].contains(where: { launchEnvironment[$0] == "1" })
+        else {
+            throw UnsafeUITest("Without --uitesting and fixture devices the app would use the real network. Refusing to launch it.")
+        }
+        launch()
+    }
+
     /// Some element that carries the accessibility ID, of any type: first match. The iOS 27 runtime
     /// reports a screen as a `CollectionView`, `ScrollView` or `Other` depending on its content, so an
     /// `otherElements["screen_…"]` lookup misses it (#604); and it stamps a container's ID onto

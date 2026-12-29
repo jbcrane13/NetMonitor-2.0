@@ -13,7 +13,7 @@ import NetworkScanKit
 /// scan" condition that caused #318, without depending on real ARP/Bonjour
 /// discovery (not reliably available on automation hardware).
 ///
-/// Inert (`isEnabled == false`) in production and in ordinary UI tests.
+/// Inert (`isEnabled == false`) in production. UI tests get it by default (#1056).
 @MainActor
 @Observable
 final class UITestFakeDeviceFeed {

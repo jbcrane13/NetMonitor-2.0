@@ -14,115 +14,64 @@ final class MacPairingUITests: IOSUITestCase {
 
     func testOpenPairingSheet() throws {
         openSettings()
-        let pairButton = app.buttons["settings_button_connectMac"]
-        if pairButton.waitForExistence(timeout: 5) {
-            pairButton.tap()
-            XCTAssertTrue(app.byID("screen_macPairing").waitForExistence(timeout: 5))
-        }
+        openPairingSheet()
     }
 
     func testPairingScreenElements() throws {
         openSettings()
         openPairingSheet()
-        if app.byID("screen_macPairing").waitForExistence(timeout: 5) {
-            XCTAssertTrue(app.buttons["pairing_button_cancel"].exists)
-            XCTAssertTrue(app.navigationBars["Connect to Mac"].exists)
-        }
+        XCTAssertTrue(app.buttons["pairing_button_cancel"].exists)
+        XCTAssertTrue(app.navigationBars["Connect to Mac"].exists)
     }
 
-    func testSearchingIndicator() throws {
+    /// Without `--fake-mac-pairing` the app finds no Mac, and says so at once: it doesn't search (#1056).
+    func testNoMacsFoundWithoutTheFakeMac() throws {
         openSettings()
         openPairingSheet()
-        if app.byID("screen_macPairing").waitForExistence(timeout: 5) {
-            let searching = app.byID("pairing_label_searching")
-            let empty = app.byID("pairing_label_empty")
-            let macList = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pairing_mac_'")).firstMatch
-            XCTAssertTrue(searching.waitForExistence(timeout: 5) || empty.exists || macList.exists)
-        }
+        requireExists(app.byID("pairing_label_empty"), message: "The sheet should show its empty state")
+        XCTAssertTrue(app.staticTexts["No Macs Found"].exists, "The empty state should say no Mac was found")
+        XCTAssertFalse(app.byID("pairing_label_searching").exists, "The app shouldn't be searching")
     }
 
     func testManualConnectionToggle() throws {
         openSettings()
         openPairingSheet()
-        if app.byID("screen_macPairing").waitForExistence(timeout: 5) {
-            let manualToggle = app.buttons["pairing_toggle_manual"]
-            if manualToggle.waitForExistence(timeout: 5) {
-                manualToggle.tap()
-                XCTAssertTrue(app.textFields["macPairing_textfield_host"].waitForExistence(timeout: 3))
-                XCTAssertTrue(app.textFields["macPairing_textfield_port"].exists)
-                XCTAssertTrue(app.buttons["pairing_button_manualConnect"].exists ||
-                              app.byID("pairing_button_manualConnect").exists)
-            }
-        }
+        requireExists(app.buttons["pairing_toggle_manual"], message: "The sheet should offer a manual connection").tap()
+        requireExists(app.textFields["macPairing_textfield_host"], message: "The host field should show")
+        XCTAssertTrue(app.textFields["macPairing_textfield_port"].exists)
+        XCTAssertTrue(app.byID("pairing_button_manualConnect").exists)
     }
 
     func testManualHostInput() throws {
         openSettings()
         openPairingSheet()
-        if app.byID("screen_macPairing").waitForExistence(timeout: 5) {
-            let manualToggle = app.buttons["pairing_toggle_manual"]
-            if manualToggle.waitForExistence(timeout: 5) {
-                manualToggle.tap()
-                let hostField = app.textFields["macPairing_textfield_host"]
-                if hostField.waitForExistence(timeout: 3) {
-                    hostField.tap()
-                    hostField.typeText("192.168.1.100")
-                    XCTAssertEqual(hostField.value as? String, "192.168.1.100")
-                }
-            }
-        }
+        requireExists(app.buttons["pairing_toggle_manual"], message: "The sheet should offer a manual connection").tap()
+        let hostField = requireExists(app.textFields["macPairing_textfield_host"], message: "The host field should show")
+        hostField.tap()
+        hostField.typeText("192.0.2.100")
+        XCTAssertEqual(hostField.value as? String, "192.0.2.100")
     }
 
     func testCancelDismissesPairingSheet() throws {
         openSettings()
         openPairingSheet()
-        if app.byID("screen_macPairing").waitForExistence(timeout: 5) {
-            app.buttons["pairing_button_cancel"].tap()
-            XCTAssertTrue(app.byID("screen_settings").waitForExistence(timeout: 5))
-        }
+        app.buttons["pairing_button_cancel"].tap()
+        XCTAssertTrue(waitForDisappearance(app.byID("screen_macPairing"), timeout: 5), "Cancel should close the sheet")
     }
 
     // MARK: - Functional Tests
 
     func testMacPairingScreenElementsVisible() throws {
         openSettings()
-
-        let pairButton = app.buttons["settings_button_connectMac"]
-        guard pairButton.waitForExistence(timeout: 5) else { return }
-        pairButton.tap()
-
-        guard app.byID("screen_macPairing").waitForExistence(timeout: 8) else {
-            XCTFail("Mac pairing screen should appear after tapping Connect to Mac")
-            return
-        }
-
-        let cancelButton = app.buttons["pairing_button_cancel"]
-        let searchingIndicator = app.byID("pairing_label_searching")
-        let emptyState = app.byID("pairing_label_empty")
-        let qrCode = app.byID("pairing_qrCode")
-
-        XCTAssertTrue(
-            cancelButton.exists || searchingIndicator.exists || emptyState.exists || qrCode.exists,
-            "Mac pairing screen should show cancel button, discovery state, or QR code"
-        )
+        openPairingSheet()
+        requireExists(app.byID("pairing_label_empty"), message: "The sheet should show its empty state")
+        XCTAssertTrue(app.buttons["pairing_toggle_manual"].exists, "The sheet should offer a manual connection")
     }
 
     func testMacPairingCancelReturnToSettings() throws {
         openSettings()
-
-        let pairButton = app.buttons["settings_button_connectMac"]
-        guard pairButton.waitForExistence(timeout: 5) else { return }
-        pairButton.tap()
-
-        guard app.byID("screen_macPairing").waitForExistence(timeout: 8) else {
-            XCTFail("Mac pairing screen should appear after tapping Connect to Mac")
-            return
-        }
-
-        let cancelButton = app.buttons["pairing_button_cancel"]
-        guard cancelButton.waitForExistence(timeout: 5) else { return }
-        cancelButton.tap()
-
+        openPairingSheet()
+        app.buttons["pairing_button_cancel"].tap()
         XCTAssertTrue(
             app.byID("screen_settings").waitForExistence(timeout: 5),
             "Settings screen should reappear after cancelling Mac pairing"
@@ -145,9 +94,7 @@ final class MacPairingUITests: IOSUITestCase {
     }
 
     private func openPairingSheet() {
-        let pairButton = app.buttons["settings_button_connectMac"]
-        if pairButton.waitForExistence(timeout: 5) {
-            pairButton.tap()
-        }
+        requireExists(app.buttons["settings_button_connectMac"], message: "Settings should offer Connect to Mac").tap()
+        requireExists(app.byID("screen_macPairing"), timeout: 8, message: "The pairing sheet should open")
     }
 }

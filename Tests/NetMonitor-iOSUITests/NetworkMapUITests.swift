@@ -2,6 +2,11 @@ import XCTest
 
 @MainActor
 final class NetworkMapUITests: IOSUITestCase {
+    /// The Map lists the fixture's devices only on their own network (#1056).
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    /// Long enough to see a scan run.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SCAN_HOLD_SECONDS": "3"] }
 
     // Not in the async `setUp()`: an assertion failure there stalls the run (see `IOSUITestCase`).
     override func setUpWithError() throws {
@@ -13,12 +18,7 @@ final class NetworkMapUITests: IOSUITestCase {
 
     func testNetworkMapScreenExistsAndShowsContent() throws {
         requireExists(ui("screen_networkMap"), message: "Network map screen should exist after tapping Map tab")
-        // FUNCTIONAL: screen should contain at least a scan button or summary
-        XCTAssertTrue(
-            app.buttons["networkMap_button_scan"].waitForExistence(timeout: 3) ||
-            ui("networkMap_summary").waitForExistence(timeout: 3),
-            "Network map screen should contain scan button or network summary content"
-        )
+        requireExists(app.buttons["networkMap_button_scan"], message: "Network map screen should contain a scan button")
     }
 
     func testNavigationTitleExists() throws {
@@ -28,16 +28,10 @@ final class NetworkMapUITests: IOSUITestCase {
     // MARK: - Network Summary
 
     func testNetworkSummaryContainsData() throws {
-        let summary = ui("networkMap_summary")
-        guard summary.waitForExistence(timeout: 5) else {
-            // Summary may not appear if no network is configured — acceptable
-            return
-        }
-        // FUNCTIONAL: summary should contain text content (network name, device count, etc.)
-        XCTAssertTrue(
-            summary.staticTexts.count > 0,
-            "Network summary should contain visible text content, not be empty"
-        )
+        openMapWithFixtureDevices()
+        requireExists(ui("networkMap_label_summary"), message: "The Map should have its network summary")
+        XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The summary should name the network")
+        XCTAssertTrue(app.staticTexts["5 Devices"].exists, "The summary should count the fixture's five devices")
     }
 
     func testNetworkPickerExistsAndIsTappable() throws {
@@ -127,53 +121,17 @@ final class NetworkMapUITests: IOSUITestCase {
         XCTAssertTrue(scanButton.isEnabled, "Scan button should be tappable")
     }
 
-    func testScanButtonTriggersScan() throws {
-        let scanButton = requireExists(app.buttons["networkMap_button_scan"], message: "Scan button should exist")
-        scanButton.tap()
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.activityIndicators.firstMatch,
-                    app.buttons["networkMap_button_scan"]
-                ],
-                timeout: 5
-            ),
-            "Scan button should still exist or activity indicator should appear after tapping scan"
-        )
-    }
+    // MARK: - Devices
 
-    // MARK: - Empty State
-
-    func testEmptyStateOrDeviceRowsVisible() throws {
-        let emptyLabel = ui("networkMap_label_empty")
-        let deviceRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).firstMatch
-        XCTAssertTrue(
-            emptyLabel.exists || deviceRow.exists || app.activityIndicators.firstMatch.exists,
-            "Network map should show devices, empty state, or activity indicator"
-        )
-        // FUNCTIONAL: if empty state is showing, it should contain instructional text
-        if emptyLabel.exists {
-            XCTAssertTrue(
-                emptyLabel.staticTexts.count > 0 || emptyLabel.label.count > 0,
-                "Empty state label should contain instructional text"
-            )
-        }
+    func testDeviceRowsReplaceTheEmptyState() throws {
+        openMapWithFixtureDevices()
+        XCTAssertFalse(ui("networkMap_label_empty").exists, "A Map with devices shouldn't say it has none")
     }
 
     // MARK: - Functional Tests
 
     func testScanButtonTriggersScanningState() {
-        let scanButton = requireExists(app.buttons["networkMap_button_scan"], message: "Scan button should exist")
-        scanButton.tap()
-
-        let stopButton = app.buttons["networkMap_button_stop"]
-        let progressIndicator = app.activityIndicators.firstMatch
-        let updatedScanButton = app.buttons["networkMap_button_scan"]
-
-        XCTAssertTrue(
-            waitForEither([stopButton, progressIndicator, updatedScanButton], timeout: 10),
-            "Tapping scan should transition to scanning state (stop button, progress, or updated scan button)"
-        )
+        scanFromTheMap()
     }
 
     func testSortPickerInteractionChangesSortOrder() {

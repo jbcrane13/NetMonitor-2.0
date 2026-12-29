@@ -102,7 +102,7 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
     /// A network added by hand, on the loopback so the check of its gateway leaves this machine alone.
     /// The dashboard takes up the added network when the app next opens. A scan is held, so the header is
     /// over "Scanning…": the fixtures' devices are on another network.
-    func testALongNetworkNameLeavesTheHeaderClear() {
+    func testALongNetworkNameLeavesTheHeaderClear() throws {
         openAddNetworkSheetFromMap()
         // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
         let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
@@ -116,7 +116,7 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
 
         app.terminate()
         app.launchArguments.removeAll { $0 == "--uitesting-reset" }
-        app.launch()
+        try app.launchWithFixtureDevices()
         openDeviceList()
         // With the list already open, coming back from the Map shows it at once: none of the scan's
         // hold goes on finding the way there.
