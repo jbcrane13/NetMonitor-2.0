@@ -230,21 +230,33 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     }
 }
 
-/// The WAN card under the fixture ISP (`UITEST_FAKE_ISP=1`: "Example Test ISP", 203.0.113.7), so it
-/// shows known values rather than the machine's real public address.
+/// The default fixture ISP on Dashboard, without a class-specific launch override.
 @MainActor
 final class DashboardWANCardUITests: IOSUITestCase {
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_ISP": "1"] }
+    override var handlesSystemAlerts: Bool { false }
 
-    func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() {
+    override func validateLaunchEnvironment() throws {
+        guard app.launchEnvironment["UITEST_FAKE_ISP"] == "1" else {
+            throw MissingISPFixture()
+        }
+    }
+
+    private struct MissingISPFixture: Error, CustomStringConvertible {
+        var description: String { "The default ISP fixture is missing. Refusing to launch the app." }
+    }
+
+    func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() throws {
         requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should be visible on dashboard")
         // The card's texts carry its id.
-        requireExists(
+        let isp = requireExists(
             app.text(carrying: "dashboard_card_wan", matching: "^Example Test ISP$"),
             timeout: 10,
-            message: "WAN card should show the fixture ISP"
+            message: "WAN card should show the default fixture ISP"
         )
-        XCTAssertTrue(app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$").exists, "WAN card should show the fixture public IP")
+        let publicIP = requireExists(
+            app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$"),
+            message: "WAN card should show the fixture public IP"
+        )
 
         // DNS comes from the system resolver (no fixture): "Auto" with no servers, else up to two addresses.
         let texts = app.texts(carrying: "dashboard_card_wan").allElementsBoundByIndex.map(\.label)
@@ -255,5 +267,21 @@ final class DashboardWANCardUITests: IOSUITestCase {
             dns == "Auto" || (!servers.isEmpty && servers.allSatisfy { $0.range(of: address, options: .regularExpression) != nil }),
             "The DNS value should be \"Auto\" or a list of addresses"
         )
+
+        // Keep only the synthetic values, above the DNS row.
+        scrollToElement(isp)
+        let tabBar = app.tabBars.firstMatch
+        for _ in 0 ..< 3 where publicIP.frame.maxY > tabBar.frame.minY {
+            app.swipeUp()
+        }
+        let bounds = isp.frame.union(publicIP.frame)
+        XCTAssertTrue(app.frame.contains(bounds) && bounds.maxY <= tabBar.frame.minY, "Show both fixture values above the tab bar")
+        let screenshot = app.screenshot().image
+        let pixels = bounds.applying(CGAffineTransform(scaleX: screenshot.scale, y: screenshot.scale))
+        let cropped = try XCTUnwrap(screenshot.cgImage?.cropping(to: pixels), "Crop the two fixture values")
+        let attachment = XCTAttachment(image: UIImage(cgImage: cropped))
+        attachment.name = "1026-default-isp"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
