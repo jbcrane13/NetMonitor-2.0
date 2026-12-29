@@ -289,3 +289,124 @@ private final class SilentBrowser: BonjourDiscoveryServiceProtocol {
     func startDiscovery(serviceType: String?) {}
     func resolveService(_ service: BonjourService) async -> BonjourService? { nil }
 }
+
+// MARK: - A suggestion pass (#1032)
+
+/// The pass a scan ends with, while the store stops being readable as the model answers about the
+/// second device.
+@Suite("Suggestion pass while the store can't be read (#1032)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct SuggestionPassStoreReadTests {
+    @Test func thePassEndsAndKeepsWhatWasSaved() async throws {
+        let pass = try Pass()
+        defer { pass.close() }
+        pass.service.onSecondRequest = { #expect(throws: Never.self) { try pass.store.breakIt() } }
+
+        try await pass.run()
+
+        #expect(pass.service.asked.count == 2, "the pass goes no further")
+        try pass.store.restore()
+        #expect(try pass.saved(hostname: pass.service.asked[0]).modelName == "Caseta Smart Bridge")
+        #expect(try pass.saved(hostname: pass.service.asked[1]).modelName == nil)
+    }
+
+    @Test func aSuggestedTypeCanBeDismissedThen() async throws {
+        let pass = try Pass()
+        defer { pass.close() }
+        let shown = try pass.addDeviceShowingAType()
+        pass.service.onSecondRequest = {
+            #expect(throws: Never.self) { try pass.store.breakIt() }
+            pass.coordinator.dismissSuggestion(for: shown)
+        }
+
+        try await pass.run()
+
+        #expect(pass.records.record(for: shown.id)?.dismissed == true)
+        #expect(pass.coordinator.suggestedType(for: shown) == nil)
+    }
+}
+
+/// A coordinator on a store in a file, with two devices for the model to be asked about.
+@MainActor
+private final class Pass {
+    let store: FileStore
+    let service = SecondRequestService()
+    let records: DeviceSuggestionStore
+    private(set) var coordinator: DeviceDiscoveryCoordinator!
+    private let network = UUID()
+    private let suite = "SuggestionPassStoreRead.\(UUID().uuidString)"
+
+    init() throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        store = try FileStore()
+        records = DeviceSuggestionStore(defaults: defaults)
+        for number in 1 ... 2 {
+            try store.add(device(number))
+        }
+        coordinator = DeviceDiscoveryCoordinator(
+            modelContext: store.context,
+            bonjourScanner: BonjourDiscoveryService(),
+            networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
+            suggester: DeviceSuggester(service: service, store: records),
+            scanHistory: .forTesting(),
+            dispatcher: DeviceEventDispatcher(),
+            joinClock: .forTests
+        )
+    }
+
+    private func device(_ number: Int) -> LocalDevice {
+        LocalDevice(ipAddress: "192.0.2.\(60 + number)", macAddress: "", hostname: "box-\(number).lan", networkProfileID: network)
+    }
+
+    /// A device already showing a suggested type and nothing else, so the model isn't asked again.
+    func addDeviceShowingAType() throws -> LocalDevice {
+        let shown = device(3)
+        try store.add(shown)
+        records.setRecord(
+            DeviceSuggestionStore.Record(
+                fingerprint: DeviceEvidence(device: shown).fingerprint, suggestion: DeviceSuggestion(deviceType: .iot, confidence: .high)
+            ),
+            for: shown.id
+        )
+        try #require(coordinator.suggestedType(for: shown) == .iot)
+        return shown
+    }
+
+    func run() async throws {
+        coordinator.startSuggestions(profileID: network)
+        await coordinator.suggestionTask?.value
+        try #require(service.asked.count >= 2, "the store was never broken, so the test proves nothing")
+    }
+
+    func saved(hostname: String) throws -> LocalDevice {
+        try #require(try ModelContext(store.container).fetch(FetchDescriptor<LocalDevice>()).first { $0.hostname == hostname })
+    }
+
+    func close() {
+        store.close()
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
+}
+
+/// Answers every device with a maker and model, and calls the test while asked about the second.
+private final class SecondRequestService: InsightServiceProtocol, @unchecked Sendable {
+    @MainActor var onSecondRequest: (@MainActor () -> Void)?
+    /// The hostnames asked about, in order.
+    @MainActor private(set) var asked: [String] = []
+
+    var isAvailable: Bool { true }
+
+    func explain(_: InsightRequest) -> AsyncStream<InsightUpdate> {
+        AsyncStream { $0.finish() }
+    }
+
+    func suggestIdentity(_ evidence: DeviceEvidence) async -> DeviceSuggestion? {
+        await MainActor.run {
+            asked.append(evidence.hostname ?? "")
+            if asked.count == 2 {
+                onSecondRequest?()
+            }
+        }
+        return DeviceSuggestion(maker: "Lutron", model: "Caseta Smart Bridge", confidence: .high)
+    }
+}
