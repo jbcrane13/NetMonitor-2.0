@@ -142,6 +142,8 @@ struct DeviceDetailStoreReadTests {
         viewModel.setNotes("Typed", on: loaded)
         #expect(loaded.notes == "Typed")
         #expect(viewModel.error == nil)
+        #expect(try store.saved(row).notes == nil)
+        #expect(throws: (any Error).self) { try readOnly.save() }
     }
 
     // MARK: - Scan Ports
@@ -153,11 +155,7 @@ struct DeviceDetailStoreReadTests {
         discovery.discoveredDevices = [listed("192.0.2.56", name: "box-56")]
         let scanner = MockPortScannerService()
         scanner.mockResults = [PortScanResult(port: 80, state: .open)]
-        let viewModel = DeviceDetailViewModel(
-            macLookupService: MockMACVendorLookupService(vendor: nil), nameResolver: MockDeviceNameResolver(hostname: nil),
-            portScanner: scanner, bonjourService: MockBonjourDiscoveryService(), deviceDiscoveryService: discovery,
-            joinClock: .forTests
-        )
+        let viewModel = offlineViewModel(discovery: discovery, scanner: scanner)
         viewModel.loadDevice(ipAddress: "192.0.2.56", context: store.context)
         let device = try #require(viewModel.device)
         try store.context.save()
@@ -208,25 +206,28 @@ struct DeviceDetailStoreReadTests {
         }
 
         var field: UITextView?
-        try await waitUntil {
+        await waitUntil({
             window.layoutIfNeeded()
             field = textViews(in: window).first { $0.text == before }
             return field != nil
-        }
+        }, timeout: stallTolerance)
         let text = try #require(field)
         text.becomeFirstResponder()
         text.selectedRange = NSRange(location: text.text.utf16.count, length: 0)
         text.insertText("!")
-        try await waitUntil { (try? store.saved(typedInto).notes) == before + "!" }
+        await waitUntil({ (try? store.saved(typedInto).notes) == before + "!" }, timeout: stallTolerance)
+        #expect(try store.saved(typedInto).notes == before + "!")
         #expect(hosting.presentedViewController == nil)
 
         try store.breakIt()
         text.insertText("?")
-        try await waitUntil { hosting.presentedViewController is UIAlertController }
+        await waitUntil({ hosting.presentedViewController is UIAlertController }, timeout: stallTolerance)
         let alert = try #require(hosting.presentedViewController as? UIAlertController)
         #expect(alert.title == "Couldn't Save")
         #expect(alert.message == Self.notSaved)
-        try await Task.sleep(for: .seconds(1)) // The alert's appearance, for the picture.
+        // On screen, for the picture.
+        await waitUntil({ alert.view.window != nil && !alert.isBeingPresented }, timeout: stallTolerance)
+        #expect(alert.view.window != nil)
         let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
@@ -240,22 +241,17 @@ struct DeviceDetailStoreReadTests {
         ((view as? UITextView).map { [$0] } ?? []) + view.subviews.flatMap { textViews(in: $0) }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
-        while !condition() {
-            try #require(ContinuousClock.now < deadline, "timed out")
-            try await Task.sleep(for: .milliseconds(100))
-        }
-    }
-
     // MARK: - Fixtures
 
-    /// Nothing listed and nothing real behind it.
-    private func offlineViewModel() -> DeviceDetailViewModel {
+    /// Nothing real behind it, and nothing listed unless a test lists it.
+    private func offlineViewModel(
+        discovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService(),
+        scanner: MockPortScannerService = MockPortScannerService()
+    ) -> DeviceDetailViewModel {
         DeviceDetailViewModel(
             macLookupService: MockMACVendorLookupService(vendor: nil), nameResolver: MockDeviceNameResolver(hostname: nil),
-            portScanner: MockPortScannerService(), bonjourService: MockBonjourDiscoveryService(),
-            deviceDiscoveryService: MockDeviceDiscoveryService(),
+            portScanner: scanner, bonjourService: MockBonjourDiscoveryService(),
+            deviceDiscoveryService: discovery,
             suggester: DeviceSuggester(service: MockInsightService(isAvailable: false), store: DeviceSuggestionStore()),
             joinClock: .forTests
         )
