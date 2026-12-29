@@ -63,12 +63,15 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
     /// over "Scanning…": the fixtures' devices are on another network.
     func testALongNetworkNameLeavesTheHeaderClear() {
         openAddNetworkSheetFromMap()
-        requireExists(app.segmentedControls.buttons["Manual"], message: "The sheet should offer a Manual tab").tap()
+        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        requireExists(manualTab, message: "The sheet should offer a Manual tab").tap()
         clearAndTypeText("127.0.0.1", into: app.byID("addNetwork_textfield_gateway"))
         clearAndTypeText("127.0.0.0/24", into: app.byID("addNetwork_textfield_subnet"))
         clearAndTypeText("The Upstairs Workshop And Garden Office Network", into: app.byID("addNetwork_textfield_name"))
         requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
-        XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "The network should be added")
+        // The sheet closes after the gateway check (about 8 s when it drops ICMP) and the held scan.
+        XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 60), "The network should be added")
 
         app.terminate()
         app.launchArguments.removeAll { $0 == "--uitesting-reset" }
