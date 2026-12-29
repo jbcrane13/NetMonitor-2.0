@@ -31,6 +31,39 @@ struct DeviceListStoreReadTests {
         #expect(rig.listed == [rig.deviceID], "after a scan in which nothing answered")
         #expect(rig.alertsForADownTarget() == ["NAS offline"], "after a scan in which nothing answered")
     }
+
+    @Test func anotherNetworkShowsNoneOfTheLastNetworksRows() throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        #expect(rig.listed == [rig.deviceID])
+
+        try rig.breakStore()
+        rig.coordinator.mergeSparseSnapshot([], profileID: UUID())
+
+        #expect(rig.listed.isEmpty)
+    }
+
+    /// Once a scan is saved, the rows read before it are stale: writing to one after a failed
+    /// reload ends the app.
+    @Test func aReloadThatFailsAfterASavedScanWritesNothing() throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        let silent = try rig.addSilentDevice(named: "example-printer")
+        #expect(rig.listed.count == 2)
+        var delivered = false
+        rig.dispatcher.onDeliver = {
+            delivered = true
+            #expect(throws: Never.self) { try rig.breakStore() }
+        }
+
+        let answered = LocalDiscoveredDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "example-nas")
+        #expect(rig.coordinator.reconcileScan([answered], profileID: nil), "the scan was saved")
+
+        #expect(delivered, "the store was never broken, so the test proves nothing")
+        #expect(rig.listed.isEmpty)
+        try rig.restoreStore()
+        #expect(try rig.savedType(of: silent) == .unknown)
+    }
 }
 
 // MARK: - Fixtures
@@ -40,11 +73,22 @@ private final class Poster: NotificationRequestPosting {
     func post(_ request: UNNotificationRequest) { requests.append(request) }
 }
 
+/// Calls the test when a reconcile has saved its scan, before the coordinator reloads.
+@MainActor
+private final class Dispatcher: DeviceEventDispatcherProtocol {
+    var onDeliver: () -> Void = {}
+    func subscribe(_ handler: @escaping DeviceEventDispatcher.Handler) -> UUID { UUID() }
+    func subscribe(owner: AnyObject, _ handler: @escaping DeviceEventDispatcher.Handler) -> UUID { UUID() }
+    func unsubscribe(_ token: UUID) {}
+    func deliver(_ batch: DeviceEventBatch) { onDeliver() }
+}
+
 /// A coordinator on a store in a file, holding one saved device, which the test can make unreadable.
 @MainActor
 private final class Rig {
     let coordinator: DeviceDiscoveryCoordinator
     let rules: AlertRuleStore
+    let dispatcher = Dispatcher()
     let target = UUID()
     let deviceID: UUID
     private let container: ModelContainer
@@ -73,7 +117,7 @@ private final class Rig {
             bonjourScanner: BonjourDiscoveryService(),
             networkProfileManager: NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] }),
             scanHistory: .forTesting(),
-            dispatcher: DeviceEventDispatcher(),
+            dispatcher: dispatcher,
             joinClock: .forTests
         )
     }
@@ -93,6 +137,24 @@ private final class Rig {
             targetID: target, name: "NAS", host: "192.0.2.40", isReachable: false, latency: nil, wentDown: true, cameUp: false
         ))
         return poster.requests.map(\.content.title)
+    }
+
+    /// A saved device with no type, whose name gives one, loaded into the list.
+    func addSilentDevice(named name: String) throws -> UUID {
+        let device = LocalDevice(ipAddress: "192.0.2.41", macAddress: "02:00:00:00:00:41", hostname: name)
+        container.mainContext.insert(device)
+        try container.mainContext.save()
+        coordinator.mergeSparseSnapshot([], profileID: nil)
+        return device.id
+    }
+
+    func savedType(of id: UUID) throws -> DeviceType {
+        let rows = try ModelContext(container).fetch(FetchDescriptor<LocalDevice>())
+        return try #require(rows.first { $0.id == id }).deviceType
+    }
+
+    func restoreStore() throws {
+        try files.restore()
     }
 
     func breakStore() throws {
