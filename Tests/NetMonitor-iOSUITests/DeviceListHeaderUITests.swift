@@ -159,8 +159,11 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         let showPast = ui("deviceList_button_showPast")
         scrollToElement(showPast, maxSwipes: 10)
         requireExists(showPast, timeout: 5, message: "The list should offer to show past devices").tap()
-        app.swipeDown(velocity: .fast)
-        app.swipeDown(velocity: .fast)
+        // Back up to the header: a flick moves about 50 pt on iOS 26, far more on iOS 27.
+        let bar = app.navigationBars["Local Devices"]
+        for _ in 0..<30 where !(count.exists && count.frame.minY >= bar.frame.maxY) {
+            app.swipeDown(velocity: .fast)
+        }
         // The scan can still be finding devices: wait for the count to reach two digits.
         let twoDigits = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label MATCHES %@", #".*\d{2} devices.*"#), object: count)
         XCTAssertEqual(XCTWaiter().wait(for: [twoDigits], timeout: 45), .completed, "Two digits expected: \(count.label)")
@@ -185,6 +188,8 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
         captureScreenshot(named: "1025-sorted-by-name")
+        // A row the sort dropped has an empty frame, which would compare as first.
+        XCTAssertTrue(printer.exists && firstRow.exists, "Sorting should keep both rows")
         XCTAssertLessThan(printer.frame.minY, firstRow.frame.minY, "By name, the printer comes first")
     }
 }
