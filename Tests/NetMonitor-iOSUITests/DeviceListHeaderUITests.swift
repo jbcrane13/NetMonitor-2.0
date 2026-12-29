@@ -26,7 +26,7 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     var count: XCUIElement { ui("deviceList_label_count") }
     var firstRow: XCUIElement { row("192.168.1.10") }
 
-    /// The count, the PRO badge, the network label and the sort label are wholly on screen and overlap
+    /// The count, the PRO badge, the network label and the sort label are wholly between the bars and overlap
     /// neither each other nor `next`, and the sort label is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, named name: String) {
         // The PRO badge is part of the header, so read it only once the header is drawn. Each check sets
@@ -44,24 +44,28 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         while count.frame.minY < bar.frame.maxY, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        XCTAssertGreaterThanOrEqual(count.frame.minY, bar.frame.maxY, "The header should be in view")
-        // A part can be clipped at a screen edge and still overlap nothing.
-        let window = app.windows.firstMatch.frame
         for part in parts {
             // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
             XCTAssertTrue(part.exists || part.waitForExistence(timeout: 5), "The header should show its parts")
-            XCTAssertTrue(window.contains(part.frame), "\(part.identifier) should be on screen: \(part.frame) in \(window)")
         }
+        // Every frame is read together, before the picture: a scan can end while a test looks.
+        let nextTop = next.frame.minY
+        let shown = parts.map { (name: $0.identifier, frame: $0.frame) }
+        let window = app.windows.firstMatch.frame
+        let top = bar.frame.maxY
+        let visible = CGRect(x: window.minX, y: top, width: window.width, height: app.tabBars.firstMatch.frame.minY - top)
         captureScreenshot(named: name)
-        // The network name is held to one line, so its height is the measure of one. Checked first: the
-        // position checks below would otherwise stop a run before it.
-        let network = parts[1]
-        let sort = parts[2]
-        XCTAssertLessThanOrEqual(sort.frame.height, network.frame.height * 1.5, "The sort label should be one line")
-        for (index, part) in parts.enumerated() {
-            XCTAssertLessThanOrEqual(part.frame.maxY, next.frame.minY, "\(part.identifier) should end above what follows")
-            for other in parts.dropFirst(index + 1) {
-                XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
+        // A part can be clipped, or under a bar, and still overlap nothing.
+        for part in shown {
+            XCTAssertTrue(visible.contains(part.frame), "\(part.name) should be in view: \(part.frame) in \(visible)")
+        }
+        // The network name is held to one line, so its height is the measure of one. Checked before the
+        // overlaps, which would otherwise stop a run before it.
+        XCTAssertLessThanOrEqual(shown[2].frame.height, shown[1].frame.height * 1.5, "The sort label should be one line")
+        for (index, part) in shown.enumerated() {
+            XCTAssertLessThanOrEqual(part.frame.maxY, nextTop, "\(part.name) should end above what follows")
+            for other in shown.dropFirst(index + 1) {
+                XCTAssertFalse(part.frame.intersects(other.frame), "\(part.name) and \(other.name) overlap")
             }
         }
     }
