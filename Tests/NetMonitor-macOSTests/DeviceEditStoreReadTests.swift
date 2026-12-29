@@ -161,13 +161,14 @@ struct DeviceEditStoreReadTests {
 
 // MARK: - Fixtures
 
-/// Deletes this process's stores when it exits. SwiftData keeps a store open after its test, and
-/// SQLite calls deleting an open one an API violation.
-private let removeStoresAtExit: Void = {
-    atexit {
-        let folder = FileManager.default.temporaryDirectory
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-        for name in names where name.hasPrefix("DeviceEdit-\(getpid())-") {
+/// Deletes the stores that earlier test processes left. A test can't delete its own: SwiftData keeps
+/// a store open for as long as the process runs, and SQLite calls deleting an open one an API violation.
+private let removeOldStores: Void = {
+    let folder = FileManager.default.temporaryDirectory
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+    for name in names where name.hasPrefix("DeviceEdit-") {
+        // Signal 0 only asks whether the process is there.
+        if let owner = pid_t(name.split(separator: "-")[1]), kill(owner, 0) != 0 {
             try? FileManager.default.removeItem(at: folder.appending(path: name))
         }
     }
@@ -182,7 +183,7 @@ private final class FileStore {
 
     /// A hosted page can outlive its test, so only its container is kept.
     init(hostsAPage: Bool = false) throws {
-        removeStoresAtExit
+        removeOldStores
         let url = FileManager.default.temporaryDirectory.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
