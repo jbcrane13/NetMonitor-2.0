@@ -7,7 +7,7 @@ struct HostnameIdentityTests {
 
     @Test("A UniFi switch's hostname gives Ubiquiti and its product name")
     func unifiSwitch() {
-        let identity = HostnameIdentity.parse(hostname: "unifi-pro-max-16-switch.lan.windingbrook.net")
+        let identity = HostnameIdentity.parse(hostname: "unifi-pro-max-16-switch.lan.example.net")
         #expect(identity == HostnameIdentity(maker: "Ubiquiti", model: "UniFi Pro Max 16 Switch"))
     }
 
@@ -18,12 +18,12 @@ struct HostnameIdentityTests {
         ("esp32-a1b2c3", "Espressif", "ESP32"),
         ("tp-link-deco-m5", "TP-Link", "Deco M5"),
         ("Living-Room-Apple-TV", "Apple", "Apple TV"),
-        // Real names from Blake's LAN (2026-11-20).
-        ("u7-pro-max.lan.windingbrook.net", "Ubiquiti", "U7 Pro Max"),
-        ("meross-mss620-ee73.lan.windingbrook.net", "Meross", "MSS620"),
-        ("Aqara-Hub-M3-8548.lan.windingbrook.net", "Aqara", "Hub M3"),
-        ("GL-SFT1200.lan.windingbrook.net", "GL.iNet", "SFT1200"),
-        ("lr-atv.lan.windingbrook.net", "Apple", "Apple TV")
+        // Names in the shape these devices send, with made-up IDs.
+        ("u7-pro-max.lan.example.net", "Ubiquiti", "U7 Pro Max"),
+        ("meross-mss620-a1b2.lan.example.net", "Meross", "MSS620"),
+        ("Aqara-Hub-M3-1234.lan.example.net", "Aqara", "Hub M3"),
+        ("GL-SFT1200.lan.example.net", "GL.iNet", "SFT1200"),
+        ("lr-atv.lan.example.net", "Apple", "Apple TV")
     ])
     func hostnames(hostname: String, maker: String, model: String) {
         #expect(HostnameIdentity.parse(hostname: hostname) == HostnameIdentity(maker: maker, model: model))
@@ -70,15 +70,15 @@ struct HostnameIdentityTests {
         #expect(HostnameIdentity.parse(hostname: "desk.unifi.example") == nil)
     }
 
-    @Test("Names from Blake's LAN that build 21 missed or got wrong", arguments: [
+    @Test("Names that build 21 missed or got wrong", arguments: [
         // Clash suffixes of any length are not part of an Apple model.
         ("iPhone-91.local", "Apple", "iPhone"),
         ("Blakes-iPad-12", "Apple", "iPad"),
         // AirPlay names: a serial, "@", then the device's own name.
-        ("66E5844C658B@MBP-F4DK75TXXV", "Apple", "MacBook Pro"),
+        ("02A1B2C3D4E6@MBP-X1Y2Z3W4V5", "Apple", "MacBook Pro"),
         ("Blakes-MBA.local", "Apple", "MacBook Air"),
-        ("Montrose-Cloud-Gateway-Max.local", "Ubiquiti", "UniFi Cloud Gateway Max"),
-        ("u7-pro.lan.windingbrook.net", "Ubiquiti", "U7 Pro"),
+        ("Example-Cloud-Gateway-Max.local", "Ubiquiti", "UniFi Cloud Gateway Max"),
+        ("u7-pro.lan.example.net", "Ubiquiti", "U7 Pro"),
         ("unifi-pro-max-16", "Ubiquiti", "UniFi Pro Max 16")
     ])
     func missedNames(hostname: String, maker: String, model: String) {
@@ -98,10 +98,10 @@ struct HostnameIdentityTests {
     }
 
     @Test("Brands with no model word in the name", arguments: [
-        ("wiz_fcd4aa.lan.windingbrook.net", "WiZ"),
-        ("samsung-microwave.lan.windingbrook.net", "Samsung"),
-        ("Lutron-05143dcc.local", "Lutron"),
-        ("twinkly-1e5415.lan.windingbrook.net", "Twinkly")
+        ("wiz_a1b2c3.lan.example.net", "WiZ"),
+        ("samsung-microwave.lan.example.net", "Samsung"),
+        ("Lutron-0a1b2c3d.local", "Lutron"),
+        ("twinkly-a1b2c3.lan.example.net", "Twinkly")
     ])
     func brandOnly(hostname: String, maker: String) {
         #expect(HostnameIdentity.parse(hostname: hostname) == HostnameIdentity(maker: maker, model: nil))
@@ -116,7 +116,7 @@ struct HostnameIdentityTests {
 
     @Test("The first name that identifies a device wins")
     func identifyFromNames() {
-        let identity = HostnameIdentity.identify(names: [nil, "12A9007389F1@Living room", "", "u7-pro.lan.windingbrook.net"])
+        let identity = HostnameIdentity.identify(names: [nil, "02A1B2C3D4E5@Living room", "", "u7-pro.lan.example.net"])
         #expect(identity == HostnameIdentity(maker: "Ubiquiti", model: "U7 Pro"))
         #expect(HostnameIdentity.identify(names: ["Hallway", nil]) == nil)
     }
@@ -135,7 +135,7 @@ struct HostnameIdentityPhaseTests {
     @Test("Fills an empty maker and model through the accumulator")
     func fillsEmptyFields() async {
         let accumulator = ScanAccumulator()
-        await accumulator.upsert(device(hostname: "unifi-pro-max-16-switch.lan.windingbrook.net"))
+        await accumulator.upsert(device(hostname: "unifi-pro-max-16-switch.lan.example.net"))
         let context = ScanContext(hosts: [], subnetFilter: { _ in true }, localIP: nil)
         await HostnameIdentityPhase().execute(context: context, accumulator: accumulator) { _ in }
         let result = await accumulator.snapshot().first
@@ -161,7 +161,7 @@ struct HostnameIdentityPhaseTests {
         let named = DiscoveredDevice(
             ipAddress: "192.168.2.163", hostname: "Hallway", vendor: nil, macAddress: nil, latency: nil,
             discoveredAt: Date(), source: .ssdp,
-            identity: DeviceIdentity(friendlyName: IdentityValue("Aqara-Hub-M3-8548", source: .upnp))
+            identity: DeviceIdentity(friendlyName: IdentityValue("Aqara-Hub-M3-1234", source: .upnp))
         )
         let update = HostnameIdentityPhase.update(for: named)
         #expect(update?.manufacturer == "Aqara")
@@ -172,15 +172,15 @@ struct HostnameIdentityPhaseTests {
     func dnsFallback() async {
         let accumulator = ScanAccumulator()
         // Bonjour named it first, so reverse DNS never ran for it.
-        await accumulator.upsert(device(hostname: "12A9007389F1@Living room"))
+        await accumulator.upsert(device(hostname: "02A1B2C3D4E5@Living room"))
         let context = ScanContext(hosts: [], subnetFilter: { _ in true }, localIP: nil)
-        let phase = HostnameIdentityPhase(lookUpName: { ip in ip == "192.168.2.2" ? "u7-pro.lan.windingbrook.net" : nil })
+        let phase = HostnameIdentityPhase(lookUpName: { ip in ip == "192.168.2.2" ? "u7-pro.lan.example.net" : nil })
         await phase.execute(context: context, accumulator: accumulator) { _ in }
         let result = await accumulator.snapshot().first
         #expect(result?.manufacturer == "Ubiquiti")
         #expect(result?.modelName == "U7 Pro")
         // The device keeps the name it already had.
-        #expect(result?.hostname == "12A9007389F1@Living room")
+        #expect(result?.hostname == "02A1B2C3D4E5@Living room")
     }
 
     @Test("Doesn't look a name up for a device whose maker and model are known")
@@ -208,7 +208,7 @@ struct HostnameIdentityPhaseTests {
             identity: DeviceIdentity(maker: IdentityValue("", source: nil), model: IdentityValue("", source: nil))
         ))
         let context = ScanContext(hosts: [], subnetFilter: { _ in true }, localIP: nil)
-        let phase = HostnameIdentityPhase(lookUpName: { _ in "u7-pro.lan.windingbrook.net" })
+        let phase = HostnameIdentityPhase(lookUpName: { _ in "u7-pro.lan.example.net" })
         await phase.execute(context: context, accumulator: accumulator) { _ in }
         let result = await accumulator.snapshot().first
         #expect(result?.manufacturer == "Ubiquiti")
@@ -231,9 +231,9 @@ struct ReverseDNSResolverTests {
             latency: nil, discoveredAt: Date(), source: .local
         ))
         let context = ScanContext(hosts: [], subnetFilter: { _ in true }, localIP: nil)
-        let phase = ReverseDNSScanPhase(resolve: { _ in "u7-pro.lan.windingbrook.net" })
+        let phase = ReverseDNSScanPhase(resolve: { _ in "u7-pro.lan.example.net" })
         await phase.execute(context: context, accumulator: accumulator) { _ in }
-        #expect(await accumulator.snapshot().first?.hostname == "u7-pro.lan.windingbrook.net")
+        #expect(await accumulator.snapshot().first?.hostname == "u7-pro.lan.example.net")
     }
 }
 
@@ -253,8 +253,8 @@ struct UbiquitiDiscoveryTests {
 
     @Test("Reads name and platform from a UniFi gateway's reply")
     func parsesGatewayReply() {
-        let bytes = reply([(0x0b, "Montrose-Cloud-Gateway-Max"), (0x0c, "UCGMAX"), (0x03, "6.0.17"), (0x15, "UCGMAX")])
-        #expect(UbiquitiDiscovery.parse(bytes) == UbiquitiDeviceInfo(name: "Montrose-Cloud-Gateway-Max", model: "UCGMAX"))
+        let bytes = reply([(0x0b, "Example-Cloud-Gateway-Max"), (0x0c, "UCGMAX"), (0x03, "6.0.17"), (0x15, "UCGMAX")])
+        #expect(UbiquitiDiscovery.parse(bytes) == UbiquitiDeviceInfo(name: "Example-Cloud-Gateway-Max", model: "UCGMAX"))
     }
 
     @Test("A controller's role name is not taken as a model")
@@ -263,10 +263,10 @@ struct UbiquitiDiscoveryTests {
         #expect(UbiquitiDiscovery.parse(controller) == UbiquitiDeviceInfo(name: "UCTRL-2870", model: nil))
         // Both replies from one gateway: the platform reply's model and the first name win.
         let merged = UbiquitiDiscovery.collect([
-            (ip: "192.168.2.1", bytes: reply([(0x0b, "Montrose-Cloud-Gateway-Max"), (0x0c, "UCGMAX")])),
+            (ip: "192.168.2.1", bytes: reply([(0x0b, "Example-Cloud-Gateway-Max"), (0x0c, "UCGMAX")])),
             (ip: "192.168.2.1", bytes: controller)
         ])
-        #expect(merged == ["192.168.2.1": UbiquitiDeviceInfo(name: "Montrose-Cloud-Gateway-Max", model: "UCGMAX")])
+        #expect(merged == ["192.168.2.1": UbiquitiDeviceInfo(name: "Example-Cloud-Gateway-Max", model: "UCGMAX")])
     }
 
     @Test("Rejects other traffic and truncated replies")
@@ -282,7 +282,7 @@ struct UbiquitiDiscoveryTests {
     func phaseUpserts() async {
         let phase = UbiquitiDiscoveryPhase(discover: { _ in
             [
-                "192.168.2.1": UbiquitiDeviceInfo(name: "Montrose-Cloud-Gateway-Max", model: "UCGMAX"),
+                "192.168.2.1": UbiquitiDeviceInfo(name: "Example-Cloud-Gateway-Max", model: "UCGMAX"),
                 "10.0.0.9": UbiquitiDeviceInfo(name: "elsewhere", model: "U6PRO")
             ]
         })
@@ -294,7 +294,7 @@ struct UbiquitiDiscoveryTests {
         #expect(devices.first?.vendor == nil)
         #expect(devices.first?.identity.maker == IdentityValue("Ubiquiti", source: .unifi))
         #expect(devices.first?.identity.model == IdentityValue("UCGMAX", source: .unifi))
-        #expect(devices.first?.friendlyName == "Montrose-Cloud-Gateway-Max")
+        #expect(devices.first?.friendlyName == "Example-Cloud-Gateway-Max")
     }
 
     @Test("A reply with a name but no model code doesn't make the device Ubiquiti")

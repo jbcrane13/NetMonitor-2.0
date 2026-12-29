@@ -82,7 +82,7 @@ struct DataExportServiceAdditionalTests {
             friendlyName: IdentityValue("Main Switch", source: .unifi)
         ))
         // A hostname and a MAC-prefix maker still come first.
-        let bulb = LocalDevice(ipAddress: "192.168.2.108", macAddress: "D8:A0:11:AA:D4:AA", hostname: "wiz_fcd4aa", vendor: "WiZ")
+        let bulb = LocalDevice(ipAddress: "192.168.2.108", macAddress: "D8:A0:11:A1:B2:C3", hostname: "wiz_a1b2c3", vendor: "WiZ")
         bulb.mergeIdentity(DeviceIdentity(
             maker: IdentityValue("Signify", source: .upnp),
             friendlyName: IdentityValue("Desk Lamp", source: .upnp)
@@ -92,13 +92,13 @@ struct DataExportServiceAdditionalTests {
         let parsed = try #require(try JSONSerialization.jsonObject(with: json) as? [[String: String]])
         #expect(parsed[0]["hostname"] == "Main Switch")
         #expect(parsed[0]["vendor"] == "Ubiquiti")
-        #expect(parsed[1]["hostname"] == "wiz_fcd4aa")
+        #expect(parsed[1]["hostname"] == "wiz_a1b2c3")
         #expect(parsed[1]["vendor"] == "WiZ")
 
         let csv = try #require(DataExportService.exportDevices([unifiSwitch, bulb], format: .csv))
         let rows = try #require(String(data: csv, encoding: .utf8)).components(separatedBy: "\n")
         #expect(rows[1].contains("192.168.2.2,,Main Switch,Ubiquiti,"))
-        #expect(rows[2].contains("192.168.2.108,D8:A0:11:AA:D4:AA,wiz_fcd4aa,WiZ,"))
+        #expect(rows[2].contains("192.168.2.108,D8:A0:11:A1:B2:C3,wiz_a1b2c3,WiZ,"))
     }
 
     // MARK: - writeToTempFile overwrite behavior

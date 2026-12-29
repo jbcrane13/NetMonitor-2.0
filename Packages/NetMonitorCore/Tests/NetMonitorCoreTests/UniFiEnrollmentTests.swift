@@ -31,7 +31,7 @@ struct UniFiEnrolledInventoryTests {
     private let responses = [
         "/sites": #"{"data":[{"id":"site-1"}],"totalCount":1}"#,
         "/devices": #"{"data":[{"name":"U7 Pro","model":"U7 Pro","macAddress":"28:70:4e:00:00:04","ipAddress":"192.168.2.4"}],"totalCount":1}"#,
-        "/clients": #"{"data":[{"name":"Meross Smart Bulb 1f:57","macAddress":"c4:e7:ae:00:1f:57","ipAddress":"192.168.2.183"}],"totalCount":1}"#
+        "/clients": #"{"data":[{"name":"Meross Smart Bulb b2:c3","macAddress":"c4:e7:ae:a1:b2:c3","ipAddress":"192.168.2.183"}],"totalCount":1}"#
     ]
 
     @Test("An enrolled controller's devices come back, every request to its HTTPS origin with its key")

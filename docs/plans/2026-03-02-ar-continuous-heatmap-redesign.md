@@ -71,7 +71,7 @@ Same logic as the existing implementation: minimum 30 cm movement required befor
 ```
 ┌────────────────────────────────┐
 │ ×   Signal Strength    [Done]  │  ← top bar (matches WiFi Man exactly)
-│     WiFi: Winding Brook        │
+│     WiFi: Example Wi-Fi        │
 ├────────────────────────────────┤
 │                                │
 │    [AR camera feed — full      │
@@ -105,7 +105,7 @@ Below the color scale, another `GlassCard`:
 
 ```
 [circle AP icon]  SSID                     -61 dBm (color-coded)
-                  28:70:4E:31:1B:20         6 GHz
+                  28:70:4E:00:00:20         6 GHz
 ```
 
 - SSID + dBm from `NEHotspotNetwork.fetchCurrent()`

@@ -10,23 +10,23 @@ struct GatewayNameResolverTests {
             system: { _ in nil },
             gateway: { "192.168.2.1" },
             query: { name, server in
-                name == "4.2.168.192.in-addr.arpa" && server == "192.168.2.1" ? "u7-pro.lan.windingbrook.net." : nil
+                name == "4.2.168.192.in-addr.arpa" && server == "192.168.2.1" ? "u7-pro.lan.example.net." : nil
             }
         )
-        #expect(await resolver.resolve(ipAddress: "192.168.2.4") == "u7-pro.lan.windingbrook.net")
+        #expect(await resolver.resolve(ipAddress: "192.168.2.4") == "u7-pro.lan.example.net")
     }
 
     @Test("Uses the system's answer without asking the gateway")
     func systemFirst() async {
         let resolver = GatewayNameResolver(
-            system: { _ in "mini-pro-1.lan.windingbrook.net" },
+            system: { _ in "mini-pro-1.lan.example.net" },
             gateway: { "192.168.2.1" },
             query: { _, _ in
                 Issue.record("gateway asked")
                 return nil
             }
         )
-        #expect(await resolver.resolve(ipAddress: "192.168.2.16") == "mini-pro-1.lan.windingbrook.net")
+        #expect(await resolver.resolve(ipAddress: "192.168.2.16") == "mini-pro-1.lan.example.net")
     }
 
     @Test("Nothing when there is no gateway or no answer")

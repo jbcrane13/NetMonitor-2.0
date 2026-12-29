@@ -10,7 +10,7 @@ private let discoveryQueue = DispatchQueue(label: "com.netmonitor.scankit.ubnt",
 
 /// What a UniFi device says about itself in reply to a discovery request (#439).
 public struct UbiquitiDeviceInfo: Equatable, Sendable {
-    /// The device's own name (TLV 0x0b), e.g. "Montrose-Cloud-Gateway-Max".
+    /// The device's own name (TLV 0x0b), e.g. "Example-Cloud-Gateway-Max".
     public let name: String?
     /// The model code: platform (0x0c), else model (0x15), e.g. "UCGMAX".
     public let model: String?

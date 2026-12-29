@@ -155,7 +155,7 @@ public struct HostnameIdentity: Equatable, Sendable {
             if let last = rest.last, last.count == 1, last.allSatisfy(\.isNumber) {
                 rest.removeLast()
             }
-            // "meross-mss620-ee73", "Aqara-Hub-M3-8548": many devices end their name with the
+            // "meross-mss620-a1b2", "Aqara-Hub-M3-1234": many devices end their name with the
             // last four hex digits of their MAC.
             if rest.count > 1, let last = rest.last, last.count == 4, last.allSatisfy(\.isHexDigit),
                last.contains(where: \.isNumber) {
@@ -231,7 +231,7 @@ public struct HostnameIdentity: Equatable, Sendable {
     }
 
     /// A MAC or serial fragment: six or more hex characters ("a1b2c3"), or ten or more letters
-    /// and digits ("f4dk75txxv", an Apple serial), with both a digit and a letter.
+    /// and digits ("x1y2z3w4v5", an Apple serial), with both a digit and a letter.
     static func looksLikeSerial(_ word: String) -> Bool {
         guard word.contains(where: \.isNumber), word.contains(where: \.isLetter) else { return false }
         return word.count >= 6 && word.allSatisfy(\.isHexDigit) || word.count >= 10
