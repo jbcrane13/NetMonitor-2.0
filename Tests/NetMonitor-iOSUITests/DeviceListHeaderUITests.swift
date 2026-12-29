@@ -33,7 +33,8 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         // the view it needs, so one left in Pro view by a failed test doesn't affect the next.
         requireExists(count, timeout: 10, message: "The list should show its header")
         setProMode(pro)
-        requireExists(next, timeout: 10, message: "The list should show what follows the header")
+        // In a scan check the Map checks the gateway before the scan starts.
+        requireExists(next, timeout: Self.scanStartTimeout, message: "The list should show what follows the header")
         var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
         if pro {
             parts.append(ui("deviceList_label_proMode"))
