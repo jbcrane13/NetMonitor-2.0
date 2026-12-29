@@ -66,6 +66,29 @@ struct MonitoringMovedWhileDownTests {
         }
     }
 
+    /// Monitoring stopped before the device came back, and a scan reported it back meanwhile. That outage is
+    /// over: an answer at the new address is no second recovery, and a failure there is a new outage.
+    @Test(arguments: [true, false])
+    func anOutageAScanEndedWhileStoppedIsOver(up: Bool) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
+
+            await rig.stop()
+            try rig.scanWithoutTheDeviceUntilItIsOffline()
+            _ = rig.posted()
+            try rig.scanFindsItBack(at: "192.0.2.50")
+            #expect(rig.posted() == ["Any back", "NAS back"], "the scan reports the recovery")
+
+            try await rig.start()
+            try await rig.answer(up: true) // the old address: not recorded, the target follows its device
+            #expect(rig.target.host == "192.0.2.50")
+            try await rig.answer(up: up)
+            #expect(rig.posted() == (up ? [] : down))
+        }
+    }
+
     @Test func aDeviceThatMovesWhileUpHasNothingToRecoverFrom() async throws {
         try await withRig { rig in
             try await rig.answer(up: true)
@@ -176,11 +199,36 @@ private final class Rig {
 
     /// Stops with a check under way, which is dropped, and starts on a network that doesn't have the device.
     func restartOnAnotherNetwork() async throws {
-        session.stopMonitoring()
-        await checks.answer(up: true)
+        await stop()
         let other = LocalDiscoveredDevice(ipAddress: "192.0.2.60", macAddress: "02:00:00:00:00:60", hostname: "example-tv")
         try #require(coordinator.reconcileScan([other], profileID: UUID(), now: start + 600))
         session.startMonitoring()
+    }
+
+    /// Stops with a check under way, which is dropped.
+    func stop() async {
+        session.stopMonitoring()
+        await checks.answer(up: true)
+    }
+
+    func start() async throws {
+        session.startMonitoring()
+        try await waitForCheck()
+    }
+
+    private var bystander: LocalDiscoveredDevice {
+        LocalDiscoveredDevice(ipAddress: "192.0.2.60", macAddress: "02:00:00:00:00:60", hostname: "example-tv")
+    }
+
+    /// Four scans, six minutes apart, that miss the device.
+    func scanWithoutTheDeviceUntilItIsOffline() throws {
+        for number in 1 ... 4 {
+            try #require(coordinator.reconcileScan([bystander], profileID: networkID, now: start + Double(number) * 360))
+        }
+    }
+
+    func scanFindsItBack(at address: String) throws {
+        try #require(coordinator.reconcileScan([Self.nas(at: address), bystander], profileID: networkID, now: start + 1800))
     }
 
     /// The titles posted since the last call, sorted.
