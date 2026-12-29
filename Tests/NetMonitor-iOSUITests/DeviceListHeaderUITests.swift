@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 class DeviceListHeaderUITestCase: FoundRowUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_HOLD_SECONDS": "28"]
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_SCAN_HOLD_SECONDS": "28"]
     }
 
     var count: XCUIElement { ui("deviceList_label_count") }
@@ -14,6 +14,14 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
     /// `next`, and the sort label, `sortHeight` high at most, is one line.
     func assertHeaderIsClear(of next: XCUIElement, pro: Bool, sortHeight: CGFloat = 45, named name: String) {
         setProMode(pro)
+        if pro {
+            // Pro view is saved on the simulator, so turn it off again even when a check fails.
+            addTeardownBlock { @MainActor [self] in
+                if ui("deviceList_button_toggleViewMode").exists {
+                    setProMode(false)
+                }
+            }
+        }
         requireExists(next, timeout: 10, message: "The list should show what follows the header")
         var parts = [count, ui("deviceList_label_network"), ui("deviceList_picker_sort")]
         if pro {
@@ -21,8 +29,8 @@ class DeviceListHeaderUITestCase: FoundRowUITestCase {
         }
         captureScreenshot(named: name)
         for (index, part) in parts.enumerated() {
-            // Not waited for: what follows is there, so the header is, and a scan's hold is short.
-            XCTAssertTrue(part.exists, "The header should show its parts")
+            // Waited for only when missing: a wait costs a second even so, and a scan's hold is short.
+            XCTAssertTrue(part.exists || part.waitForExistence(timeout: 5), "The header should show its parts")
             XCTAssertLessThanOrEqual(part.frame.maxY, next.frame.minY, "\(part.identifier) should end above what follows")
             for other in parts.dropFirst(index + 1) {
                 XCTAssertFalse(part.frame.intersects(other.frame), "\(part.identifier) and \(other.identifier) overlap")
@@ -43,7 +51,6 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
     /// One view a scan: looking at both outlasts the scan's hold.
     func testTheHeaderIsClearOfScanningInProView() {
         assertHeaderIsClearDuringAScan(pro: true, named: "1025-scanning-pro")
-        setProMode(false)
     }
 
     func testTheHeaderIsClearOfScanningInCompactView() {
@@ -84,7 +91,11 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
         requireExists(network, timeout: 10, message: "The list should name its network")
         XCTAssertTrue(network.label.contains("Upstairs Workshop"), "The list should be on the added network: \(network.label)")
         assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: true, named: "1025-long-name-pro")
-        setProMode(false)
+
+        // A second scan for Compact view: both views don't fit in one scan's hold.
+        XCTAssertTrue(waitForDisappearance(ui("deviceList_label_scanning"), timeout: 40), "The first scan should end")
+        startScanFromMapAndReturnToDashboard()
+        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: false, named: "1025-long-name-compact")
     }
 }
 
@@ -106,7 +117,7 @@ final class DeviceListHeaderLargeTextUITests: DeviceListHeaderUITestCase {
 @MainActor
 final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_SEED_PAST_DEVICE": "1",
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_SEED_PAST_DEVICE": "1",
          "UITEST_SEED_RULE_DEVICES": "1", "UITEST_SEED_DEVICE_GROUP": "1", "UITEST_RULE_SCAN_DEVICES": "1"]
     }
 
@@ -121,6 +132,6 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         app.swipeDown(velocity: .fast)
         XCTAssertNotNil(count.label.range(of: #"\d{2} devices"#, options: .regularExpression), "Two digits expected: \(count.label)")
         assertHeaderIsClear(of: firstRow, pro: true, named: "1025-ten-pro")
-        setProMode(false)
+        assertHeaderIsClear(of: firstRow, pro: false, named: "1025-ten-compact")
     }
 }
