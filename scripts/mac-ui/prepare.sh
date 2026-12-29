@@ -1,0 +1,45 @@
+#!/bin/bash
+# Run on mini-pro-1. Prepares a pushed commit as a Mac UI TEST build source for mini-pro-2 and copies it there.
+#   prepare.sh <sha> <name>      -> mini-pro-2:~/Builds/NetMonitor/<name>/source
+# The app gets its own bundle ID (com.netmonitor.NetMonitor.xcuitest), so it has its own container and settings and
+# keeps its data separate. The Mac test scheme is generated in the archive, leaving both checkouts alone.
+set -euo pipefail
+[[ $# == 2 ]] || { echo 'Usage: prepare.sh <pushed sha> <name>' >&2; exit 64; }
+sha=$1 name=$2 host=blakes-mac-mini-2
+[[ "$sha" =~ ^[0-9a-fA-F]{7,40}$ && "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] ||
+    { echo 'Expected a commit SHA and a folder name using letters, digits, hyphens or underscores' >&2; exit 64; }
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(git -C "$here" rev-parse --show-toplevel)"
+git -C "$repo" fetch -q origin
+full="$(git -C "$repo" rev-parse --verify "$sha^{commit}")"
+[[ -n "$(git -C "$repo" branch -r --contains "$full" --list 'origin/*')" ]] || { echo "NOT PUSHED: $full"; exit 65; }
+tmp="$(mktemp -d "$HOME/Builds/NetMonitor/mac-ui-src.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+git -C "$repo" archive "$full" | tar -xf - -C "$tmp"
+cd "$tmp"
+python3 -I - <<'PY'
+from pathlib import Path
+p = Path("project.yml"); s = p.read_text()
+def once(old, new):
+    global s
+    assert s.count(old) == 1, (s.count(old), old)
+    s = s.replace(old, new)
+once("        PRODUCT_BUNDLE_IDENTIFIER: com.netmonitor.NetMonitor\n", "        PRODUCT_BUNDLE_IDENTIFIER: com.netmonitor.NetMonitor.xcuitest\n")
+once("        keychain-access-groups:\n          - $(AppIdentifierPrefix)com.netmonitor.NetMonitor\n", "")
+t = '  NetMonitor-macOS:\n    type: application\n    platform: macOS\n    deploymentTarget: "15.0"\n'
+once(t, t + "    scheme:\n      testTargets:\n        - NetMonitor-macOSUITests\n        - NetMonitor-macOSTests\n")
+p.write_text(s)
+PY
+xcodegen generate --quiet
+pbx=NetMonitor-2.0.xcodeproj/project.pbxproj
+[[ "$(grep -c 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor.xcuitest;' "$pbx")" == 2 ]]
+if grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor;' "$pbx" ||
+    grep -q keychain-access-groups NetMonitor-macOS/Resources/NetMonitor-macOS.entitlements; then
+    echo 'REFUSED: the project still has the real bundle ID or the Keychain group'; exit 76
+fi
+[[ -f NetMonitor-2.0.xcodeproj/xcshareddata/xcschemes/NetMonitor-macOS.xcscheme ]]
+echo "$full" > SOURCE_SHA
+ssh -o BatchMode=yes "$host" "set -e; d=\$HOME/Builds/NetMonitor/$name; [ ! -e \"\$d\" ] || { echo 'ALREADY THERE:' \"\$d\"; exit 73; }; mkdir -p \"\$d/source\""
+rsync -a -e 'ssh -o BatchMode=yes' "$tmp/" "$host:Builds/NetMonitor/$name/source/"
+rsync -a -e 'ssh -o BatchMode=yes' "$here/run.sh" "$here/prepare-run-file.py" "$host:Builds/NetMonitor/$name/"
+echo "READY $host:~/Builds/NetMonitor/$name at $full"
