@@ -19,8 +19,8 @@
 # found and cropped by its message, Undo and close button.
 # Screenshots are the app window cropped to the elements: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# On macOS 27 two Debug apps break AX for both: run under the AX lock, e.g.
-#   lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/594-pr2-grouping.sh <Debug NetMonitor-macOS.app> <out-dir>
+# On macOS 27 two Debug apps break AX for both; run.sh lets only one flow run at a time.
+# Usage: scripts/ax/run.sh 594-pr2-grouping.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
@@ -132,7 +132,7 @@ groupWithPrinter() {
   expect "$("$AX" wait deviceDetail_button_sameDeviceAs 10)" found "run 3: no Same device as… button"
   "$AX" press deviceDetail_button_sameDeviceAs > /dev/null
   expect "$("$AX" wait sameDeviceAs_row_192_168_77_20 10)" found "run 3: the picker should list the printer"
-  [[ ${1:-} == capture ]] && "$AX" capture-in screen_sameDeviceAs "$OUT/594pr2-6-picker.png" > /dev/null
+  [[ ${1:-} == capture ]] && "$AX" capture-in screen_sameDeviceAs "$OUT/594pr2-6-picker.png"
   "$AX" press sameDeviceAs_row_192_168_77_20 > /dev/null
   expect "$("$AX" text "Grouped with uitest-printer" 10)" "found text" "run 3: the toast's message"
   expect "$("$AX" gone devices_card_192.168.77.77 5)" gone "run 3: the two should be one device"

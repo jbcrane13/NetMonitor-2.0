@@ -3,7 +3,7 @@
 # "Answer model requests from iPhone" turned on, with nothing stored by the user.
 # Launches a Debug build with --uitesting --in-memory-store, opens Settings > Companion, reads the
 # toggle's value and captures the toggle only (no network details on screen).
-# Run on mini-pro-2: lockf -k -t 7200 /tmp/nm-node-test.lock scripts/ax/457-answer-default.sh <app> <out-dir>
+# Usage: scripts/ax/run.sh 457-answer-default.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
@@ -18,13 +18,17 @@ swiftc -O "${0:A:h}/axdrive.swift" -o "$AX" 2>/dev/null
 DOMAIN=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
 KEY=netmonitor.companion.answersInsight
 BACKUP=$OUT/457-saved-setting
-# A previous run killed hard (SIGKILL) can't restore; its backup file lets this run do it first.
+# A previous run killed hard (SIGKILL) can't restore; its backup file lets this run do it first. The file names
+# that run's domain, because this run may have been given another build.
 if [[ -f $BACKUP ]]; then
-    defaults write $DOMAIN $KEY -bool "$([[ $(<"$BACKUP") == 1 ]] && echo YES || echo NO)"
+    read -r left_domain left_value < "$BACKUP"
+    # A backup made before the file named the domain holds only the value, always the installed app's.
+    [[ -n $left_value ]] || { left_value=$left_domain; left_domain=com.netmonitor.NetMonitor }
+    defaults write $left_domain $KEY -bool "$([[ $left_value == 1 ]] && echo YES || echo NO)"
     rm -f "$BACKUP"
 fi
 SAVED=$(defaults read $DOMAIN $KEY 2>/dev/null || true)
-[[ -n $SAVED ]] && print -r -- "$SAVED" > "$BACKUP"
+[[ -n $SAVED ]] && print -r -- "$DOMAIN $SAVED" > "$BACKUP"
 restore() {
     trap - EXIT INT TERM HUP
     [[ -n ${PID:-} ]] && kill $PID 2>/dev/null || true

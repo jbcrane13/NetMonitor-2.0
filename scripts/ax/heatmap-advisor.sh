@@ -6,7 +6,7 @@
 #   unavailable: the card shows the key points, with no model paragraph and no marker.
 # The card alone is captured. Never touches an installed /Applications copy: it drives only the
 # process it started.
-# Usage: scripts/ax/heatmap-advisor.sh <Debug NetMonitor-macOS.app> <out-dir> answer|unavailable
+# Usage: scripts/ax/run.sh heatmap-advisor.sh <isolated test build .app> <out-dir> answer|unavailable
 set -euo pipefail
 APP=$1
 OUT=$2

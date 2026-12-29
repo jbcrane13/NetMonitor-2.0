@@ -104,7 +104,7 @@ The lead records the tested commit hash with the result.
 - The unit suite of each affected area, once, on macOS 27 (CI runs macOS 26). For `packages`, that is `swift test --no-parallel` in both packages. Check each log with `scripts/ci/check-test-log.sh <log>`.
 - The PR's user-flow tests:
   - iOS: XCUITest with screenshots.
-  - macOS: the AX scripts in `scripts/ax/`. A flow whose picture macOS refused is not evidence; the driver ends it with `NOIMAGE`.
+  - macOS: the AX flows in `scripts/ax/`, started with `scripts/ax/run.sh`. A flow whose picture macOS refused is not evidence; the driver ends it with `NOIMAGE`.
   - Look at every screenshot.
 - `swiftlint lint --strict` and `swiftformat --lint` clean on **every changed file**, including errors that were already there.
 

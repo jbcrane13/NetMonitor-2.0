@@ -9,7 +9,7 @@
 #   unavailable: the findings and their fixed text show, with no overview and no marker.
 # Screenshots are the app window cropped to the readout or the detail sheet: only fixture devices.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/454-security-readout.sh <Debug NetMonitor-macOS.app> <out-dir> answer|unavailable
+# Usage: scripts/ax/run.sh 454-security-readout.sh <isolated test build .app> <out-dir> answer|unavailable
 set -euo pipefail
 APP=$1
 OUT=$2

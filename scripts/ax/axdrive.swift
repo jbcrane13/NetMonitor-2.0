@@ -313,19 +313,25 @@ func windowID() -> CGWindowID? {
     return (biggest?[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
 }
 
-/// Runs screencapture and stops the driver when macOS refuses the picture, as it does for an SSH session
-/// without Screen Recording permission. Without this a flow could pass with no picture.
-func screencapture(_ options: [String], to path: String) throws {
+/// Takes a picture with screencapture and returns it. Without one it stops the driver, so that no flow passes with
+/// a missing or empty picture: macOS refuses an SSH session that has no Screen Recording permission.
+@discardableResult
+func screencapture(_ options: [String], to path: String) throws -> CGImage {
     try? FileManager.default.removeItem(atPath: path)
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     task.arguments = options + [path]
     try task.run()
     task.waitUntilExit()
-    guard task.terminationStatus == 0, FileManager.default.fileExists(atPath: path) else {
+    guard task.terminationStatus == 0,
+          let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else {
+        try? FileManager.default.removeItem(atPath: path)
         print("NOIMAGE \(path)")
         exit(1)
     }
+    return image
 }
 
 checkSingleInstance()
@@ -531,11 +537,7 @@ case "capture-in":
     AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
     // swiftlint:enable force_cast
     let full = args[3] + ".window.png"
-    try screencapture(["-x", "-o", "-l\(wid)"], to: full)
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: full) as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("NOIMAGE")
-        exit(1)
-    }
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
     let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
     let rect = CGRect(x: (pos.x - (bounds["X"] ?? 0)) * scale, y: (pos.y - (bounds["Y"] ?? 0)) * scale,
                       width: size.width * scale, height: size.height * scale)
@@ -559,11 +561,7 @@ case "capture-union":
         exit(1)
     }
     let full = args[2] + ".window.png"
-    try screencapture(["-x", "-o", "-l\(wid)"], to: full)
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: full) as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("NOIMAGE")
-        exit(1)
-    }
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
     let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
     let rect = CGRect(x: (union.minX - (bounds["X"] ?? 0)) * scale, y: (union.minY - (bounds["Y"] ?? 0)) * scale,
                       width: union.width * scale, height: union.height * scale)

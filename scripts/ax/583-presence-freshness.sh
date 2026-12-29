@@ -13,7 +13,7 @@
 # "Not checked recently", whatever its saved status.
 # Screenshots are the app window cropped to the device rows: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the processes it started.
-# Usage: scripts/ax/583-presence-freshness.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 583-presence-freshness.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
