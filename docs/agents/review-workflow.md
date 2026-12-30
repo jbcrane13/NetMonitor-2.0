@@ -24,6 +24,18 @@ When the head moves after a review (fix commits, PR-agent pushes, a rebase), any
 
 CI picks the test areas from the PR's base when a run starts, and changing a PR's base branch starts no run. After changing the base, close and reopen the PR (or push) so Coverage Gates picks the areas again, and pin the new base.
 
+**Draft PR at hand-over (trial, approved by Blake on 2026-12-30, #1097).** This covers PRs into `main`. When a head is handed over for review, open its PR as a draft, so CI runs while the reviews run.
+
+- Until the draft is open, push each commit to its own branch as it is made. With no PR, that starts no CI.
+- Once the PR is open, push its branch only when a new head goes back for review. That cancels the older CI run and starts a new one. Commits in between go to `backup/<issue>-<sha>`.
+- A CI failure on the draft goes on the same fix list as the review findings.
+- If a release candidate, or a PR that has passed its reviews, is waiting for a macOS runner, hold the push until its jobs have started.
+- The lead marks the PR ready for review when every review layer has passed on its head and nothing holds the PR. That starts no CI run, but it does start the GitHub Codex review. If that review hasn't started after 5 minutes, comment `@codex review` once.
+- If a finding then needs a fix, convert the PR back to a draft. The fix is a new fix round.
+- A PR on hold stays a draft, with a comment that says what ends the hold.
+- A PR that exists only for CI, or as a must-fail proof, starts its title with `DO NOT MERGE:` and is never marked ready.
+- A draft is never merged.
+
 Done when: both hashes are written down.
 
 ## 2. Two-axis review
@@ -127,9 +139,10 @@ Done when: no thread is unresolved and no CI failure is new.
 
 ## 6. Merge
 
-1. When `main` has moved since the PR's base, merge it onto current `main` locally and build both app test targets first. If the PRs merged since the base touched the same modules or shared files as this PR, also run the affected test suites on the combined code. Two PRs merged one after the other broke `main` twice in November 2026: once on a protocol requirement, once on a dropped `UITestBootstrap` block.
-2. Squash-merge, then confirm each issue the PR closes (`Closes #n`) is closed. An issue the PR only partly delivers (`Part of #n`) stays open.
-3. Retire the worker's pane and worktree, and delete the branch. Keep the `pr-evidence/*` branches: the PR bodies link to their screenshots.
+1. The PR is marked ready for review (step 1), the GitHub Codex review has finished on this head, and its threads are resolved.
+2. When `main` has moved since the PR's base, merge it onto current `main` locally and build both app test targets first. If the PRs merged since the base touched the same modules or shared files as this PR, also run the affected test suites on the combined code. Two PRs merged one after the other broke `main` twice in November 2026: once on a protocol requirement, once on a dropped `UITestBootstrap` block.
+3. Squash-merge, then confirm each issue the PR closes (`Closes #n`) is closed. An issue the PR only partly delivers (`Part of #n`) stays open.
+4. Retire the worker's pane and worktree, and delete the branch. Keep the `pr-evidence/*` branches: the PR bodies link to their screenshots.
 
 Done when: `main` has the merge commit and the issue state is correct.
 
