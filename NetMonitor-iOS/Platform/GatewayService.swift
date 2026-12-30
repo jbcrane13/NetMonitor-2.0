@@ -81,14 +81,17 @@ final class GatewayService: GatewayServiceProtocol {
 
 extension GatewayService {
     /// The gateway UI tests get, at an address nobody has (TEST-NET). Under `UITEST_FAKE_PING=1` it
-    /// answers; under `UITEST_GATEWAY=silent|guessed` it never does, and is routed or guessed.
+    /// answers; under `UITEST_GATEWAY=silent|guessed` it never does, and is routed or guessed. Under `moves` it
+    /// answers, at an address that follows the network-change counter (#1115).
     static var uiTestFixture: GatewayService? {
         #if DEBUG
         let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"]
         guard UITestBootstrap.isUITesting, kind != nil || UITestBootstrap.pingService != nil else { return nil }
+        let changes = kind == "moves" ? NetworkJoinClock.shared.generation : JoinGeneration()
+        let address: @Sendable () -> String = { "192.0.2.\(1 + changes.value)" }
         return GatewayService(
-            pingService: UITestFakePingService(answers: kind == nil),
-            gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { kind == "guessed" ? nil : "192.0.2.1" }
+            pingService: UITestFakePingService(answers: kind == nil || kind == "moves"),
+            gatewayIPProvider: address, routedIPProvider: { kind == "guessed" ? nil : address() }
         )
         #else
         return nil

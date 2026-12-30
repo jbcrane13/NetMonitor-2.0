@@ -117,3 +117,52 @@ final class ScanPathChangeTimelineUITests: IOSUITestCase {
         captureScreenshot(named: "785-ios-3-replacement-logged")
     }
 }
+
+/// #1115: the Map checks the gateway again when it is opened after a network change. Each scan ends with
+/// a simulated path change, and `UITEST_GATEWAY=moves` gives a gateway whose address follows those changes.
+/// Each scan runs 4 s, so the test sees the Map's own scan start and end.
+@MainActor
+final class NetworkChangeGatewayUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_GATEWAY": "moves", "UITEST_SCAN_PATH_CHANGE": "1", "UITEST_SCAN_HOLD_SECONDS": "4"]
+    }
+
+    func testTheMapShowsTheNewGatewayAfterANetworkChange() throws {
+        let mapTab = requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist")
+        mapTab.tap()
+        let anyGateway = "192\\.0\\.2\\.\\d+"
+        let old = requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: anyGateway), timeout: 20, message: "The card should show the gateway"
+        ).label
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "Gateway: Reachable"), timeout: 10, message: "The gateway should answer"
+        )
+
+        // The path changes as the Map's own scan ends. The scan button says "Refresh" unless a scan runs.
+        let scanButton = app.byID("networkMap_button_scan")
+        let spins = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != 'Refresh'"), object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [spins], timeout: Self.scanStartTimeout), .completed, "The Map's scan should start")
+        let ends = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == 'Refresh'"), object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [ends], timeout: 20), .completed, "The Map's scan should end")
+
+        app.tabBars.buttons["Dashboard"].tap()
+        requireExists(app.byID("dashboard_card_healthScore"), timeout: 10, message: "The Dashboard should open")
+        mapTab.tap()
+        let new = app.texts(carrying: "networkMap_label_summary")
+            .matching(NSPredicate(format: "label MATCHES %@ AND label != %@", anyGateway, old)).firstMatch
+        requireExists(new, timeout: 20, message: "The card should show the new network's gateway, not \(old)")
+        let result = app.text(carrying: "networkMap_label_summary", matching: "Gateway: Reachable")
+        requireExists(result, timeout: 10, message: "The new gateway should answer")
+        try attachCard(from: new, to: result)
+    }
+
+    /// The address and the result only: the line above them names the test Mac's own network.
+    private func attachCard(from address: XCUIElement, to result: XCUIElement) throws {
+        let screenshot = app.screenshot().image
+        let box = address.frame.union(result.frame).applying(CGAffineTransform(scaleX: screenshot.scale, y: screenshot.scale))
+        let image = try XCTAttachment(image: UIImage(cgImage: XCTUnwrap(screenshot.cgImage?.cropping(to: box), "Crop the card")))
+        image.name = "1115-new-gateway"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+}
