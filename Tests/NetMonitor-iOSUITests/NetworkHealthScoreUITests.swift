@@ -30,6 +30,9 @@ final class NetworkHealthScoreUITests: IOSUITestCase {
         scrollToElement(row)
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: row)
         XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "The row should be on screen: \(label)")
+        // Hittable is true for a partly covered row too, so the whole row must lie between the bars.
+        XCTAssertGreaterThanOrEqual(row.frame.minY, app.navigationBars.firstMatch.frame.maxY, "The top of the row is covered: \(label)")
+        XCTAssertLessThanOrEqual(row.frame.maxY, app.tabBars.firstMatch.frame.minY, "The bottom of the row is covered: \(label)")
         captureScreenshot(named: "Dashboard_HealthCheck_\(kind)")
     }
 }
