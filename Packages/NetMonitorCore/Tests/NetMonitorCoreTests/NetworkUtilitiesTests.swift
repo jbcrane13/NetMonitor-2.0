@@ -278,7 +278,7 @@ struct DefaultRouteTests {
     }
 
     /// The router found in a made-up table with these default routes, in this order; nil as `router` is a link address.
-    private func router(in table: [(interface: String, router: String?)], askedFor wanted: UInt32? = nil) -> String? {
+    private func router(in table: [(interface: String?, router: String?)], askedFor wanted: UInt32? = nil) -> String? {
         let dump = table.enumerated().flatMap { index, route in
             var message = LinkFixtures.routeMessage(
                 flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: route.router ?? "0.0.0.0",
@@ -313,6 +313,12 @@ struct DefaultRouteTests {
             LinkFixtures.routeMessage(flags: flags, destination: "0.0.0.0", router: router, netmask: nil, interface: index)
         }
         #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump) { $0 == 1 ? "utun4" : "en0" } == "198.51.100.1")
+        #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump, interface: 2) == "192.0.2.1") // a named interface, as before
+    }
+
+    @Test func anInterfaceThatIsGoneIsPassedOver() {
+        #expect(router(in: [("utun4", "198.51.100.1"), (nil, "203.0.113.1")]) == "198.51.100.1")
+        #expect(router(in: [("utun4", "198.51.100.1"), (nil, "203.0.113.1"), ("en0", "192.0.2.1")]) == "192.0.2.1")
     }
 
     @Test func anInterfaceIsNamedByItsIndex() {

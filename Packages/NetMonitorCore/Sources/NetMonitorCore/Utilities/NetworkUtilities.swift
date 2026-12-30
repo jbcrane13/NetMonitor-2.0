@@ -282,7 +282,7 @@ public enum NetworkUtilities {
                 )
             }
             if let ip = result {
-                let name = interface == nil ? interfaceName(UInt32(hdr.rtm_index)) ?? "" : ""
+                let name = interface == nil ? interfaceName(UInt32(hdr.rtm_index)) ?? "tun" : "" // gone: passed over
                 guard ["utun", "ipsec", "ppp", "tun", "tap", "pdp_ip"].contains(where: name.hasPrefix) else { return ip }
                 notOnTheLAN = notOnTheLAN ?? ip
             }
@@ -301,7 +301,7 @@ public enum NetworkUtilities {
 
         guard hdr.rtm_flags & kRTF_UP != 0,
               hdr.rtm_flags & kRTF_GATEWAY != 0,
-              hdr.rtm_flags & (kRTF_HOST | kRTF_REJECT | kRTF_BLACKHOLE) == 0, // one host's route, or one that drops
+              interface != nil || hdr.rtm_flags & (kRTF_HOST | kRTF_REJECT | kRTF_BLACKHOLE) == 0, // one host's route, or one that drops
               interface == nil || interface == UInt32(hdr.rtm_index),
               hdr.rtm_addrs & kRTA_DST != 0,
               hdr.rtm_addrs & kRTA_GATEWAY != 0 else { return nil }
