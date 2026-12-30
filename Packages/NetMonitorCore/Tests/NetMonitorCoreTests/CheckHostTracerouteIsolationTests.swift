@@ -286,7 +286,9 @@ extension CheckHostTracerouteTests {
             }
         )
 
+        let (published, publish) = AsyncStream.makeStream(of: Void.self)
         let trace = Task {
+            if how == "cancelled just before the lookup" { for await _ in published { break } } // until `reader` holds this task
             if how == "cancelled before trace()" { withUnsafeCurrentTask { $0?.cancel() } }
             let stream = await service.trace(host: "example.test", maxHops: 3, timeout: 0.2)
             if how == "cancelled before the first read" { withUnsafeCurrentTask { $0?.cancel() } }
@@ -297,6 +299,7 @@ extension CheckHostTracerouteTests {
             for await _ in stream {}
         }
         reader.withLock { $0 = trace }
+        publish.yield()
         await trace.value
         await Self.waitUntil { await !service.isRunning }
 
