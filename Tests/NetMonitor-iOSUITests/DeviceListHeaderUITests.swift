@@ -172,8 +172,7 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
     }
 }
 
-/// #1112 user flow, on iPhone and iPad: with another network selected on the Map, the Dashboard and its
-/// device list describe the network the device is on.
+/// #1112 user flow, on iPhone and iPad: the Dashboard and its list are on the device's network, not the Map's selection.
 @MainActor
 final class DashboardOwnNetworkUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }

@@ -235,26 +235,12 @@ final class ScanDeadlineUITests: IOSUITestCase {
         ]
     }
 
-    /// A saved, selected network, so that the scans' devices are saved whatever network the simulator
-    /// is on, or with none. Launch arguments override saved settings. Its range must not hold the
-    /// fixture's 192.0.2.x devices, or the Map would also list earlier scans' devices as cached.
-    override var additionalLaunchArguments: [String] {
-        let id = "00000832-0000-4000-8000-000000000001"
-        let profiles = """
-        [{"id":"\(id)","interfaceName":"manual-198.51.100.1","ipAddress":"198.51.100.1","connectionType":"wifi",
-        "network":{"networkAddress":3325256704,"broadcastAddress":3325256959,"interfaceAddress":3325256705,"netmask":4294967040},
-        "name":"UI Test Network","gatewayIP":"198.51.100.1","subnet":"198.51.100.0/24","isLocal":false,"discoveryMethod":"manual"}]
-        """
-        let hex = profiles.utf8.map { String(format: "%02x", $0) }.joined()
-        return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
-    }
-
+    /// The scans run on the simulator's own network, the only one whose saved devices the Dashboard lists (#1112).
     func testScanFinishesAfterReturningAndCanStartAgain() throws {
         let scan = app.buttons["networkMap_button_scan"]
         let scanning = app.buttons["networkMap_button_scanInProgress"]
         requireAppears(fixtureRowQuery.firstMatch, timeout: 25, after: "launch", "The Map's automatic scan should publish")
         requireAppears(scan, timeout: 20, after: "the automatic scan", "The automatic scan should finish")
-        XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The Map should be on the test's network")
         let rowsBeforeScan = fixtureRows
 
         // Each fixture scan finds one new address, so its row shows which scan the Map lists.
