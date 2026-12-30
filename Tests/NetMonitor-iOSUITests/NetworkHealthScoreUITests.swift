@@ -13,16 +13,19 @@ final class NetworkHealthScoreUITests: IOSUITestCase {
     }
 
     /// The rows behind the score. Under UI tests the pings are stand-ins, so both answer (#1026).
-    /// On iOS 27 each row carries the card's identifier, not its own `dashboard_healthCheck_<kind>`.
+    /// On iOS 27 each row carries the card's identifier instead of its own.
     func testTheHealthChecksShowRouterAndInternet() {
-        var row = app.staticTexts.firstMatch
-        for label in ["Router, Your router is answering.", "Internet, The internet is reachable."] {
-            row = app.staticTexts
-                .matching(NSPredicate(format: "identifier == 'dashboard_card_healthChecks' AND label == %@", label))
-                .firstMatch
-            requireExists(row, timeout: 20, message: "The health checks should show: \(label)")
-        }
-        scrollToElement(row)
+        requireHealthCheck("gateway", "Router, Your router is answering.")
+        scrollToElement(requireHealthCheck("internet", "Internet, The internet is reachable."))
         captureScreenshot(named: "Dashboard_HealthChecks")
+    }
+
+    @discardableResult
+    private func requireHealthCheck(_ kind: String, _ label: String) -> XCUIElement {
+        let identifiers = ["dashboard_healthCheck_\(kind)", "dashboard_card_healthChecks"]
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "(identifier == %@ OR identifier == %@) AND label == %@", identifiers[0], identifiers[1], label))
+            .firstMatch
+        return requireExists(row, timeout: 20, message: "The health checks should show: \(label)")
     }
 }

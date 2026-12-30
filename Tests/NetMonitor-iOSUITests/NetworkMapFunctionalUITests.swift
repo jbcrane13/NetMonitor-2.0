@@ -138,7 +138,11 @@ final class NetworkMapSortUITests: IOSUITestCase {
 
         let sortPicker = app.byID("networkMap_picker_sort")
         requireExists(sortPicker, message: "The Map should have its sort picker").tap()
-        requireExists(app.buttons["Name"], message: "The picker should offer Name").tap()
+        // A tap while the menu animates in can be lost.
+        let name = app.buttons["Name"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: name)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "The picker should offer Name")
+        name.tap()
 
         let byName = ["30", "10", "11", "12", "13", "14"]
         let deadline = Date().addingTimeInterval(5)
