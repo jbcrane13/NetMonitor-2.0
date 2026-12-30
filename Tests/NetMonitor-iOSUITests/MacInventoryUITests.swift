@@ -63,7 +63,7 @@ final class MacInventoryUITests: PresenceUITestCase {
         captureElement(banner, named: "585-01-banner-from-your-mac")
         captureElement(shared, named: "585-02-device-both-know")
         // #1040: at the default text size on an iPhone 17 this status is wider than one line.
-        try expectDrawn("min ago", in: shared)
+        try expectDrawn("Last seen 20 min ago", in: shared)
         captureElement(phoneOnly, named: "585-03-device-only-the-phone-knows")
 
         let doorbell = row("192.168.1.60")

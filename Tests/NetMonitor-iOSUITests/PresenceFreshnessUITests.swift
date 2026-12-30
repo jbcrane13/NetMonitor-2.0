@@ -164,6 +164,6 @@ final class PresenceLargeTextUITests: PresenceUITestCase {
         attachment.name = "1040-row-largest-text"
         attachment.lifetime = .keepAlways
         add(attachment)
-        try expectDrawn("just now", in: device)
+        try expectDrawn("Last seen just now", in: device)
     }
 }
