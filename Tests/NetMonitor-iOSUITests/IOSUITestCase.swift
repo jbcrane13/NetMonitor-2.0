@@ -145,7 +145,7 @@ class IOSUITestCase: XCTestCase {
         XCTAssertEqual(shown, .completed, "Add Network should be in the networks menu", file: file, line: line)
         item.tap()
         // On iPad the fixture's updates redraw the open menu, and a redraw can drop the tap: the menu stays open.
-        if !app.navigationBars["Add Network"].waitForExistence(timeout: 3), item.isHittable { item.tap() }
+        for _ in 0 ..< 4 where !app.navigationBars["Add Network"].waitForExistence(timeout: 2) && item.isHittable { item.tap() }
         XCTAssertTrue(
             app.navigationBars["Add Network"].waitForExistence(timeout: 8),
             "Add Network sheet should appear",
