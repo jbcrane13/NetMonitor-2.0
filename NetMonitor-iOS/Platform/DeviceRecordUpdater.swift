@@ -19,6 +19,9 @@ final class DeviceRecordUpdater {
     /// Called after a scan is saved and recorded, with the networks it saved and its devices, so
     /// presence is read again (#583) and the saved-device count and widget are published (#594).
     private let onSaved: @MainActor (Set<UUID>, [DiscoveredDevice]) -> Void
+    /// Called with a finished scan's date and devices, for its Timeline entry, unless the scan was
+    /// taken back instead of saved (#1009). One whose save failed is logged too.
+    private let onScanFinished: @MainActor (Date, [DiscoveredDevice]) -> Void
     /// The one guard (#628): a completed scan's token, checked right before it is reconciled. A
     /// scan whose token is current also establishes the network for Ask's pings (#579), since every
     /// join invalidates tokens.
@@ -56,6 +59,7 @@ final class DeviceRecordUpdater {
         currentNetworkProfileID: @escaping @MainActor () -> UUID?,
         clock: @escaping @MainActor () -> Date = Date.init,
         joinClock: NetworkJoinClock = .shared,
+        onScanFinished: @escaping @MainActor (Date, [DiscoveredDevice]) -> Void = { _, _ in },
         onSaved: @escaping @MainActor (Set<UUID>, [DiscoveredDevice]) -> Void = { _, _ in }
     ) {
         self.joinClock = joinClock
@@ -63,6 +67,7 @@ final class DeviceRecordUpdater {
         self.reconciler = reconciler
         self.currentNetworkProfileID = currentNetworkProfileID
         self.clock = clock
+        self.onScanFinished = onScanFinished
         self.onSaved = onSaved
     }
 
@@ -92,12 +97,15 @@ final class DeviceRecordUpdater {
     /// taken are `completedScanDevices`, that scan's own, never a running or stopped scan's list.
     /// A scan whose rows couldn't be saved stays pending and is tried again at the next change.
     func handleScanChange() {
+        var finished: CompletedScan?
+        defer { finished.map { onScanFinished($0.date, $0.devices) } }
         if !discoveryService.isScanning, let scanDate = discoveryService.lastScanDate, scanDate != capturedScanDate {
             capturedScanDate = scanDate
             pending.append(CompletedScan(
                 date: scanDate, devices: discoveryService.completedScanDevices, macSightings: discoveryService.completedScanMacSightings,
                 network: currentNetworkProfileID(), reconciledAt: clock(), token: discoveryService.completedScanToken
             ))
+            finished = pending.last
             if pending.count > Self.maxPending {
                 Logger.data.error("Too many scans waiting to be saved; dropping the oldest")
                 pending.removeFirst()
@@ -113,6 +121,9 @@ final class DeviceRecordUpdater {
                 // date and cache go back) and raises it, which schedules the replacement. Its date
                 // is taken as seen, so the restored one isn't captured as a new scan.
                 pending.removeFirst()
+                if scan.date == finished?.date {
+                    finished = nil
+                }
                 if discoveryService.retractScan(token) {
                     capturedScanDate = discoveryService.lastScanDate
                 }

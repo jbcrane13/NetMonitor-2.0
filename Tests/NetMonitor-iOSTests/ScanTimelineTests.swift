@@ -10,21 +10,21 @@ import Testing
 private let waitLimit: Duration = .seconds(30)
 
 /// The Timeline's "Scan Complete" is written for a scan that ran to the end, and for no other (#785).
-/// The real discovery service and listener, with a fixture scan that waits until the test lets it go.
+/// The real discovery service, updater and listener, with a fixture scan that waits until the test lets it go.
 @Suite(.serialized)
 @MainActor
 struct ScanTimelineTests {
-    /// The replacement is held until the listener has seen the dropped scan run and then end.
+    /// The replacement is held until the updater has seen the dropped scan run and then end.
     @Test func aScanDroppedByAPathChangeIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         let dropped = try await rig.start(finding: 3)
-        await rig.untilTheListenerSees(scanning: true)
+        await rig.untilTheUpdaterSees(scanning: true)
         rig.clock.generation.advance()
         await rig.finish(dropped)
-        await rig.untilTheListenerSees(scanning: false)
+        await rig.untilTheUpdaterSees(scanning: false)
         #expect(rig.entries.isEmpty, "the dropped scan isn't logged")
         #expect(rig.discovery.droppedScanCount == 1)
 
@@ -33,14 +33,14 @@ struct ScanTimelineTests {
     }
 
     /// The join cancels the scan while there is no local network to scan yet, so its replacement is held
-    /// until the listener has seen the cancelled scan end.
+    /// until the updater has seen the cancelled scan end.
     @Test func aScanCancelledByJoiningAnotherNetworkIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         let first = try await rig.start(finding: 3)
-        await rig.untilTheListenerSees(scanning: true)
+        await rig.untilTheUpdaterSees(scanning: true)
         rig.discovery.localInterfaces = { [] }
         let cancel = Task { await rig.discovery.rescanAfterNetworkChange(profile: nil) }
         // The clock isn't advanced, so only the cancel keeps the first scan from being published:
@@ -48,7 +48,7 @@ struct ScanTimelineTests {
         await rig.waitForCancel(first.gate)
         await rig.finish(first)
         await cancel.value
-        await rig.untilTheListenerSees(scanning: false)
+        await rig.untilTheUpdaterSees(scanning: false)
         #expect(rig.entries.isEmpty, "the cancelled scan isn't logged")
         // Cancelled, not thrown away as stale.
         #expect(rig.discovery.droppedScanCount == 0)
@@ -64,7 +64,7 @@ struct ScanTimelineTests {
     func aScanTakenBackIsNotLoggedAgain(afterAnEarlierScan: Bool) async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
         var logged: [Int] = []
         if afterAnEarlierScan {
             try await rig.scan(finding: 2)
@@ -77,7 +77,7 @@ struct ScanTimelineTests {
 
         let token = try #require(rig.discovery.completedScanToken)
         rig.clock.generation.advance()
-        await rig.untilTheListenerLooks { #expect(rig.discovery.retractScan(token)) }
+        await rig.untilTheUpdaterLooks { #expect(rig.discovery.retractScan(token)) }
 
         try await rig.scan(finding: 4)
         try await rig.expectEntries(logged + [4])
@@ -99,28 +99,28 @@ struct ScanTimelineTests {
     @Test func aStoppedScanIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         let stopped = try await rig.start(finding: 3)
-        await rig.untilTheListenerSees(scanning: true)
-        await rig.untilTheListenerLooks { rig.discovery.stopScan() }
+        await rig.untilTheUpdaterSees(scanning: true)
+        await rig.untilTheUpdaterLooks { rig.discovery.stopScan() }
         await rig.finish(stopped)
 
         try await rig.scan(finding: 2)
         try await rig.expectEntries([2])
     }
 
-    /// The next scan starts before either observer looks, and finishes: it replaces the first, which is
+    /// The next scan starts before the updater looks, and finishes: it replaces the first, which is
     /// never saved, so only the next one is logged.
     @available(iOS 26, *) // Task.immediate
     @Test func aScanReplacedBeforeAnyoneLookedIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         let next = try await rig.scan(finding: 3, thenAtOnce: 2)
         rig.updater.handleScanChange()
-        #expect(rig.entries.isEmpty, "the listener waits for the running scan")
+        #expect(rig.entries.isEmpty, "the updater waits for the running scan")
         await rig.finish(next)
         rig.updater.handleScanChange()
 
@@ -128,17 +128,17 @@ struct ScanTimelineTests {
         try await rig.expectEntries([2])
     }
 
-    /// The next scan starts before either observer looks, and is stopped: the first is still the last
+    /// The next scan starts before the updater looks, and is stopped: the first is still the last
     /// finished scan, so it is saved, and logged with its own count.
     @available(iOS 26, *) // Task.immediate
     @Test func aFinishedScanIsLoggedWithItsOwnCountWhenTheNextIsStopped() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         let next = try await rig.scan(finding: 3, thenAtOnce: 2)
         rig.updater.handleScanChange()
-        #expect(rig.entries.isEmpty, "the listener waits for the running scan")
+        #expect(rig.entries.isEmpty, "the updater waits for the running scan")
         rig.discovery.stopScan()
         await rig.finish(next)
         rig.updater.handleScanChange()
@@ -150,7 +150,7 @@ struct ScanTimelineTests {
     @Test func aFinishedScanIsLoggedOnce() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
         try await rig.scan(finding: 3)
 
@@ -162,19 +162,40 @@ struct ScanTimelineTests {
         defer { rig.close() }
 
         let running = try await rig.start(finding: 3)
-        rig.listener.start()
+        rig.watch()
         await rig.finish(running)
 
         try await rig.expectEntries([3])
     }
 
-    // MARK: - With the saved-row updater, the order of the two observers forced
-
-    /// The updater saves, a path update arrives, then the listener looks.
-    @Test func aSavedScanIsLoggedThoughThePathChangesBeforeTheListenerLooks() async throws {
+    /// A scan from before the app was opened is saved, not logged. One that is the last scan again, as a
+    /// later one is taken back, isn't logged twice.
+    @Test func aScanTheUpdaterTakesAgainIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        try await rig.scan(finding: 4)
+        rig.watch()
+        try await rig.scan(finding: 3)
+        try await rig.expectEntries([3])
+        try await rig.finish(rig.start(finding: 2, on: Rig.away))
+        try await rig.expectEntries([3, 2])
+
+        // Only the later scan's network stops being current, so the restored scan can be taken again.
+        let token = try #require(rig.discovery.completedScanToken)
+        rig.clock.networkIsCurrent = { $0 == Rig.home.id }
+        await rig.untilTheUpdaterLooks { #expect(rig.discovery.retractScan(token)) }
+
+        try await rig.scan(finding: 1)
+        try await rig.expectEntries([3, 2, 1])
+    }
+
+    // MARK: - With the order of a path update, the save and the next scan forced
+
+    /// The updater saves, then a path update arrives.
+    @Test func aSavedScanIsLoggedThoughThePathThenChanges() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.watch()
 
         try await rig.scan(finding: 3) {
             rig.updater.handleScanChange()
@@ -186,58 +207,96 @@ struct ScanTimelineTests {
         try await rig.expectEntries([3])
     }
 
-    /// A path update arrives, the updater takes the scan back, then the listener looks.
+    /// A path update arrives before the updater's own turn, which takes the scan back (#1009).
     @Test(arguments: [false, true])
-    func aScanTakenBackBeforeTheListenerLooksIsNotLogged(afterAnEarlierScan: Bool) async throws {
+    func aScanTakenBackBeforeItIsSavedIsNotLogged(afterAnEarlierScan: Bool) async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
         var logged: [Int] = []
         if afterAnEarlierScan {
-            try await rig.scan(finding: 2) { rig.updater.handleScanChange() }
+            try await rig.scan(finding: 2)
             logged = [2]
             try await rig.expectEntries(logged)
         }
 
-        try await rig.scan(finding: 3) {
-            rig.clock.generation.advance()
-            rig.updater.handleScanChange()
-        }
-        #expect(rig.discovery.droppedScanCount == 1)
-        await rig.listenerTurn()
+        try await rig.scan(finding: 3) { rig.clock.generation.advance() }
+        await rig.untilDropped(1)
+        #expect(rig.entries.count == logged.count, "nothing of the scan was kept")
 
-        try await rig.scan(finding: 4) { rig.updater.handleScanChange() }
+        try await rig.scan(finding: 4)
         try await rig.expectEntries(logged + [4])
     }
 
-    /// A path update arrives, the listener looks, then the updater takes the scan back: its one
-    /// entry stays (#1009), and the restored state adds none.
-    @Test func aScanTakenBackAfterTheListenerLookedKeepsItsOneEntry() async throws {
+    /// The first scan is saved, and the next one starts in the same turn (#1009).
+    @available(iOS 26, *) // Task.immediate
+    @Test func aSavedScanIsLoggedThoughTheNextStartsAtOnce() async throws {
         let rig = try Rig()
         defer { rig.close() }
-        rig.listener.start()
+        rig.watch()
 
-        try await rig.scan(finding: 3) { rig.clock.generation.advance() }
+        let next = try await rig.scan(finding: 3, thenAtOnce: 2, saved: true)
+        await rig.finish(next)
+
+        try await rig.expectEntries([3, 2])
+        #expect(try rig.savedRows() == 5, "both scans were saved")
+    }
+
+    /// The next scan starts before the updater looks, and the path changes as it runs or once it has
+    /// finished: both scans are taken back, and the restored one isn't logged either (#1009).
+    @available(iOS 26, *) // Task.immediate
+    @Test(arguments: [false, true])
+    func neitherScanIsLoggedWhenBothAreTakenBack(theNextFinishes: Bool) async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.watch()
+
+        let next = try await rig.scan(finding: 3, thenAtOnce: 2)
+        if theNextFinishes {
+            rig.onScanEnd { rig.clock.generation.advance() }
+        } else {
+            rig.clock.generation.advance()
+        }
+        await rig.finish(next)
+        await rig.untilDropped(theNextFinishes ? 1 : 2)
+        await rig.updaterTurn()
+
+        #expect(try rig.savedRows() == 0)
+        #expect(rig.entries.isEmpty)
+    }
+
+    /// Saving fails: each finished scan is still logged at once, one that waits behind another too, and a
+    /// retry or giving up adds no entry. The updater isn't started, as each of its looks is one more try.
+    @Test(arguments: [false, true])
+    func aScanThatIsntSavedYetIsLoggedOnce(savedLater: Bool) async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        rig.savingFails = true
+
+        try await rig.scan(finding: 3) { rig.updater.handleScanChange() }
         try await rig.expectEntries([3])
-        await rig.untilTheListenerLooks { rig.updater.handleScanChange() }
-        #expect(rig.discovery.droppedScanCount == 1)
+        try await rig.scan(finding: 2) { rig.updater.handleScanChange() }
+        try await rig.expectEntries([3, 2])
+        #expect(try rig.savedRows() == 0)
 
-        try await rig.scan(finding: 4) { rig.updater.handleScanChange() }
-        try await rig.expectEntries([3, 4])
+        rig.savingFails = !savedLater
+        for _ in 0 ..< 2 * DeviceRecordUpdater.maxAttempts {
+            rig.updater.handleScanChange()
+        }
+        #expect(try rig.savedRows() == (savedLater ? 3 : 0))
+        try await rig.expectEntries([3, 2])
     }
 
     /// The finished scan's count, although the live list already shows another (the next scan's).
-    @Test func theEntryCountsTheFinishedScansOwnDevices() async throws {
-        let events = SpyNetworkEventService()
+    @Test func theEntryCountsTheFinishedScansOwnDevices() throws {
+        let rig = try Rig()
+        defer { rig.close() }
         let discovery = MockMovedOnDiscovery()
-        let listener = EventListenerService(eventService: events, discoveryService: discovery, dispatcher: DeviceEventDispatcher())
-        defer { listener.stop() }
-        listener.start()
 
         discovery.finishThree()
-        await waitUntil({ !events.events(ofType: .scanComplete).isEmpty }, timeout: waitLimit)
+        rig.makeUpdater(discovery).handleScanChange()
 
-        #expect(events.events(ofType: .scanComplete).map(\.title) == ["Scan Complete — 3 devices found"])
+        #expect(rig.entries == ["Scan Complete — 3 devices found"])
     }
 }
 
@@ -259,12 +318,29 @@ private final class Rig {
     /// The updater saves in this container; kept, as SwiftData traps when a row outlives its store.
     private static var stores: [ModelContainer] = []
 
-    /// The saved-row updater, never started: a test calls it where it wants it in the order.
-    private(set) lazy var updater = DeviceRecordUpdater(
-        discoveryService: discovery,
-        reconciler: ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: defaults)),
-        currentNetworkProfileID: { Rig.home.id }, joinClock: clock
-    )
+    var savingFails = false
+    /// The saved-row updater. A test can also call it, where it wants it in the order.
+    private(set) lazy var updater = makeUpdater(watched)
+
+    func makeUpdater(_ discovery: any DeviceDiscoveryServiceProtocol) -> DeviceRecordUpdater {
+        DeviceRecordUpdater(
+            discoveryService: discovery,
+            reconciler: ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: defaults), save: { [weak self] in
+                if self?.savingFails == true {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                try $0.save()
+            }),
+            currentNetworkProfileID: { Rig.home.id }, joinClock: clock,
+            onScanFinished: { [listener] in listener.logScan(finished: $0, devices: $1) } // as in `NetmonitorApp`
+        )
+    }
+
+    /// Starts the listener and the updater, as the app does.
+    func watch() {
+        listener.start()
+        updater.start()
+    }
 
     private(set) lazy var discovery = DeviceDiscoveryService(
         userDefaults: defaults, joinClock: clock, postScanDeadline: .seconds(2), enrich: { _, _, _ in },
@@ -295,7 +371,7 @@ private final class Rig {
     }
 
     /// Runs a scan, and `ended` in the very turn it ends: after it is published and `isScanning` is
-    /// false, before either observer's own turn.
+    /// false, before the updater's own turn.
     func scan(finding count: Int, ended: @escaping @MainActor () -> Void) async throws {
         let running = try await start(finding: count)
         var ran = false
@@ -307,13 +383,16 @@ private final class Rig {
         #expect(ran, "the forced step must have run")
     }
 
-    /// Runs a scan, starts the next one in the very turn the first ends, before either observer's own
-    /// turn, and returns once the listener has looked with the next one running.
+    /// Runs a scan, starts the next one in the very turn the first ends, before the updater's own
+    /// turn, and returns once the updater has looked with the next one running.
     @available(iOS 26, *)
-    func scan(finding count: Int, thenAtOnce nextCount: Int) async throws -> (task: Task<Void, Never>, gate: ScanGate) {
+    func scan(finding count: Int, thenAtOnce nextCount: Int, saved: Bool = false) async throws -> (task: Task<Void, Never>, gate: ScanGate) {
         var next: Task<Void, Never>?
         var looks = 0
         try await scan(finding: count) { [self] in
+            if saved {
+                updater.handleScanChange()
+            }
             looks = watched.looks
             counts.append(nextCount)
             // Another network, so its list has none of the first scan's devices.
@@ -322,11 +401,11 @@ private final class Rig {
         }
         let task = try #require(next)
         await waitUntil({ self.watched.looks > looks }, timeout: waitLimit)
-        #expect(watched.looks > looks, "the listener must have looked")
+        #expect(watched.looks > looks, "the updater must have looked")
         return try await (task, scanStarted(number: counts.count))
     }
 
-    private func onScanEnd(_ act: @escaping @MainActor () -> Void) {
+    func onScanEnd(_ act: @escaping @MainActor () -> Void) {
         withObservationTracking {
             _ = discovery.scanPhase
         } onChange: { [weak self] in
@@ -364,6 +443,11 @@ private final class Rig {
         return gate
     }
 
+    func untilDropped(_ count: Int) async {
+        await waitUntil({ self.discovery.droppedScanCount >= count }, timeout: waitLimit)
+        #expect(discovery.droppedScanCount == count)
+    }
+
     func waitForCancel(_ gate: ScanGate) async {
         await waitUntil({ gate.cancelled }, timeout: waitLimit)
         #expect(gate.cancelled)
@@ -379,31 +463,31 @@ private final class Rig {
         await finish(running)
     }
 
-    /// Lets the listener see what has happened so far. Too short a turn on a loaded runner could let
+    /// Lets the updater see what has happened so far. Too short a turn on a loaded runner could let
     /// a test miss a bug, but can't fail correct code.
-    func listenerTurn() async {
+    func updaterTurn() async {
         try? await Task.sleep(for: .milliseconds(100))
     }
 
-    /// Makes `change` and returns once the listener has looked at what it left.
-    func untilTheListenerLooks(after change: () -> Void) async {
+    /// Makes `change` and returns once the updater has looked at what it left.
+    func untilTheUpdaterLooks(after change: () -> Void) async {
         let before = watched.looks
         change()
         await waitUntil({ self.watched.looks > before }, timeout: waitLimit)
-        #expect(watched.looks > before, "the listener must have looked")
+        #expect(watched.looks > before, "the updater must have looked")
     }
 
-    /// Returns once the listener's last look found a scan running, or none.
-    func untilTheListenerSees(scanning: Bool) async {
+    /// Returns once the updater's last look found a scan running, or none.
+    func untilTheUpdaterSees(scanning: Bool) async {
         await waitUntil({ self.watched.lastSeenScanning == scanning }, timeout: waitLimit)
-        #expect(watched.lastSeenScanning == scanning, "the listener must have seen isScanning == \(scanning)")
+        #expect(watched.lastSeenScanning == scanning, "the updater must have seen isScanning == \(scanning)")
     }
 
     /// The Timeline holds one "Scan Complete" per count, in order, and no other.
     func expectEntries(_ counts: [Int]) async throws {
         let titles = counts.map { "Scan Complete — \($0) \($0 == 1 ? "device" : "devices") found" }
         await waitUntil({ self.entries.last == titles.last && self.entries.count >= titles.count }, timeout: waitLimit)
-        await listenerTurn()
+        await updaterTurn()
         #expect(entries == titles)
     }
 
@@ -423,7 +507,7 @@ private final class Rig {
     }
 }
 
-/// The real service as the listener sees it, counting the listener's looks.
+/// The real service as the updater sees it, counting its looks.
 @MainActor
 private final class MockWatchedDiscovery: DeviceDiscoveryServiceProtocol {
     private let service: DeviceDiscoveryService

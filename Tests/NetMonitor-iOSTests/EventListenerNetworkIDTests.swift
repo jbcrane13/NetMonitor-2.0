@@ -45,8 +45,8 @@ struct EventListenerNetworkIDTests {
         defer { listener.stop() }
 
         await fake.scanNetwork(profile: nil)
+        try listener.logScan(finished: #require(fake.lastScanDate), devices: fake.completedScanDevices)
 
-        await waitUntil({ events.events(ofType: .scanComplete).count == 1 }, timeout: .seconds(5))
         #expect(events.events(ofType: .scanComplete).count == 1)
         #expect(events.events(ofType: .deviceJoined).isEmpty)
         #expect(events.events(ofType: .scanComplete).first?.title == "Scan Complete — 5 devices found")
@@ -101,33 +101,14 @@ struct EventListenerNetworkIDTests {
 
         box.devices = [scanned("192.0.2.1", mac: "00:1B:A9:00:00:01")]
         await fake.scanNetwork(profile: nil)
-        await waitUntil({ events.events(ofType: .scanComplete).count == 1 }, timeout: .seconds(5))
+        try listener.logScan(finished: #require(fake.lastScanDate), devices: fake.completedScanDevices)
         box.devices = []
         await fake.scanNetwork(profile: nil)
-        await waitUntil({ events.events(ofType: .scanComplete).count == 2 }, timeout: .seconds(5))
+        try listener.logScan(finished: #require(fake.lastScanDate), devices: fake.completedScanDevices)
 
         #expect(events.events(ofType: .scanComplete).count == 2)
         #expect(events.events(ofType: .deviceLeft).isEmpty)
         #expect(events.events(ofType: .scanComplete).allSatisfy { $0.networkProfileID == networkA })
-    }
-
-    /// A scan already running when the listener starts still logs when it finishes.
-    @Test func aScanRunningWhenTheListenerStartsIsLogged() async throws {
-        let events = SpyNetworkEventService()
-        let fake = UITestFakeDiscoveryService(hold: .milliseconds(200), joinClock: .forTests)
-        let scan = Task { await fake.scanNetwork(profile: nil) }
-        await waitUntil({ fake.isScanning }, timeout: .seconds(5))
-        #expect(fake.isScanning)
-        let listener = EventListenerService(
-            eventService: events, discoveryService: fake, currentNetworkProfileID: { networkA }, dispatcher: DeviceEventDispatcher()
-        )
-        listener.start()
-        defer { listener.stop() }
-
-        await scan.value
-
-        await waitUntil({ events.events(ofType: .scanComplete).count == 1 }, timeout: .seconds(5))
-        #expect(events.events(ofType: .scanComplete).count == 1)
     }
 
     @Test func theFakeServiceHoldsIsScanningThenPublishesStampedDevices() async {
