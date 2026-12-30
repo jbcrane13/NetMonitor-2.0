@@ -148,6 +148,10 @@ xcodebuild test -scheme NetMonitor-iOS -configuration Debug \
 
 # macOS UI tests: on mini-pro-2 use the isolated test build and the window guard (above), not a plain
 # `xcodebuild test`, which is signed with the installed app's bundle ID and records the whole screen
+# Push the commit, then from a worktree on mini-pro-1, with a new folder name each time (`./run.sh unit` runs the unit
+# suite). run.sh takes the shared lock itself: with a lockf in front it waits for its own caller
+scripts/mac-ui/prepare.sh <pushed sha> <name>
+ssh blakes-mac-mini-2 "cd ~/Builds/NetMonitor/<name> && ./run.sh build && ./run.sh test <Class/testMethod> …"
 
 # Swift packages
 cd Packages/NetMonitorCore && swift test --no-parallel
