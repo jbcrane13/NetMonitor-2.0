@@ -22,11 +22,11 @@ final class AppStoreScreenshotUITests: IOSUITestCase {
         openTab("Tools", expectedScreen: "screen_tools")
         capture("03-tools")
 
-        // 4) Geo Trace
+        // 4) Traceroute
         captureToolScreen(
-            toolCardIdentifier: "tools_card_geo_trace",
-            expectedScreenIdentifier: "screen_geoTrace",
-            fileName: "04-geo-trace"
+            toolCardIdentifier: "tools_card_traceroute",
+            expectedScreenIdentifier: "screen_tracerouteTool",
+            fileName: "04-traceroute"
         )
 
         // 5) Speed Test
@@ -75,6 +75,8 @@ final class AppStoreScreenshotUITests: IOSUITestCase {
 
     private func prepareOutputDirectory() throws {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        // An older run's picture of Geo Trace, which the app no longer offers (#1083).
+        try? FileManager.default.removeItem(at: outputDirectory.appendingPathComponent("04-geo-trace.png"))
     }
 
     private func openTab(_ tabName: String, expectedScreen: String) {

@@ -4,6 +4,7 @@ import CoreLocation
 import NetMonitorCore
 
 /// Visual traceroute — plots each hop on a world map with a connecting polyline.
+/// No screen opens it while `GeoLocationService` has no provider: the map would stay empty (#1083).
 struct GeoTraceView: View {
     var initialHost: String?
     @State private var viewModel = GeoTraceViewModel()

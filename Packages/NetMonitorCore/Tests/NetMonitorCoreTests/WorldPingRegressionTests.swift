@@ -8,9 +8,6 @@ import Testing
 // to WorldPingLocationResult values. The service was switched from check-host.net to
 // Globalping.io in commit b7204d4.
 //
-// Bug 3: GeoLocationService used HTTP (ip-api.com free tier), blocked by iOS ATS —
-//         all geo-lookups silently failed, GeoTrace map showed no pins
-//
 // Bug 4 (NetMonitor-2.0-82l): poll endpoint HTTP errors were not surfaced as lastError.
 //         Fix: detect HTTP 4xx/5xx on poll endpoint and throw pollFailed.
 
@@ -249,40 +246,5 @@ extension GlobalMockURLProtocolSuites {
             #expect(results.first?.isSuccess == true)
             #expect(service.lastError == nil)
         }
-    }
-}
-
-// MARK: - GeoLocationService ATS Regression Test
-
-struct GeoLocationServiceATSRegressionTests {
-
-    /// A real request to ip-api.com: runs only with `NETMONITOR_PROVIDER_TESTS=1`.
-    @Test("GeoLocationService URL scheme is http — Info.plist must have ATS exception",
-          .tags(.integration), .enabled(if: LiveTestGate.allowsProviderCalls))
-    func geoLookupReturnsRealLocation() async throws {
-        // Regression: ATS was blocking http://ip-api.com on iOS.
-        // This test FAILS if the NSAppTransportSecurity exception for ip-api.com
-        // is removed from Info.plist — catching the regression immediately.
-        let service = GeoLocationService()
-        let location = try await service.lookup(ip: "8.8.8.8")
-
-        #expect(!location.country.isEmpty,
-                "Country must be non-empty — ATS may be blocking HTTP if this fails")
-        #expect(location.latitude != 0 || location.longitude != 0,
-                "Coordinates must be non-zero — ATS may be blocking HTTP if this fails")
-        #expect(location.city.lowercased().contains("mountain") || !location.city.isEmpty,
-                "City should be populated (8.8.8.8 is Google, Mountain View, CA)")
-    }
-
-    @Test("GeoLocationService uses http:// scheme — documents ATS dependency")
-    func geoServiceUsesHTTPScheme() {
-        // Documents the architectural constraint: ip-api.com free tier is HTTP-only.
-        // If this test fails, the base URL changed — verify ATS exception is still needed.
-        let service = GeoLocationService()
-        // Access the base URL via the service's session to verify HTTP scheme
-        // This is a documentation test — it always passes, but forces the constraint
-        // to be visible so it's never silently removed.
-        _ = service  // service exists and can be created
-        #expect(Bool(true), "ip-api.com is HTTP-only. Info.plist MUST have NSExceptionDomains entry. See commit 6ff1a12.")
     }
 }

@@ -38,7 +38,7 @@ enum ToolCategory: String, CaseIterable, Identifiable {
         case .diagnostics: return [.ping, .traceroute, .dnsLookup, .whois, .troubleshoot]
         case .discovery:   return [.portScanner, .bonjourBrowser, .subnetCalculator, .portForwards, .securityReadout]
         case .monitoring:  return [.speedTest, .worldPing, .sslMonitor, .wifiHeatmap, .timeline] + (showsAsk ? [.ask] : [])
-        case .actions:     return [.wakeOnLan, .geoTrace]
+        case .actions:     return [.wakeOnLan]
         }
     }
 }
@@ -57,7 +57,6 @@ enum NetworkTool: String, CaseIterable, Identifiable {
     case wakeOnLan = "Wake on LAN"
     case subnetCalculator = "Subnet Calculator"
     case worldPing = "World Ping"
-    case geoTrace = "Geo Trace"
     case sslMonitor = "SSL Monitor"
     case wifiHeatmap = "WiFi Heatmap"
     case portForwards = "Port Forwards"
@@ -86,7 +85,6 @@ enum NetworkTool: String, CaseIterable, Identifiable {
         case .wakeOnLan: return "power"
         case .subnetCalculator: return "square.split.bottomrightquarter"
         case .worldPing: return "globe.americas"
-        case .geoTrace: return "map"
         case .sslMonitor: return "lock.shield"
         case .wifiHeatmap: return "wifi"
         case .portForwards: return "arrow.left.arrow.right.circle"
@@ -109,7 +107,6 @@ enum NetworkTool: String, CaseIterable, Identifiable {
         case .wakeOnLan: return "Wake network devices"
         case .subnetCalculator: return "Calculate subnet ranges"
         case .worldPing: return "Global latency check"
-        case .geoTrace: return "Visual route on map"
         case .sslMonitor: return "Certificate expiry check"
         case .wifiHeatmap: return "Survey WiFi coverage"
         case .portForwards: return "Router UPnP port forwards"

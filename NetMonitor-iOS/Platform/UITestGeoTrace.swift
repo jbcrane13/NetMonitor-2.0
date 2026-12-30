@@ -1,10 +1,9 @@
 import Foundation
 import NetMonitorCore
 
-/// Stand-in services for the Geo Trace UI tests (#723), chosen with `UITEST_GEOTRACE=1` in a
-/// Debug build: a three-hop trace, places that arrive after the trace has ended (as the real
-/// lookups do), and a model that answers at once with `answer`. The screen, its view model and
-/// the explanation card are the app's own.
+/// Stand-in services for the Traceroute UI tests, chosen with `UITEST_GEOTRACE=1` in a Debug
+/// build: a three-hop trace and a model that answers at once with `answer`. The places are for Geo
+/// Trace's own unit tests: no screen opens it now (#1083).
 enum UITestGeoTrace {
     static let isActive: Bool = {
         #if DEBUG
@@ -19,7 +18,6 @@ enum UITestGeoTrace {
     static var insightService: (any InsightServiceProtocol)? { isActive ? FixedAnswerInsightService(answer: answer) : nil }
 
     /// Four sentences, long enough to be cut short where the card has too little room.
-    /// `GeoTraceExplanationUITests` compares against its own copy of this text: change both.
     static let answer = "The trace reached the destination in three hops, so the path from this network is working. "
         + "The first hop is your own router, and it answered quickly. "
         + "The middle hop belongs to a carrier along the way, and its delay is normal for that distance. "
@@ -50,6 +48,10 @@ enum UITestGeoTrace {
                 var hops = UITestGeoTrace.hops
                 if host.hasPrefix("late") {
                     hops[2] = TracerouteHop(hopNumber: 3, ipAddress: "203.0.113.10", times: [31.0])
+                }
+                // The second hop never answers.
+                if host.hasPrefix("silent") {
+                    hops[1] = TracerouteHop(hopNumber: 2, isTimeout: true)
                 }
                 for hop in host.hasPrefix("hold") ? [TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.66")] : hops {
                     continuation.yield(hop)

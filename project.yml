@@ -66,11 +66,6 @@ targets:
           - _spotify-connect._tcp
           - _sonos._tcp
           - _workstation._tcp
-        NSAppTransportSecurity:
-          NSExceptionDomains:
-            ip-api.com:
-              NSExceptionAllowsInsecureHTTPLoads: true
-              NSIncludesSubdomains: true
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.netmonitor.survey
             UTTypeDescription: NetMonitor Survey Project
@@ -192,11 +187,6 @@ targets:
         NSLocalNetworkUsageDescription: "NetMonitor scans your local network to discover devices, services, and the macOS companion app."
         LSApplicationQueriesSchemes:
           - shortcuts
-        NSAppTransportSecurity:
-          NSExceptionDomains:
-            ip-api.com:
-              NSExceptionAllowsInsecureHTTPLoads: true
-              NSIncludesSubdomains: true
         UILaunchScreen:
           UIColorName: ""
           UIImageName: ""

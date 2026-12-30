@@ -1,55 +1,34 @@
 import XCTest
 
+/// Geo Trace isn't offered while it has no location provider (#1083), and Traceroute still lists the
+/// route with its times. The trace stays on this Mac.
 @MainActor
 final class GeoTraceUITests: MacOSUITestCase {
-
-    func testGeoTraceOpensFromToolsGrid() {
-        openGeoTrace()
-    }
-
-    func testGeoTraceHasInputAndTraceButton() {
-        openGeoTrace()
-
-        requireExists(
-            app.textFields["geoTrace_textfield_host"],
-            message: "Host input field should be visible"
-        )
-
-        requireExists(
-            app.buttons["geoTrace_button_trace"],
-            message: "Trace button should be visible"
-        )
-    }
-
-    func testGeoTraceMapIsVisible() {
-        openGeoTrace()
-
-        requireExists(
-            ui("geoTrace_label_map").firstMatch,
-            timeout: 8,
-            message: "Map should be visible in Geo Trace sheet"
-        )
-    }
-
-    func testGeoTraceTraceButtonDisabledWhenEmpty() {
-        openGeoTrace()
-
-        let traceButton = app.buttons["geoTrace_button_trace"]
-        requireExists(traceButton, message: "Trace button should exist")
-        XCTAssertFalse(traceButton.isEnabled, "Trace button should be disabled when host is empty")
-    }
-
-    // MARK: - Helpers
-
-    private func openGeoTrace() {
+    func testToolsDoNotOfferGeoTrace() {
         navigateToSidebar("tools")
-        let toolsCard = ui("tools_card_geo_trace").firstMatch
-        requireExists(toolsCard, timeout: 8, message: "Geo Trace tool card should exist in grid").click()
+        // The grid is lazy and Actions comes last, so in a short window its cards don't exist until it is scrolled to.
+        let neighbour = ui("tools_card_wake_on_lan").firstMatch
+        for _ in 0 ..< 5 where !(neighbour.waitForExistence(timeout: 2) && neighbour.isHittable) {
+            ui("contentView_nav_tools").firstMatch.scroll(byDeltaX: 0, deltaY: -400)
+        }
+        XCTAssertTrue(neighbour.exists && neighbour.isHittable, "Wake on LAN, its neighbour, should be on screen")
+        XCTAssertFalse(ui("tools_card_geo_trace").firstMatch.exists, "Geo Trace should have no card")
+        XCTAssertFalse(app.staticTexts["Geo Trace"].exists, "Nothing should be called Geo Trace")
+        captureScreenshot(named: "Tools_WithoutGeoTrace")
+    }
 
-        requireExists(
-            ui("geoTrace_label_map").firstMatch,
-            timeout: 8,
-            message: "Geo Trace sheet should open with map visible"
-        )
+    func testTracingThisMacListsOneHopWithItsTime() {
+        openTool(cardID: "tools_card_traceroute", sheetElement: "traceroute_textfield_host")
+        let host = app.textFields["traceroute_textfield_host"]
+        clearAndTypeText("127.0.0.1", into: host)
+        XCTAssertEqual(host.value as? String, "127.0.0.1", "The trace must not go to a host saved earlier")
+        app.buttons["traceroute_button_run"].click()
+
+        requireExists(app.buttons["traceroute_button_clear"], timeout: 30, message: "The trace should finish")
+        requireExists(app.staticTexts["127.0.0.1"].firstMatch, message: "The hop should show its address")
+        let time = app.staticTexts.matching(NSPredicate(format: "value MATCHES %@ OR label MATCHES %@", #".*\d ms.*"#, #".*\d ms.*"#)).firstMatch
+        requireExists(time, message: "The hop should show its time")
+        XCTAssertFalse(ui("traceroute_row_2").firstMatch.exists, "A route to this Mac has no second hop")
+        captureScreenshot(named: "Traceroute_ThisMac")
     }
 }

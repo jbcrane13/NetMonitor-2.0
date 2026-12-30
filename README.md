@@ -50,7 +50,6 @@ Modern networks are complex. You need visibility into what's happening — who's
 |------|:-----:|:---:|-------------|
 | **Ping** | ✅ | ✅ | Continuous ICMP with live stats, jitter, packet loss graphing |
 | **Traceroute** | ✅ | ✅ | Hop-by-hop path analysis with latency per hop |
-| **GeoTrace** | ✅ | ✅ | Visual traceroute on MapKit world map |
 | **DNS Lookup** | ✅ | ✅ | Query A, AAAA, MX, CNAME, TXT, NS, SOA, PTR records |
 | **Port Scanner** | ✅ | ✅ | TCP connect scan with presets (Common, Web, Database, All) |
 | **WHOIS** | ✅ | ✅ | Domain and IP registration lookups |
