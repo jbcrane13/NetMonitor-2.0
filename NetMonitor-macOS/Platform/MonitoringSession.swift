@@ -46,7 +46,7 @@ final class MonitoringSession {
     private static let maxLatencyHistory = 20
     private(set) var errorMessage: String?
     /// Called when a target goes from up (or unchecked) to down, after any retries (#403).
-    var onTargetDown: (@MainActor (_ name: String, _ host: String) -> Void)?
+    var onTargetDown: (@MainActor (_ name: String, _ host: String, _ targetID: UUID) -> Void)?
     /// Called with every recorded check result, after any retries, for alert rules (#394).
     var onTargetResult: (@MainActor (TargetCheckOutcome) -> Void)?
     /// Asked before a check is recorded: the address the target's device has moved to, when the
@@ -342,7 +342,7 @@ final class MonitoringSession {
         let wasDown = previous.map { !$0.isReachable } ?? false
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
-            onTargetDown?(target.name, target.host)
+            onTargetDown?(target.name, target.host, target.id)
         }
         onTargetResult?(TargetCheckOutcome(
             targetID: target.id,

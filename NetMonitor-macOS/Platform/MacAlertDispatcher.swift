@@ -48,7 +48,7 @@ final class MacAlertDispatcher {
     func attach(to session: MonitoringSession?, discovery: DeviceDiscoveryCoordinator?) {
         MacAlertNotifier.migrateLegacyToggles(in: defaults)
         self.discovery = discovery
-        session?.onTargetDown = { [weak self] name, host in self?.targetWentDown(name: name, host: host) }
+        session?.onTargetDown = { [weak self] name, host, id in self?.targetWentDown(name: name, host: host, targetID: id) }
         session?.onTargetResult = { [weak self] result in self?.targetChecked(result) }
         session?.onMonitoringStopped = { [weak self] in self?.monitoringStopped() }
         session?.movedHost = { [weak self] targetID, host in self?.rules?.movedHost(forTarget: targetID, checkedAt: host) }
@@ -61,8 +61,8 @@ final class MacAlertDispatcher {
         }
     }
 
-    func targetWentDown(name: String, host: String) {
-        notifier.targetWentDown(name: name, host: host)
+    func targetWentDown(name: String, host: String, targetID: UUID? = nil) {
+        notifier.targetWentDown(name: name, host: host, targetID: targetID)
     }
 
     func targetChecked(_ result: TargetCheckOutcome) {
