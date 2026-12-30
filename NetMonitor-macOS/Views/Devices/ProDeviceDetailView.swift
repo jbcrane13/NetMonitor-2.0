@@ -415,8 +415,8 @@ private extension ProDeviceDetailView {
             // Hidden while editing: Done writes the picker's type over an accepted one.
             if !isEditing, let coordinator, coordinator.isShowingSuggestion(device) {
                 DeviceSuggestionBar(
-                    onAccept: { coordinator.acceptSuggestion(for: device) },
-                    onDismiss: { coordinator.dismissSuggestion(for: device) }
+                    onAccept: { saveError = coordinator.acceptSuggestion(for: device) ? nil : "That couldn't be saved. Try again." },
+                    onDismiss: { saveError = coordinator.dismissSuggestion(for: device) ? nil : "That couldn't be saved. Try again." }
                 )
             }
 
