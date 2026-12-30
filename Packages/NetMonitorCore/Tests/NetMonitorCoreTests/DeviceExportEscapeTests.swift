@@ -42,4 +42,18 @@ struct DeviceExportEscapeTests {
     func leadingSpaces(value: String, cell: String) {
         #expect(DeviceExport.csvEscape(value) == cell)
     }
+
+    /// Swift can join a comma or quote and the scalar beside it into one character; it still ends a cell (#977).
+    /// The first two ran as formulas in LibreOffice Calc.
+    @Test(arguments: [
+        ("A\u{600},=1", "\"A\u{600},=1\""),
+        ("A\u{110BD},=1", "\"A\u{110BD},=1\""),
+        ("A,\u{301}=1", "\"A,\u{301}=1\""),
+        ("A\"\u{301},=1", "\"A\"\"\u{301},=1\""),
+        ("A\"\u{301}B", "\"A\"\"\u{301}B\""),
+        ("A\u{600}\"B", "\"A\u{600}\"\"B\"")
+    ])
+    func joinedSeparators(value: String, cell: String) {
+        #expect(DeviceExport.csvEscape(value) == cell)
+    }
 }

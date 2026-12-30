@@ -58,13 +58,13 @@ public enum DeviceExport {
     /// Leading spaces are looked past, because a spreadsheet can trim them.
     public static func csvEscape(_ value: String) -> String {
         var value = value
-        // Scalars, not characters: CRLF is one character.
+        // Scalars, not characters: CRLF is one character, and so is a comma or quote with a mark joined to it.
         if let first = value.unicodeScalars.first(where: { $0 != " " }),
            ["=", "+", "-", "@", "\t", "\r", "\n", "\u{FF1D}", "\u{FF0B}", "\u{FF0D}", "\u{FF20}"].contains(first) {
             value = "'" + value
         }
-        if value.contains(",") || value.contains("\"") || value.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) {
-            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+        if value.unicodeScalars.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == "\r" }) {
+            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\"", options: .literal))\""
         }
         return value
     }
