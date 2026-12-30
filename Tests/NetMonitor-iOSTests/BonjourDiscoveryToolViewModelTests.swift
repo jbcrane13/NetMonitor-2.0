@@ -7,6 +7,11 @@ import NetMonitorCore
 @MainActor
 struct BonjourDiscoveryToolViewModelTests {
 
+    /// #1063: without `UITEST_FAKE_DEVICES`, the tool uses the real search.
+    @Test func theUITestSearchIsOffByDefault() {
+        #expect(UITestBootstrap.bonjourService == nil)
+    }
+
     @Test func initialState() {
         let vm = BonjourDiscoveryToolViewModel(bonjourService: MockBonjourDiscoveryService())
         #expect(vm.isDiscovering == false)

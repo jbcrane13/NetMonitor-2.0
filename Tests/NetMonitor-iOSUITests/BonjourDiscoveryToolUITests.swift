@@ -39,86 +39,38 @@ final class BonjourDiscoveryToolUITests: IOSUITestCase {
 
     func testStartDiscoveryProducesOutcome() throws {
         navigateToBonjourTool()
-        let runButton = requireExists(app.buttons["bonjour_button_run"], message: "Run button should exist")
-        runButton.tap()
-
-        let services = app.byID("bonjour_section_services")
-        let emptyState = app.byID("bonjour_label_noServices")
-        let discovering = app.staticTexts["Discovering services..."]
-        XCTAssertTrue(
-            waitForEither([services, emptyState, discovering], timeout: 10),
-            "Bonjour should show discovery outcome or discovering state"
-        )
-        // FUNCTIONAL: verify discovery produced a concrete state
-        XCTAssertTrue(
-            services.exists || emptyState.exists || discovering.exists,
-            "Bonjour should show services, no-services state, or discovery indicator after starting"
-        )
+        startBonjourSearch()
+        XCTAssertTrue(app.staticTexts["1 found"].exists, "The tool should count the one service")
+        XCTAssertTrue(app.staticTexts["Printing"].exists, "The printer should be under Printing")
     }
 
     func testStopDiscoveryReturnsToIdleState() throws {
         navigateToBonjourTool()
-        let runButton = requireExists(app.buttons["bonjour_button_run"], message: "Run button should exist")
-        runButton.tap()
-
-        let discovering = app.staticTexts["Discovering services..."]
-        let services = app.byID("bonjour_section_services")
-        let emptyState = app.byID("bonjour_label_noServices")
-        XCTAssertTrue(
-            waitForEither([discovering, services, emptyState], timeout: 10),
-            "Bonjour should enter running state"
-        )
-
-        runButton.tap()
-        // FUNCTIONAL: screen should still be visible and functional after stopping
-        requireExists(app.byID("screen_bonjourTool"), message: "Bonjour screen should remain visible after stopping")
-        XCTAssertTrue(runButton.exists, "Run button should be accessible after stopping")
+        let printer = startBonjourSearch()
+        stopBonjourSearch()
+        XCTAssertTrue(printer.exists, "The printer should stay listed after Stop")
     }
 
     func testClearResultsButtonRemovesServices() throws {
         navigateToBonjourTool()
-        let runButton = requireExists(app.buttons["bonjour_button_run"], message: "Run button should exist")
-        runButton.tap()
-
-        let services = app.byID("bonjour_section_services")
-        let emptyState = app.byID("bonjour_label_noServices")
-        _ = waitForEither([services, emptyState], timeout: 10)
-
-        runButton.tap()
-
-        let clearButton = app.buttons["bonjour_button_clear"]
-        if clearButton.waitForExistence(timeout: 3) {
-            clearButton.tap()
-            XCTAssertTrue(waitForDisappearance(services, timeout: 5), "Services section should disappear after clear")
-            // FUNCTIONAL: after clearing, run button should be available
-            XCTAssertTrue(runButton.exists, "Run button should be accessible after clearing results")
-        }
+        let printer = startBonjourSearch()
+        stopBonjourSearch()
+        requireExists(app.buttons["bonjour_button_clear"], message: "Clear should show once there are results").tap()
+        XCTAssertTrue(waitForDisappearance(printer, timeout: 5), "Clear should remove the printer")
     }
 
     // MARK: - Empty State
 
     func testEmptyStateAfterNoResults() throws {
+        app.terminate()
+        app.launchEnvironment["UITEST_NO_BONJOUR"] = "1"
+        try app.launchWithFixtureDevices()
         navigateToBonjourTool()
-        let runButton = requireExists(app.buttons["bonjour_button_run"], message: "Run button should exist")
-        runButton.tap()
-
-        let services = app.byID("bonjour_section_services")
-        let emptyState = app.byID("bonjour_label_noServices")
-        _ = waitForEither([services, emptyState], timeout: 10)
-
-        runButton.tap()
-
-        // FUNCTIONAL: should show either services or meaningful empty state
-        XCTAssertTrue(
-            waitForEither([services, emptyState], timeout: 5),
-            "Either services or empty state should be visible after stopping discovery"
-        )
-        if emptyState.exists {
-            XCTAssertTrue(
-                !emptyState.staticTexts.hasNoMatches,
-                "Empty state should contain descriptive text"
-            )
-        }
+        requireExists(app.buttons["bonjour_button_run"], message: "The Bonjour tool should have a run button").tap()
+        requireExists(app.staticTexts["Discovering services..."], message: "The search should run")
+        stopBonjourSearch()
+        requireExists(app.staticTexts["No Services Found"], message: "The tool should say it found nothing")
+        XCTAssertFalse(app.staticTexts["uitest-printer"].exists, "No service should be listed")
     }
 
     // MARK: - Filter

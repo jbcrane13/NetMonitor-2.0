@@ -387,17 +387,7 @@ final class FunctionalSmokeTests: IOSUITestCase {
 
     func test15_BonjourDiscoversServices() {
         openTool(card: "tools_card_bonjour", screen: "screen_bonjourTool")
-
-        app.buttons["bonjour_button_run"].tap()
-
-        let gotActivity = waitForEither([
-            ui("bonjour_section_services"),
-            ui("bonjour_label_noServices"),
-            app.staticTexts["Discovering services..."]
-        ], timeout: 15)
-
-        XCTAssertTrue(gotActivity, "Bonjour should show services, empty state, or discovering indicator")
-
+        startBonjourSearch()
         captureScreenshot(named: "15_Bonjour_Services")
         goBackToTools()
     }
