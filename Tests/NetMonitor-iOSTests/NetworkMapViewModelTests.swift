@@ -29,7 +29,8 @@ struct NetworkMapViewModelTests {
             macConnectionService: macConnection,
             networkProfileManager: manager,
             pingService: pingService,
-            userDefaults: defaults
+            userDefaults: defaults,
+            joinClock: .forTests
         )
     }
 

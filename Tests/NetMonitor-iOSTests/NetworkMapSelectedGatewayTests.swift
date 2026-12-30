@@ -52,7 +52,8 @@ struct NetworkMapSelectedGatewayTests {
     private func makeVM() -> NetworkMapViewModel {
         NetworkMapViewModel(
             deviceDiscoveryService: discovery, gatewayService: gateway, bonjourService: MockBonjourDiscoveryService(),
-            macConnectionService: MockMacConnectionService(), networkProfileManager: manager, pingService: pings, userDefaults: defaults
+            macConnectionService: MockMacConnectionService(), networkProfileManager: manager, pingService: pings, userDefaults: defaults,
+            joinClock: .forTests
         )
     }
 

@@ -18,6 +18,13 @@ final class NetworkMapViewModel {
     /// The last ping of another network's gateway (#1071). Nil until it ends.
     private var otherGateway: (ip: String, replied: Bool)?
     private var otherGatewayCheck: Task<Void, Never>?
+    private let joinClock: NetworkJoinClock
+    /// Where the phone was when each gateway was last asked (#1115): an answer counts only there.
+    private var gatewayPlace: JoinToken
+    private var otherGatewayAsked: (ip: String, place: JoinToken)?
+    private var gatewayCheck: Task<Void, Never>?
+    /// The detected gateway is another network's: off the card until the next answer.
+    private var hidesGateway = false
 
     let deviceDiscoveryService: any DeviceDiscoveryServiceProtocol
     let gatewayService: any GatewayServiceProtocol
@@ -47,7 +54,8 @@ final class NetworkMapViewModel {
         networkProfileManager: NetworkProfileManager = NetworkProfileManager(),
         pingService: any PingServiceProtocol = UITestBootstrap.pingService ?? PingService(),
         userDefaults: UserDefaults = .standard,
-        reviewPrompt: ReviewPromptPolicy? = nil
+        reviewPrompt: ReviewPromptPolicy? = nil,
+        joinClock: NetworkJoinClock = .shared
     ) {
         self.deviceDiscoveryService = deviceDiscoveryService
         self.gatewayService = gatewayService
@@ -57,6 +65,8 @@ final class NetworkMapViewModel {
         self.pingService = pingService
         self.userDefaults = userDefaults
         self.reviewPrompt = reviewPrompt
+        self.joinClock = joinClock
+        gatewayPlace = joinClock.token(for: networkProfileManager.localProfile?.id)
 
         refreshAvailableNetworks()
         restoreSelectedNetwork(
@@ -132,7 +142,7 @@ final class NetworkMapViewModel {
             guard let otherGateway, otherGateway.ip == otherGatewayIP else { return ("Gateway: Checking…", .neutral) }
             return otherGateway.replied ? ("Gateway: Reachable", .success) : ("Gateway: No reply", .warning)
         }
-        guard hasCheckedGateway ?? (gateway != nil), !gatewayService.isLoading else { return ("Gateway: Checking…", .neutral) }
+        guard hasCheckedGateway ?? (gateway != nil), !gatewayService.isLoading, !hidesGateway else { return ("Gateway: Checking…", .neutral) }
         guard let gateway else { return ("No gateway found", .warning) }
         let suffix = gateway.isAssumed ? " (guessed)" : ""
         if gateway.latency == nil { return ("Gateway: No reply\(suffix)", .warning) }
@@ -140,13 +150,17 @@ final class NetworkMapViewModel {
     }
 
     var gateway: GatewayInfo? {
-        otherGatewayIP.map { GatewayInfo(ipAddress: $0) } ?? gatewayService.gateway
+        otherGatewayIP.map { GatewayInfo(ipAddress: $0) } ?? ownGateway
+    }
+
+    private var ownGateway: GatewayInfo? {
+        hidesGateway ? nil : gatewayService.gateway
     }
 
     /// The saved gateway of a network the phone isn't on (#1071). Nil when it has the detected gateway's
     /// address, and on the phone's own network, whose saved gateway is only a guess.
     private var otherGatewayIP: String? {
-        guard let network = activeNetwork, !network.isLocal, network.gatewayIP != gatewayService.gateway?.ipAddress else { return nil }
+        guard let network = activeNetwork, !network.isLocal, network.gatewayIP != ownGateway?.ipAddress else { return nil }
         return network.gatewayIP
     }
 
@@ -181,14 +195,7 @@ final class NetworkMapViewModel {
         // Re-detect first: after a move to another network the stored local profile still
         // describes the old one, and scanning it would only find (and keep) its devices.
         refreshAvailableNetworks()
-        checkOtherGateway(again: forceRefresh)
-
-        // Always detect gateway so the summary card shows it; a forced scan re-detects it,
-        // because the gateway changes with the network.
-        if forceRefresh || hasCheckedGateway == false || gatewayService.gateway == nil {
-            await gatewayService.detectGateway()
-            hasCheckedGateway = !Task.isCancelled
-        }
+        await checkGateways(again: forceRefresh)
 
         // Skip device scan if we already have cached results and not forcing refresh
         if !forceRefresh, !discoveredDevices.isEmpty {
@@ -308,11 +315,40 @@ final class NetworkMapViewModel {
         }
     }
 
+    private var place: JoinToken {
+        joinClock.token(for: networkProfileManager.localProfile?.id)
+    }
+
+    /// Checks both gateways: when asked to, without an answer, or when the phone has moved since it (#1115).
+    func checkGateways(again: Bool = false) async {
+        checkOtherGateway(again: again)
+        hidesGateway = hidesGateway || place.networkID != gatewayPlace.networkID
+        // One at a time: the old router's late answer can't replace the new one's. A Scan ends the running check (#1038).
+        while let gatewayCheck {
+            if again { gatewayCheck.cancel() }
+            await gatewayCheck.value
+        }
+        guard again || hasCheckedGateway == false || gatewayService.gateway == nil || gatewayPlace != place else { return }
+        gatewayPlace = place
+        hasCheckedGateway = false
+        let check = Task {
+            await gatewayService.detectGateway()
+            hasCheckedGateway = !Task.isCancelled
+            hidesGateway = place.networkID != gatewayPlace.networkID
+            gatewayCheck = nil
+        }
+        gatewayCheck = check
+        await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+    }
+
     /// Pings the gateway of a network the phone isn't on. In its own task: a silent one takes 4 s, which
     /// the scan shouldn't wait for, and leaving the Map shouldn't turn it into "No reply".
     private func checkOtherGateway(again: Bool) {
-        guard let network = activeNetwork, !network.isLocal, again || otherGateway?.ip != network.gatewayIP else { return }
+        guard let network = activeNetwork, !network.isLocal,
+              again || otherGatewayAsked?.ip != network.gatewayIP || otherGatewayAsked?.place != place
+        else { return }
         otherGateway = nil
+        otherGatewayAsked = (network.gatewayIP, place)
         otherGatewayCheck?.cancel()
         otherGatewayCheck = Task {
             let replied = await isHostReachable(network.gatewayIP)
