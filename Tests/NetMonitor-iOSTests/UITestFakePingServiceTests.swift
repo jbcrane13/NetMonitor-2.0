@@ -38,6 +38,12 @@ struct UITestFakePingServiceTests {
         #expect(replies.first?.isTimeout == false)
     }
 
+    /// A name that only starts like a loopback address could be a host on the internet.
+    @Test func aNameThatStartsWith127StaysOnTheStandIn() async {
+        let replies = await results(UITestFakePingService(), host: "127.example.test", count: 2)
+        #expect(replies.map(\.time) == [73, 73])
+    }
+
     @Test func nothingIsReplacedWithoutTheSwitch() {
         #expect(UITestBootstrap.pingService == nil)
         #expect(GatewayService.uiTestFixture == nil)

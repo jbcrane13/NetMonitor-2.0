@@ -14,7 +14,7 @@ final class UITestFakePingService: PingServiceProtocol {
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
-        guard !host.hasPrefix("127.") else { return await real.ping(host: host, count: count, timeout: timeout) }
+        if host.hasPrefix("127."), ServiceUtilities.isIPv4Address(host) { return await real.ping(host: host, count: count, timeout: timeout) }
         return AsyncStream { continuation in
             for index in 0..<count {
                 continuation.yield(PingResult(
