@@ -14,7 +14,9 @@ final class LiveActivityUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments += ["--uitesting"]
-        app.launch()
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
+        try app.launchWithFixtureDevices()
     }
 
     override func tearDownWithError() throws {

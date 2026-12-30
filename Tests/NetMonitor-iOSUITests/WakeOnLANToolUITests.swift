@@ -105,21 +105,7 @@ final class WakeOnLANToolUITests: IOSUITestCase {
     func testSendWakePacketProducesOutcome() throws {
         navigateToWoLTool()
         clearAndTypeText("AA:BB:CC:DD:EE:FF", into: app.textFields["wol_input_mac"])
-        app.buttons["wol_button_send"].tap()
-
-        let success = app.byID("wol_label_success")
-        let error = app.byID("wol_label_error")
-        let successText = app.staticTexts["Wake packet sent!"]
-        let failText = app.staticTexts["Failed to send"]
-        XCTAssertTrue(
-            waitForEither([success, error, successText, failText], timeout: 10),
-            "Either success or error should appear after sending"
-        )
-        // FUNCTIONAL: verify a definitive outcome was reached
-        XCTAssertTrue(
-            success.exists || error.exists || successText.exists || failText.exists,
-            "Wake on LAN should reach a conclusive success or failure state after sending"
-        )
+        try sendWakePacketToThisMac()
     }
 
     // MARK: - Validation

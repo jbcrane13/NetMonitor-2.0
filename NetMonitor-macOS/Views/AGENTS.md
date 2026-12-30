@@ -81,4 +81,4 @@ The logic, the reads and the toast state are in `ViewModels/DeviceGroupingViewMo
 | Toast; its message, Undo, close | `deviceDetail_toast_undo` (not exposed on macOS 27); `deviceDetail_label_toastMessage`, `deviceDetail_button_undo`, `deviceDetail_button_dismissToast` |
 | Interface row: Not the same device; Bonjour label; Remove | `deviceDetail_button_notSameDevice_<ip>`; `deviceDetail_label_groupedByBonjour_<ip>`; `deviceDetail_button_removeInterface_<ip>` |
 
-User flows: `scripts/ax/594-device-group.sh` and `scripts/ax/594-pr2-grouping.sh`, run under `lockf -t 3600 /tmp/nm-mini1-ax.lock`.
+User flows: `594-device-group.sh` and `594-pr2-grouping.sh` in `scripts/ax/`, run on mini-pro-2 with `scripts/ax/run.sh`.

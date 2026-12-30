@@ -13,13 +13,15 @@ final class NotificationTextUITests: XCTestCase {
 
     /// Launches the demo, allows notifications, goes to the Home Screen and returns the
     /// alert whose text contains `expected`.
-    private func deliverMissingDeviceAlert(modelAvailable: Bool, expected: String) -> XCUIElement {
+    private func deliverMissingDeviceAlert(modelAvailable: Bool, expected: String) throws -> XCUIElement {
         let app = XCUIApplication()
         app.launchArguments += ["--uitesting", "--uitesting-reset", "--uitesting-notification-demo"]
         if !modelAvailable {
             app.launchArguments.append("--uitesting-model-unavailable")
         }
-        app.launch()
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
+        try app.launchWithFixtureDevices()
 
         // The app asks for permission once its first screen is up, which can take several
         // seconds; the prompt appears on the first run after a fresh install only.
@@ -46,8 +48,8 @@ final class NotificationTextUITests: XCTestCase {
         add(attachment)
     }
 
-    func testMissingDeviceAlertShowsModelTextMarkedAsWrittenOnDevice() {
-        let banner = deliverMissingDeviceAlert(modelAvailable: true, expected: "dropped off your network")
+    func testMissingDeviceAlertShowsModelTextMarkedAsWrittenOnDevice() throws {
+        let banner = try deliverMissingDeviceAlert(modelAvailable: true, expected: "dropped off your network")
         attachScreenshot("notification-model-text")
         let label = banner.label
         XCTAssertTrue(label.contains("Target Down"), "Title stays the app's text: \(label)")
@@ -55,8 +57,8 @@ final class NotificationTextUITests: XCTestCase {
         XCTAssertTrue(label.contains("dropped off your network and is not answering"), "Body is the model's text: \(label)")
     }
 
-    func testMissingDeviceAlertKeepsTodaysTextWhenTheModelIsUnavailable() {
-        let banner = deliverMissingDeviceAlert(modelAvailable: false, expected: "is not responding")
+    func testMissingDeviceAlertKeepsTodaysTextWhenTheModelIsUnavailable() throws {
+        let banner = try deliverMissingDeviceAlert(modelAvailable: false, expected: "is not responding")
         attachScreenshot("notification-fixed-text")
         let label = banner.label
         XCTAssertTrue(label.contains("Target Down"), "Title: \(label)")

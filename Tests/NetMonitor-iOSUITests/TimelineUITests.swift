@@ -244,10 +244,10 @@ final class TimelineUITests: IOSUITestCase {
 
     /// Seeded events today and ten days ago (`--seed-test-events`): "Today" hides the old one,
     /// "All" shows both.
-    func testRangePickerTodayHidesOlderEventsAndAllShowsThem() {
+    func testRangePickerTodayHidesOlderEventsAndAllShowsThem() throws {
         app.terminate()
         app.launchArguments = ["--uitesting", "--uitesting-reset", "--seed-test-events"]
-        app.launch()
+        try app.launchWithFixtureDevices()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should relaunch to foreground")
         openTimeline()
 
@@ -269,10 +269,10 @@ final class TimelineUITests: IOSUITestCase {
 
     /// Clear All deletes the whole log, so it asks first; Cancel keeps everything, including
     /// events outside the selected range.
-    func testClearAllAsksFirstAndCancelKeepsEveryEvent() {
+    func testClearAllAsksFirstAndCancelKeepsEveryEvent() throws {
         app.terminate()
         app.launchArguments = ["--uitesting", "--uitesting-reset", "--seed-test-events"]
-        app.launch()
+        try app.launchWithFixtureDevices()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "App should relaunch to foreground")
         openTimeline()
 

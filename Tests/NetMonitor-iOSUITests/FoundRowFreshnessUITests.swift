@@ -96,17 +96,7 @@ class MapLatencyUITestCase: PresenceUITestCase {
         ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1", "UITEST_FAKE_ISP": "1"]
     }
 
-    // Select UITestBootstrap.networkProfileID so the Map scopes itself to the fixture devices.
-    override var additionalLaunchArguments: [String] {
-        let id = "00000491-0000-4000-8000-0000000000A4"
-        let profiles = """
-        [{"id":"\(id)","interfaceName":"manual-192.168.1.1","ipAddress":"192.168.1.1","connectionType":"wifi",
-        "network":{"networkAddress":3232235776,"broadcastAddress":3232236031,"interfaceAddress":3232235777,"netmask":4294967040},
-        "name":"UI Test Network","gatewayIP":"192.168.1.1","subnet":"192.168.1.0/24","isLocal":false,"discoveryMethod":"manual"}]
-        """
-        let hex = profiles.utf8.map { String(format: "%02x", $0) }.joined()
-        return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
-    }
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
 
     func checkMapLatencies(areVisible: Bool) {
         requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()

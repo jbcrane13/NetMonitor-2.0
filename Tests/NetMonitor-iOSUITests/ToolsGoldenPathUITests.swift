@@ -187,30 +187,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
 
     func testBonjourGoldenPath() {
         openTool(card: "tools_card_bonjour", screen: "screen_bonjourTool")
-
-        let runButton = requireExists(
-            app.buttons["bonjour_button_run"],
-            message: "Bonjour: run button should exist"
-        )
-        runButton.tap()
-
-        XCTAssertTrue(
-            waitForEither([
-                app.staticTexts["Discovering services..."],
-                ui("bonjour_section_services"),
-                ui("bonjour_label_noServices")
-            ], timeout: 12),
-            "Bonjour: should enter discovering state or show services/empty state"
-        )
-
-        // FUNCTIONAL: verify discovery produced a concrete outcome
-        let hasServices = ui("bonjour_section_services").exists
-        let hasNoServices = ui("bonjour_label_noServices").exists
-        let isDiscovering = app.staticTexts["Discovering services..."].exists
-        XCTAssertTrue(
-            hasServices || hasNoServices || isDiscovering,
-            "Bonjour: should show discovered services, empty state, or discovery indicator"
-        )
+        startBonjourSearch()
     }
 
     // MARK: - 7. Speed Test
@@ -285,7 +262,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
 
     // MARK: - 9. Wake on LAN
 
-    func testWakeOnLANGoldenPath() {
+    func testWakeOnLANGoldenPath() throws {
         openTool(card: "tools_card_wake_on_lan", screen: "screen_wolTool")
 
         let sendButton = requireExists(
@@ -302,24 +279,7 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
             message: "Wake on LAN: valid MAC indicator should appear"
         )
 
-        sendButton.tap()
-        XCTAssertTrue(
-            waitForEither([
-                app.buttons["Sending..."],
-                app.staticTexts["Wake packet sent!"],
-                app.staticTexts["Failed to send"]
-            ], timeout: 8),
-            "Wake on LAN: should show sending state or final result"
-        )
-
-        // FUNCTIONAL: verify WoL reached a definitive outcome
-        let sent = app.staticTexts["Wake packet sent!"].exists
-        let failed = app.staticTexts["Failed to send"].exists
-        let sending = app.buttons["Sending..."].exists
-        XCTAssertTrue(
-            sent || failed || sending,
-            "Wake on LAN: should reach a success, failure, or sending state after execution"
-        )
+        try sendWakePacketToThisMac()
     }
 
     // MARK: - 10. Subnet Calculator

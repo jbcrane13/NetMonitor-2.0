@@ -8,7 +8,7 @@
 # Everything is fixture data in a throwaway store and defaults suite: no real network, no saved
 # preferences. Never touches an installed /Applications copy: it drives only the process it started.
 # The question is reached from the dashboard's device panel banner, as a user finds it.
-# Usage: scripts/ax/628-mac-identity.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 628-mac-identity.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

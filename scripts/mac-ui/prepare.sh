@@ -80,12 +80,14 @@ p.write_text(s)
 PY
 xcodegen generate --quiet
 pbx=NetMonitor-2.0.xcodeproj/project.pbxproj
-[[ "$(grep -c 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor.xcuitest;' "$pbx")" == 2 ]]
+[[ "$(grep -c 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor.xcuitest;' "$pbx")" == 2 ]] ||
+    { echo 'REFUSED: expected two isolated app bundle IDs in the generated project' >&2; exit 76; }
 if grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.netmonitor.NetMonitor;' "$pbx" ||
     grep -q keychain-access-groups NetMonitor-macOS/Resources/NetMonitor-macOS.entitlements; then
     echo 'REFUSED: the project still has the real bundle ID or the Keychain group'; exit 76
 fi
-[[ -f NetMonitor-2.0.xcodeproj/xcshareddata/xcschemes/NetMonitor-macOS.xcscheme ]]
+[[ -f NetMonitor-2.0.xcodeproj/xcshareddata/xcschemes/NetMonitor-macOS.xcscheme ]] ||
+    { echo 'REFUSED: generated project is missing the NetMonitor-macOS scheme' >&2; exit 76; }
 echo "$full" > SOURCE_SHA
 ssh -o BatchMode=yes "$host" "set -e
     parent=\$HOME/Builds/NetMonitor

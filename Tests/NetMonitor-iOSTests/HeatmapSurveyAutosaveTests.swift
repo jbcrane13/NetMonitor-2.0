@@ -455,6 +455,51 @@ struct HeatmapSurveyAutosaveTests {
     }
 }
 
+// MARK: - Opening a survey without measurements (#1028)
+
+@Suite("Opening a heatmap survey without measurements (#1028)")
+@MainActor
+struct HeatmapOpenUnmeasuredSurveyTests {
+    /// The first survey's map is neither on screen nor in an exported picture.
+    @Test func theOtherSurveysMapIsGone() async throws {
+        let files = throwawayHeatmapFiles()
+        let folder = throwawayHeatmapFolder()
+        let measured = folder.appendingPathComponent("Measured.netmonsurvey")
+        let unmeasured = folder.appendingPathComponent("Unmeasured.netmonsurvey")
+        try files.save(project: project(rssi: [-40, -60, -80]), to: measured)
+        try files.save(project: project(rssi: []), to: unmeasured)
+        let neverHadAMap = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
+        try neverHadAMap.loadProject(from: unmeasured)
+        let planOnly = try #require(neverHadAMap.exportImage(canvasSize: size)?.pngData())
+
+        let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
+        try vm.loadProject(from: measured)
+        await vm.renderTask?.value
+        try #require(vm.heatmapImage != nil, "the first survey's map is shown")
+        try vm.loadProject(from: unmeasured)
+
+        #expect(vm.heatmapImage == nil)
+        #expect(!vm.isHeatmapGenerated)
+        #expect(vm.exportImage(canvasSize: size)?.pngData() == planOnly)
+    }
+
+    private let size = CGSize(width: 100, height: 100)
+
+    private func project(rssi: [Int]) throws -> SurveyProject {
+        let plan = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        return try SurveyProject(
+            name: "Example",
+            floorPlan: FloorPlan(
+                imageData: #require(plan.pngData()), widthMeters: 10, heightMeters: 10, pixelWidth: 100, pixelHeight: 100
+            ),
+            measurementPoints: rssi.enumerated().map { MeasurementPoint(floorPlanX: 0.2 + Double($0) / 4, floorPlanY: 0.5, rssi: $1) }
+        )
+    }
+}
+
 // MARK: - Renders that end late (#999)
 
 @Suite("Heatmap renders that end late (#999)")
@@ -485,6 +530,28 @@ struct HeatmapLateRenderTests {
 
         #expect(vm.heatmapImage == nil)
         #expect(!vm.isHeatmapGenerated)
+    }
+
+    /// `left` points stay on the survey.
+    @Test(arguments: [0, 3]) func aPointUndoneDuringTheFirstDrawIsNotInTheMap(left: Int) async throws {
+        let vm = surveyed(first: left, second: 0)
+        let taken = MeasurementPoint(floorPlanX: 0.9, floorPlanY: 0.9, rssi: -85, bssid: Self.first)
+        vm.state.recordMeasurement(taken)
+        let withThePoint = try #require(rendered(vm, from: Self.first))
+        vm.updateHeatmap()
+        let firstDraw = try #require(vm.renderTask)
+
+        vm.undo()
+        // No `await` since the draw began, so it hasn't landed.
+        let lastDraw = try #require(vm.renderTask)
+        await firstDraw.value
+        await lastDraw.value
+
+        #expect(vm.measurementPoints.count == left)
+        let withoutIt = left == 0 ? nil : rendered(vm, from: Self.first)
+        #expect(withoutIt != withThePoint)
+        #expect(picture(vm.heatmapImage) == withoutIt)
+        #expect(vm.isHeatmapGenerated == (left > 0))
     }
 
     /// The order isn't forced: the first survey is big enough that its render ends last.

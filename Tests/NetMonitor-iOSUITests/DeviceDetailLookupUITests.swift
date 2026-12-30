@@ -98,3 +98,27 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         add(attachment)
     }
 }
+
+/// #1058: under the UI-test fixture, a device's page gets its looked-up name from the test, not from
+/// the DNS server of the network the test host is on.
+@MainActor
+final class DeviceDetailFixtureNameUITests: IOSUITestCase {
+    private let resolvedName = "uitest-resolved.example"
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_RESOLVED_NAME": resolvedName]
+    }
+
+    func testADevicesPageShowsTheFixturesLookedUpName() {
+        let card = app.byID("dashboard_card_localDevices")
+        scrollToElement(card)
+        requireExists(card, timeout: 10, message: "The local devices card should exist").tap()
+        requireExists(app.byID("deviceList_row_device_192_168_1_12"), timeout: 8, message: "The list should show 192.168.1.12").tap()
+        requireExists(app.byID("screen_deviceDetail"), timeout: 8, message: "The device's page should open")
+
+        let resolved = app.staticTexts.matching(identifier: "deviceDetail_row_resolvedHostname")
+            .matching(NSPredicate(format: "label == %@", resolvedName)).firstMatch
+        requireExists(resolved, timeout: 8, message: "The page should show the fixture's looked-up name")
+        captureScreenshot(named: "1058-fixture-name")
+    }
+}

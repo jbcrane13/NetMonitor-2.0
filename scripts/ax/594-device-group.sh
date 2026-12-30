@@ -17,8 +17,8 @@
 # presses Done: the removed primary's name draft must not be saved onto the new primary.
 # Screenshots are the app window cropped to the elements: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# On macOS 27 two Debug apps break AX for both: run under the AX lock, e.g.
-#   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/594-device-group.sh <Debug NetMonitor-macOS.app> <out-dir>
+# On macOS 27 two Debug apps break AX for both; run.sh lets only one flow run at a time.
+# Usage: scripts/ax/run.sh 594-device-group.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

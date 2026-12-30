@@ -12,6 +12,7 @@
 # the release file named in the log. Once the supervisor exits, clear each remaining marker under the lock:
 #   lockf -k /tmp/nm-node-test.lock rmdir <marker-path>
 # Exit codes 64 and 73-79 mean BLOCKED. Exit 76 includes a failed build isolation check.
+# Leave errexit off because this runner handles exit codes and cleanup explicitly.
 set -uo pipefail
 root="$(cd "$(dirname "$0")" && pwd -P)"; cd "$root" || exit 1
 unset NM_MAC_HOSTED_UNIT NETMONITOR_LIVE_TESTS TEST_RUNNER_NETMONITOR_LIVE_TESTS NETMONITOR_LIVE_SCAN TEST_RUNNER_NETMONITOR_LIVE_SCAN
@@ -157,12 +158,14 @@ verified_capture_toolchain() {
         [[ "$xcodebuild_path" == /* ]] || xcodebuild_path="$root/$xcodebuild_path"
         if locked_child timeout -k 15 15 "$xcodebuild_path" -version > "$output" &&
             capture_toolchain="$(cat "$output")"; then
+            # Before adding an entry, verify XCUIAutomation still names both capture switches
+            # and confirm the first UI result bundle has no automatic screenshots or recordings.
             case "$capture_toolchain" in
                 $'Xcode 27.3\nBuild version 27C47') return 0 ;;
             esac
         fi
     fi
-    printf 'BLOCKED: NOT RUN: unverified Xcode for capture-disabled testing (%s)\n' \
+    printf 'BLOCKED: NOT RUN: unverified Xcode for capture-disabled testing (%s). See the verified_capture_toolchain allowlist in run.sh.\n' \
         "${capture_toolchain//$'\n'/, }"
     return 64
 }
@@ -282,9 +285,9 @@ verify_test_group_stopped() {
         return 76
     fi
 }
-# The 20-second quiet window gets the existing five-second settle allowance.
+# An app that shows up late is closed and starts the 20 seconds again. The lock stays held only if that goes on for 90.
 wait_for_quiet() {
-    local required=$1 group=$2 quiet_until=$SECONDS deadline=$((SECONDS + 25)) scan_rc
+    local required=$1 group=$2 quiet_until=$SECONDS deadline=$((SECONDS + 90)) scan_rc
     if ((required)); then quiet_until=$((SECONDS + 20)); fi
     while ((SECONDS <= deadline)); do
         verify_test_group_stopped "$group" || return $?
@@ -523,6 +526,10 @@ os.execv("/bin/bash", ["bash", sys.argv[1], "__supervise", *sys.argv[2:]])
     return "$status"
 }
 create_artifacts() {
+    if ! read -r source_sha < source/SOURCE_SHA || [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo 'REFUSED: missing or invalid source/SOURCE_SHA' >&2
+        return 1
+    fi
     mkdir -p "$root/runs" || return 1
     artifacts="$(mktemp -d "$root/runs/$(date -u +%Y%m%dT%H%M%SZ)-$$.XXXXXX")" || return 1
     mkdir "$artifacts/logs" "$artifacts/results" || return 1
@@ -592,7 +599,7 @@ build)
     supervised_run build > "$artifacts/build.log" 2>&1 || rc=$?
     tail -6 "$artifacts/build.log"
     ((rc == 0)) || exit "$rc"
-    echo "BUILD OK $(cat source/SOURCE_SHA)" ;;
+    echo "BUILD OK $source_sha" ;;
 test)
     shift
     [[ $# -gt 0 ]] || { echo 'Usage: run.sh test <Class/testMethod> ...' >&2; exit 64; }
@@ -633,7 +640,7 @@ test)
             if LC_ALL=C grep -aqE "Screenshot '.+' skipped:" "$artifacts/logs/$f.log"; then
                 evidence='EVIDENCE INCOMPLETE'
             fi
-            printf '%s\ttry %s\texit %s\t%s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" "$evidence" |
+            printf '%s\ttry %s\texit %s\t%s\t%s\t%s\t%s\n' "$n" "$try" "$rc" "$verdict" "$(date +%H:%M:%S)" "$evidence" "$source_sha" |
                 record_result || exit 1
             [[ $rc == 78 && $try == 1 ]] || break
         done
@@ -661,7 +668,7 @@ unit)
         ran=FAILED
         if ((rc == 0)); then ran=PASSED; fi
         verdict="$(guard_verdict "$rc")" || verdict="$ran"
-        printf 'Unit suite\ttry %s\texit %s\t%s\t%s\n' "$try" "$rc" "$verdict" "$artifacts/logs/$f.log" | record_result || exit 1
+        printf 'Unit suite\ttry %s\texit %s\t%s\t%s\t%s\n' "$try" "$rc" "$verdict" "$artifacts/logs/$f.log" "$source_sha" | record_result || exit 1
         [[ $rc == 78 && $try == 1 ]] || exit "$rc"
     done ;;
 *) echo 'Usage: run.sh build | test <Class/testMethod> ... | unit' >&2; exit 64 ;;

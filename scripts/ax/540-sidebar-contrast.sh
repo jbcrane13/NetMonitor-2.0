@@ -6,9 +6,9 @@
 # Also captures one dark-mode window, and the selected row with the window unfocused. Then, with
 # --uitest-increase-contrast standing in for Increase Contrast, it fails unless the selected row's
 # outline is 3:1 against both the row's fill and the sidebar (the fill itself is about 1.09:1).
-#   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/540-sidebar-contrast.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 540-sidebar-contrast.sh <isolated test build .app> <out-dir>
 # Launch arguments set the preferences for that process only; no defaults key is written.
-set -uo pipefail
+set -euo pipefail
 APP=$1
 OUT=$2
 mkdir -p "$OUT"
@@ -17,6 +17,7 @@ AX=$OUT/axdrive
 swiftc -O "${0:A:h}/axdrive.swift" -o "$AX" 2>/dev/null
 swiftc -O "${0:A:h}/sidebar-contrast.swift" -o "$OUT/sidebar-contrast" 2>/dev/null
 failed=0
+trap 'kill ${PID:-} 2>/dev/null || true' EXIT
 
 launch() { # <theme> <accent hex> [extra argument]
   "$APP/Contents/MacOS/NetMonitor-macOS" --uitesting --in-memory-store --reset-history-files --seed-test-device \
@@ -28,7 +29,7 @@ launch() { # <theme> <accent hex> [extra argument]
   "$AX" resize 1300 800 > /dev/null
   sleep 2
 }
-quit() { [[ $("$AX" quit) == quit ]] || kill $PID 2>/dev/null; wait $PID 2>/dev/null; sleep 2 }
+quit() { [[ $("$AX" quit) == quit ]] || kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; sleep 2 }
 
 # <label> <row id> <window png>   (fails when the marker or icon is below 3:1; an unselected row has no
 # marker, so only its icon counts)
@@ -42,23 +43,23 @@ check() {
 
 for hex in '#06B6D4' '#3B82F6' '#8B5CF6' '#EC4899' '#22C55E' '#F97316'; do
   launch light $hex
-  "$AX" capture "$OUT/540-light-${hex#\#}.png" > /dev/null
+  "$AX" capture "$OUT/540-light-${hex#\#}.png"
   check "light $hex selected (Devices)" sidebar_nav_devices "$OUT/540-light-${hex#\#}.png"
   check "light $hex unselected (Tools)" sidebar_nav_tools "$OUT/540-light-${hex#\#}.png"
   if [[ $hex == '#06B6D4' ]]; then
-    osascript -e 'tell application "Finder" to activate' > /dev/null 2>&1
+    osascript -e 'tell application "Finder" to activate' > /dev/null 2>&1 || true
     sleep 1
-    AX_NOACTIVATE=1 "$AX" capture "$OUT/540-light-06B6D4-unfocused.png" > /dev/null
+    AX_NOACTIVATE=1 "$AX" capture "$OUT/540-light-06B6D4-unfocused.png"
     check "light $hex selected, window unfocused" sidebar_nav_devices "$OUT/540-light-06B6D4-unfocused.png"
   fi
   quit
 done
 launch dark '#06B6D4'
-"$AX" capture "$OUT/540-dark-window.png" > /dev/null
+"$AX" capture "$OUT/540-dark-window.png"
 quit
 
 launch light '#3B82F6' --uitest-increase-contrast
-"$AX" capture "$OUT/540-light-increase-contrast.png" > /dev/null
+"$AX" capture "$OUT/540-light-increase-contrast.png"
 check "increase contrast, selected (Devices)" sidebar_nav_devices "$OUT/540-light-increase-contrast.png"
 base=$("$OUT/sidebar-contrast" "$OUT/540-light-increase-contrast.png" $("$AX" frame sidebar_nav_tools) 1300)
 base=${${base#fill=}%% *}

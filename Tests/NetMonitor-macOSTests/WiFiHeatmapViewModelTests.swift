@@ -437,6 +437,10 @@ struct HeatmapLateRenderTests {
         case filterWithoutMeasurements, startSurvey, clear
     }
 
+    enum Removal: CaseIterable {
+        case undo, delete
+    }
+
     /// The render can only land once the test gives up the main actor, so it always ends after the map is emptied.
     @Test(arguments: Emptying.allCases)
     func aRunningRenderCantBringBackAnEmptiedMap(emptying: Emptying) async throws {
@@ -458,6 +462,31 @@ struct HeatmapLateRenderTests {
 
         #expect(vm.heatmapCGImage == nil)
         #expect(!vm.isHeatmapGenerated)
+    }
+
+    /// `left` points stay on the survey.
+    @Test(arguments: Removal.allCases, [0, 3]) func aPointTakenAwayDuringTheFirstDrawIsNotInTheMap(removal: Removal, left: Int) async throws {
+        let vm = surveyed(first: left, second: 0)
+        let taken = MeasurementPoint(floorPlanX: 0.9, floorPlanY: 0.9, rssi: -85, bssid: Self.first)
+        vm.state.recordMeasurement(taken)
+        let withThePoint = try #require(rendered(vm, from: Self.first))
+        vm.generateHeatmap()
+        let firstDraw = try #require(vm.renderTask)
+
+        switch removal {
+        case .undo: vm.undo()
+        case .delete: vm.deletePoint(id: taken.id)
+        }
+        // No `await` since the draw began, so it hasn't landed.
+        let lastDraw = try #require(vm.renderTask)
+        await firstDraw.value
+        await lastDraw.value
+
+        #expect(vm.measurementPoints.count == left)
+        let withoutIt = left == 0 ? nil : rendered(vm, from: Self.first)
+        #expect(withoutIt != withThePoint)
+        #expect(picture(vm.heatmapCGImage) == withoutIt)
+        #expect(vm.isHeatmapGenerated == (left > 0))
     }
 
     /// The order isn't forced: the first survey is big enough that its render ends last.

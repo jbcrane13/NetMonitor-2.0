@@ -6,7 +6,7 @@
 #                and the generated marker; the card alone is also captured;
 #   unavailable: once the scan's events are recorded, no card.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/s6-change-brief.sh <Debug NetMonitor-macOS.app> <out-dir> answer|unavailable
+# Usage: scripts/ax/run.sh s6-change-brief.sh <isolated test build .app> <out-dir> answer|unavailable
 set -euo pipefail
 APP=$1
 OUT=$2
