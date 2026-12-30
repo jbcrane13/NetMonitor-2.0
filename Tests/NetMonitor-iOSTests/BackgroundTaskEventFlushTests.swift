@@ -78,11 +78,15 @@ struct BackgroundTaskEventFlushTests {
     }
 
     @Test func theRefreshTaskSavesEventsBeforeItCompletesOnExpiry() async {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: AppSettings.Keys.backgroundRefreshEnabled, to: original) }
         let steps = await expire { service, task in await service.handleRefreshTask(task) }
         #expect(savedThenCompleted(steps), "\(steps)")
     }
 
     @Test func theSyncTaskSavesEventsBeforeItCompletesOnExpiry() async {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: AppSettings.Keys.backgroundRefreshEnabled, to: original) }
         let steps = await expire { service, task in await service.handleSyncTask(task) }
         #expect(savedThenCompleted(steps), "\(steps)")
     }
@@ -124,11 +128,24 @@ struct BackgroundTaskExpiryBeforeGatewayTests {
 
     @Test("A refresh task expired before gateway detection completes without detecting the gateway")
     func refreshTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: AppSettings.Keys.backgroundRefreshEnabled, to: original) }
         await expectNoGatewayDetection { service, task in await service.handleRefreshTask(task) }
     }
 
     @Test("A sync task expired before gateway detection completes without detecting the gateway")
     func syncTaskExpiredBeforeGatewayDetectionStopsThere() async {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: AppSettings.Keys.backgroundRefreshEnabled, to: original) }
         await expectNoGatewayDetection { service, task in await service.handleSyncTask(task) }
     }
+}
+
+/// Sets Settings › Monitoring › Background Refresh, which the unit-test host turns off at launch,
+/// and returns what to restore.
+@MainActor
+func switchBackgroundRefresh(on: Bool) -> Any? {
+    let original = UserDefaults.standard.object(forKey: AppSettings.Keys.backgroundRefreshEnabled)
+    UserDefaults.standard.set(on, forKey: AppSettings.Keys.backgroundRefreshEnabled)
+    return original
 }

@@ -91,6 +91,127 @@ struct BackgroundTaskServiceTests {
     }
 }
 
+// MARK: - The Background Refresh switch (#1101)
+
+@Suite("Background Refresh switch (#1101)", .serialized)
+@MainActor
+struct BackgroundRefreshSwitchTests {
+    private let refresh = BackgroundTaskService.refreshTaskIdentifier
+    private let sync = BackgroundTaskService.syncTaskIdentifier
+    private let key = AppSettings.Keys.backgroundRefreshEnabled
+
+    private func registered() -> (ScheduledRequestRecorder, BackgroundTaskService) {
+        let recorder = ScheduledRequestRecorder()
+        let service = recorder.makeService()
+        service.registerTasks()
+        return (recorder, service)
+    }
+
+    @Test func switchedOffTheSyncTaskIsCancelledNotScheduled() {
+        let original = switchBackgroundRefresh(on: false)
+        defer { restoreDefault(.standard, key: key, to: original) }
+        let (recorder, service) = registered()
+
+        service.scheduleSyncTask()
+
+        #expect(recorder.submitted.isEmpty)
+        #expect(recorder.cancelled == [sync])
+    }
+
+    @Test func switchedOnTheSyncTaskIsScheduled() {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: key, to: original) }
+        let (recorder, service) = registered()
+
+        service.scheduleSyncTask()
+
+        #expect(recorder.submitted.map(\.identifier) == [sync])
+        #expect(recorder.submitted.first is BGProcessingTaskRequest)
+        #expect(recorder.cancelled.isEmpty)
+    }
+
+    /// Runs `handle` with the switch off. The task expires if the handler sets an expiration
+    /// handler, so code that goes on stops before it reaches the network.
+    private func expectNoWork(
+        _ handle: @MainActor (BackgroundTaskService, BackgroundTaskEventFlushTests.ExpiringTask) async -> Void
+    ) async {
+        let original = switchBackgroundRefresh(on: false)
+        defer { restoreDefault(.standard, key: key, to: original) }
+        let steps = BackgroundTaskEventFlushTests.Steps()
+        var submitted: [String] = []
+        var gatewayServicesMade = 0
+        let service = BackgroundTaskService(
+            registerTask: { _, _, _ in true }, submitTask: { submitted.append($0.identifier) }, cancelTask: { _ in },
+            flushEvents: { steps.append("flush") },
+            makeGatewayService: {
+                gatewayServicesMade += 1
+                return MockGatewayService()
+            }
+        )
+        service.registerTasks()
+
+        await handle(service, BackgroundTaskEventFlushTests.ExpiringTask(steps: steps))
+
+        #expect(submitted.isEmpty, "\(submitted)")
+        #expect(gatewayServicesMade == 0)
+        #expect(steps.all == ["flush", "complete(true)"], "\(steps.all)")
+    }
+
+    @Test func switchedOffARefreshTaskEndsWithoutWorking() async {
+        await expectNoWork { service, task in await service.handleRefreshTask(task) }
+    }
+
+    @Test func switchedOffASyncTaskEndsWithoutWorking() async {
+        await expectNoWork { service, task in await service.handleSyncTask(task) }
+    }
+
+    @Test func turningTheSwitchOffCancelsBothTasksAndOnSchedulesThem() {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: key, to: original) }
+        let (recorder, service) = registered()
+        let viewModel = SettingsViewModel(backgroundTasks: service)
+
+        viewModel.backgroundRefreshEnabled = false
+
+        #expect(Set(recorder.cancelled) == [refresh, sync], "\(recorder.cancelled)")
+        #expect(recorder.submitted.isEmpty)
+
+        viewModel.backgroundRefreshEnabled = true
+
+        #expect(Set(recorder.submitted.map(\.identifier)) == [refresh, sync])
+        #expect(recorder.submitted.count == 2)
+    }
+
+    @Test func openingSettingsSchedulesAndCancelsNothing() {
+        let original = switchBackgroundRefresh(on: true)
+        defer { restoreDefault(.standard, key: key, to: original) }
+        let (recorder, service) = registered()
+
+        _ = SettingsViewModel(backgroundTasks: service)
+
+        #expect(recorder.submitted.isEmpty)
+        #expect(recorder.cancelled.isEmpty)
+    }
+
+    @Test func scheduledNetworkScansKeepTheirOwnSwitch() {
+        let original = switchBackgroundRefresh(on: true)
+        let originalScan = UserDefaults.standard.object(forKey: "scheduledScan_enabled")
+        defer {
+            restoreDefault(.standard, key: key, to: original)
+            restoreDefault(.standard, key: "scheduledScan_enabled", to: originalScan)
+        }
+        UserDefaults.standard.set(true, forKey: "scheduledScan_enabled")
+        let (recorder, service) = registered()
+
+        SettingsViewModel(backgroundTasks: service).backgroundRefreshEnabled = false
+        service.scheduleNetworkScanTask()
+
+        let scan = BackgroundTaskService.scheduledNetworkScanTaskIdentifier
+        #expect(!recorder.cancelled.contains(scan))
+        #expect(recorder.submitted.map(\.identifier) == [scan])
+    }
+}
+
 // MARK: - Model-worded scan alerts (#453)
 
 @MainActor
