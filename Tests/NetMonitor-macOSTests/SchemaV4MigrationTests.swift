@@ -111,6 +111,55 @@ struct SchemaV4MigrationTests {
         #expect(Set(listsAfter) == listsBefore)
     }
 
+    @Test("V2 migration preserves each device's port and service lists in order")
+    func generatedV2StoreKeepsDeviceLists() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "netmonitor-v2-lists-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "default.store")
+
+        let samples: [(ports: [Int]?, services: [String]?)] = [
+            ([443, 22, 80], ["_smb._tcp", "_http._tcp", "_ssh._tcp"]),
+            ([631, 53, 139], ["_ipp._tcp", "_airplay._tcp", "_raop._tcp"]),
+            ([], []),
+            (nil, nil)
+        ]
+        let expectedLists = try samples.enumerated().map { index, sample in
+            let id = try #require(UUID(uuidString: "00000000-0000-4000-8000-00000000010\(index)"))
+            return SavedLists(id: id, ports: sample.ports, services: sample.services)
+        }
+        do {
+            let schema = Schema(versionedSchema: SchemaV2.self)
+            let container = try ModelContainer(
+                for: schema, migrationPlan: OnlyV2Plan.self,
+                configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)]
+            )
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            for (index, expected) in expectedLists.enumerated() {
+                let mac = String(format: "02:00:00:00:00:%02X", index)
+                let device = SchemaV2.LocalDevice(id: expected.id, ipAddress: "192.0.2.\(10 + index)", macAddress: mac)
+                device.openPorts = expected.ports
+                device.discoveredServices = expected.services
+                context.insert(device)
+            }
+            try context.save()
+        }
+
+        do {
+            let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+            try #require(!outcome.isDegraded, "V2 migration fell back: \(outcome.recovery?.diagnosticText ?? "")")
+            let rows = try ModelContext(outcome.store).fetch(FetchDescriptor<LocalDevice>())
+            #expect(rows.count == expectedLists.count)
+            for expected in expectedLists {
+                let device = try #require(rows.first { $0.id == expected.id }, "Missing migrated device \(expected.id)")
+                #expect(device.openPorts == expected.ports, "Port list for device \(expected.id)")
+                #expect(device.discoveredServices == expected.services, "Service list for device \(expected.id)")
+            }
+        }
+    }
+
     /// Every device's saved lists in a fixture, read on a separate copy by the models that wrote it.
     private func shippedLists(_ name: String) throws -> Set<SavedLists> {
         let (directory, url) = try copyFixture(name)
