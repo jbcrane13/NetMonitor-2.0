@@ -25,19 +25,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install required tools
-        run: |
-          brew install xcodegen swiftlint
-          scripts/ci/install-swiftformat.sh
+      - name: Install SwiftLint and XcodeGen
+        id: brew-tools
+        run: brew install xcodegen swiftlint
+
+      - name: Install SwiftFormat (pinned)
+        id: swiftformat-tool
+        if: ${{ !cancelled() }}
+        run: scripts/ci/install-swiftformat.sh
 
       # Every check below runs even after an earlier one failed, so one run reports them all.
+      # SwiftLint and SwiftFormat run only with the copy this job installed: after a failed
+      # install the runner's own copy would report against another version.
       # `xcodegen generate` comes after the lint checks, which read the tree as checked out.
       - name: SwiftLint
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.brew-tools.outcome == 'success' }}
         run: swiftlint lint --strict --baseline .swiftlint_baseline.json --reporter github-actions-logging
 
       - name: SwiftFormat
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.swiftformat-tool.outcome == 'success' }}
         run: swiftformat --lint . 2>&1
 
       - name: Affected-area, test-log and coverage-gate script tests

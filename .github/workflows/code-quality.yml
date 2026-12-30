@@ -24,13 +24,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install tools
-        run: brew install periphery xcodegen swiftlint
+      - name: Install SwiftLint
+        id: swiftlint-tool
+        run: brew install swiftlint
+
+      - name: Install Periphery and XcodeGen
+        id: periphery-tools
+        if: ${{ !cancelled() }}
+        run: brew install periphery xcodegen
 
       # The complexity report comes first: SwiftLint reads the tree as checked out. Every check
-      # below runs even after an earlier one failed, so one run reports them all.
+      # below runs even after an earlier one failed, so one run reports them all. A check runs
+      # only when its own tools were installed, as when each had a job of its own.
       - name: Generate complexity report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.swiftlint-tool.outcome == 'success' }}
         run: |
           mkdir -p build
           echo "## Cyclomatic Complexity Report" > build/complexity-report.md
@@ -73,11 +80,11 @@ jobs:
           path: build/complexity-report.md
 
       - name: Generate Xcode project
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
         run: xcodegen generate
 
       - name: Scan for dead code
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         # To promote to blocking, change --format to xcode and add || exit 1
         run: |
@@ -97,7 +104,7 @@ jobs:
           echo "Periphery report saved to build/periphery-report.json"
 
       - name: Scan for unused imports and dependencies
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         run: |
           scripts/check-unused-deps.sh --ci || true
