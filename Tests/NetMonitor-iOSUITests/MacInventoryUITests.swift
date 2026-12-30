@@ -74,8 +74,10 @@ final class MacInventoryUITests: PresenceUITestCase {
         XCTAssertNotEqual(doorbell.elementType, .button, "A device only the Mac knows opens nothing: detail would save it")
         captureElement(doorbell, named: "585-04-device-only-the-mac-knows")
 
-        // Device detail says where its status comes from.
-        scrollToElement(shared)
+        // Device detail says where its status comes from. The row is above the screen by now, and a tap
+        // on a row partly under the navigation bar opens nothing.
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'deviceList_row_device_'"))
+        revealWhole(shared, named: "The device both know", in: ui("screen_deviceList"), marker: rows)
         shared.tap()
         let status = ui("deviceDetail_label_status")
         requireExists(status, timeout: 8, message: "Device detail should open")
