@@ -98,39 +98,6 @@ final class DeviceListHeaderUITests: DeviceListHeaderUITestCase {
     func testTheHeaderIsClearOfScanningInCompactView() {
         assertHeaderIsClearDuringAScan(pro: false, named: "1025-scanning-compact")
     }
-
-    /// A network added by hand, on the loopback so the check of its gateway leaves this machine alone.
-    /// The dashboard takes up the added network when the app next opens. A scan is held, so the header is
-    /// over "Scanning…": the fixtures' devices are on another network.
-    func testALongNetworkNameLeavesTheHeaderClear() throws {
-        openAddNetworkSheetFromMap()
-        // iOS 27 stamps the picker's id onto its segments, so find the segment by its label.
-        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
-        requireExists(manualTab, message: "The sheet should offer a Manual tab").tap()
-        clearAndTypeText("127.0.0.1", into: app.byID("addNetwork_textfield_gateway"))
-        clearAndTypeText("127.0.0.0/24", into: app.byID("addNetwork_textfield_subnet"))
-        clearAndTypeText("The Upstairs Workshop And Garden Office Network", into: app.byID("addNetwork_textfield_name"))
-        requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
-        // The sheet closes after the gateway check (about 8 s when it drops ICMP) and the held scan.
-        XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 60), "The network should be added")
-
-        app.terminate()
-        app.launchArguments.removeAll { $0 == "--uitesting-reset" }
-        try app.launchWithFixtureDevices()
-        openDeviceList()
-        // With the list already open, coming back from the Map shows it at once: none of the scan's
-        // hold goes on finding the way there.
-        startScanFromMapAndReturnToDashboard()
-        let network = ui("deviceList_label_network")
-        requireExists(network, timeout: 10, message: "The list should name its network")
-        XCTAssertTrue(network.label.contains("Upstairs Workshop"), "The list should be on the added network: \(network.label)")
-        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: true, named: "1025-long-name-pro")
-
-        // A second scan for Compact view: both views don't fit in one scan's hold.
-        XCTAssertTrue(waitForDisappearance(ui("deviceList_label_scanning"), timeout: 40), "The first scan should end")
-        startScanFromMapAndReturnToDashboard()
-        assertHeaderIsClear(of: ui("deviceList_label_scanning"), pro: false, named: "1025-long-name-compact")
-    }
 }
 
 /// The largest text the badge test uses.
@@ -202,5 +169,63 @@ final class DeviceListHeaderManyDevicesUITests: DeviceListHeaderUITestCase {
         // A row the sort dropped has an empty frame, which would compare as first.
         XCTAssertTrue(printer.exists && firstRow.exists, "Sorting should keep both rows")
         XCTAssertLessThan(printer.frame.minY, firstRow.frame.minY, "By name, the printer comes first")
+    }
+}
+
+/// #1112 user flow, on iPhone and iPad: the Dashboard and its list are on the device's network, not the Map's selection.
+@MainActor
+final class DashboardOwnNetworkUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    func testTheDashboardNamesTheDevicesNetworkNotTheMapsSelection() throws {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        if isPad {
+            XCUIDevice.shared.orientation = .landscapeLeft // keeps the sidebar in view
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        }
+        openAddNetworkSheetFromMap()
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        tap(manualTab, until: app.byID("addNetwork_textfield_gateway"))
+        clearAndTypeText("198.51.100.1", into: app.byID("addNetwork_textfield_gateway"))
+        clearAndTypeText("198.51.100.0/24", into: app.byID("addNetwork_textfield_subnet"))
+        clearAndTypeText("Example Office", into: app.byID("addNetwork_textfield_name"))
+        requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
+        XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "The network should be added")
+        assertTheMapNamesTheOffice()
+        // iPad makes a new Dashboard on each visit, so it needs no restart. On iPhone a visit deletes the network (#1122).
+        if isPad { assertTheDashboardIsOnTheDevicesNetwork("before-restart") }
+
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--uitesting-reset" }
+        try app.launchWithFixtureDevices()
+        assertTheDashboardIsOnTheDevicesNetwork("after-restart")
+        assertTheMapNamesTheOffice()
+    }
+
+    private func assertTheMapNamesTheOffice() {
+        tap(tab("Map"), until: app.byID("networkMap_label_summary"))
+        // The sheet opens with a name filled in, and typing over it can leave its end behind.
+        requireExists(app.text(carrying: "networkMap_label_summary", matching: ".*Example Office.*"), message: "The Map's network")
+    }
+
+    /// The device's network is the test Mac's own, so the messages don't quote it.
+    private func assertTheDashboardIsOnTheDevicesNetwork(_ step: String) {
+        let header = "dashboard_label_network", office = ".*Example Office.*"
+        tap(requireExists(tab("Dashboard"), timeout: 10, message: "The Dashboard should be offered"), until: app.byID(header))
+        let address = app.text(carrying: header, matching: "192\\.0\\.2\\.1")
+        requireExists(address, timeout: 20, message: "The header should show the device's gateway")
+        // Only the address line may be posted; the whole screen names the test Mac's network.
+        captureScreenshot(named: "1112-LOCAL-ONLY-\(step)")
+        let picture = XCTAttachment(screenshot: address.screenshot())
+        picture.name = "1112-address-\(step)"
+        picture.lifetime = .keepAlways
+        add(picture)
+        XCTAssertFalse(app.text(carrying: header, matching: office).exists, "\(step): the header names the Map's network")
+        XCTAssertTrue(app.text(carrying: header, matching: ".+ — [0-9.]+/[0-9]+").exists, "\(step): the header should name a network")
+
+        scrollToElement(app.byID("dashboard_link_devices"))
+        tap(app.byID("dashboard_link_devices"), until: app.byID("deviceList_label_network"))
+        let network = requireExists(app.byID("deviceList_label_network"), timeout: 10, message: "The device list should name its network")
+        XCTAssertFalse(network.label.contains("Example Office"), "\(step): the device list names the Map's network")
     }
 }

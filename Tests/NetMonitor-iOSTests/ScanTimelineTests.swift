@@ -83,6 +83,19 @@ struct ScanTimelineTests {
         try await rig.expectEntries(logged + [4])
     }
 
+    /// The Map can scan a network added by hand while the phone is on `home`: its devices are saved under
+    /// the scanned one. No UI test sees this, because the Dashboard lists only the phone's network (#1112).
+    @Test func aScanOfAnAddedNetworkIsSavedUnderThatNetwork() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        let networks = NetworkProfileManager(userDefaults: rig.defaults, activeProfilesProvider: { [home = Rig.home] in [home] })
+        let office = try #require(networks.addProfile(gateway: "192.168.60.1", subnet: "192.168.60.0/24", name: "Example Office"))
+        rig.clock.networkIsCurrent = { networks.observationNetworkIsCurrent($0) } // the app's own rule
+        try await rig.finish(rig.start(finding: 2, on: office))
+        rig.updater.handleScanChange()
+        #expect(try rig.savedNetworks() == [office.id, office.id])
+    }
+
     @Test func aStoppedScanIsNotLogged() async throws {
         let rig = try Rig()
         defer { rig.close() }
@@ -241,7 +254,7 @@ private final class Rig {
     var counts: [Int] = []
     private var gates: [ScanGate] = []
     private let suite = "scan-timeline-\(UUID())"
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let container: ModelContainer
     /// The updater saves in this container; kept, as SwiftData traps when a row outlives its store.
     private static var stores: [ModelContainer] = []
@@ -250,7 +263,7 @@ private final class Rig {
     private(set) lazy var updater = DeviceRecordUpdater(
         discoveryService: discovery,
         reconciler: ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: defaults)),
-        currentNetworkProfileID: { nil }, joinClock: clock
+        currentNetworkProfileID: { Rig.home.id }, joinClock: clock
     )
 
     private(set) lazy var discovery = DeviceDiscoveryService(
@@ -275,6 +288,10 @@ private final class Rig {
 
     func savedRows() throws -> Int {
         try container.mainContext.fetchCount(FetchDescriptor<LocalDevice>())
+    }
+
+    func savedNetworks() throws -> [UUID?] {
+        try container.mainContext.fetch(FetchDescriptor<LocalDevice>()).map(\.networkProfileID)
     }
 
     /// Runs a scan, and `ended` in the very turn it ends: after it is published and `isScanning` is
