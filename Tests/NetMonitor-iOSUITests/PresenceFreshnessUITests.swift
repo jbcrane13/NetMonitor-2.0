@@ -148,7 +148,8 @@ final class PresenceLargeTextUITests: PresenceUITestCase {
     }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1"]
+        // The scan clock holds the time at the scan, so a slow run still reads "just now".
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1"]
     }
 
     func testTheRowShowsItsWholeLastSeenAtTheLargestTextSize() throws {
