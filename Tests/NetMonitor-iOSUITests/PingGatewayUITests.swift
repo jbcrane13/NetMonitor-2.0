@@ -31,9 +31,10 @@ final class PingGatewayGuessedUITests: IOSUITestCase {
                     marker: app.texts(carrying: "dashboard_card_healthScore"))
         attachPicture(of: event, named: "918-live-events")
 
-        tab("Tools").tap()
+        let tools = app.scrollViews["screen_tools"].firstMatch
+        tap(tab("Tools"), until: tools)
         let entry = app.staticTexts["timeout (guessed gateway)"].firstMatch
-        revealWhole(entry, named: "The entry in Recent Activity", in: app.scrollViews["screen_tools"].firstMatch,
+        revealWhole(entry, named: "The entry in Recent Activity", in: tools,
                     marker: app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tools_card_'")))
         attachPicture(of: entry, named: "918-recent-activity")
     }
