@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import Foundation
 import NetMonitorCore
 import BackgroundTasks
@@ -140,12 +141,17 @@ final class BackgroundTaskService {
 
     // MARK: - Scheduling
 
+    /// Settings › Monitoring › Background Refresh, on by default, covers the refresh and sync tasks.
+    /// While it is off, cancels `identifier`'s pending request and returns true (#1101).
+    private func isSwitchedOff(cancelling identifier: String) -> Bool {
+        guard !UserDefaults.standard.bool(forAppKey: AppSettings.Keys.backgroundRefreshEnabled, default: true) else { return false }
+        Self.logger.info("Background refresh disabled, cancelling \(identifier, privacy: .public)")
+        cancelTask(identifier)
+        return true
+    }
+
     func scheduleRefreshTask() {
-        guard UserDefaults.standard.object(forKey: AppSettings.Keys.backgroundRefreshEnabled) as? Bool ?? true else {
-            Self.logger.info("Background refresh disabled, cancelling scheduled task")
-            cancelTask(Self.refreshTaskIdentifier)
-            return
-        }
+        guard !isSwitchedOff(cancelling: Self.refreshTaskIdentifier) else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
 
         // Respect user's refresh interval setting, but enforce BGTaskScheduler minimum of 15 minutes
@@ -163,6 +169,7 @@ final class BackgroundTaskService {
     }
 
     func scheduleSyncTask() {
+        guard !isSwitchedOff(cancelling: Self.syncTaskIdentifier) else { return }
         let request = BGProcessingTaskRequest(identifier: Self.syncTaskIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60) // 1 hour
         request.requiresNetworkConnectivity = true
@@ -214,6 +221,9 @@ final class BackgroundTaskService {
         defer {
             complete(!taskCancelled)
         }
+
+        // Turned off since it was scheduled: ends here, before any network activity (#1101).
+        guard !isSwitchedOff(cancelling: Self.refreshTaskIdentifier) else { return }
 
         // Check network status and update widget data
         task.expirationHandler = {
@@ -307,6 +317,9 @@ final class BackgroundTaskService {
         defer {
             complete(!taskCancelled)
         }
+
+        // Turned off since it was scheduled: ends here, before any network activity (#1101).
+        guard !isSwitchedOff(cancelling: Self.syncTaskIdentifier) else { return }
 
         task.expirationHandler = {
             Self.logger.warning("⏰ Sync task expiration handler called")

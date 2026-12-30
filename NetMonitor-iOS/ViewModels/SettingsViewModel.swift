@@ -44,7 +44,12 @@ final class SettingsViewModel {
     }
 
     var backgroundRefreshEnabled: Bool {
-        didSet { defaults.set(backgroundRefreshEnabled, forKey: AppSettings.Keys.backgroundRefreshEnabled) }
+        didSet {
+            defaults.set(backgroundRefreshEnabled, forKey: AppSettings.Keys.backgroundRefreshEnabled)
+            // Off cancels each pending task, on schedules it (#1101).
+            backgroundTasks.scheduleRefreshTask()
+            backgroundTasks.scheduleSyncTask()
+        }
     }
 
     // MARK: - Notification Settings
@@ -110,15 +115,19 @@ final class SettingsViewModel {
     private let healthHistory: HealthScoreHistoryStore
     /// Saved devices' missed-scan counts (#582), cleared with the devices.
     private let scanHistory: ScanHistory
+    /// The refresh and sync tasks the Background Refresh switch covers (#1101).
+    private let backgroundTasks: BackgroundTaskService
 
     init(
         suggestionStore: DeviceSuggestionStore = DeviceSuggestionStore(),
         healthHistory: HealthScoreHistoryStore = .shared,
-        scanHistory: ScanHistory = ScanHistory()
+        scanHistory: ScanHistory = ScanHistory(),
+        backgroundTasks: BackgroundTaskService = .shared
     ) {
         self.suggestionStore = suggestionStore
         self.healthHistory = healthHistory
         self.scanHistory = scanHistory
+        self.backgroundTasks = backgroundTasks
         let defaults = UserDefaults.standard
         defaultPingCount = defaults.object(forKey: AppSettings.Keys.defaultPingCount) as? Int ?? 4
         pingTimeout = defaults.object(forKey: AppSettings.Keys.pingTimeout) as? Double ?? 5.0
