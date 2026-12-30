@@ -184,7 +184,8 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
             addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         }
         openAddNetworkSheetFromMap()
-        requireExists(app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch, message: "The Manual tab").tap()
+        let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
+        tap(manualTab, until: app.byID("addNetwork_textfield_gateway"))
         clearAndTypeText("198.51.100.1", into: app.byID("addNetwork_textfield_gateway"))
         clearAndTypeText("198.51.100.0/24", into: app.byID("addNetwork_textfield_subnet"))
         clearAndTypeText("Example Office", into: app.byID("addNetwork_textfield_name"))
@@ -202,15 +203,15 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
     }
 
     private func assertTheMapNamesTheOffice() {
-        tab("Map").tap()
+        tap(tab("Map"), until: app.byID("networkMap_label_summary"))
         // The sheet opens with a name filled in, and typing over it can leave its end behind.
         requireExists(app.text(carrying: "networkMap_label_summary", matching: ".*Example Office.*"), message: "The Map's network")
     }
 
     /// The device's network is the test Mac's own, so the messages don't quote it.
     private func assertTheDashboardIsOnTheDevicesNetwork(_ step: String) {
-        requireExists(tab("Dashboard"), timeout: 10, message: "The Dashboard should be offered").tap()
         let header = "dashboard_label_network", office = ".*Example Office.*"
+        tap(requireExists(tab("Dashboard"), timeout: 10, message: "The Dashboard should be offered"), until: app.byID(header))
         let address = app.text(carrying: header, matching: "192\\.0\\.2\\.1")
         requireExists(address, timeout: 20, message: "The header should show the device's gateway")
         // Only the address line may be posted; the whole screen names the test Mac's network.
@@ -223,7 +224,7 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
         XCTAssertTrue(app.text(carrying: header, matching: ".+ — [0-9.]+/[0-9]+").exists, "\(step): the header should name a network")
 
         scrollToElement(app.byID("dashboard_link_devices"))
-        app.byID("dashboard_link_devices").tap()
+        tap(app.byID("dashboard_link_devices"), until: app.byID("deviceList_label_network"))
         let network = requireExists(app.byID("deviceList_label_network"), timeout: 10, message: "The device list should name its network")
         XCTAssertFalse(network.label.contains("Example Office"), "\(step): the device list names the Map's network")
     }

@@ -132,6 +132,12 @@ class IOSUITestCase: XCTestCase {
         UIDevice.current.userInterfaceIdiom == .pad ? app.byID("contentView_tab_\(title.lowercased())") : app.tabBars.buttons[title]
     }
 
+    /// Taps until `result` shows. On iPad the fixture's updates redraw the screen, and a redraw can drop a tap.
+    func tap(_ element: XCUIElement, until result: XCUIElement) {
+        element.tap()
+        for _ in 0 ..< 4 where !result.waitForExistence(timeout: 2) && element.isHittable { element.tap() }
+    }
+
     /// Opens the Map's networks menu and taps Add Network once the menu has finished appearing: a tap
     /// while the menu animates in can be lost, leaving the menu open and no sheet.
     func openAddNetworkSheetFromMap(file: StaticString = #filePath, line: UInt = #line) {
@@ -143,9 +149,7 @@ class IOSUITestCase: XCTestCase {
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
         let shown = XCTWaiter().wait(for: [hittable], timeout: 5)
         XCTAssertEqual(shown, .completed, "Add Network should be in the networks menu", file: file, line: line)
-        item.tap()
-        // On iPad the fixture's updates redraw the open menu, and a redraw can drop the tap: the menu stays open.
-        for _ in 0 ..< 4 where !app.navigationBars["Add Network"].waitForExistence(timeout: 2) && item.isHittable { item.tap() }
+        tap(item, until: app.navigationBars["Add Network"])
         XCTAssertTrue(
             app.navigationBars["Add Network"].waitForExistence(timeout: 8),
             "Add Network sheet should appear",
