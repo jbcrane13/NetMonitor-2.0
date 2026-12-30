@@ -7,7 +7,9 @@ import XCTest
 final class NotificationTextUITests: XCTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
-    /// The prompt appears once per install, so after a test has answered it the next one doesn't wait for it.
+    /// The prompt appears once per install, or never with permission already given, so only the first
+    /// test in a run waits for it.
+    private static var hasWaitedForPrompt = false
     private static var hasAnsweredPrompt = false
 
     override func setUp() async throws {
@@ -32,9 +34,12 @@ final class NotificationTextUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Dashboard"].waitForExistence(timeout: 30), "The app's first screen should appear")
         let allow = springboard.alerts
             .matching(NSPredicate(format: "label CONTAINS %@", "Send You Notifications")).buttons["Allow"]
-        if !Self.hasAnsweredPrompt, allow.waitForExistence(timeout: 120) {
-            allow.tap()
-            Self.hasAnsweredPrompt = true
+        if !Self.hasWaitedForPrompt {
+            Self.hasWaitedForPrompt = true
+            if allow.waitForExistence(timeout: 120) {
+                allow.tap()
+                Self.hasAnsweredPrompt = true
+            }
         }
         sleep(1)
         XCUIDevice.shared.press(.home)
