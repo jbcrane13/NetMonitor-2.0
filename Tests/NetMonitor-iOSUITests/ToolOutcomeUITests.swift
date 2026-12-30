@@ -310,36 +310,9 @@ final class ToolOutcomeUITests: IOSUITestCase {
 
     func testBonjourStartStopOutcome() {
         openTool(cardID: "tools_card_bonjour", screenID: "screen_bonjourTool")
-
-        let runButton = requireExists(
-            app.buttons["bonjour_button_run"],
-            message: "Bonjour run button should exist"
-        )
-        runButton.tap()
-
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.staticTexts["Discovering services..."],
-                    app.byID("bonjour_section_services"),
-                    app.byID("bonjour_label_noServices")
-                ],
-                timeout: 10
-            ),
-            "Bonjour discovery should show visible discovery outcome after starting"
-        )
-
-        runButton.tap()
-        requireExists(runButton, message: "Bonjour run button should remain visible after stopping")
-
-        // FUNCTIONAL: verify discovery produced an outcome
-        let hasServices = app.byID("bonjour_section_services").exists
-        let hasNoServices = app.byID("bonjour_label_noServices").exists
-        let hasDiscovering = app.staticTexts["Discovering services..."].exists
-        XCTAssertTrue(
-            hasServices || hasNoServices || hasDiscovering,
-            "Bonjour should produce a discovery outcome (services found, no services, or still discovering)"
-        )
+        let printer = startBonjourSearch()
+        stopBonjourSearch()
+        XCTAssertTrue(printer.exists, "The printer should stay listed after Stop")
     }
 
     func testWebBrowserValidationAndBookmarksVisible() {

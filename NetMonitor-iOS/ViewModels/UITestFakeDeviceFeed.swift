@@ -304,3 +304,37 @@ extension UITestBootstrap {
     }
     #endif
 }
+
+// MARK: - The Bonjour tool's search (#1063)
+
+extension UITestBootstrap {
+    /// Under `UITEST_FAKE_DEVICES=1` (Debug builds), the Bonjour tool finds one made-up printer, or
+    /// nothing with `UITEST_NO_BONJOUR=1`. Nil otherwise: the tool searches the real network.
+    static var bonjourService: (any BonjourDiscoveryServiceProtocol)? {
+        #if DEBUG
+        return UITestFakeDeviceFeed.isEnabled ? UITestBonjourService() : nil
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if DEBUG
+@MainActor
+final class UITestBonjourService: BonjourDiscoveryServiceProtocol {
+    private(set) var discoveredServices: [BonjourService] = []
+    private(set) var isDiscovering = false
+    var isBrowseUsable: Bool { isDiscovering }
+
+    func startDiscovery(serviceType _: String?) {
+        let isEmpty = ProcessInfo.processInfo.environment["UITEST_NO_BONJOUR"] == "1"
+        discoveredServices = isEmpty ? [] : [BonjourService(name: "uitest-printer", type: "_ipp._tcp", port: 631)]
+        isDiscovering = true
+    }
+
+    func stopDiscovery() { isDiscovering = false }
+    func browsersStarted() async -> Bool { isDiscovering }
+    func discoveryStream(serviceType _: String?) -> AsyncStream<BonjourService> { AsyncStream { $0.finish() } }
+    func resolveService(_ service: BonjourService) async -> BonjourService? { service }
+}
+#endif

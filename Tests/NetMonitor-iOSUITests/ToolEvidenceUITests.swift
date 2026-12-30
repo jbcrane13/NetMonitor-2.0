@@ -46,13 +46,7 @@ final class ToolEvidenceUITests: IOSUITestCase {
 
     func test02_BonjourFindsServices() {
         openTool("tools_card_bonjour", screen: "screen_bonjourTool")
-        app.buttons["bonjour_button_run"].tap()
-        // The simulator only sees LAN services once macOS grants it local network access.
-        XCTAssertTrue(
-            waitForEither([element("bonjour_section_services"), element("bonjour_label_noServices")], timeout: 20),
-            "Bonjour should finish discovery"
-        )
-        settle(3)
+        startBonjourSearch()
         captureScreenshot(named: "E2_Bonjour_services")
     }
 
