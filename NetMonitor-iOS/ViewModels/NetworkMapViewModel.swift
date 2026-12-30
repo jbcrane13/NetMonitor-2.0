@@ -21,7 +21,7 @@ final class NetworkMapViewModel {
     private let joinClock: NetworkJoinClock
     /// Where the phone was when each gateway was last asked (#1115): an answer counts only there.
     private var gatewayPlace: JoinToken
-    private var otherGatewayPlace: JoinToken?
+    private var otherGatewayAsked: (ip: String, place: JoinToken)?
     private var gatewayCheck: Task<Void, Never>?
     /// The detected gateway is another network's: off the card until the next answer.
     private var hidesGateway = false
@@ -323,8 +323,11 @@ final class NetworkMapViewModel {
     func checkGateways(again: Bool = false) async {
         checkOtherGateway(again: again)
         hidesGateway = hidesGateway || place.networkID != gatewayPlace.networkID
-        // One at a time: the old router's late answer can't replace the new one's. Scan doesn't wait (#1038).
-        while !again, let gatewayCheck { await gatewayCheck.value }
+        // One at a time: the old router's late answer can't replace the new one's. A Scan ends the running check (#1038).
+        while let gatewayCheck {
+            if again { gatewayCheck.cancel() }
+            await gatewayCheck.value
+        }
         guard again || hasCheckedGateway == false || gatewayService.gateway == nil || gatewayPlace != place else { return }
         gatewayPlace = place
         hasCheckedGateway = false
@@ -341,10 +344,11 @@ final class NetworkMapViewModel {
     /// Pings the gateway of a network the phone isn't on. In its own task: a silent one takes 4 s, which
     /// the scan shouldn't wait for, and leaving the Map shouldn't turn it into "No reply".
     private func checkOtherGateway(again: Bool) {
-        guard let network = activeNetwork, !network.isLocal, again || otherGateway?.ip != network.gatewayIP || otherGatewayPlace != place
+        guard let network = activeNetwork, !network.isLocal,
+              again || otherGatewayAsked?.ip != network.gatewayIP || otherGatewayAsked?.place != place
         else { return }
         otherGateway = nil
-        otherGatewayPlace = place
+        otherGatewayAsked = (network.gatewayIP, place)
         otherGatewayCheck?.cancel()
         otherGatewayCheck = Task {
             let replied = await isHostReachable(network.gatewayIP)
