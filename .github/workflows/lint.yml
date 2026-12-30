@@ -30,6 +30,7 @@ jobs:
         run: brew install swiftlint
 
       - name: Install XcodeGen
+        id: xcodegen-tool
         if: ${{ !cancelled() }}
         run: brew install xcodegen
 
@@ -39,8 +40,8 @@ jobs:
         run: scripts/ci/install-swiftformat.sh
 
       # Every check below runs even after an earlier one failed, so one run reports them all.
-      # SwiftLint and SwiftFormat run only with the copy this job installed: after a failed
-      # install the runner's own copy would report against another version.
+      # SwiftLint, SwiftFormat and the build-command check run only with the tool this job
+      # installed: after a failed install the runner's own copy would report against another version.
       # `xcodegen generate` comes after the lint checks, which read the tree as checked out.
       - name: SwiftLint
         if: ${{ !cancelled() && steps.swiftlint-tool.outcome == 'success' }}
@@ -88,7 +89,7 @@ jobs:
           exit $missing
 
       - name: Verify build commands from AGENTS.md are syntactically valid
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.xcodegen-tool.outcome == 'success' }}
         run: |
           xcodegen generate
           xcodebuild -scheme NetMonitor-macOS -configuration Debug build \
