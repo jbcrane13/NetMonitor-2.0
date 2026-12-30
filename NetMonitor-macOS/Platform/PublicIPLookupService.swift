@@ -29,8 +29,14 @@ actor PublicIPLookupService: PublicIPLookupServiceProtocol {
         defaults = defaultsSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     }
 
+    /// Deletes what earlier versions saved. The app does this at every launch, so it goes even if no
+    /// dashboard is opened (#1094).
+    static func deleteOldSavedAnswer(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: oldSavedKey)
+    }
+
     func lookup() async throws -> String {
-        defaults.removeObject(forKey: Self.oldSavedKey)
+        Self.deleteOldSavedAnswer(in: defaults)
         guard let url = URL(string: "https://api.ipify.org") else { throw PublicIPLookupError.invalidResponse }
         let (data, response) = try await session.data(from: url, delegate: NoRedirects())
         // A network's sign-in page can answer too, so only an IPv4 address counts.
