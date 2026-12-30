@@ -80,11 +80,16 @@ final class GatewayService: GatewayServiceProtocol {
 // MARK: - UI-test gateway
 
 extension GatewayService {
-    /// `UITEST_GATEWAY=silent|guessed`: a gateway that never answers (TEST-NET), routed or guessed.
+    /// The gateway UI tests get, at an address nobody has (TEST-NET). Under `UITEST_FAKE_PING=1` it
+    /// answers; under `UITEST_GATEWAY=silent|guessed` it never does, and is routed or guessed.
     static var uiTestFixture: GatewayService? {
         #if DEBUG
-        guard UITestBootstrap.isUITesting, let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"] else { return nil }
-        return GatewayService(gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { kind == "guessed" ? nil : "192.0.2.1" })
+        let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"]
+        guard UITestBootstrap.isUITesting, kind != nil || UITestBootstrap.pingService != nil else { return nil }
+        return GatewayService(
+            pingService: UITestFakePingService(answers: kind == nil),
+            gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { kind == "guessed" ? nil : "192.0.2.1" }
+        )
         #else
         return nil
         #endif

@@ -1,7 +1,7 @@
 import XCTest
 
 /// #783: Tools → Ping Gateway says when nothing answered and when the address is a guess.
-/// `UITEST_GATEWAY` pings a TEST-NET address, which never answers.
+/// `UITEST_GATEWAY` gives the app a gateway at a TEST-NET address that never answers. Nothing is sent.
 @MainActor
 final class PingGatewaySilentUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {

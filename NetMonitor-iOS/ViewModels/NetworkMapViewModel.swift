@@ -42,7 +42,7 @@ final class NetworkMapViewModel {
         bonjourService: any BonjourDiscoveryServiceProtocol = BonjourDiscoveryService(),
         macConnectionService: any MacConnectionServiceProtocol = MacConnectionService.shared,
         networkProfileManager: NetworkProfileManager = NetworkProfileManager(),
-        pingService: any PingServiceProtocol = PingService(),
+        pingService: any PingServiceProtocol = UITestBootstrap.pingService ?? PingService(),
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil
     ) {

@@ -13,6 +13,7 @@ final class ARWiFiSignalUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments += ["--uitesting"]
         app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_PING"] = "1"
         app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
         try app.launchWithFixtureDevices()
     }

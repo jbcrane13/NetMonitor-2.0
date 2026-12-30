@@ -38,7 +38,7 @@ final class PingToolViewModel {
     private var pingTask: Task<Void, Never>?
 
     init(
-        pingService: any PingServiceProtocol = PingService(),
+        pingService: any PingServiceProtocol = UITestBootstrap.pingService ?? PingService(),
         initialHost: String? = nil,
         activityLog: ToolActivityLog = .shared
     ) {
