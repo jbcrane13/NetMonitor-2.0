@@ -59,6 +59,8 @@ final class MonitoringBadgeScanningUITests: IOSUITestCase {
 /// the title.
 @MainActor
 final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
     override var additionalLaunchArguments: [String] {
         ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
     }
@@ -71,15 +73,16 @@ final class MonitoringBadgeLargeTextUITests: IOSUITestCase {
         XCTAssertTrue(monitoringBadge.waitForExistence(timeout: 10), "The Home badge should be on the dashboard")
         XCTAssertTrue(waitForMonitoringBadge("LIVE", timeout: 20), "With Auto-Refresh on the badge should say LIVE, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
-        // What VoiceOver reads: one static-text element whose label is the word.
-        XCTAssertEqual(monitoringBadge.elementType, .staticText)
-        XCTAssertEqual(monitoringBadge.label, "LIVE")
-        captureScreenshot(named: "MonitoringBadge_AccessibilityL_Live")
+        // The toolbar wrapper can carry the same identifier as the text.
+        let badgeText = app.texts(carrying: "dashboard_label_connectionStatus").firstMatch
+        XCTAssertEqual(badgeText.label, "LIVE")
+        keepCroppedEvidence(monitoringBadge, named: "MonitoringBadge_AccessibilityL_Live")
 
         startScanFromMapAndReturnToDashboard()
         XCTAssertTrue(waitForMonitoringBadge("SCANNING", timeout: Self.scanStartTimeout), "During a scan the badge should say SCANNING, got '\(monitoringBadge.label)'")
         assertMonitoringBadgeShowsItsWholeWord(letterWidth: Self.cappedLetterWidth)
-        captureScreenshot(named: "MonitoringBadge_AccessibilityL_Scanning")
+        XCTAssertEqual(badgeText.label, "SCANNING")
+        keepCroppedEvidence(monitoringBadge, named: "MonitoringBadge_AccessibilityL_Scanning")
     }
 
     /// Past the badge's size cap, touch and hold shows the word large in the middle of the screen

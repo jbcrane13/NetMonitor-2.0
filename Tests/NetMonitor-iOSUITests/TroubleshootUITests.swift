@@ -146,6 +146,8 @@ final class TroubleshootCancelUITests: IOSUITestCase {
 /// stands in for the on-device model's reading of it. Every line on screen is the app's own text.
 @MainActor
 final class ModemLightsUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
     override var additionalLaunchEnvironment: [String: String] {
         ["UITEST_TROUBLESHOOT": "answer", "UITEST_MODEM_IMAGE": "1", "UITEST_MODEM_MODEL": "answer"]
     }
@@ -170,13 +172,14 @@ final class ModemLightsUITests: IOSUITestCase {
         let lan2 = ui("modemLights_row_5").label
         XCTAssertTrue(lan2.contains("LAN 2: reads as off"), "LAN 2: \(lan2)")
         XCTAssertTrue(lan2.contains("Ethernet 2 reads as off. If it is dark, nothing is connected to that port"), "LAN 2: \(lan2)")
-        XCTAssertTrue(ui("modemLights_label_blinking").label.contains("blinking can't be seen in one photo"))
-        XCTAssertEqual(ui("modemLights_label_whiteNote").label, "White lights on a light-coloured case may read as off.")
+        let blinkingNote = app.texts(carrying: "modemLights_label_blinking").firstMatch
+        XCTAssertTrue(blinkingNote.label.contains("blinking can't be seen in one photo"))
+        let whiteNote = app.texts(carrying: "modemLights_label_whiteNote").firstMatch
+        XCTAssertEqual(whiteNote.label, "White lights on a light-coloured case may read as off.")
         // The model only reads the lights: nothing on screen is model-written.
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Written by the on-device model'")).firstMatch.exists)
 
-        keep([headline, ui("modemLights_label_whiteNote")], named: "modem-lights-reading")
-        captureScreenshot(named: "modem-lights-screen")
+        keep([headline, whiteNote], named: "modem-lights-reading")
     }
 }
 
