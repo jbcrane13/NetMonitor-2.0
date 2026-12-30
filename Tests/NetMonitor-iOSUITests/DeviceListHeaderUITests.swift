@@ -201,7 +201,7 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
         assertTheMapNamesTheOffice()
         let gateway = app.text(carrying: "networkMap_label_summary", matching: "198\\.51\\.100\\.1")
         requireExists(gateway, timeout: 20, message: "The Map should show Example Office's gateway")
-        captureScreenshot(named: "1122-map-after-restart")
+        captureScreenshot(named: "1122-LOCAL-ONLY-map-after-restart") // iPad's sidebar names the test Mac's network
     }
 
     private func assertTheMapNamesTheOffice() {

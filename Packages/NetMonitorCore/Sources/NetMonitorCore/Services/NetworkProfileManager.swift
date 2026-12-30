@@ -149,11 +149,11 @@ public final class NetworkProfileManager {
         )
         let connectionType = Self.inferConnectionType(for: resolvedInterface)
 
-        // The companion is on the same network as this device: keep the local profile as-is.
-        if let local = profiles.first(where: {
-            $0.isLocal && $0.discoveryMethod == .auto && $0.gatewayIP == gateway && $0.subnet == cidr.cidr
+        // The companion is on this device's own network, or on one the user added: keep that profile as-is.
+        if let known = profiles.first(where: {
+            $0.discoveryMethod != .companion && $0.gatewayIP == gateway && $0.subnet == cidr.cidr
         }) {
-            return local
+            return known
         }
 
         if let existingIndex = profiles.firstIndex(where: {

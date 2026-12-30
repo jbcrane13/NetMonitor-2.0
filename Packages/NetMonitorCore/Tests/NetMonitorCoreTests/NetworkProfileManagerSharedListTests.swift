@@ -26,6 +26,21 @@ struct NetworkProfileManagerSharedListTests {
         #expect(list.saved == list.expected + ["198.18.0.0/24 -"])
     }
 
+    /// The Mac is on the network the user adds, before or after that, and then moves to another one.
+    @Test(arguments: [true, false]) func aPairedMacLeavesANetworkTheUserAddedAlone(macFirst: Bool) throws {
+        let list = try SharedList()
+        func macReports(_ net: String) {
+            list.older.upsertCompanionProfile(gateway: "\(net).1", subnet: "\(net).0/24", name: "Example Mac", interfaceName: "en0")
+        }
+        if macFirst { macReports("198.18.0") }
+        let lab = try #require(list.map.addProfile(gateway: "198.18.0.1", subnet: "198.18.0.0/24", name: "Example Lab"))
+        macReports("198.18.0")
+        macReports("192.0.2")
+        list.map.detectLocalNetwork()
+        #expect(list.saved == list.expected + ["198.18.0.0/24 -", "192.0.2.0/24 -"])
+        #expect(NetworkProfileManager.savedProfiles(in: list.defaults).contains(lab), "The same name and id")
+    }
+
     @Test func addingANetworkKeepsWhatAnotherCopySaved() throws {
         let list = try SharedList()
         #expect(list.older.addProfile(gateway: "198.18.0.1", subnet: "198.18.0.0/24", name: "Example Lab") != nil)

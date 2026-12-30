@@ -263,7 +263,7 @@ struct NetworkProfileManagerTests {
         #expect(local.interfaceName == "en0")
     }
 
-    @Test("Non-local matches are still updated by addProfile and companion sync")
+    @Test("A network the user added is updated by addProfile, not by companion sync (#1122)")
     @MainActor
     func nonLocalMatchesStillUpdate() {
         let (defaults, suiteName) = makeUserDefaults()
@@ -288,9 +288,9 @@ struct NetworkProfileManagerTests {
             interfaceName: "en2"
         )
         #expect(companion?.id == manual?.id)
-        #expect(companion?.name == "iPhone Network")
-        #expect(companion?.discoveryMethod == .companion)
-        #expect(companion?.interfaceName == "en2")
+        #expect(companion?.name == "Lab")
+        #expect(companion?.discoveryMethod == .manual)
+        #expect(companion?.interfaceName == "manual-10.0.0.1")
 
         let readded = manager.addProfile(gateway: "10.0.0.1", subnet: "10.0.0.0/24", name: "Lab Again")
         #expect(readded?.id == manual?.id)
