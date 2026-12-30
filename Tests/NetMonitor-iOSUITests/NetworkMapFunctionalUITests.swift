@@ -47,49 +47,6 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         captureScreenshot(named: "NetworkMap_ScanResults")
     }
 
-    // MARK: - 4. Sort Picker Changes Sort Order
-
-    func testSortPickerChangesOrder() {
-        openNetworkMap()
-
-        let sortPicker = app.buttons["networkMap_picker_sort"].exists
-            ? app.buttons["networkMap_picker_sort"]
-            : ui("networkMap_picker_sort")
-
-        guard sortPicker.waitForExistence(timeout: 5) else { return }
-
-        sortPicker.tap()
-
-        // Sort options should appear
-        let hasOptions = waitForEither([
-            app.buttons["IP Address"],
-            app.buttons["Name"],
-            app.buttons["Signal Strength"],
-            app.sheets.firstMatch,
-            app.menus.firstMatch,
-            app.popovers.firstMatch
-        ], timeout: 5)
-
-        XCTAssertTrue(hasOptions, "Sort picker should present sort options")
-
-        // Select a sort option if available
-        if app.buttons["IP Address"].exists {
-            app.buttons["IP Address"].tap()
-        } else if app.buttons["Name"].exists {
-            app.buttons["Name"].tap()
-        } else {
-            // Dismiss picker
-            let dismissArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-            dismissArea.tap()
-        }
-
-        // Map should still be visible after sort
-        requireExists(ui("screen_networkMap"), timeout: 5,
-                      message: "Network map should remain visible after sort selection")
-
-        captureScreenshot(named: "NetworkMap_SortPicker")
-    }
-
     // MARK: - 5. Network Summary Shows Gateway Info
 
     func testNetworkSummaryShowsNetworkInfo() {
@@ -161,5 +118,45 @@ final class NetworkMapFunctionalUITests: IOSUITestCase {
         requireExists(app.buttons["networkMap_row_192.168.1.10"], message: "The Map should still list its devices")
 
         captureScreenshot(named: "NetworkMap_TabRoundTrip")
+    }
+}
+
+// MARK: - Sorting the Map
+
+@MainActor
+final class NetworkMapSortUITests: IOSUITestCase {
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    /// "office-laser" (.30) is the sixth device: last by address, first by name. The five others sort
+    /// the same both ways.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_RULE_SCAN_DEVICES": "1"] }
+
+    func testSortingByNameReordersTheRows() {
+        openMapWithFixtureDevices()
+        requireExists(app.buttons["networkMap_row_192.168.1.30"], message: "The Map should list office-laser")
+        XCTAssertEqual(rowOrder, ["10", "11", "12", "13", "14", "30"], "The Map starts sorted by address")
+
+        let sortPicker = app.byID("networkMap_picker_sort")
+        requireExists(sortPicker, message: "The Map should have its sort picker").tap()
+        // A tap while the menu animates in can be lost.
+        let name = app.buttons["Name"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: name)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "The picker should offer Name")
+        name.tap()
+
+        let byName = ["30", "10", "11", "12", "13", "14"]
+        let deadline = Date().addingTimeInterval(5)
+        while rowOrder != byName, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertEqual(rowOrder, byName, "Sorting by name should put office-laser first")
+        captureScreenshot(named: "NetworkMap_SortedByName")
+    }
+
+    /// The last part of each row's address, top to bottom.
+    private var rowOrder: [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).allElementsBoundByIndex
+            .sorted { $0.frame.minY < $1.frame.minY }
+            .map { $0.identifier.replacingOccurrences(of: "networkMap_row_192.168.1.", with: "") }
     }
 }

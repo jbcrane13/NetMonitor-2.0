@@ -216,13 +216,8 @@ class IOSUITestCase: XCTestCase {
         ).firstMatch
     }
 
-    /// Selects the Tools tab and scrolls the grid until the card lies wholly between the navigation bar and
-    /// the tab bar, failing the test if it never does. The grid is lazy, so a card off screen doesn't
-    /// exist until it scrolls into view, and a flick's distance changes between runtimes (about 50 pt on
-    /// iOS 26, 500 pt on iOS 27.2) and can carry a card under a bar. So this drags 250 pt at a time,
-    /// without momentum, towards the card: down the grid while it's missing or below, back up once it's
-    /// above. A missing card is looked for further down first; when a drag no longer moves the grid
-    /// (an end), the search turns round.
+    /// Selects the Tools tab and scrolls the grid until the card lies wholly between the bars
+    /// (`revealWhole`), failing the test if it never does.
     @discardableResult
     func revealToolCard(_ cardID: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let toolsTab = app.tabBars.buttons["Tools"]
@@ -233,30 +228,43 @@ class IOSUITestCase: XCTestCase {
 
         let card = toolCard(cardID)
         let anyCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tools_card_'"))
+        revealWhole(card, named: cardID, in: grid, marker: anyCard, file: file, line: line)
+        return card
+    }
+
+    /// Scrolls until the element lies wholly between the navigation bar and the tab bar, and is hittable,
+    /// failing the test if it never does. A lazy grid doesn't render what is off screen, and a flick's
+    /// distance changes between runtimes (about 50 pt on iOS 26, 500 pt on iOS 27.2) and can carry an
+    /// element under a bar. So this drags 250 pt at a time, without momentum, towards the element: down
+    /// while it's missing or below, back up once it's above. A missing element is looked for further
+    /// down first; when a drag no longer moves `marker`'s first element (an end), the search turns round.
+    func revealWhole(
+        _ element: XCUIElement, named name: String, in scrollView: XCUIElement, marker: XCUIElementQuery,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
         var searchUp = false
         for _ in 0..<24 {
             let top = app.navigationBars.firstMatch.frame.maxY
             let bottom = app.tabBars.firstMatch.frame.minY
-            let isAbove = card.exists && card.frame.minY < top
-            if card.exists, !isAbove, card.frame.maxY <= bottom, card.isHittable {
-                return card
+            let isAbove = element.exists && element.frame.minY < top
+            if element.exists, !isAbove, element.frame.maxY <= bottom, element.isHittable {
+                return
             }
-            // Finger moves up to go down the grid, and down to go back up.
-            let goUp = card.exists ? isAbove : searchUp
-            let marker = anyCard.firstMatch
-            let before = marker.exists ? "\(marker.identifier)@\(marker.frame.minY)" : ""
-            let middle = grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            // Finger moves up to go down the view, and down to go back up.
+            let goUp = element.exists ? isAbove : searchUp
+            let first = marker.firstMatch
+            let before = first.exists ? "\(first.identifier)@\(first.frame.minY)" : ""
+            let middle = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             let from = middle.withOffset(CGVector(dx: 0, dy: goUp ? -125 : 125))
             let to = middle.withOffset(CGVector(dx: 0, dy: goUp ? 125 : -125))
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
-            let after = marker.exists ? "\(marker.identifier)@\(marker.frame.minY)" : ""
-            if !card.exists, before == after {
+            let after = first.exists ? "\(first.identifier)@\(first.frame.minY)" : ""
+            if !element.exists, before == after {
                 searchUp.toggle()
             }
         }
-        let position = card.exists ? "at \(card.frame)" : "not rendered"
-        XCTFail("\(cardID) should be visible in the Tools grid (\(position))", file: file, line: line)
-        return card
+        let position = element.exists ? "at \(element.frame)" : "not rendered"
+        XCTFail("\(name) should be wholly visible (\(position))", file: file, line: line)
     }
 
     /// Opens a tool from its Tools-grid card and waits for the tool's screen.

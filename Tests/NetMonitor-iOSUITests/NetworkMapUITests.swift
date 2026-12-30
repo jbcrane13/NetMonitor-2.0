@@ -133,49 +133,6 @@ final class NetworkMapUITests: IOSUITestCase {
         scanFromTheMap()
     }
 
-    func testSortPickerInteractionChangesSortOrder() {
-        let sortPicker = app.buttons["networkMap_picker_sort"].exists
-            ? app.buttons["networkMap_picker_sort"]
-            : ui("networkMap_picker_sort")
-
-        guard sortPicker.waitForExistence(timeout: 5) else { return }
-
-        sortPicker.tap()
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.sheets.firstMatch,
-                    app.menus.firstMatch,
-                    app.popovers.firstMatch,
-                    app.tables.firstMatch,
-                    // An open menu-style picker lists its options as buttons; only the menu shows "Latency".
-                    app.buttons["Latency"]
-                ],
-                timeout: 5
-            ),
-            "Tapping sort picker should present sort options"
-        )
-
-        // FUNCTIONAL: select a sort option and verify the map still renders
-        if app.buttons["IP Address"].exists {
-            app.buttons["IP Address"].tap()
-        } else if app.buttons["Name"].exists {
-            app.buttons["Name"].tap()
-        } else {
-            let dismissArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-            dismissArea.tap()
-        }
-
-        requireExists(ui("screen_networkMap"), timeout: 5,
-                     message: "Network map should remain visible after sort selection")
-
-        // FUNCTIONAL: after sort, the map should still contain its core elements
-        XCTAssertTrue(
-            app.buttons["networkMap_button_scan"].waitForExistence(timeout: 3),
-            "Scan button should still be visible after changing sort order"
-        )
-    }
-
     func testAddNetworkManualTabFieldsAcceptInputAndCancelDismisses() {
         openAddNetworkSheetFromMap()
 
