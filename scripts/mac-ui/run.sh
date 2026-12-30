@@ -196,7 +196,7 @@ list_test_apps() {
     # The UI runner name exceeds Darwin's short process-name field. Verify the full path with ps.
     pgrep -f '(^|/)NetMonitor-macOS(UITests-Runner)?([[:space:]]|$)' || status=$?
     if ((status != 0 && status != 1)); then
-        echo "BLOCKED: pgrep could not check for leftover test apps (exit $status)" >&2
+        echo "pgrep could not check for leftover test apps (exit $status)" >&2
         return 76
     fi
 }
@@ -209,7 +209,7 @@ checked_app_process() {
     fi
     pids="$(list_test_apps)" || return 76
     [[ $'\n'"$pids"$'\n' == *$'\n'"$1"$'\n'* ]] || return 1
-    echo "BLOCKED: could not verify candidate test app ($1)" >&2
+    echo "could not verify candidate test app ($1)" >&2
     return 76
 }
 wait_for_app_exit() {
@@ -227,10 +227,10 @@ wait_for_app_exit() {
     done
 }
 # Xcode can leave the app or its separately launched UI runner behind. Match only this build.
-check_own_processes() {
-    local mode=$1 p pids identity current kind status=0 check waited
+stop_own_processes() {
+    local p pids identity current status=0 check waited
     local runner=NetMonitor-macOSUITests-Runner
-    pids="$(list_test_apps)" || { block_host; return 76; }
+    pids="$(list_test_apps)" || return 76
     for p in $pids; do
         check=0
         identity="$(checked_app_process "$p")" || check=$?
@@ -240,19 +240,13 @@ check_own_processes() {
                 # This snapshot lost a candidate. Start over with a new list.
                 ((status == 0)) && return 1
                 return "$status" ;;
-            *) block_host; status=76; continue ;;
+            *) status=76; continue ;;
         esac
         case "$identity" in
-            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS") kind=app ;;
-            *" $products/Debug/$runner.app/Contents/MacOS/$runner") kind=runner ;;
+            *" $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS") ;;
+            *" $products/Debug/$runner.app/Contents/MacOS/$runner") ;;
             *) continue ;;
         esac
-        if [[ "$mode" == verify ]]; then
-            echo "BLOCKED: a test $kind is still running after cleanup ($p)"
-            block_host
-            status=76
-            continue
-        fi
         own_process_seen=1
         kill -TERM "$p" 2>/dev/null || true
         waited=0
@@ -270,8 +264,7 @@ check_own_processes() {
             fi
         fi
         if ((waited)); then
-            echo "BLOCKED: cleanup could not verify the test app stopped ($p)"
-            block_host
+            echo "cleanup could not verify the test app stopped ($p)"
             status=76
         else
             echo "Closed the leftover test app ($p)"
@@ -281,49 +274,33 @@ check_own_processes() {
 }
 verify_test_group_stopped() {
     if [[ -n "$1" ]] && kill -0 -- "-$1" 2>/dev/null; then
-        echo "BLOCKED: XCTest process group $1 is still running"
+        echo "XCTest process group $1 is still running"
         return 76
     fi
 }
-# An app that shows up late is closed and starts the 20 seconds again. The lock stays held only if that goes on for 90.
+# Whatever shows up before the last scan is closed and starts the 20 seconds again, also after the store was read.
+# The lock stays held only if no quiet 20 seconds fit into 90. Sets guarded_run's after and state_rc.
 wait_for_quiet() {
-    local required=$1 group=$2 quiet_until=$SECONDS deadline=$((SECONDS + 90)) scan_rc
-    if ((required)); then quiet_until=$((SECONDS + 20)); fi
-    while ((SECONDS <= deadline)); do
-        verify_test_group_stopped "$group" || return $?
+    local quiet=$(($1 * 20)) group=$2 deadline=$((SECONDS + 90)) store_read=0 scan_rc
+    local quiet_until=$((SECONDS + quiet))
+    while ((quiet_until <= deadline)); do
         own_process_seen=0
         scan_rc=0
-        check_own_processes stop || scan_rc=$?
-        ((scan_rc <= 1)) || return "$scan_rc"
-        if ((required && (own_process_seen || scan_rc))); then
-            quiet_until=$((SECONDS + 20))
-        fi
-        ((quiet_until <= deadline && SECONDS <= deadline)) || break
-        if ((scan_rc == 0 && SECONDS >= quiet_until)); then
-            if ((required)); then echo 'Verified a 20-second quiet window after test cleanup'; fi
+        { verify_test_group_stopped "$group" && stop_own_processes; } || scan_rc=$?
+        if ((own_process_seen || scan_rc)); then
+            quiet_until=$((SECONDS + quiet))
+            store_read=0
+        elif ((store_read)); then
+            if ((quiet)); then echo 'Verified a 20-second quiet window after test cleanup'; fi
             return 0
+        elif ((SECONDS >= quiet_until)); then
+            state_rc=0
+            after="$(realstate)" || state_rc=76
+            store_read=1
         fi
         sleep 0.5
     done
     echo 'BLOCKED: test cleanup did not reach a 20-second quiet window'
-    return 76
-}
-
-verify_stable_cleanup() {
-    local group=$1 deadline=$((SECONDS + 5)) clean_scans=0 scan_rc
-    while ((SECONDS <= deadline)); do
-        verify_test_group_stopped "$group" || return $?
-        scan_rc=0
-        check_own_processes verify || scan_rc=$?
-        case "$scan_rc" in
-            0) clean_scans=$((clean_scans + 1)) ;;
-            1) clean_scans=0 ;;
-            *) return "$scan_rc" ;;
-        esac
-        ((clean_scans < 2)) || return 0
-        sleep 0.5
-    done
-    echo 'BLOCKED: final process list did not stabilize'
     return 76
 }
 # Compare only path, size and mtime metadata. Never open the installed app's files.
@@ -476,9 +453,11 @@ guarded_run() {
     fi
     if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
         wait_for_quiet "$quiet_required" "$test_group" || { cleanup_rc=$?; block_host; }
+    else
+        # The lock stays held anyway. Still close what is left and read the store.
+        stop_own_processes
+        after="$(realstate)" || state_rc=76
     fi
-    after="$(realstate)" || state_rc=76
-    verify_stable_cleanup "$test_group" || { cleanup_rc=$?; block_host; }
     if ((cleanup_rc == 0 && host_cleanup_failed == 0)); then
         if ! rmdir "$in_flight"; then
             echo 'BLOCKED: could not clear in-flight marker'

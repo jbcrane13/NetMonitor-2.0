@@ -462,6 +462,7 @@ fi
 case "$MOCK_CLEANUP" in
     exits) grep -q -- '-TERM' signals || echo 900001 ;;
     killed) grep -q -- '-KILL' signals || echo 900001 ;;
+    slow) (($(grep -c -- '-KILL' signals) >= 2)) || echo 900001 ;;
     *) echo 900001 ;;
 esac
 echo 900002
@@ -481,6 +482,7 @@ if grep -q -- '-TERM' signals; then
     esac
 fi
 if [[ "$MOCK_CLEANUP" == killed ]] && grep -q -- '-KILL' signals; then exit 1; fi
+if [[ "$MOCK_CLEANUP" == slow ]] && (($(grep -c -- '-KILL' signals) >= 2)); then exit 1; fi
 echo "$started $MOCK_APP_ROOT/dd/Build/Products/Debug/NetMonitor-macOS.app/Contents/MacOS/NetMonitor-macOS"
 """)
         mocks = self.root / "cleanup-mocks.sh"
@@ -497,8 +499,10 @@ sleep() { SECONDS=$((SECONDS + 1)); }
         signals = self.root / "signals"
         alias = self.root / "symlinked-build"
         alias.symlink_to(self.root, target_is_directory=True)
-        for scenario, expected, escalation in (
-            ("exits", 0, False), ("replaced", 0, False), ("killed", 0, True), ("stuck", 76, True)
+        term, kill = "-TERM 900001", "-KILL 900001"
+        for scenario, expected, calls in (
+            ("exits", 0, [term]), ("replaced", 0, [term]), ("killed", 0, [term, kill]),
+            ("slow", 0, [term, kill] * 2), ("stuck", 76, None),
         ):
             with self.subTest(scenario=scenario):
                 signals.write_text("")
@@ -507,15 +511,15 @@ sleep() { SECONDS=$((SECONDS + 1)); }
                     BASH_ENV=str(mocks), MOCK_CLEANUP=scenario, MOCK_APP_ROOT=str(self.root.resolve()),
                 )
                 self.assertEqual(result.returncode, expected, result.stdout)
-                calls = ["-TERM 900001"]
-                if escalation:
-                    calls.append("-KILL 900001")
-                self.assertEqual(signals.read_text().splitlines(), calls)
+                sent = signals.read_text().splitlines()
+                self.assertEqual(sent, calls or [term, kill] * (len(sent) // 2))
                 if expected != 0:
+                    self.assertGreater(len(sent), 4)
                     run = Path(result.stdout.splitlines()[0].removeprefix("Artifacts: "))
                     self.assertIn("BLOCKED", (run / "results.tsv").read_text())
                     log, = (run / "logs").iterdir()
-                    self.assertIn("BLOCKED: cleanup could not verify", log.read_text())
+                    self.assertIn("cleanup could not verify", log.read_text())
+                    self.assertIn("BLOCKED: test cleanup did not reach", log.read_text())
                     self.assertEqual(self.try_lock(), 75)
                     self.release_fixture_supervisor()
                 self.assertEqual(self.try_lock(), 0)
@@ -1243,10 +1247,11 @@ wait "$!"
         self.assertEqual(self.try_lock(), 75)
         self.release_fixture_supervisor()
         subprocess.run(["lockf", "-k", "-t", "0", self.lock, "/bin/rmdir", marker, blocked], check=True)
-        self.stub("pgrep", "exit 1")
-        self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
-        self.assertFalse(marker.exists())
-        self.assertFalse(blocked.exists())
+        for checks in ("exit 1", "[[ -e failed-once ]] && exit 1; touch failed-once; exit 2"):
+            self.stub("pgrep", checks)
+            self.assertEqual(self.run_mode("test", UI_PASS).returncode, 0)
+            self.assertFalse(marker.exists())
+            self.assertFalse(blocked.exists())
 
     def test_unverified_candidate_pid_blocks_the_host(self):
         self.stub("pgrep", "echo 900001")
@@ -1272,27 +1277,77 @@ echo 900001
         self.assertFalse(Path(f"{self.lock}.blocked").exists())
         self.assertFalse(Path(f"{self.lock}.in-flight").exists())
 
-    def test_final_scan_restarts_when_a_candidate_is_replaced_after_enumeration(self):
+    def test_app_that_starts_during_the_store_check_is_closed_and_restarts_the_quiet_window(self):
+        self.mock_xctest_launcher()
         self.stub("python3", """
 if [[ "$2" == - && "$3" == */"Application Support" ]]; then echo snapshot >> snapshots; fi
 exec "$MOCK_PYTHON" "$@"
 """)
+        # 900007 is gone before ps can look at it. 900008 stays until it is stopped.
         self.stub("pgrep", """
-[[ $(wc -l < snapshots) -ge 2 ]] || exit 1
-if [[ -e replacement-appeared ]]; then echo 900008; else echo 900007; fi
+echo scan >> scans
+[[ $(wc -l < snapshots) -ge 2 && ! -e replacement-stopped ]] || exit 1
+[[ -e late-scan ]] || wc -l < scans > late-scan
+if [[ -e replacement-appeared || "$MOCK_VANISHES" == 0 ]]; then echo 900008; else echo 900007; fi
 """)
         self.stub("ps", """
 case "$2" in
     900007) touch replacement-appeared; exit 1 ;;
-    900008) echo "Mon Jan 1 00:00:01 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ;;
+    900008)
+        [[ ! -e replacement-stopped ]] || exit 1
+        echo "Mon Jan 1 00:00:01 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS" ;;
     *) exec /bin/ps "$@" ;;
 esac
 """)
-        result = self.run_mode("unit", UNIT_PASS, MOCK_PYTHON=os.sys.executable)
+        mocks = self.root / "late-mocks.sh"
+        mocks.write_text("""
+kill() { if [[ "$*" == "-TERM 900008" ]]; then touch replacement-stopped; else builtin kill "$@"; fi; }
+sleep() { if [[ "$1" == 0.5 ]]; then SECONDS=$((SECONDS + 1)); else /bin/sleep "$@"; fi; }
+""")
+        for mode, passed, vanishes in (("test", UI_PASS, 0), ("unit", UNIT_PASS, 1)):
+            with self.subTest(mode=mode):
+                for name in ("snapshots", "scans", "late-scan", "replacement-appeared", "replacement-stopped"):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.root / "snapshots").touch()
+                result = self.run_mode(
+                    mode, f"{passed}\n{EXECUTE_SUCCEEDED}", MOCK_PYTHON=sys.executable,
+                    MOCK_VANISHES=str(vanishes), BASH_ENV=str(mocks),
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertTrue((self.root / "replacement-stopped").exists())
+                self.assertEqual(len((self.root / "snapshots").read_text().splitlines()), 3)
+                scans = len((self.root / "scans").read_text().splitlines())
+                self.assertGreaterEqual(scans, int((self.root / "late-scan").read_text()) + 20)
+                self.assertFalse(Path(f"{self.lock}.blocked").exists())
+                self.assertFalse(Path(f"{self.lock}.in-flight").exists())
+                self.assertEqual(self.try_lock(), 0)
+
+    def test_undrained_supervisor_group_still_closes_the_app_and_compares_the_store(self):
+        self.stub("pgrep", "[[ -e wrapper-calls && ! -e app-stopped ]] || exit 1; echo 900001")
+        self.stub("ps", """
+[[ "$2" == 900001 ]] || exec /bin/ps "$@"
+[[ ! -e app-stopped ]] || exit 1
+echo "Mon Jan 1 00:00:00 2024 $NM_MAC_UI_APP/Contents/MacOS/NetMonitor-macOS"
+""")
+        mocks = self.root / "stuck-supervisor.sh"
+        mocks.write_text("""
+kill() {
+    case "$*" in
+        "-TERM 900001") touch app-stopped ;;
+        "-0 -- -"*) [[ -e wrapper-calls && ! -e supervisor-gone ]] ;;
+        "-TERM -- -"*|"-KILL -- -"*) return 1 ;;
+        *) builtin kill "$@" ;;
+    esac
+}
+sleep() { SECONDS=$((SECONDS + 1)); /bin/sleep 0.02; }
+""")
+        result = self.run_mode("test", UI_PASS, BASH_ENV=str(mocks))
+        (self.root / "supervisor-gone").touch()
         self.assertEqual(result.returncode, 76, result.stdout)
-        self.assertTrue((self.root / "replacement-appeared").exists())
-        self.assertIn("a test app is still running after cleanup (900008)", result.stdout)
-        self.assertTrue(Path(f"{self.lock}.in-flight").exists())
+        log, = self.root.glob("runs/*/logs/*.log")
+        self.assertIn("BLOCKED: Test supervisor process group", log.read_text())
+        self.assertIn("Closed the leftover test app (900001)", log.read_text())
+        self.assertNotIn("real store changed", log.read_text())
         self.assertEqual(self.try_lock(), 75)
 
     def test_drained_xctest_group_requires_quiet_for_pass_and_exit_65(self):
