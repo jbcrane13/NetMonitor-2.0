@@ -66,6 +66,15 @@ final class FakePingUITests: IOSUITestCase {
         requireExists(
             app.text(carrying: "networkMap_label_summary", matching: ".*Example Office.*"), message: "The Map should show the added network"
         )
+        // The phone's own stand-in gateway is 192.0.2.1 (#1071).
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "192\\.0\\.2\\.2"), timeout: 20,
+            message: "The card should show the added network's gateway, not the phone's"
+        )
+        requireExists(
+            app.text(carrying: "networkMap_label_summary", matching: "Gateway: Reachable"), timeout: 10,
+            message: "The card should say the added network's gateway answered"
+        )
         captureScreenshot(named: "1026-network-added")
     }
 
