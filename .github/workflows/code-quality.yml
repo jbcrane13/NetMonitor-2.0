@@ -30,6 +30,7 @@ jobs:
       # The complexity report comes first: SwiftLint reads the tree as checked out. Every check
       # below runs even after an earlier one failed, so one run reports them all.
       - name: Generate complexity report
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p build
           echo "## Cyclomatic Complexity Report" > build/complexity-report.md
