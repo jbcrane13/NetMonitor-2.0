@@ -83,7 +83,7 @@ final class FakePingUITests: IOSUITestCase {
         )
         captureScreenshot(named: "1026-ping-average")
         // The packet card's numbers are drawn once they are on screen.
-        let loss = app.staticTexts.matching(NSPredicate(format: "label == '0.0%%'")).firstMatch
+        let loss = app.text(carrying: "toolStats_item_loss", matching: "Loss: 0\\.0%")
         scrollToElement(loss)
         requireExists(loss, message: "No reply should be lost")
         captureScreenshot(named: "1026-ping-tool")
