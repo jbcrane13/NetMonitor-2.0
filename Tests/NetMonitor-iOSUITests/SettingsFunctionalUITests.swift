@@ -25,41 +25,30 @@ final class SettingsFunctionalUITests: IOSUITestCase {
 
     func testBackgroundRefreshTogglePersistsAcrossNavigation() {
         navigateToSettings()
+        let toggle = backgroundRefreshToggle()
+        XCTAssertEqual(toggle.value as? String, "0", "UI tests start with Background Refresh off")
 
+        // On, then off, leaving Settings after each: the switch shows what was chosen.
+        for chosen in ["1", "0"] {
+            let toggle = backgroundRefreshToggle()
+            toggle.flipSwitch()
+            XCTAssertEqual(toggle.value as? String, chosen, "The switch should change after a tap")
+
+            let backButton = app.navigationBars.buttons.firstMatch
+            requireExists(backButton, message: "Back button should exist from settings")
+            backButton.tap()
+            requireExists(ui("screen_dashboard"), timeout: 5, message: "Dashboard should appear after navigating back")
+
+            navigateToSettings()
+            XCTAssertEqual(backgroundRefreshToggle().value as? String, chosen, "The choice should still show on return")
+            captureScreenshot(named: "Settings_BackgroundRefresh_\(chosen == "1" ? "On" : "Off")")
+        }
+    }
+
+    private func backgroundRefreshToggle() -> XCUIElement {
         let toggle = app.switches["settings_toggle_backgroundRefresh"]
         app.scrollSettings(to: toggle)
-
-        // Capture initial state
-        let initialValue = toggle.value as? String ?? ""
-
-        // Toggle state
-        toggle.flipSwitch()
-        let toggledValue = toggle.value as? String ?? ""
-        XCTAssertNotEqual(initialValue, toggledValue,
-                         "Background refresh toggle should change state after tap")
-
-        // Navigate away to dashboard
-        let backButton = app.navigationBars.buttons.firstMatch
-        requireExists(backButton, message: "Back button should exist from settings")
-        backButton.tap()
-        requireExists(ui("screen_dashboard"), timeout: 5,
-                      message: "Dashboard should appear after navigating back")
-
-        // Return to settings
-        navigateToSettings()
-
-        // Verify toggle state persisted
-        let toggleAfterReturn = app.switches["settings_toggle_backgroundRefresh"]
-        app.scrollSettings(to: toggleAfterReturn)
-
-        let persistedValue = toggleAfterReturn.value as? String ?? ""
-        XCTAssertEqual(toggledValue, persistedValue,
-                      "Background refresh toggle state should persist after navigation round-trip")
-
-        // Restore original state
-        toggleAfterReturn.flipSwitch()
-
-        captureScreenshot(named: "Settings_TogglePersistence")
+        return toggle
     }
 
     // MARK: - 2. Ping Count Stepper -> Value Updates
