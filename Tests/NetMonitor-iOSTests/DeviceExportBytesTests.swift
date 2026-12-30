@@ -40,7 +40,8 @@ struct DeviceExportBytesTests {
             id: signs, ipAddress: "10.0.0.9", macAddress: "02:00:00:00:00:09", hostname: "+plus", vendor: "-minus", customName: "@at"
         )
         let accented = LocalDevice(
-            id: cafe, ipAddress: "10.0.0.10", macAddress: "02:00:00:00:00:10", hostname: "Caf\u{E9} \u{1F4FA}", vendor: "\ttab"
+            id: cafe, ipAddress: "10.0.0.10", macAddress: "02:00:00:00:00:10", hostname: "Caf\u{E9} \u{1F4FA}", vendor: "\ttab",
+            customName: "\u{FF1D}wide"
         )
         for row in [signed, accented] {
             row.firstSeen = Date(timeIntervalSince1970: 0)
@@ -59,7 +60,7 @@ struct DeviceExportBytesTests {
         \(DeviceStatus.online.rawValue),,false,1970-01-01T00:00:50Z,1970-01-01T00:05:00Z,10.0.0.8 10.0.0.7
         00000000-0000-0000-0000-000000000004,10.0.0.9,02:00:00:00:00:09,'+plus,'-minus,\(DeviceType.unknown.rawValue),'@at,\
         \(DeviceStatus.online.rawValue),,false,1970-01-01T00:00:00Z,1970-01-01T00:00:00Z,10.0.0.9
-        00000000-0000-0000-0000-000000000005,10.0.0.10,02:00:00:00:00:10,Caf\u{E9} \u{1F4FA},'\ttab,\(DeviceType.unknown.rawValue),,\
+        00000000-0000-0000-0000-000000000005,10.0.0.10,02:00:00:00:00:10,Caf\u{E9} \u{1F4FA},'\ttab,\(DeviceType.unknown.rawValue),'\u{FF1D}wide,\
         \(DeviceStatus.online.rawValue),,false,1970-01-01T00:00:00Z,1970-01-01T00:00:00Z,10.0.0.10
 
         """
