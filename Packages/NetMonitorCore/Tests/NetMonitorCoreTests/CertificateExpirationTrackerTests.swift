@@ -20,7 +20,7 @@ struct CertificateExpirationTrackerTests {
 
     private func makeDefaults() -> (UserDefaults, String) {
         let suite = "CertificateExpirationTrackerTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = InMemoryDefaults()
         defaults.removePersistentDomain(forName: suite)
         return (defaults, suite)
     }

@@ -71,7 +71,7 @@ extension NetworkIdentityControllerTests {
     /// Item 8: a later successful detection with nothing held clears a failed save.
     @Test func aLaterSuccessfulDetectionClearsAFailedSave() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         final class Switch {
             var fails = false
         }

@@ -11,11 +11,7 @@ import Testing
 final class ScanReconcilerBonjourHostTests {
     let home = UUID()
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    nonisolated let suiteName = "ScanReconcilerBonjourHostTests.\(UUID().uuidString)"
-
-    deinit {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
+    let defaults = InMemoryDefaults()
 
     func makeContext() throws -> (ModelContainer, ModelContext) {
         let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -23,7 +19,6 @@ final class ScanReconcilerBonjourHostTests {
     }
 
     func reconcile(_ scan: [DiscoveredDevice], in context: ModelContext, at minutes: Double) throws {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         let time = start.addingTimeInterval(minutes * 60)
         try ScanReconciler(context: context, history: ScanHistory(defaults: defaults)).reconcile(
             scan, networkProfileID: home, scanDate: time, now: time

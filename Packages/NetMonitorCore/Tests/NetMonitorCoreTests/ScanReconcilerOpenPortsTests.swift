@@ -11,11 +11,7 @@ import NetworkScanKit
 final class ScanReconcilerOpenPortsTests {
     let home = UUID()
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    nonisolated let suiteName = "ScanReconcilerOpenPortsTests.\(UUID().uuidString)"
-
-    deinit {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
+    let defaults = InMemoryDefaults()
 
     func camera(open: [Int]?, probed: [Int]?) -> DiscoveredDevice {
         DiscoveredDevice(
@@ -28,7 +24,7 @@ final class ScanReconcilerOpenPortsTests {
     func portsAfter(_ first: DiscoveredDevice, then second: DiscoveredDevice) throws -> [Int]? {
         let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
-        let reconciler = try ScanReconciler(context: context, history: ScanHistory(defaults: #require(UserDefaults(suiteName: suiteName))))
+        let reconciler = ScanReconciler(context: context, history: ScanHistory(defaults: defaults))
         try reconciler.reconcile([first], networkProfileID: home, scanDate: start, now: start)
         let later = start.addingTimeInterval(600)
         try reconciler.reconcile([second], networkProfileID: home, scanDate: later, now: later)

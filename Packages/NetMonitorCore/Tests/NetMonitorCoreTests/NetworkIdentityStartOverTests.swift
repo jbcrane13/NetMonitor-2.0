@@ -13,7 +13,7 @@ extension NetworkIdentityControllerTests {
     /// L (keyA) and N (keyB) in one file, two copies of the store on it sharing one clock.
     private func copies(_ clock: Clock) throws -> (store: NetworkIdentityStore, other: NetworkIdentityStore, ids: [UUID], dir: URL) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         func open() -> NetworkIdentityStore {
             NetworkIdentityStore(directory: dir, defaults: defaults, legacyNetworks: { [:] }, reservedIDs: { [] }, now: { clock.now })
         }
