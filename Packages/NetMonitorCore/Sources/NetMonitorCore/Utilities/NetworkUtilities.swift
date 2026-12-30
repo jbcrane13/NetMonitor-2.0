@@ -251,18 +251,27 @@ public enum NetworkUtilities {
         }
         var buf = [UInt8](repeating: 0, count: bufLen)
         guard sysctl(&mib, UInt32(mib.count), &buf, &bufLen, nil, 0) == 0 else { return nil }
+        return defaultGateway(fromRoutingTable: Array(buf.prefix(bufLen)), interface: interface)
+    }
 
+    /// The gateway of the first default route in a routing-table dump, of one interface if given. Otherwise a VPN's
+    /// or cellular's is taken only when no other interface has one: the router is on the LAN (#984).
+    static func defaultGateway(
+        fromRoutingTable buf: [UInt8], interface: UInt32? = nil, interfaceName: (UInt32) -> String? = interfaceName(at:)
+    ) -> String? {
         let hdrSize = MemoryLayout<RouteMsgHdr>.size
         var offset = 0
+        var notOnTheLAN: String?
 
-        while offset + hdrSize <= bufLen {
-            guard let msgLen = buf.withUnsafeBufferPointer({ ptr -> Int? in
+        while offset + hdrSize <= buf.count {
+            guard let hdr = buf.withUnsafeBufferPointer({ ptr -> RouteMsgHdr? in
                 guard let baseAddress = ptr.baseAddress else { return nil }
-                return Int(UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self).rtm_msglen)
+                return UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self)
             }) else {
                 return nil
             }
-            guard msgLen > hdrSize, offset + msgLen <= bufLen else { break }
+            let msgLen = Int(hdr.rtm_msglen)
+            guard msgLen > hdrSize, offset + msgLen <= buf.count else { break }
             defer { offset += msgLen }
 
             let result: String? = buf.withUnsafeBufferPointer { ptr in
@@ -272,10 +281,17 @@ public enum NetworkUtilities {
                 )
             }
             if let ip = result {
-                return ip
+                let name = interface == nil ? interfaceName(UInt32(hdr.rtm_index)) ?? "" : ""
+                guard ["utun", "ipsec", "ppp", "tun", "tap", "pdp_ip"].contains(where: name.hasPrefix) else { return ip }
+                notOnTheLAN = notOnTheLAN ?? ip
             }
         }
-        return nil
+        return notOnTheLAN
+    }
+
+    static func interfaceName(at index: UInt32) -> String? {
+        var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        return if_indextoname(index, &name).map { String(cString: $0) }
     }
 
     static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int, interface: UInt32? = nil) -> String? {

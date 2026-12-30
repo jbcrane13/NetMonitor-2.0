@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import NetMonitorCore
 
@@ -274,6 +275,40 @@ struct DefaultRouteTests {
         #expect(router("198.51.100.1", netmask: [0, 0, 0, 0], on: ethernet, askedFor: UInt32(wifi)) == nil)
         #expect(router("203.0.113.1", netmask: [0, 0, 0, 0], on: vpn, askedFor: UInt32(wifi)) == nil)
         #expect(router("192.0.2.1", netmask: [0, 0, 0, 0], on: wifi, askedFor: UInt32(wifi)) == "192.0.2.1")
+    }
+
+    /// The router found in a made-up table with these default routes, in this order; nil as `router` is a link address.
+    private func router(in table: [(interface: String, router: String?)], askedFor wanted: UInt32? = nil) -> String? {
+        let dump = table.enumerated().flatMap { index, route in
+            var message = LinkFixtures.routeMessage(
+                flags: LinkFixtures.up | LinkFixtures.gateway, destination: "0.0.0.0", router: route.router ?? "0.0.0.0",
+                netmask: [0, 0, 0, 0], interface: UInt16(index + 1)
+            )
+            if route.router == nil {
+                message[NetworkUtilities.routeMessageHeaderSize + 17] = UInt8(AF_LINK)
+            }
+            return message
+        }
+        return NetworkUtilities.defaultGateway(fromRoutingTable: dump, interface: wanted) { table[Int($0) - 1].interface }
+    }
+
+    /// A VPN with a default route of its own is listed before the LAN's, and an iPhone's cellular can be too (#984).
+    @Test(arguments: ["utun4", "ipsec0", "ppp0", "tun0", "tap0", "pdp_ip0"])
+    func theLANsRouterIsFoundBehindAnother(interface: String) {
+        #expect(router(in: [(interface, "198.51.100.1"), ("en0", "192.0.2.1")]) == "192.0.2.1")
+        #expect(router(in: [("utun9", "203.0.113.1"), (interface, "198.51.100.1"), ("en0", "192.0.2.1")]) == "192.0.2.1")
+        #expect(router(in: [(interface, "198.51.100.1"), ("utun9", "203.0.113.1")]) == "198.51.100.1")
+        #expect(router(in: [(interface, "198.51.100.1"), ("en0", "192.0.2.1")], askedFor: 1) == "198.51.100.1")
+    }
+
+    @Test(arguments: ["en6", "bridge0", "vlan0", "bond0"])
+    func theFirstOfTwoLANsStaysTheRouter(interface: String) {
+        #expect(router(in: [(interface, "203.0.113.1"), ("en0", "192.0.2.1")]) == "203.0.113.1")
+        #expect(router(in: [("utun4", nil), (interface, "203.0.113.1")]) == "203.0.113.1")
+    }
+
+    @Test func anInterfaceIsNamedByItsIndex() {
+        #expect(NetworkUtilities.interfaceName(at: if_nametoindex("lo0")) == "lo0")
     }
 }
 
