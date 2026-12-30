@@ -52,8 +52,8 @@ final class ObservationChangeWaiter: @unchecked Sendable {
 
 // MARK: - EventListenerService
 
-/// Logs connectivity and scan events for the Timeline from the network monitor and a device
-/// discovery service, and device events from the `DeviceEventDispatcher` (#603): only the
+/// Logs connectivity events for the Timeline from the network monitor, finished scans from the
+/// `DeviceRecordUpdater` (#1009), and device events from the `DeviceEventDispatcher` (#603): only the
 /// reconcile that applied a scan delivers them, so the Timeline agrees with the saved rows. Each
 /// device event is named by its device (a group's primary's name, #594), carries the primary row's
 /// ID and its network's ID, and a group of interfaces logs at most one per scan.
@@ -99,19 +99,18 @@ final class EventListenerService {
         subscribeToDeviceEvents()
     }
 
-    /// Whether `start()` is watching connectivity and scans.
+    /// Whether `start()` is watching connectivity.
     var isRunning: Bool {
         monitorTask != nil
     }
 
     // MARK: - Lifecycle
 
-    /// Watches connectivity and scan completion; device events are logged from creation (and again
-    /// after `stop()`).
+    /// Watches connectivity; device events are logged from creation (and again after `stop()`).
     func start() {
         monitorTask?.cancel()
         subscribeToDeviceEvents()
-        // The baseline: a scan running now, or finishing before the first check, is still logged.
+        // The baseline: a scan that is running now is still logged.
         if let scanDate = discoveryService.lastScanDate {
             handledScanDates.insert(scanDate)
         }
@@ -121,14 +120,11 @@ final class EventListenerService {
                 // Check, then register for the next change, in one main-actor turn, so no change
                 // falls between them.
                 self.handleConnectivityChange()
-                self.handleScanChange()
                 let waiter = ObservationChangeWaiter()
                 await waiter.wait { onChange in
                     withObservationTracking {
                         _ = self.networkMonitor.isConnected
                         _ = self.networkMonitor.connectionType
-                        _ = self.discoveryService.isScanning
-                        _ = self.discoveryService.lastScanDate
                     } onChange: {
                         onChange()
                     }
@@ -186,17 +182,14 @@ final class EventListenerService {
         lastConnectionType = connectionType
     }
 
-    private func handleScanChange() {
-        // Only a scan that ran to the end sets a new `lastScanDate`: a stopped or dropped one doesn't (#785).
-        // While the next one runs, wait, as the saved-row updater does: a scan replaced meanwhile may never be saved.
-        guard !discoveryService.isScanning, let scanDate = discoveryService.lastScanDate, handledScanDates.insert(scanDate).inserted else { return }
+    /// The saved-row updater's finished scan: one that is taken back never gets here (#1009).
+    func logScan(finished scanDate: Date, devices: [DiscoveredDevice]) {
+        guard handledScanDates.insert(scanDate).inserted else { return }
 
-        // That scan's own devices: the live list may hold those of a later scan that was stopped.
-        let currentDevices = discoveryService.completedScanDevices
         // A scan's devices carry the network it scanned; the current network is the fallback.
-        let network = currentDevices.first?.networkProfileID ?? currentNetworkProfileID()
+        let network = devices.first?.networkProfileID ?? currentNetworkProfileID()
 
-        let count = currentDevices.count
+        let count = devices.count
         eventService.log(
             type: .scanComplete,
             title: "Scan Complete — \(count) \(count == 1 ? "device" : "devices") found",

@@ -107,9 +107,9 @@ struct NetmonitorApp: App {
         BackgroundTaskService.shared.registerTasks()
     }
 
-    /// Starts the Timeline's connectivity and scan watching once, on the listener made at launch
-    /// (the environment's discovery service and network); device entries come from the
-    /// reconciled scans' device events, logged since launch (#603).
+    /// Starts the Timeline's connectivity watching once, on the listener made at launch. Scan entries
+    /// come from the saved-row updater (#1009), and device entries from the reconciled scans' device
+    /// events, logged since launch (#603).
     private func startEventListener() {
         guard let eventListener, !eventListener.isRunning else { return }
         eventListener.start()
@@ -156,6 +156,7 @@ struct NetmonitorApp: App {
             // network the phone has left (#589).
             currentNetworkProfileID: { CurrentNetwork.detected()?.id },
             clock: UITestBootstrap.scanClock ?? Date.init,
+            onScanFinished: { [eventListener] in eventListener?.logScan(finished: $0, devices: $1) },
             onSaved: { [presence, sharedModelContainer] networks, devices in
                 // Rows were reconciled: a new replacement chain (#628).
                 ScanRecovery.shared.scanSaved()
