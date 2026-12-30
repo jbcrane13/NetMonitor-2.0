@@ -116,24 +116,28 @@ final class PortScannerToolUITests: IOSUITestCase {
         }
     }
 
+    /// The scan stays on this Mac (#1081). A closed port there uses its whole 2 seconds, so 1,024 ports
+    /// take long enough to stop; the default list would be over in about 2 seconds.
     func testStopScan() throws {
         navigateToPortScannerTool()
-        clearAndTypeText("192.0.2.1", into: app.textFields["portScanner_input_host"])
-        let runButton = app.buttons["portScanner_button_run"]
-        runButton.tap()
+        clearAndTypeText("127.0.0.1", into: app.textFields["portScanner_input_host"])
+        // The screen's identifier can be stamped over the picker's, so find the picker by its choice.
+        requireExists(portRangePicker(showing: "Common Ports"), message: "The port range picker should show the default range").tap()
+        requireExists(app.buttons["Well-Known (1-1024)"], message: "The menu should offer the well-known ports").tap()
+        requireExists(portRangePicker(showing: "Well-Known"), message: "The well-known ports should be chosen")
 
-        let stopButton = app.buttons["Stop Scan"]
-        let progress = app.byID("portScanner_progress")
-        XCTAssertTrue(
-            waitForEither([stopButton, progress], timeout: 10),
-            "Scan should enter running state"
-        )
+        app.buttons["Start Scan"].tap()
+        let stopButton = requireExists(app.buttons["Stop Scan"], timeout: 10, message: "The scan should be running")
+        let scanning = requireExists(app.staticTexts["Scanning..."], message: "A running scan should show its progress")
+        stopButton.tap()
 
-        runButton.tap()
-        requireExists(app.byID("screen_portScannerTool"), message: "Port scanner screen should remain visible after stopping")
-        // FUNCTIONAL: after stopping, screen should still be usable
-        let runButtonAfter = app.buttons["portScanner_button_run"]
-        XCTAssertTrue(runButtonAfter.exists, "Run button should be accessible after stopping scan")
+        requireExists(app.buttons["Start Scan"], timeout: 5, message: "Stop should end the scan")
+        XCTAssertTrue(waitForDisappearance(scanning, timeout: 5), "The progress should go away when the scan is stopped")
+        captureScreenshot(named: "PortScanner_Stopped")
+    }
+
+    private func portRangePicker(showing range: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", range, range)).firstMatch
     }
 
     // MARK: - Preset Picker Interaction
