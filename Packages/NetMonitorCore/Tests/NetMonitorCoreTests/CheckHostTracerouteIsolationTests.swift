@@ -249,4 +249,51 @@ extension CheckHostTracerouteTests {
         #expect(lateHops.map(\.ipAddress) == ["8.8.4.1"])
         #expect(await service.isRunning == false)
     }
+
+    // MARK: Stopped before it is read (#938)
+
+    /// Stop can land after the view's own check: before `trace()` is called, or after it and
+    /// before the first read. Whatever answers the first probe, the name isn't looked up and
+    /// nothing goes to the target or to check-host.net.
+    @Test("a trace stopped before it is read looks up and sends nothing, and ends", arguments: [
+        "cancelled before trace()", "cancelled before the first read", "stop() before the first read", "never read"
+    ], ["echo", "silence", "no ICMP socket"])
+    func stoppedBeforeItIsReadSendsNothing(how: String, socket: String) async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let lookups = Mutex(0), probes = Mutex(0)
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 3, pollSpacing: .milliseconds(1)),
+            probe: { target, ttl, timeout in
+                guard socket != "no ICMP socket" else { return nil }
+                probes.withLock { $0 += 1 }
+                return socket == "echo" ? await Self.echo(target, ttl, timeout) : ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
+            },
+            linkStanding: { _ in .elsewhere },
+            tcpProbe: { _, _ in
+                probes.withLock { $0 += 1 }
+                return .timeout
+            },
+            nameOf: { _ in nil },
+            resolve: { _ in
+                lookups.withLock { $0 += 1 }
+                return "8.8.4.9"
+            }
+        )
+
+        await Task {
+            if how == "cancelled before trace()" { withUnsafeCurrentTask { $0?.cancel() } }
+            let stream = await service.trace(host: "example.test", maxHops: 3, timeout: 0.2)
+            if how == "cancelled before the first read" { withUnsafeCurrentTask { $0?.cancel() } }
+            if how == "stop() before the first read" { await service.stop() }
+            // Time for a trace that doesn't wait for its reader to send. A task of its own, because this one may be cancelled.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+            guard how != "never read" else { return }
+            for await _ in stream {}
+        }.value
+        await Self.waitUntil { await !service.isRunning }
+
+        #expect(lookups.withLock { $0 } == 0)
+        #expect(probes.withLock { $0 } == 0)
+        #expect(stub.requests.isEmpty)
+    }
 }
