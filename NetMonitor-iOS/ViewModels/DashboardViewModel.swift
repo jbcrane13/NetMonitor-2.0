@@ -40,11 +40,9 @@ final class DashboardViewModel {
         return availableNetworks.first { $0.id == id }
     }
 
+    /// The network this device is on, like the gateway and Wi-Fi beside it, not the one selected on the Map (#1112).
     var activeNetwork: NetworkProfile? {
-        selectedNetwork
-            ?? networkProfileManager.activeProfile
-            ?? availableNetworks.first(where: { $0.isLocal })
-            ?? availableNetworks.first
+        selectedNetwork ?? networkProfileManager.localProfile
     }
 
     let networkMonitor: any NetworkMonitorServiceProtocol
@@ -86,12 +84,6 @@ final class DashboardViewModel {
         readAutoRefreshSetting()
 
         refreshAvailableNetworks()
-        restoreSelectedNetwork(
-            userDefaults: userDefaults,
-            availableNetworks: availableNetworks,
-            networkProfileManager: networkProfileManager,
-            selectedNetworkID: &selectedNetworkID
-        )
         uiTestFakeDeviceFeed.startIfNeeded()
     }
 

@@ -333,6 +333,8 @@ Phase 3 required iOS UI parity for multi-network monitoring without introducing 
   - UI: `Tests/NetMonitor-iOSUITests/DashboardUITests.swift`
   - UI: `Tests/NetMonitor-iOSUITests/NetworkMapUITests.swift`
 
+**Amended 2026-12-30 (#1112):** The Dashboard lost its network picker on 2026-02-25 (9279a7f6). It now describes only the network the device is on and no longer restores the selection. Selecting and adding networks, and the saved selection, belong to the Map.
+
 ---
 
 ## ADR-019: Swift 6 Sendability patterns for low-level C interop
