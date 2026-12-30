@@ -246,7 +246,7 @@ final class DashboardViewModel {
                 activityLog.add(
                     tool: "Gateway",
                     target: gw.ipAddress,
-                    result: latencyText,
+                    result: gw.isAssumed ? "\(latencyText) (guessed gateway)" : latencyText,
                     success: gw.latency != nil
                 )
             }
