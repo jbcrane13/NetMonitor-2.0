@@ -358,8 +358,8 @@ struct DeviceDetailView: View {
             if !isEditing, let discoveryCoordinator, discoveryCoordinator.isShowingSuggestion(device) {
                 Divider()
                 DeviceSuggestionBar(
-                    onAccept: { discoveryCoordinator.acceptSuggestion(for: device) },
-                    onDismiss: { discoveryCoordinator.dismissSuggestion(for: device) }
+                    onAccept: { saveError = discoveryCoordinator.acceptSuggestion(for: device) ? nil : "That couldn't be saved. Try again." },
+                    onDismiss: { saveError = discoveryCoordinator.dismissSuggestion(for: device) ? nil : "That couldn't be saved. Try again." }
                 )
             }
         }

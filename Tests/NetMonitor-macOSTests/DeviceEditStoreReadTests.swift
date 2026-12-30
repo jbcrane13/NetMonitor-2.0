@@ -122,6 +122,53 @@ struct DeviceEditStoreReadTests {
         #expect(suggested.records.record(for: suggested.device.id)?.dismissed == true)
     }
 
+    /// Refused, the page says so and the suggestion stays (#1039). Readable again, the same press works.
+    @Test(arguments: [false, true], ["accept", "dismiss"])
+    func aRefusedAnswerToASuggestionIsSaidOnThePage(pro: Bool, answer: String) async throws {
+        let suggested = try await Suggested(
+            DeviceSuggestion(deviceType: .printer, maker: "Acme", model: "Box 1", confidence: .medium), hostsAPage: true
+        )
+        defer { suggested.close() }
+        let button = "deviceDetail_button_\(answer)Suggestion"
+        try await suggested.withPage(pro: pro) { page in
+            try await HostedWindow.waitUntil("the page shows the suggestion") { page.element(button) != nil }
+            try suggested.store.breakIt()
+            Self.press(button, on: page)
+            try await HostedWindow.waitUntil("the page says it wasn't saved") {
+                page.dialogTexts.contains("That couldn't be saved. Try again.")
+            }
+            if answer == "accept" {
+                try page.picture("1039-\(pro ? "pro" : "standard")")
+            }
+            #expect(page.pressInDialog("OK"))
+            try await HostedWindow.waitUntil("the alert is gone") { page.window.attachedSheet == nil }
+            #expect(page.element(button) != nil, "\"Try again\" needs the button")
+
+            try suggested.store.restore()
+            try suggested.expectUntouched()
+            Self.press(button, on: page)
+            try await HostedWindow.waitUntil("the suggestion is answered") { page.element(button) == nil }
+            #expect(page.sheetsShown == 1)
+            let row = try suggested.store.saved(suggested.device)
+            #expect(row.identity.maker?.source == (answer == "accept" ? .userConfirmed : nil))
+            #expect(row.deviceType == (answer == "accept" ? .printer : .unknown))
+        }
+    }
+
+    /// Dismissing only a suggested type changes no device, so it isn't refused and the page says nothing.
+    @Test(arguments: [false, true]) func dismissingASuggestedTypeSaysNothingOnThePage(pro: Bool) async throws {
+        let suggested = try await Suggested(DeviceSuggestion(deviceType: .printer, confidence: .medium), hostsAPage: true)
+        defer { suggested.close() }
+        let button = "deviceDetail_button_dismissSuggestion"
+        try await suggested.withPage(pro: pro) { page in
+            try await HostedWindow.waitUntil("the page shows the suggestion") { page.element(button) != nil }
+            try suggested.store.breakIt()
+            Self.press(button, on: page)
+            try await HostedWindow.waitUntil("the suggestion is gone") { page.element(button) == nil }
+            #expect(page.sheetsShown == 0)
+        }
+    }
+
     // MARK: - The page
 
     /// The Pro page with its probes answering nothing, and no coordinator, so they write nothing.
@@ -156,6 +203,27 @@ struct DeviceEditStoreReadTests {
         #expect(page.window.makeFirstResponder(shown))
         let editor = try #require(shown.currentEditor() as? NSTextView)
         editor.insertText(name, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    }
+}
+
+private extension HostedWindow {
+    /// This window and the alert over it, as PNGs in the test's temporary directory. Nothing else on screen is read.
+    func picture(_ name: String) throws {
+        for (suffix, shown) in [("-page", window), ("-alert", window.attachedSheet)] {
+            let frame = try #require(shown?.contentView?.superview, "no window for \(name)\(suffix)")
+            let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            // A dialog draws no background of its own here, and its light text would vanish on white.
+            let backed = NSImage(size: frame.bounds.size, flipped: false) { rect in
+                NSColor(white: 0.15, alpha: 1).setFill()
+                rect.fill()
+                return bitmap.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            let png = try #require(backed.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:]))
+            let url = FileManager.default.temporaryDirectory.appending(path: "\(name)\(suffix).png")
+            try png.write(to: url)
+            print("PICTURE \(url.path)")
+        }
     }
 }
 
@@ -501,10 +569,10 @@ private final class Suggested {
     private let type: DeviceType
     private let record: DeviceSuggestionStore.Record
 
-    init(_ suggestion: DeviceSuggestion) async throws {
+    init(_ suggestion: DeviceSuggestion, hostsAPage: Bool = false) async throws {
         let defaults = try #require(UserDefaults(suiteName: suite))
         let network = UUID()
-        store = try FileStore()
+        store = try FileStore(hostsAPage: hostsAPage)
         records = DeviceSuggestionStore(defaults: defaults)
         device = LocalDevice(ipAddress: "192.0.2.53", macAddress: "", hostname: "box-53.lan", networkProfileID: network)
         try store.add(device)
@@ -524,6 +592,19 @@ private final class Suggested {
         identity = device.identity
         type = device.deviceType
         record = try #require(records.record(for: device.id))
+    }
+
+    /// Runs `body` with the device's page, standard or Pro, in a window.
+    func withPage(pro: Bool, _ body: (HostedWindow) async throws -> Void) async throws {
+        let page = HostedWindow()
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            page.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        let view = pro ? AnyView(DeviceEditStoreReadTests.proPage(device)) : AnyView(DeviceDetailView(device: device))
+        page.show(view.environment(coordinator).modelContainer(store.container))
+        try await body(page)
     }
 
     /// The stored row and the suggestion's record are as they were: nothing was answered.

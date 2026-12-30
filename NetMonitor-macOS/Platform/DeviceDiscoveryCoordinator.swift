@@ -481,17 +481,23 @@ final class DeviceDiscoveryCoordinator {
         return suggester?.suggestedType(for: device)
     }
 
-    func acceptSuggestion(for device: LocalDevice) {
-        guard modelContext.canChange(device) else { return }
+    /// False when the device can't be read: nothing was changed, and the page says so (#1039).
+    @discardableResult
+    func acceptSuggestion(for device: LocalDevice) -> Bool {
+        guard modelContext.canChange(device) else { return false }
         suggester?.accept(device)
         saveSuggestions()
+        return true
     }
 
-    func dismissSuggestion(for device: LocalDevice) {
+    /// False as for `acceptSuggestion(for:)`.
+    @discardableResult
+    func dismissSuggestion(for device: LocalDevice) -> Bool {
         // A suggested type is kept outside the store: dismissing it changes no row (#1013).
-        guard device.identity.withoutSuggestions == device.identity || modelContext.canChange(device) else { return }
+        guard device.identity.withoutSuggestions == device.identity || modelContext.canChange(device) else { return false }
         suggester?.dismiss(device)
         saveSuggestions()
+        return true
     }
 
     private func saveSuggestions() {
