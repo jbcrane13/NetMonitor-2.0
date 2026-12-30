@@ -7,6 +7,9 @@ import XCTest
 final class NotificationTextUITests: XCTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
+    /// The prompt appears once per install, so after a test has answered it the next one doesn't wait for it.
+    private static var hasAnsweredPrompt = false
+
     override func setUp() async throws {
         continueAfterFailure = false
     }
@@ -24,13 +27,14 @@ final class NotificationTextUITests: XCTestCase {
         app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
         try app.launchWithFixtureDevices()
 
-        // The app asks for permission once its first screen is up, which can take several
-        // seconds; the prompt appears on the first run after a fresh install only.
+        // The app asks for permission once its first screen is up. A new simulator has taken over a
+        // minute to show the prompt (#1067); one that already has permission never shows it.
         XCTAssertTrue(app.tabBars.buttons["Dashboard"].waitForExistence(timeout: 30), "The app's first screen should appear")
         let allow = springboard.alerts
             .matching(NSPredicate(format: "label CONTAINS %@", "Send You Notifications")).buttons["Allow"]
-        if allow.waitForExistence(timeout: 5) {
+        if !Self.hasAnsweredPrompt, allow.waitForExistence(timeout: 120) {
             allow.tap()
+            Self.hasAnsweredPrompt = true
         }
         sleep(1)
         XCUIDevice.shared.press(.home)
@@ -39,7 +43,12 @@ final class NotificationTextUITests: XCTestCase {
         let alert = springboard.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch
         let onScreen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: alert)
-        XCTAssertEqual(XCTWaiter().wait(for: [onScreen], timeout: 20), .completed, "The missing-device alert should show as a banner")
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [onScreen], timeout: 20), .completed,
+            Self.hasAnsweredPrompt
+                ? "The missing-device alert should show as a banner"
+                : "The permission prompt never appeared in this run, and the missing-device alert didn't show as a banner"
+        )
         return alert
     }
 
