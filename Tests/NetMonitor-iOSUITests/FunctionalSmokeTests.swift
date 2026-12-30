@@ -579,50 +579,6 @@ final class FunctionalSmokeTests: IOSUITestCase {
         goBackToTools()
     }
 
-    // On iOS 26 the Geo Trace screen stamps `screen_geoTrace` over every control's identifier
-    // (measured in the accessibility tree), so this test addresses its controls by type and label.
-    private var geoTraceMap: XCUIElement { app.maps.firstMatch }
-
-    private var geoTraceHostField: XCUIElement {
-        app.textFields.matching(
-            NSPredicate(format: "identifier == 'geoTrace_input_host' OR placeholderValue == 'Hostname or IP address'")
-        ).firstMatch
-    }
-
-    private var geoTraceRunButton: XCUIElement {
-        app.buttons.matching(
-            NSPredicate(format: "identifier == 'geoTrace_button_trace' OR label == 'Trace' OR label == 'Stop'")
-        ).firstMatch
-    }
-
-    func test21_GeoTraceShowsMap() {
-        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
-
-        // Verify map renders
-        requireExists(geoTraceMap, timeout: 8, message: "Map should be visible")
-
-        clearAndTypeText("8.8.8.8", into: geoTraceHostField)
-        geoTraceRunButton.tap()
-
-        let gotActivity = waitForEither([
-            app.buttons.matching(NSPredicate(format: "label == 'Stop'")).firstMatch,
-            app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS[c] 'hop'")
-            ).firstMatch
-        ], timeout: 15)
-
-        // Accept either running state or hop results
-        if gotActivity {
-            captureScreenshot(named: "21_GeoTrace_Tracing")
-        }
-
-        // Map should still be present during/after trace
-        XCTAssertTrue(geoTraceMap.exists, "Map should remain visible during trace")
-
-        captureScreenshot(named: "21_GeoTrace_Map")
-        goBackToTools()
-    }
-
     func test22_WebBrowserAcceptsURL() {
         openTool(card: "tools_card_web_browser", screen: "screen_webBrowser")
 

@@ -37,7 +37,7 @@ final class TracerouteToolViewModel {
     private var traceTask: Task<Void, Never>?
 
     init(
-        tracerouteService: any TracerouteServiceProtocol = TracerouteService(),
+        tracerouteService: any TracerouteServiceProtocol = UITestGeoTrace.tracerouteService ?? TracerouteService(),
         initialHost: String? = nil,
         activityLog: ToolActivityLog = .shared
     ) {
