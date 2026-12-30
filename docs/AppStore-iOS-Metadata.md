@@ -23,7 +23,7 @@ Utilities / Developer Tools
 NetMonitor is a professional network monitoring and diagnostics toolkit built entirely for your device. No accounts. No cloud. No ads. No subscriptions. Just powerful network tools that run locally and respect your privacy.
 
 **Network Dashboard**
-See your entire network at a glance. A live health score grades your connection quality in real time, combining latency, packet loss, and DNS responsiveness into a single number. Monitor gateway reachability, public IP, ISP details, jitter spectrum, and live events — all on one screen.
+See your entire network at a glance. A live health score grades your connection quality in real time, combining latency, packet loss, and DNS responsiveness into a single number. Monitor gateway reachability, public IP, jitter spectrum, and live events — all on one screen.
 
 **Device Discovery**
 Scan your local network and see every connected device in seconds. NetMonitor uses a multi-phase scanning engine — ARP, Bonjour, TCP probes, SSDP, ICMP, and reverse DNS — to find devices other apps miss. View IP and MAC addresses, vendor identification, open ports, running services, and connection history for each device.
@@ -35,7 +35,6 @@ A visual overview of your entire network topology. See all active nodes with rea
 Everything you need without switching apps:
 • Ping — ICMP with TCP fallback, live latency graphs, and packet statistics
 • Traceroute — Hop-by-hop path analysis
-• GeoTrace — Visual traceroute plotted on a world map via MapKit
 • World Ping — Test reachability from 20+ global nodes simultaneously
 • Port Scanner — TCP scanning with preset and custom port ranges
 • DNS Lookup — Query A, AAAA, MX, NS, TXT, and CNAME records
@@ -46,9 +45,6 @@ Everything you need without switching apps:
 
 **WiFi Heatmapping**
 Import a floorplan or use freeform mode, then walk around to map signal strength across your space. Identify dead zones and optimize access point placement with real data instead of guesswork.
-
-**GeoTrace**
-See the physical path your traffic takes. GeoTrace plots each hop on a satellite map so you can visualize routing across cities, countries, and continents.
 
 **Mac Companion**
 Connect to NetMonitor on your Mac over your local network via Bonjour for extended capabilities. Synchronize devices, run remote diagnostics, and monitor your network from either platform. No cloud relay — communication stays entirely on your LAN.
@@ -75,7 +71,6 @@ network,monitor,ping,traceroute,WiFi,heatmap,scanner,devices,diagnostics,speed t
 
 NetMonitor 2.0 is a ground-up rebuild with powerful new capabilities:
 
-• GeoTrace — Visual traceroute on a world map
 • WiFi Heatmapping — Signal strength surveys with floorplan overlay
 • World Ping — Reachability test from 20+ global nodes
 • Network Health Score — Real-time connection quality grading
@@ -101,7 +96,7 @@ Professional network diagnostics in your pocket. 10 tools, WiFi heatmapping, vis
 | 1 | Dashboard | Your Network at a Glance | Real-time health score, jitter analysis & pro connectivity metrics |
 | 2 | Network Map | See Every Device on Your Network | Discover 40+ devices with one tap — IP, hostname & response time |
 | 3 | Tools | 10 Pro Tools. Zero Subscriptions. | Ping, traceroute, port scan, DNS, WHOIS, speed test & more |
-| 4 | GeoTrace | Trace Routes Across the Globe | Visual traceroute maps every hop from your device to any destination |
+| 4 | (open) | | Was GeoTrace, which is hidden since #1083 |
 | 5 | Speed Test | Speed Test Built Right In | Accurate throughput measurement with historical tracking |
 | 6 | WiFi Heatmap | Map Your WiFi Coverage | Walk-around survey with floorplan overlays — find every dead zone |
 | 7 | World Ping | Ping From 20+ Global Nodes | Test reachability worldwide in a single tap |

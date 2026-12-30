@@ -7,7 +7,7 @@
 ## iOS Features
 
 ### Core Features
-- **Network Dashboard** — Real-time network status, device count, gateway info, ISP details, public IP
+- **Network Dashboard** — Real-time network status, device count, gateway info, public IP
 - **Network Map** — Visual network topology with device tiles, status indicators, scan controls
 - **Device Discovery** — Multi-phase scanning (ARP + Bonjour + TCP probe + SSDP + ICMP latency + DNS)
 - **Device Detail** — Full device info: IP, MAC, vendor, hostname, open ports, Bonjour services
@@ -16,7 +16,7 @@
 | Tool | Description |
 |------|-------------|
 | **Ping** | ICMP-primary with TCP fallback, live stats, packet loss %, RTT graph |
-| **Traceroute** | Visual hop-by-hop with GeoTrace map view (MapKit) |
+| **Traceroute** | Hop-by-hop path with timing |
 | **DNS Lookup** | A, AAAA, MX, NS, TXT, CNAME records |
 | **Port Scanner** | Preset + custom ports, service detection |
 | **WHOIS** | Domain registration lookup |
@@ -28,7 +28,6 @@
 ### 2.0 New Features (Completed 2026-02-23)
 | Feature | Description |
 |---------|-------------|
-| **GeoTrace** | Visual traceroute with hop geolocation on MapKit |
 | **Subnet Calculator** | CIDR calculator, subnet ranges, usable hosts |
 | **Health Score** | Network health assessment (latency, packet loss, DNS response) |
 | **VPN Detection** | Detect active VPN connection status |
@@ -72,7 +71,6 @@
 ### 2.0 New Features (Completed 2026-02-23)
 | Feature | Description |
 |---------|-------------|
-| **GeoTrace** | Visual traceroute with MapKit hop visualization |
 | **Subnet Calculator** | CIDR math, subnet ranges |
 | **Health Score** | Network quality assessment |
 | **VPN Detection** | Active VPN status |
@@ -114,7 +112,6 @@
 | Widget | ✅ | — |
 | Mac Companion | ✅ (client) | ✅ (host) |
 | Background Scans | ✅ BGTaskScheduler | ✅ Scheduled |
-| GeoTrace | ✅ | ✅ |
 | Health Score | ✅ | ✅ |
 | VPN Detection | ✅ | ✅ |
 | SSL Monitor | ✅ | ✅ |
