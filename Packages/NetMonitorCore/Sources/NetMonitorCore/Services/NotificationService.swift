@@ -168,10 +168,16 @@ public final class NotificationService {
 
     nonisolated public static let viewActionIdentifier = "VIEW"
 
+    /// Ends a target's identifiers: a new notice replaces the one with its identifier, and two
+    /// targets can share an address (#1074).
+    private static func suffix(_ targetID: UUID?) -> String {
+        targetID.map { "-\($0)" } ?? ""
+    }
+
     // MARK: - Target Down Alert
 
     /// `generatedBody` replaces the fixed body when the model wrote one (#453).
-    public func notifyTargetDown(name: String, host: String, generatedBody: String? = nil) {
+    public func notifyTargetDown(name: String, host: String, targetID: UUID? = nil, generatedBody: String? = nil) {
         guard Self.isTargetDownAlertEnabled(in: defaults) else { return }
 
         let content = UNMutableNotificationContent()
@@ -183,7 +189,7 @@ public final class NotificationService {
         content.userInfo = ["host": host, "name": name]
 
         let request = UNNotificationRequest(
-            identifier: "target-down-\(host)",
+            identifier: "target-down-\(host)\(Self.suffix(targetID))",
             content: content,
             trigger: nil // Deliver immediately
         )
@@ -194,7 +200,7 @@ public final class NotificationService {
     // MARK: - Target Recovered Alert
 
     /// A monitored target answers again after being down (#445).
-    public func notifyTargetRecovered(name: String, host: String, generatedBody: String? = nil) {
+    public func notifyTargetRecovered(name: String, host: String, targetID: UUID? = nil, generatedBody: String? = nil) {
         guard isTargetRecoveryAlertEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = "Target Recovered"
@@ -203,12 +209,14 @@ public final class NotificationService {
         content.sound = .default
         content.categoryIdentifier = Self.targetRecoveredCategory
         content.userInfo = ["host": host, "name": name]
-        poster.post(UNNotificationRequest(identifier: "target-recovered-\(host)", content: content, trigger: nil))
+        poster.post(UNNotificationRequest(identifier: "target-recovered-\(host)\(Self.suffix(targetID))", content: content, trigger: nil))
     }
 
     /// A monitored target's latency rose above the Mac's threshold (#445). The caller decides
     /// when it crossed; this posts unconditionally.
-    public func notifyTargetLatency(name: String, host: String, latency: Double, thresholdMs: Int, generatedBody: String? = nil) {
+    public func notifyTargetLatency(
+        name: String, host: String, targetID: UUID? = nil, latency: Double, thresholdMs: Int, generatedBody: String? = nil
+    ) {
         let content = UNMutableNotificationContent()
         content.title = "High Latency Detected"
         content.body = String(format: "%@ (%@) latency is %.0f ms (threshold: %d ms)", name, host, latency, thresholdMs)
@@ -216,7 +224,7 @@ public final class NotificationService {
         content.sound = .default
         content.categoryIdentifier = Self.highLatencyCategory
         content.userInfo = ["host": host, "latency": latency]
-        poster.post(UNNotificationRequest(identifier: "high-latency-\(host)", content: content, trigger: nil))
+        poster.post(UNNotificationRequest(identifier: "high-latency-\(host)\(Self.suffix(targetID))", content: content, trigger: nil))
     }
 
     // MARK: - High Latency Alert

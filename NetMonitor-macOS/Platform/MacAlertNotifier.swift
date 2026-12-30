@@ -45,10 +45,10 @@ final class MacAlertNotifier {
         defaults.object(forKey: Self.notificationsEnabledKey) as? Bool ?? true
     }
 
-    func targetWentDown(name: String, host: String) {
+    func targetWentDown(name: String, host: String, targetID: UUID? = nil) {
         guard isEnabled, service.isTargetDownAlertEnabled else { return }
         send([.targetDown(name: name, host: host)]) { [service] bodies in
-            service.notifyTargetDown(name: name, host: host, generatedBody: bodies[0])
+            service.notifyTargetDown(name: name, host: host, targetID: targetID, generatedBody: bodies[0])
         }
     }
 
@@ -65,14 +65,15 @@ final class MacAlertNotifier {
         guard isEnabled else { return }
         if outcome.cameUp, service.isTargetRecoveryAlertEnabled {
             send([.targetRecovered(name: outcome.name, host: outcome.host)]) { [service] bodies in
-                service.notifyTargetRecovered(name: outcome.name, host: outcome.host, generatedBody: bodies[0])
+                service.notifyTargetRecovered(name: outcome.name, host: outcome.host, targetID: outcome.targetID, generatedBody: bodies[0])
             }
         }
         if crossed, let latency = outcome.latency {
             let event = NotificationEvent.highLatency(name: outcome.name, host: outcome.host, latencyMs: latency, thresholdMs: Int(threshold))
             send([event]) { [service] bodies in
                 service.notifyTargetLatency(
-                    name: outcome.name, host: outcome.host, latency: latency, thresholdMs: Int(threshold), generatedBody: bodies[0]
+                    name: outcome.name, host: outcome.host, targetID: outcome.targetID,
+                    latency: latency, thresholdMs: Int(threshold), generatedBody: bodies[0]
                 )
             }
         }
