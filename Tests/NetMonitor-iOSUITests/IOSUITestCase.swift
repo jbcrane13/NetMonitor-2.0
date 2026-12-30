@@ -279,6 +279,19 @@ class IOSUITestCase: XCTestCase {
         survey.tap()
     }
 
+    #if targetEnvironment(simulator)
+    /// The installed app's data container. On a simulator it is a folder the test can read and write.
+    func appContainer() throws -> URL {
+        let containers = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
+        let installed = try FileManager.default.contentsOfDirectory(at: containers, includingPropertiesForKeys: nil)
+        return try XCTUnwrap(installed.first { container in
+            let metadata = container.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+            let layout = NSDictionary(contentsOf: metadata)
+            return layout?["MCMMetadataIdentifier"] as? String == "com.blakemiller.netmonitor"
+        }, "Find the installed app's disposable simulator container")
+    }
+    #endif
+
     func tapTrailingEdge(of element: XCUIElement) {
         requireExists(element, timeout: 5, message: "Expected element before tapping trailing edge")
         let coordinate = element.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
