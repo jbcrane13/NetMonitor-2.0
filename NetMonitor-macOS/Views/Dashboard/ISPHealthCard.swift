@@ -8,7 +8,7 @@
 import SwiftUI
 import NetMonitorCore
 
-/// Row B (left): Compact ISP info card — name, public IP, uptime bar, speeds, mini chart.
+/// Row B (left): the gateway, the public IP address, uptime bar, speeds and a mini chart.
 struct ISPHealthCard: View {
     let interfaceName: String
 
@@ -28,7 +28,7 @@ struct ISPHealthCard: View {
         gatewayAddress: String = "—",
         resolvedDomain: String? = nil,
         uptime: UptimeViewModel? = nil,
-        service: any ISPLookupServiceProtocol = ISPLookupService()
+        service: any PublicIPLookupServiceProtocol = PublicIPLookupService()
     ) {
         self.interfaceName = interfaceName
         self.gatewayAddress = gatewayAddress
@@ -65,82 +65,75 @@ struct ISPHealthCard: View {
                     .tracking(1)
             }
 
-            if vm.isLoading {
-                CardLoadingSkeleton(showChart: true, lineCount: 3)
-                    .frame(maxHeight: .infinity)
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    // Left: ISP details
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(gatewayAddress)
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundStyle(MacTheme.Colors.textPrimary)
+            HStack(alignment: .top, spacing: 12) {
+                // Left: addresses, uptime and speeds
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(gatewayAddress)
+                        .font(.system(size: 16, weight: .bold, design: .monospaced))
+                        .foregroundStyle(MacTheme.Colors.textPrimary)
+                        .lineLimit(1)
+                    if let domain = resolvedDomain {
+                        Text(domain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(MacTheme.Colors.info)
                             .lineLimit(1)
-                        if let domain = resolvedDomain {
-                            Text(domain)
-                                .font(.system(size: 11))
-                                .foregroundStyle(MacTheme.Colors.info)
-                                .lineLimit(1)
-                        }
-                        if let ip = vm.ispInfo?.publicIP {
-                            HStack(spacing: 4) {
-                                Text("WAN")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(MacTheme.Colors.labelQuaternary)
-                                Text(ip)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(MacTheme.Colors.textSecondary)
-                            }
-                        }
-                        uptimeBarView
-                        HStack(spacing: 16) {
-                            speedLabel("↓", value: BandwidthMonitorService.formatMbps(bandwidth.downloadMbps), color: MacTheme.Colors.info)
-                            speedLabel("↑", value: BandwidthMonitorService.formatMbps(bandwidth.uploadMbps), color: Color(hex: "8B5CF6"))
-                        }
                     }
-                    Spacer()
-                    // Right: Uptime summary — real data when available, placeholder otherwise.
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("30-DAY UPTIME")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(MacTheme.Colors.labelSecondary)
-                            .tracking(1)
-                        if let pct = uptime?.uptimePct {
-                            Text(String(format: "%.1f%%", pct))
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .foregroundStyle(
-                                    pct > 99 ? MacTheme.Colors.success :
-                                    pct > 95 ? MacTheme.Colors.warning :
-                                    MacTheme.Colors.error
-                                )
-                            Text("\(uptime?.outageCount ?? 0) outage\(uptime?.outageCount == 1 ? "" : "s")")
-                                .font(.system(size: 11))
-                                .foregroundStyle(MacTheme.Colors.textSecondary)
-                        } else {
-                            Text("—")
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .foregroundStyle(MacTheme.Colors.textSecondary)
-                            Text("No history yet")
-                                .font(.system(size: 11))
-                                .foregroundStyle(MacTheme.Colors.textSecondary)
-                        }
+                    HStack(spacing: 4) {
+                        Text("WAN")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(MacTheme.Colors.labelQuaternary)
+                        Text(vm.publicIP ?? "—")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(MacTheme.Colors.textSecondary)
+                    }
+                    uptimeBarView
+                    HStack(spacing: 16) {
+                        speedLabel("↓", value: BandwidthMonitorService.formatMbps(bandwidth.downloadMbps), color: MacTheme.Colors.info)
+                        speedLabel("↑", value: BandwidthMonitorService.formatMbps(bandwidth.uploadMbps), color: Color(hex: "8B5CF6"))
                     }
                 }
-
-                // Throughput sparkline — expands to fill remaining card height
-                MiniSparklineView(
-                    data: bandwidth.downloadHistory,
-                    color: MacTheme.Colors.info,
-                    lineWidth: 1.5,
-                    showPulse: true,
-                    height: 60,
-                    overlayData: bandwidth.uploadHistory,
-                    overlayColor: Color(hex: "8B5CF6"),
-                    overlayLineWidth: 1.2
-                )
-                .frame(minHeight: 60, maxHeight: .infinity)
-                .accessibilityLabel("Live throughput chart")
+                Spacer()
+                // Right: Uptime summary — real data when available, placeholder otherwise.
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("30-DAY UPTIME")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(MacTheme.Colors.labelSecondary)
+                        .tracking(1)
+                    if let pct = uptime?.uptimePct {
+                        Text(String(format: "%.1f%%", pct))
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .foregroundStyle(
+                                pct > 99 ? MacTheme.Colors.success :
+                                pct > 95 ? MacTheme.Colors.warning :
+                                MacTheme.Colors.error
+                            )
+                        Text("\(uptime?.outageCount ?? 0) outage\(uptime?.outageCount == 1 ? "" : "s")")
+                            .font(.system(size: 11))
+                            .foregroundStyle(MacTheme.Colors.textSecondary)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .foregroundStyle(MacTheme.Colors.textSecondary)
+                        Text("No history yet")
+                            .font(.system(size: 11))
+                            .foregroundStyle(MacTheme.Colors.textSecondary)
+                    }
+                }
             }
+
+            // Throughput sparkline — expands to fill remaining card height
+            MiniSparklineView(
+                data: bandwidth.downloadHistory,
+                color: MacTheme.Colors.info,
+                lineWidth: 1.5,
+                showPulse: true,
+                height: 60,
+                overlayData: bandwidth.uploadHistory,
+                overlayColor: Color(hex: "8B5CF6"),
+                overlayLineWidth: 1.2
+            )
+            .frame(minHeight: 60, maxHeight: .infinity)
+            .accessibilityLabel("Live throughput chart")
 
             if let errorMessage = vm.errorMessage {
                 Text(errorMessage)

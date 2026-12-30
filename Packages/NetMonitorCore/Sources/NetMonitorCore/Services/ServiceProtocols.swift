@@ -212,7 +212,7 @@ public protocol GatewayServiceProtocol: AnyObject, Sendable {
     @MainActor func detectGateway() async
 }
 
-/// Protocol for public IP / ISP lookup.
+/// Protocol for the public IP address lookup.
 public protocol PublicIPServiceProtocol {
     @MainActor var ispInfo: ISPInfo? { get }
     @MainActor var isLoading: Bool { get }

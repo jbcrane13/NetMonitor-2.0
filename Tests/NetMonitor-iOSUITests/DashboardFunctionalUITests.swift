@@ -230,7 +230,7 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     }
 }
 
-/// The default fixture ISP on Dashboard, without a class-specific launch override.
+/// The WAN card with the default fixture address, without a class-specific launch override.
 @MainActor
 final class DashboardWANCardUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
@@ -245,21 +245,20 @@ final class DashboardWANCardUITests: IOSUITestCase {
         var description: String { "The default ISP fixture is missing. Refusing to launch the app." }
     }
 
-    func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() {
+    func testWANCardShowsTheFixturePublicIPAndADNSValueAndNoProvider() {
         requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should exist on dashboard")
         // The card's texts carry its id.
-        let isp = requireExists(
-            app.text(carrying: "dashboard_card_wan", matching: "^Example Test ISP$"),
-            timeout: 10,
-            message: "WAN card should show the default fixture ISP"
-        )
         let publicIP = requireExists(
             app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$"),
+            timeout: 10,
             message: "WAN card should show the fixture public IP"
         )
 
         // DNS comes from the system resolver (no fixture): "Auto" with no servers, else up to two addresses.
         let texts = app.texts(carrying: "dashboard_card_wan").allElementsBoundByIndex.map(\.label)
+        // The provider's name isn't looked up (#1086).
+        XCTAssertFalse(texts.contains("ISP"), "WAN card should have no ISP row")
+        XCTAssertFalse(texts.contains("Detecting…"), "Nothing should wait for an answer that never comes")
         let dns = texts.firstIndex(of: "DNS").flatMap { $0 + 1 < texts.count ? texts[$0 + 1] : nil } ?? ""
         let address = "^[0-9A-Fa-f:.]*[0-9][0-9A-Fa-f:.]*$"
         let servers = dns.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -268,7 +267,6 @@ final class DashboardWANCardUITests: IOSUITestCase {
             "The DNS value should be \"Auto\" or a list of addresses"
         )
 
-        attachFixtureValue(isp, named: "1026-fixture-isp")
         attachFixtureValue(publicIP, named: "1026-fixture-public-ip")
     }
 

@@ -37,7 +37,7 @@ Modern networks are complex. You need visibility into what's happening — who's
 
 | Feature | Description |
 |---------|-------------|
-| **Real-time overview** | Connection status, gateway info, public IP, ISP details, latency |
+| **Real-time overview** | Connection status, gateway info, public IP, latency |
 | **Network health score** | Composite metric from latency, packet loss, device responsiveness |
 | **Device discovery** | Multi-phase scan (ARP + Bonjour + TCP + SSDP + ICMP) finds every device |
 | **Device details** | MAC address, vendor lookup, open ports, hostname, Bonjour services |

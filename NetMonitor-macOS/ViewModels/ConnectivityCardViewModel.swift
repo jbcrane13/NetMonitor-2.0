@@ -10,7 +10,7 @@ import Darwin
 @MainActor
 @Observable
 final class ConnectivityCardViewModel {
-    private(set) var ispInfo: ISPLookupService.ISPInfo?
+    private(set) var publicIP: String?
     var loadError: String?
 
     private(set) var dnsServers: String = "—"
@@ -22,13 +22,13 @@ final class ConnectivityCardViewModel {
     /// One anchor's round-trip time in ms, or nil when it doesn't answer.
     typealias AnchorPing = @Sendable (_ host: String) async -> Double?
 
-    private let service: any ISPLookupServiceProtocol
+    private let service: any PublicIPLookupServiceProtocol
     /// Pings the public anchors; tests pass a stand-in so `load()` sends nothing.
     private let anchorPing: AnchorPing
     private var anchorRefreshTask: Task<Void, Never>?
 
     init(
-        service: any ISPLookupServiceProtocol = ISPLookupService(),
+        service: any PublicIPLookupServiceProtocol = PublicIPLookupService(),
         anchorPing: @escaping AnchorPing = ConnectivityCardViewModel.shellAnchorPing
     ) {
         self.service = service
@@ -36,18 +36,21 @@ final class ConnectivityCardViewModel {
     }
 
     func load() async {
-        async let ispTask: () = loadISP()
+        async let publicIPTask: () = loadPublicIP()
         loadDNS()
         loadIPv6()
-        await ispTask
+        // Started first: a slow lookup must not hold them up.
         await pingAllAnchors()
+        await publicIPTask
     }
 
-    // MARK: - ISP
+    // MARK: - Public IP
 
-    private func loadISP() async {
+    private func loadPublicIP() async {
+        publicIP = nil
+        loadError = nil
         do {
-            ispInfo = try await service.lookup()
+            publicIP = try await service.lookup()
         } catch {
             loadError = error.localizedDescription
         }
