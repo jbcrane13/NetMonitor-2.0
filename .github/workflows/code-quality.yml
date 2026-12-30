@@ -13,22 +13,80 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  dead-code:
-    name: Dead Code (Periphery)
+  mac-quality:
+    name: Quality (macOS)
+    # One job for the three Mac checks: GitHub runs five macOS jobs at a time, and the three test
+    # jobs need the other slots (#1096).
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install tools
+      - name: Install SwiftLint
+        id: swiftlint-tool
+        run: brew install swiftlint
+
+      - name: Install Periphery and XcodeGen
+        id: periphery-tools
+        if: ${{ !cancelled() }}
         run: brew install periphery xcodegen
 
+      # The complexity report comes first: SwiftLint reads the tree as checked out. Every check
+      # below runs even after an earlier one failed, so one run reports them all. A check runs
+      # only when its own tools were installed, and the two Periphery scans only on a freshly
+      # generated project, as when each had a job of its own.
+      - name: Generate complexity report
+        if: ${{ !cancelled() && steps.swiftlint-tool.outcome == 'success' }}
+        run: |
+          mkdir -p build
+          echo "## Cyclomatic Complexity Report" > build/complexity-report.md
+          echo "" >> build/complexity-report.md
+          echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> build/complexity-report.md
+          echo "" >> build/complexity-report.md
+
+          # Extract cyclomatic_complexity violations (warning at 10, error at 20)
+          violations=$(swiftlint lint --quiet --reporter json 2>/dev/null \
+            | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          cc = [v for v in data if v.get('rule_id') == 'cyclomatic_complexity']
+          print(f'Total functions exceeding complexity threshold: {len(cc)}')
+          if cc:
+              print('')
+              print('| File | Line | Severity |')
+              print('|------|------|----------|')
+              for v in sorted(cc, key=lambda x: x.get('severity', ''), reverse=True):
+                  f = v.get('file', '').split('NetMonitor-2.0/')[-1]
+                  print(f'| {f} | {v.get(\"line\", \"?\")} | {v.get(\"severity\", \"?\")} |')
+          " 2>/dev/null || echo "Could not parse complexity data")
+
+          echo "$violations" >> build/complexity-report.md
+
+          # Summary stats
+          echo "" >> build/complexity-report.md
+          total_swift=$(find . -name '*.swift' \
+            -not -path './.build/*' -not -path './build/*' \
+            -not -path './*Tests*/*' -not -path './*.xcodeproj/*' | wc -l | tr -d ' ')
+          echo "Total Swift source files scanned: $total_swift" >> build/complexity-report.md
+
+          cat build/complexity-report.md
+
+      - name: Upload complexity report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: complexity-report
+          path: build/complexity-report.md
+
       - name: Generate Xcode project
+        id: xcode-project
+        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
         run: xcodegen generate
 
       - name: Scan for dead code
+        if: ${{ !cancelled() && steps.xcode-project.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         # To promote to blocking, change --format to xcode and add || exit 1
         run: |
@@ -47,22 +105,8 @@ jobs:
             > build/periphery-report.json || true
           echo "Periphery report saved to build/periphery-report.json"
 
-  unused-deps:
-    name: Unused Dependencies
-    runs-on: macos-15
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install tools
-        run: brew install periphery xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
       - name: Scan for unused imports and dependencies
+        if: ${{ !cancelled() && steps.xcode-project.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         run: |
           scripts/check-unused-deps.sh --ci || true
@@ -128,60 +172,6 @@ jobs:
             echo "Log scrubbing compliance check passed."
           fi
           exit 0
-
-  complexity-metrics:
-    name: Complexity Metrics
-    runs-on: macos-15
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install SwiftLint
-        run: brew install swiftlint
-
-      - name: Generate complexity report
-        run: |
-          mkdir -p build
-          echo "## Cyclomatic Complexity Report" > build/complexity-report.md
-          echo "" >> build/complexity-report.md
-          echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> build/complexity-report.md
-          echo "" >> build/complexity-report.md
-
-          # Extract cyclomatic_complexity violations (warning at 10, error at 20)
-          violations=$(swiftlint lint --quiet --reporter json 2>/dev/null \
-            | python3 -c "
-          import json, sys
-          data = json.load(sys.stdin)
-          cc = [v for v in data if v.get('rule_id') == 'cyclomatic_complexity']
-          print(f'Total functions exceeding complexity threshold: {len(cc)}')
-          if cc:
-              print('')
-              print('| File | Line | Severity |')
-              print('|------|------|----------|')
-              for v in sorted(cc, key=lambda x: x.get('severity', ''), reverse=True):
-                  f = v.get('file', '').split('NetMonitor-2.0/')[-1]
-                  print(f'| {f} | {v.get(\"line\", \"?\")} | {v.get(\"severity\", \"?\")} |')
-          " 2>/dev/null || echo "Could not parse complexity data")
-
-          echo "$violations" >> build/complexity-report.md
-
-          # Summary stats
-          echo "" >> build/complexity-report.md
-          total_swift=$(find . -name '*.swift' \
-            -not -path './.build/*' -not -path './build/*' \
-            -not -path './*Tests*/*' -not -path './*.xcodeproj/*' | wc -l | tr -d ' ')
-          echo "Total Swift source files scanned: $total_swift" >> build/complexity-report.md
-
-          cat build/complexity-report.md
-
-      - name: Upload complexity report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: complexity-report
-          path: build/complexity-report.md
 
   doc-freshness:
     name: Documentation Freshness

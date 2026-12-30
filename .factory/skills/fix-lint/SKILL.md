@@ -76,7 +76,7 @@ Break long lines. Warning at 150 chars, error at 250. Comments and URLs are exem
 | `.swiftlint.yml` | All SwiftLint rules and thresholds |
 | `.swiftformat` | SwiftFormat rules (correctness-only baseline) |
 | `.githooks/pre-commit` | Runs both tools on staged files before each commit |
-| `.github/workflows/lint.yml` | CI jobs: swiftlint + swiftformat + bare-TODO check |
+| `.github/workflows/lint.yml` | CI: SwiftLint and SwiftFormat as steps of the `Lint (macOS)` job, plus the bare-TODO job |
 
 ## Suppress a specific violation (use sparingly)
 
