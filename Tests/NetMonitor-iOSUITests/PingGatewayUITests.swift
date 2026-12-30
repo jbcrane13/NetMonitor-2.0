@@ -22,6 +22,29 @@ final class PingGatewayGuessedUITests: IOSUITestCase {
     func testAGuessedGatewayIsSaidToBeGuessed() {
         assertGatewayPingShows("192.0.2.1 (guessed) • No reply")
     }
+
+    /// #918: so do the Dashboard's own gateway check in LIVE EVENTS, and its entry in Recent Activity.
+    func testTheDashboardsLogSaysTheGatewayIsGuessed() {
+        let event = app.staticTexts["Gateway: timeout (guessed gateway)"].firstMatch
+        requireExists(event, timeout: 20, message: "LIVE EVENTS should say the gateway is guessed")
+        revealWhole(event, named: "The gateway event", in: app.scrollViews.firstMatch,
+                    marker: app.texts(carrying: "dashboard_card_healthScore"))
+        attachPicture(of: event, named: "918-live-events")
+
+        tab("Tools").tap()
+        let entry = app.staticTexts["timeout (guessed gateway)"].firstMatch
+        revealWhole(entry, named: "The entry in Recent Activity", in: app.scrollViews["screen_tools"].firstMatch,
+                    marker: app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tools_card_'")))
+        attachPicture(of: entry, named: "918-recent-activity")
+    }
+
+    /// Only the text itself: a whole screen can show the host's network name.
+    private func attachPicture(of element: XCUIElement, named name: String) {
+        let attachment = XCTAttachment(screenshot: element.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 }
 
 extension IOSUITestCase {
