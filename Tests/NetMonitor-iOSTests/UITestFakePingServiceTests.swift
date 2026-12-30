@@ -38,6 +38,12 @@ struct UITestFakePingServiceTests {
         #expect(replies.first?.isTimeout == false)
     }
 
+    /// Only an address counts as loopback: a name that starts with "127." could be anywhere.
+    @Test func aNameThatStartsLikeLoopbackGetsTheStandIn() async {
+        let replies = await results(UITestFakePingService(), host: "127.example.invalid", count: 1)
+        #expect(replies.map(\.time) == [73])
+    }
+
     @Test func nothingIsReplacedWithoutTheSwitch() {
         #expect(UITestBootstrap.pingService == nil)
         #expect(GatewayService.uiTestFixture == nil)

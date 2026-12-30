@@ -31,7 +31,7 @@ final class FakePingUITests: IOSUITestCase {
     func testTheHealthScoreUsesTheStandIn() {
         requireExists(
             app.text(carrying: "dashboard_card_healthScore", matching: "81"), timeout: 20,
-            message: "The health score should be the stand-in's 81"
+            message: "The health score should be the stand-in's 81. 0 means the app had no network yet (#1095)"
         )
         captureScreenshot(named: "1026-health-score")
     }
