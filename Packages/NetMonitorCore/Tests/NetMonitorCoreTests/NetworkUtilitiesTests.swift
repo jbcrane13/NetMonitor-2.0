@@ -307,6 +307,14 @@ struct DefaultRouteTests {
         #expect(router(in: [("utun4", nil), (interface, "203.0.113.1")]) == "203.0.113.1")
     }
 
+    @Test func aHostRouteTo0000IsNotADefaultRoute() {
+        let flags = LinkFixtures.up | LinkFixtures.gateway
+        let dump = [(flags, "198.51.100.1", UInt16(1)), (flags | 0x4, "192.0.2.1", 2)].flatMap { flags, router, index in // 0x4: RTF_HOST
+            LinkFixtures.routeMessage(flags: flags, destination: "0.0.0.0", router: router, netmask: nil, interface: index)
+        }
+        #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump) { $0 == 1 ? "utun4" : "en0" } == "198.51.100.1")
+    }
+
     @Test func anInterfaceIsNamedByItsIndex() {
         #expect(NetworkUtilities.interfaceName(at: if_nametoindex("lo0")) == "lo0")
     }

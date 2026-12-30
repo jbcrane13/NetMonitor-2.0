@@ -291,7 +291,8 @@ public enum NetworkUtilities {
 
     static func interfaceName(at index: UInt32) -> String? {
         var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
-        return if_indextoname(index, &name).map { String(cString: $0) }
+        guard if_indextoname(index, &name) != nil else { return nil }
+        return String(cString: name)
     }
 
     static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int, interface: UInt32? = nil) -> String? {
@@ -299,6 +300,7 @@ public enum NetworkUtilities {
 
         guard hdr.rtm_flags & kRTF_UP != 0,
               hdr.rtm_flags & kRTF_GATEWAY != 0,
+              hdr.rtm_flags & kRTF_HOST == 0, // a route to the one host 0.0.0.0 is no default
               interface == nil || interface == UInt32(hdr.rtm_index),
               hdr.rtm_addrs & kRTA_DST != 0,
               hdr.rtm_addrs & kRTA_GATEWAY != 0 else { return nil }
