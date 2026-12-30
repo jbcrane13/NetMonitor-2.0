@@ -3,8 +3,8 @@ import NetMonitorCore
 
 #if DEBUG
 /// A ping stand-in for UI tests (#1026): every host answers at once in 73 ms, or never, and nothing
-/// is sent. 127.0.0.1 still goes to the real service: it stays on the device, and it is how a UI
-/// test checks the Ping tool against real pings.
+/// is sent. 127.x still goes to the real service: it stays on the device, and it is how a UI test
+/// checks the Ping tool against real pings.
 final class UITestFakePingService: PingServiceProtocol {
     private let real = PingService()
     private let answers: Bool
@@ -14,7 +14,7 @@ final class UITestFakePingService: PingServiceProtocol {
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
-        guard host != "127.0.0.1" else { return await real.ping(host: host, count: count, timeout: timeout) }
+        guard !host.hasPrefix("127.") else { return await real.ping(host: host, count: count, timeout: timeout) }
         return AsyncStream { continuation in
             for index in 0..<count {
                 continuation.yield(PingResult(
