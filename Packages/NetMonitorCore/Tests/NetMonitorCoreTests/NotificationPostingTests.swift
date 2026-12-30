@@ -54,4 +54,25 @@ struct NotificationPostingTests {
 
         #expect(poster.requests.map(\.content.categoryIdentifier) == [NotificationService.targetDownCategory])
     }
+
+    /// #1074: two targets at one address keep separate notices, a repeat for one target replaces its
+    /// own, and an alert without a target keeps the address's identifier.
+    @Test func aNoticeReplacesOnlyItsOwnTargetsNotice() {
+        let (service, poster, defaults, suite) = makeService()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (host, nas, phone) = ("192.0.2.1", UUID(), UUID())
+        let posts: [(UUID?) -> Void] = [
+            { service.notifyTargetDown(name: "NAS", host: host, targetID: $0) },
+            { service.notifyTargetRecovered(name: "NAS", host: host, targetID: $0) },
+            { service.notifyTargetLatency(name: "NAS", host: host, targetID: $0, latency: 612, thresholdMs: 500) }
+        ]
+        for (post, prefix) in zip(posts, ["target-down", "target-recovered", "high-latency"]) {
+            let start = poster.requests.count
+            [nas, phone, nas, nil].forEach(post)
+            let ids = poster.requests[start...].map(\.identifier)
+            #expect(ids[0] != ids[1])
+            #expect(ids[0] == ids[2])
+            #expect(ids[3] == "\(prefix)-\(host)")
+        }
+    }
 }

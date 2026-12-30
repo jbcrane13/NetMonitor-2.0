@@ -184,7 +184,7 @@ struct MacAlertDispatcherTests {
         #expect(coordinator.deviceChangeHandlers.isEmpty)
 
         fixture.dispatcher.attach(to: session, discovery: coordinator)
-        session.onTargetDown?("Router", "192.0.2.1")
+        session.onTargetDown?("Router", "192.0.2.1", fixture.targetID)
         session.onTargetResult?(fixture.outcome(up: true))
         // Alerts carry the scanned network's ID (the scan's effective profile), not whatever
         // `networkProfile` is when the handler runs (#491).

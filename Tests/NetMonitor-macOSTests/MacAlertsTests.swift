@@ -192,7 +192,7 @@ struct MonitoringSessionTargetDownAlertTests {
             defaults: defaults
         )
         var alerted: [String] = []
-        session.onTargetDown = { name, _ in alerted.append(name) }
+        session.onTargetDown = { name, _, _ in alerted.append(name) }
         session.startMonitoring()
         let deadline = ContinuousClock.now + .seconds(10)
         while await stub.checks < checks, ContinuousClock.now < deadline {
@@ -216,6 +216,63 @@ struct MonitoringSessionTargetDownAlertTests {
         // Two failures then success, with a threshold of 3: never marked down.
         let alerted = try await run(script: [false, false, true], checks: 3, retryCount: 3)
         #expect(alerted.isEmpty)
+    }
+}
+
+// MARK: - Two targets at one address (#1074)
+
+/// Fails each target's first check and answers the later ones.
+private actor FailsFirstCheckService: NetMonitor_macOS.NetworkMonitorService {
+    private var seen: Set<UUID> = []
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        let reachable = !seen.insert(request.id).inserted
+        return MeasurementResult(
+            targetID: request.id, timestamp: Date(), latency: reachable ? 5 : nil,
+            isReachable: reachable, errorMessage: reachable ? nil : "down (stub)"
+        )
+    }
+}
+
+@Suite("Alerts of two targets at one address", .serialized)
+@MainActor
+struct SharedAddressAlertTests {
+    /// macOS replaces a notice when a new one has the same identifier.
+    @Test func eachTargetKeepsItsOwnNotices() async throws {
+        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
+        let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        defer { withExtendedLifetime(container) {} }
+        for name in ["NAS", "Phone"] {
+            container.mainContext.insert(
+                NetworkTarget(name: name, host: "192.0.2.1", targetProtocol: .icmp, checkInterval: 0.01, isEnabled: true)
+            )
+        }
+        try container.mainContext.save()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(1.0, forKey: MacAlertNotifier.latencyThresholdKey)
+        let poster = FakeNotificationPoster()
+        let dispatcher = MacAlertDispatcher(
+            service: NotificationService(poster: poster, defaults: defaults), store: AlertRuleStore(defaults: defaults), defaults: defaults
+        )
+        let stub = FailsFirstCheckService()
+        let session = MonitoringSession(
+            modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
+        )
+        dispatcher.attach(to: session, discovery: nil)
+
+        session.startMonitoring()
+        await waitUntil { poster.requests.count >= 6 }
+        await session.stopMonitoringAndWait()
+
+        let notices = Dictionary(grouping: poster.requests, by: \.content.categoryIdentifier)
+        for category in [
+            NotificationService.targetDownCategory, NotificationService.targetRecoveredCategory, NotificationService.highLatencyCategory
+        ] {
+            let posted = notices[category] ?? []
+            #expect(posted.count == 2, "\(category)")
+            #expect(Set(posted.map(\.identifier)).count == 2, "\(category): \(posted.map(\.identifier))")
+        }
     }
 }
 
@@ -247,7 +304,7 @@ struct MonitoringSessionStopMidCheckTests {
         let stub = HangingMonitorService()
         let session = MonitoringSession(modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub)
         var alerted: [String] = []
-        session.onTargetDown = { name, _ in alerted.append(name) }
+        session.onTargetDown = { name, _, _ in alerted.append(name) }
         session.startMonitoring()
         let deadline = ContinuousClock.now + .seconds(10)
         while await stub.started == 0, ContinuousClock.now < deadline {
