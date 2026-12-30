@@ -4,6 +4,7 @@ import CoreLocation
 import NetMonitorCore
 
 /// macOS GeoTrace — visual traceroute on a world map.
+/// No screen opens it while `GeoLocationService` has no provider: the map would stay empty (#1083).
 struct GeoTraceView: View {
     /// `hops` puts a finished trace on the map; tests use it.
     init(hops: [GeoTraceHop] = []) {

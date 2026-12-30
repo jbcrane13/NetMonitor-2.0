@@ -83,18 +83,4 @@ final class ToolEvidenceUITests: IOSUITestCase {
         settle(2)
         captureScreenshot(named: "E5_SSLMonitor_apple.com")
     }
-
-    func test06_GeoTraceShowsHops() {
-        openTool("tools_card_geo_trace", screen: "screen_geoTrace")
-        let field = app.textFields.matching(
-            NSPredicate(format: "identifier == 'geoTrace_input_host' OR placeholderValue == 'Hostname or IP address'")
-        ).firstMatch
-        type("8.8.8.8", into: field)
-        app.buttons.matching(NSPredicate(format: "identifier == 'geoTrace_button_trace' OR label == 'Trace'")).firstMatch.tap()
-        let hops = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*[1-9][0-9]* hops?.*")).firstMatch
-        XCTAssertTrue(hops.waitForExistence(timeout: 60), "Geo trace should report hops")
-        _ = waitForDisappearance(app.buttons.matching(NSPredicate(format: "label == 'Stop'")).firstMatch, timeout: 60)
-        settle(3)
-        captureScreenshot(named: "E6_GeoTrace_8.8.8.8")
-    }
 }

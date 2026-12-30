@@ -95,19 +95,28 @@ final class HostedWindow {
         return window.attachedSheet?.contentView.map(texts) ?? []
     }
 
-    /// The control with this accessibility identifier, toolbar included, as an assistive client finds it.
-    func element(_ identifier: String) -> NSObject? {
+    /// Everything in the window, toolbar included, as an assistive client finds it.
+    private var accessibilityTree: [NSObject] {
         var queue: [Any] = [window]
         var visited = Set<ObjectIdentifier>()
+        var found: [NSObject] = []
         while let next = queue.popLast() {
             guard let object = next as? NSObject, visited.insert(ObjectIdentifier(object)).inserted else { continue }
-            if read("accessibilityIdentifier", of: object) as? String == identifier {
-                return object
-            }
+            found.append(object)
             queue += read("accessibilityChildren", of: object) as? [Any] ?? []
             queue += (object as? NSView)?.subviews ?? []
         }
-        return nil
+        return found
+    }
+
+    /// The control with this accessibility identifier.
+    func element(_ identifier: String) -> NSObject? {
+        accessibilityTree.first { read("accessibilityIdentifier", of: $0) as? String == identifier }
+    }
+
+    /// The text of every element that has one as its value. Plain texts need `readTextAsAccessibility(true)`.
+    var texts: [String] {
+        accessibilityTree.compactMap { read("accessibilityValue", of: $0) as? String }
     }
 
     /// What the element with this accessibility identifier says.
