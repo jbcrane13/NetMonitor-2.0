@@ -19,10 +19,6 @@ final class InMemoryDefaults: UserDefaults, @unchecked Sendable {
         lock.withLock { values[key] = value }
     }
 
-    override func removeObject(forKey key: String) {
-        lock.withLock { values[key] = nil }
-    }
-
     /// Clears this store, whatever the name.
     override func removePersistentDomain(forName _: String) {
         lock.withLock { values = [:] }
