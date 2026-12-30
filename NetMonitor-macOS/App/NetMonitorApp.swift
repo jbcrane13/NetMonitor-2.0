@@ -35,6 +35,7 @@ struct NetMonitorApp: App {
     @AppStorage("netmonitor.appearance.theme") private var appearanceRaw = AppearanceMode.system.rawValue
 
     init() {
+        PublicIPLookupService.deleteOldSavedAnswer()
         // Save events still waiting for the write debounce (#491).
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             NetworkEventService.shared.flush()
