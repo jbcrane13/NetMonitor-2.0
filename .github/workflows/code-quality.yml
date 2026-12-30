@@ -35,7 +35,8 @@ jobs:
 
       # The complexity report comes first: SwiftLint reads the tree as checked out. Every check
       # below runs even after an earlier one failed, so one run reports them all. A check runs
-      # only when its own tools were installed, as when each had a job of its own.
+      # only when its own tools were installed, and the two Periphery scans only on a freshly
+      # generated project, as when each had a job of its own.
       - name: Generate complexity report
         if: ${{ !cancelled() && steps.swiftlint-tool.outcome == 'success' }}
         run: |
@@ -80,11 +81,12 @@ jobs:
           path: build/complexity-report.md
 
       - name: Generate Xcode project
+        id: xcode-project
         if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
         run: xcodegen generate
 
       - name: Scan for dead code
-        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.xcode-project.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         # To promote to blocking, change --format to xcode and add || exit 1
         run: |
@@ -104,7 +106,7 @@ jobs:
           echo "Periphery report saved to build/periphery-report.json"
 
       - name: Scan for unused imports and dependencies
-        if: ${{ !cancelled() && steps.periphery-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.xcode-project.outcome == 'success' }}
         # Warning-only: annotations appear on PRs but do not block merges.
         run: |
           scripts/check-unused-deps.sh --ci || true

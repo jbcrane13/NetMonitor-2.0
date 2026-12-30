@@ -25,9 +25,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install SwiftLint and XcodeGen
-        id: brew-tools
-        run: brew install xcodegen swiftlint
+      - name: Install SwiftLint
+        id: swiftlint-tool
+        run: brew install swiftlint
+
+      - name: Install XcodeGen
+        if: ${{ !cancelled() }}
+        run: brew install xcodegen
 
       - name: Install SwiftFormat (pinned)
         id: swiftformat-tool
@@ -39,7 +43,7 @@ jobs:
       # install the runner's own copy would report against another version.
       # `xcodegen generate` comes after the lint checks, which read the tree as checked out.
       - name: SwiftLint
-        if: ${{ !cancelled() && steps.brew-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.swiftlint-tool.outcome == 'success' }}
         run: swiftlint lint --strict --baseline .swiftlint_baseline.json --reporter github-actions-logging
 
       - name: SwiftFormat
