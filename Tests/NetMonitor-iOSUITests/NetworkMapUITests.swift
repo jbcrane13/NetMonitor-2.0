@@ -236,6 +236,7 @@ final class ScanDeadlineUITests: IOSUITestCase {
     }
 
     /// The scans run on the simulator's own network, the only one whose saved devices the Dashboard lists (#1112).
+    /// So its pictures show the test Mac's real network: don't post them.
     func testScanFinishesAfterReturningAndCanStartAgain() throws {
         let scan = app.buttons["networkMap_button_scan"]
         let scanning = app.buttons["networkMap_button_scanInProgress"]

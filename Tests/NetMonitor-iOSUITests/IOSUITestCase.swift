@@ -132,7 +132,7 @@ class IOSUITestCase: XCTestCase {
         UIDevice.current.userInterfaceIdiom == .pad ? app.byID("contentView_tab_\(title.lowercased())") : app.tabBars.buttons[title]
     }
 
-    /// Taps until `result` shows. On iPad the fixture's updates redraw the screen, and a redraw can drop a tap.
+    /// On iPad a tap is sometimes dropped (#1131).
     func tap(_ element: XCUIElement, until result: XCUIElement) {
         element.tap()
         for _ in 0 ..< 4 where !result.waitForExistence(timeout: 2) && element.isHittable { element.tap() }
