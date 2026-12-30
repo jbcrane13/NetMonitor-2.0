@@ -16,10 +16,10 @@ Paste into App Review Information for each app. These notes fit a build that con
 
 | Item | What leaves the device | Evidence |
 |---|---|---|
-| Sentry (linked in both apps) | Neither app starts Sentry unless its launch environment has a nonempty SENTRY_DSN; the Release configuration supplies none. If enabled, Sentry sends crash reports, release-health sessions and sampled performance traces. | `NetMonitor-iOS/App/NetmonitorApp.swift:226-234`, `NetMonitor-macOS/App/NetMonitorApp.swift:163-171`, `Packages/NetMonitorCore/Sources/NetMonitorCore/Services/ObservabilityService.swift:32-50` |
-| check-host.net | Traceroute target, when a local trace isn't possible | `Services/TracerouteService.swift:260` |
+| Sentry (linked in both apps) | Neither app starts Sentry unless its launch environment has a nonempty SENTRY_DSN; the Release configuration supplies none. If enabled, Sentry sends crash reports, release-health sessions and sampled performance traces. | `NetMonitor-iOS/App/NetmonitorApp.swift:226-234`, `NetMonitor-macOS/App/NetMonitorApp.swift:164-172`, `Packages/NetMonitorCore/Sources/NetMonitorCore/Services/ObservabilityService.swift:32-50` |
+| check-host.net | Traceroute target, when this device can't run the trace itself or the target answers the first probe. Never when the target has a private IPv4 address | `Services/TracerouteService.swift:311` (request), `:130` (check) |
 | Globalping (`api.globalping.io`) | World Ping target | `Services/WorldPingService.swift:19` |
-| ipify | The request itself; ipify answers with the public IP address it came from | `NetMonitor-iOS/Platform/PublicIPService.swift:57`, `NetMonitor-macOS/Platform/PublicIPLookupService.swift:34` |
+| ipify | The request itself; ipify answers with the public IP address it came from | `NetMonitor-iOS/Platform/PublicIPService.swift:57`, `NetMonitor-macOS/Platform/PublicIPLookupService.swift:40` |
 | rdap.org and port-43 WHOIS | The queried domain or IP | `Services/WHOISService.swift:96` |
 | Cloudflare, Vultr, OVH | Speed test traffic | `Models/ToolModels.swift:372`, `Services/SpeedTestService.swift` |
 | Camera / photos | Nothing: OCR (Vision) and the model run on device | `Insight/LabelServices.swift`, `NSCameraUsageDescription` in `project.yml` |
