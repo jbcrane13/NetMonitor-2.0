@@ -193,11 +193,15 @@ struct DashboardViewModelTests {
         let gateway = MockGatewayService()
         gateway.gateway = GatewayInfo(ipAddress: "203.0.113.254", latency: 2)
         let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [own] })
-        let vm = makeVM(gatewayService: gateway, networkProfileManager: manager, userDefaults: defaults)
+        let ownID = manager.localProfile?.id
+        let scans = MockDeviceDiscoveryService()
+        scans.discoveredDevices = [office, ownID].map { .init(ipAddress: "192.168.1.9", latency: 1, discoveredAt: .now, networkProfileID: $0) }
+        let vm = makeVM(gatewayService: gateway, deviceDiscovery: scans, networkProfileManager: manager, userDefaults: defaults)
+        #expect(vm.discoveredDevices.map(\.networkProfileID) == [ownID], "The list leaves out the devices the Map found")
         #expect(vm.activeNetwork?.displayName == "Wi-Fi — 203.0.113.0/24")
         #expect(vm.networkName == "Wi-Fi — 203.0.113.0/24", "The iPad sidebar, without a Wi-Fi name")
         #expect(vm.gateway?.ipAddress == "203.0.113.254")
-        #expect(vm.deviceNetworkID == manager.localProfile?.id)
+        #expect(vm.deviceNetworkID == ownID)
         #expect(defaults.string(forKey: AppSettings.Keys.selectedNetworkProfileID) == office.uuidString, "The Map keeps its selection")
     }
 
