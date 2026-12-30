@@ -214,7 +214,7 @@ struct NetworkMapGatewayRecheckTests {
         opening.cancel()
         let again = open()
         await settle()
-        #expect(routerPings.hosts.count == 2)
+        try #require(routerPings.hosts.count == 2, "A second check would be awaited for ever")
         routerPings.end(1, replied: true)
         await handler.value
         await again.value
