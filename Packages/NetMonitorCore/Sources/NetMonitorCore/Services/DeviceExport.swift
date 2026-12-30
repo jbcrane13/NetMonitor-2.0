@@ -53,12 +53,13 @@ public enum DeviceExport {
     }
 
     /// Quotes a CSV cell, and neutralizes one a spreadsheet would read as a formula: names and
-    /// makers come from devices on the network, so a leading `=`, `+`, `-`, `@`, tab or carriage
-    /// return gets an apostrophe in front (OWASP CSV injection).
+    /// makers come from devices on the network, so a leading `=`, `+`, `-`, `@` (or its full-width
+    /// form), tab, carriage return or line feed gets an apostrophe in front (OWASP CSV injection).
     public static func csvEscape(_ value: String) -> String {
         var value = value
         // Scalars, not characters: CRLF is one character.
-        if let first = value.unicodeScalars.first, ["=", "+", "-", "@", "\t", "\r"].contains(first) {
+        if let first = value.unicodeScalars.first,
+           ["=", "+", "-", "@", "\t", "\r", "\n", "\u{FF1D}", "\u{FF0B}", "\u{FF0D}", "\u{FF20}"].contains(first) {
             value = "'" + value
         }
         if value.contains(",") || value.contains("\"") || value.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) {
