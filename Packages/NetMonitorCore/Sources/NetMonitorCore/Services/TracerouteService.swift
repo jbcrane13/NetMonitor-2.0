@@ -145,7 +145,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
         continuation: AsyncStream<TracerouteHop>.Continuation
     ) async {
         defer { continuation.finish() }
-        guard isActive else { return }
 
         // What this device's network is, taken before the name is resolved: the address a
         // name resolves to belongs to the network it was resolved on.
@@ -534,8 +533,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
 extension TracerouteService {
     /// Resolves `host` away from the actor, which a blocking lookup would otherwise hold.
+    /// A trace stopped by now looks nothing up (#938).
     nonisolated private static func resolved(_ host: String, by resolve: Resolve) async -> String? {
-        resolve(host)
+        Task.isCancelled ? nil : resolve(host)
     }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
