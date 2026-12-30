@@ -1,12 +1,12 @@
 import Testing
 import AppKit
 import Foundation
-import NetMonitorCore
 import NetworkScanKit
 import SwiftData
 import SwiftUI
 import Synchronization
 @testable import NetMonitor_macOS
+@testable import NetMonitorCore
 
 /// #842: scans and identification probes share one Bonjour browser, and each stops only the browse
 /// it started. "Still running" is `isDiscovering`: what a real browser finds depends on the network.
@@ -20,6 +20,7 @@ struct BonjourBrowserOwnerTests {
         /// The phase is browsing, so cancelling it now leads to its cleanup.
         private(set) var isBrowsing = false
         private(set) var reachedCleanup = false
+        private(set) var deliveredGeneration: UInt64?
         /// Whether the shared browser was running right after this phase's cleanup.
         private(set) var browserRunningAfterCleanup: Bool?
         private let cleanup = Gate()
@@ -30,7 +31,9 @@ struct BonjourBrowserOwnerTests {
             isBrowsing = true
             guard let service else { return [] }
             await delivery.wait()
-            return browser.isDiscovering ? [service] : []
+            guard browser.isDiscovering else { return [] }
+            deliveredGeneration = browser.generation
+            return [service]
         }
 
         func holdCleanup() async {
@@ -138,25 +141,28 @@ struct BonjourBrowserOwnerTests {
             return task
         }
 
-        /// Ends every scan and the probe before the test's store is freed (#673). With everything
-        /// released they end even if cancelling them doesn't work.
+        /// Drains the probe and scans before the test's store is freed (#673).
         func finish() async {
+            let deadline = ContinuousClock.now + .seconds(15)
+            defer { browser.stopDiscovery() }
+            // Scan and probe completions can otherwise start queued work during teardown.
+            coordinator.queuedManual = nil
+            coordinator.localScanQueued = false
+            if let scan = coordinator.scanTask, !scans.contains(scan) {
+                scans.append(scan)
+            }
+            coordinator.stopScan()
+            probe?.cancel()
+            scans.forEach { $0.cancel() }
             results?.release()
             phases.releaseAll()
-            probe?.cancel()
-            _ = await probe?.value
-            // The probe's end can start the scan that waited for it.
-            for _ in 0 ..< 20 {
-                await Task.yield()
-                if let scan = coordinator.scanTask {
-                    scans.append(scan)
-                    coordinator.stopScan()
-                }
+
+            if let probe {
+                #expect(await ends(probe, timeout: deadline - .now), "Probe did not finish within the 15-second cleanup deadline")
             }
-            for scan in scans {
-                await scan.value
+            for (index, scan) in scans.enumerated() {
+                #expect(await ends(scan, timeout: deadline - .now), "Scan \(index + 1) did not finish within the 15-second cleanup deadline")
             }
-            browser.stopDiscovery()
         }
     }
 
@@ -190,7 +196,7 @@ struct BonjourBrowserOwnerTests {
         )
         let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [live] })
         let otherNetwork = try #require(manager.addProfile(gateway: "10.0.0.1", subnet: "10.0.0.0/24", name: "Lab"))
-        let browser = BonjourDiscoveryService()
+        let browser = BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() })
         let phases = HeldPhases()
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
@@ -263,16 +269,20 @@ struct BonjourBrowserOwnerTests {
                 setup.phases.at(0)?.reachedCleanup == true && setup.phases.at(1)?.isBrowsing == true
             }
             #expect(setup.coordinator.discoveredDevices.isEmpty)
+            let replacementGeneration = setup.browser.generation
+            let replacementPhase = try #require(setup.phases.at(1))
 
             setup.phases.at(0)?.releaseCleanup()
             try await waitUntil("the old phase cleaned up") { setup.phases.at(0)?.browserRunningAfterCleanup != nil }
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == true)
 
-            setup.phases.at(1)?.deliverService()
+            replacementPhase.deliverService()
+            try await waitUntil("the browser delivers the fixture") { replacementPhase.deliveredGeneration != nil }
+            #expect(replacementPhase.deliveredGeneration == replacementGeneration, "the replacement browser receives the fixture")
             // The replacement's own cleanup still stops its browser.
-            setup.phases.at(1)?.releaseCleanup()
+            replacementPhase.releaseCleanup()
             try #require(await ends(replacement), "the replacement ends")
-            #expect(setup.phases.at(1)?.browserRunningAfterCleanup == false)
+            #expect(replacementPhase.browserRunningAfterCleanup == false)
             #expect(setup.coordinator.discoveredDevices.map(\.ipAddress) == [Self.serviceAddress], "the replacement reports the device")
         }
     }
@@ -830,8 +840,8 @@ private func waitUntil(
 
 /// Whether `task` ends in time. A task that ignores cancelling would hang a plain `await`, which a
 /// time limit can't interrupt.
-private func ends(_ task: Task<some Sendable, Never>) async -> Bool {
-    await AsyncDeadline.run(for: .seconds(15)) {
+private func ends(_ task: Task<some Sendable, Never>, timeout: Duration = .seconds(15)) async -> Bool {
+    await AsyncDeadline.run(for: timeout) {
         _ = await task.value
         return true
     } == true
