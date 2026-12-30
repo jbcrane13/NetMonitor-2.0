@@ -25,7 +25,7 @@ class IOSUITestCase: XCTestCase {
         return ["-netmonitor.networkProfiles", "<\(hex)>", "-selectedNetworkProfileID", id]
     }
 
-    /// Leave permission prompts untouched in a run that needs to inspect them.
+    /// Off: permission prompts stay untouched, and one that blocks a tap fails the test.
     var handlesSystemAlerts: Bool { true }
 
     /// A test can reject an unsafe launch before the app starts.
@@ -37,7 +37,7 @@ class IOSUITestCase: XCTestCase {
         if handlesSystemAlerts {
             addUIInterruptionMonitor(withDescription: "System Alerts") { alert in
                 let preferredButtons = [
-                    "Don't Allow", "Don't Allow", "Not Now", "Cancel", "OK", "Allow While Using App", "Allow"
+                    "Don\u{2019}t Allow", "Don't Allow", "Not Now", "Cancel", "OK", "Allow While Using App", "Allow"
                 ]
 
                 for title in preferredButtons {
@@ -54,6 +54,13 @@ class IOSUITestCase: XCTestCase {
                     return true
                 }
                 return false
+            }
+        } else {
+            // With no handler of ours, XCTest answers a prompt that blocks a tap, and can press Allow.
+            addUIInterruptionMonitor(withDescription: "Unexpected Alert") { alert in
+                let text = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+                XCTFail("An alert blocked the test, and nobody answered it: \(alert.label) \(text)")
+                return true
             }
         }
         app.launchArguments += ["--uitesting", "--uitesting-reset"] + additionalLaunchArguments

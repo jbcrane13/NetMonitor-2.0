@@ -27,7 +27,8 @@ final class NotificationTextUITests: XCTestCase {
         // The app asks for permission once its first screen is up, which can take several
         // seconds; the prompt appears on the first run after a fresh install only.
         XCTAssertTrue(app.tabBars.buttons["Dashboard"].waitForExistence(timeout: 30), "The app's first screen should appear")
-        let allow = springboard.alerts.buttons["Allow"]
+        let allow = springboard.alerts
+            .matching(NSPredicate(format: "label CONTAINS %@", "Send You Notifications")).buttons["Allow"]
         if allow.waitForExistence(timeout: 5) {
             allow.tap()
         }
