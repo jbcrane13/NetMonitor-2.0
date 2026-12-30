@@ -16,7 +16,7 @@ final class ShortcutsUITests: XCTestCase {
         app.launchArguments += ["--uitesting"]
         app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
         app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
-        app.launch()
+        try app.launchWithFixtureDevices()
     }
 
     override func tearDownWithError() throws {

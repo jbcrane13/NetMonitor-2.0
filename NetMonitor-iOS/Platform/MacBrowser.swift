@@ -39,6 +39,11 @@ import os
             endpoints = [fake.mac.id: fake.endpoint]
             return
         }
+        // Without the fake Mac a UI test finds none: it never searches the real network (#1056).
+        if ProcessInfo.processInfo.arguments.contains("--uitesting") {
+            isBrowsing = false
+            return
+        }
         #endif
 
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: CompanionLink.serviceType, domain: nil)

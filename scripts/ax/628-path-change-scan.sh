@@ -6,7 +6,7 @@
 # replacement scan, started once the path is quiet (2 s), must save the printer.
 # Screenshots are the app window cropped to the device cards: fixture devices only, no WAN or DNS.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/628-path-change-scan.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 628-path-change-scan.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

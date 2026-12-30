@@ -118,7 +118,7 @@ final class PortScannerToolUITests: IOSUITestCase {
 
     func testStopScan() throws {
         navigateToPortScannerTool()
-        clearAndTypeText("192.168.1.1", into: app.textFields["portScanner_input_host"])
+        clearAndTypeText("192.0.2.1", into: app.textFields["portScanner_input_host"])
         let runButton = app.buttons["portScanner_button_run"]
         runButton.tap()
 

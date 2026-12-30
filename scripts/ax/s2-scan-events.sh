@@ -3,7 +3,7 @@
 # Launches a Debug build with UI-test arguments, presses Scan Network, and checks the event
 # recorder's file for "Scan Complete" and "Device Joined: uitest-printer" with a network ID.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/s2-scan-events.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh s2-scan-events.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

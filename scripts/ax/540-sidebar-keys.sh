@@ -2,7 +2,7 @@
 # #540: the sidebar keeps keyboard and VoiceOver behaviour in light and dark. Starting on Devices,
 # Down and Up move the selected row from there (Devices and Tools; Settings isn't a selectable page here), ⌘2/⌘3 select Devices/Tools, ⌘K opens
 # quick jump, and the selected row reports AX selected (the two dump lines are printed).
-#   lockf -t 3600 /tmp/nm-mini1-ax.lock scripts/ax/540-sidebar-keys.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 540-sidebar-keys.sh <isolated test build .app> <out-dir>
 set -uo pipefail
 APP=$1
 OUT=$2

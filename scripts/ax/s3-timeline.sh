@@ -7,7 +7,7 @@
 # Screenshots are the app window cropped to the Timeline (the confirmation one is the window), so
 # no other window and none of the dashboard's WAN or DNS data appear.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/s3-timeline.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh s3-timeline.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

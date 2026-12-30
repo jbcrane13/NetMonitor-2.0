@@ -8,7 +8,7 @@
 # join opens the Timeline at its day, and Done closes it.
 # Screenshots are the app window cropped to the Ask sheet and the detail: only fixture values.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/452-ask.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 452-ask.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
