@@ -169,6 +169,7 @@ struct NetworkMapView: View {
             .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
                 // The device joined another network: show that network, not the old one.
                 viewModel.refreshAvailableNetworks()
+                Task { await viewModel.checkGateways() }
             }
     }
 

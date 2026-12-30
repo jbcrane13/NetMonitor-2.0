@@ -53,7 +53,8 @@ struct NetworkMapNetworkChangeTests {
     private func makeVM() -> NetworkMapViewModel {
         NetworkMapViewModel(
             deviceDiscoveryService: MockDeviceDiscoveryService(), gatewayService: gateway, bonjourService: MockBonjourDiscoveryService(),
-            macConnectionService: MockMacConnectionService(), networkProfileManager: manager, pingService: pings, userDefaults: defaults
+            macConnectionService: MockMacConnectionService(), networkProfileManager: manager, pingService: pings, userDefaults: defaults,
+            joinClock: .forTests
         )
     }
 
