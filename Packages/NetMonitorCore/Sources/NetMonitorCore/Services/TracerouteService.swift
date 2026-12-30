@@ -23,7 +23,35 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - Initialization
 
-    public init() {}
+    private let session: URLSession
+    private let resolve: Resolve
+    private let probe: Probe?
+    private let tcpProbeOverride: TCPProbe?
+
+    /// The IPv4 address a host name stands for.
+    typealias Resolve = @Sendable (_ host: String) -> String?
+    /// One ICMP probe of a target with a TTL; nil when no ICMP socket opens.
+    typealias Probe = @Sendable (_ targetIP: String, _ ttl: Int32, _ timeout: TimeInterval) async -> ICMPResponse?
+    /// One TCP probe of a target with a TTL.
+    typealias TCPProbe = @Sendable (_ targetIP: String, _ ttl: Int32) -> ProbeResult
+
+    public init() {
+        self.init(session: .shared)
+    }
+
+    /// Test seam: replaces the check-host.net session, the name lookup, the ICMP probe (no ICMP
+    /// socket is opened when one is given) and the TCP probe.
+    init(
+        session: URLSession,
+        resolve: @escaping Resolve = ServiceUtilities.resolveHostnameSync,
+        probe: Probe? = nil,
+        tcpProbe: TCPProbe? = nil
+    ) {
+        self.session = session
+        self.resolve = resolve
+        self.probe = probe
+        tcpProbeOverride = tcpProbe
+    }
 
     // MARK: - Public API
 
@@ -73,7 +101,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         }
 
         // Resolve hostname to IP
-        let resolvedIP = resolveHostname(host)
+        let resolvedIP = resolve(host)
         guard let targetIP = resolvedIP else {
             continuation.yield(TracerouteHop(
                 hopNumber: 1,
@@ -94,19 +122,35 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // destination at TTL=1 — the "only 1 hop" bug. Detect this by checking
         // whether the first probe returned echoReply (destination reached) at TTL=1:
         // if so, TTL setting is broken and we fall through to the HTTP fallback.
+        //
+        // A local address is the exception: it answers at TTL=1 because it really is one
+        // hop away. It is never sent to check-host.net, which couldn't reach it (#726).
+        let isLocal = Self.isLocal(targetIP)
         var icmpSucceeded = false
-        if let socket = try? ICMPSocket() {
-            // Peek: send a TTL=1 probe and check if we get Time Exceeded back.
-            // If we get echoReply at TTL=1, the packet bypassed TTL limiting → ICMP
-            // is unusable for traceroute on this device; fall through to HTTP fallback.
-            let peekResponse = await socket.sendProbe(to: targetIP, ttl: 1, timeout: 1.5)
+        var send = probe
+        if send == nil, let socket = try? ICMPSocket() {
+            send = { targetIP, ttl, timeout in await socket.sendProbe(to: targetIP, ttl: ttl, timeout: timeout) }
+        }
+        // Peek: send a TTL=1 probe and check if we get Time Exceeded back.
+        // If we get echoReply at TTL=1, the packet bypassed TTL limiting → ICMP
+        // is unusable for traceroute on this device; fall through to HTTP fallback.
+        if let send, let peekResponse = await send(targetIP, 1, 1.5) {
             switch peekResponse.kind {
+            case .echoReply where isLocal:
+                continuation.yield(TracerouteHop(
+                    hopNumber: 1,
+                    ipAddress: peekResponse.sourceIP ?? targetIP,
+                    hostname: host == targetIP ? nil : host,
+                    times: [peekResponse.rtt],
+                    isTimeout: false
+                ))
+                return
             case .timeExceeded:
                 // TTL=1 correctly expired at a router — ICMP traceroute is working.
                 // Restart the full trace (the peek consumed TTL=1 but we'll re-send it).
                 icmpSucceeded = true
                 await performICMPTrace(
-                    socket: socket,
+                    send: send,
                     host: host,
                     targetIP: targetIP,
                     maxHops: maxHops,
@@ -122,7 +166,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 // (some routers don't respond). Give ICMP a chance anyway.
                 icmpSucceeded = true
                 await performICMPTrace(
-                    socket: socket,
+                    send: send,
                     host: host,
                     targetIP: targetIP,
                     maxHops: maxHops,
@@ -133,10 +177,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
         }
 
         if !icmpSucceeded {
-            let httpSucceeded = await performHTTPTracerouteFallback(
-                host: host,
-                continuation: continuation
-            )
+            var httpSucceeded = false
+            if !isLocal {
+                httpSucceeded = await performHTTPTracerouteFallback(host: host, continuation: continuation)
+            }
             if !httpSucceeded {
                 await performTCPFallback(
                     host: host,
@@ -147,6 +191,16 @@ public actor TracerouteService: TracerouteServiceProtocol {
                 )
             }
         }
+    }
+
+    /// Whether an address means something only on this device's own networks: private, loopback,
+    /// link-local or carrier-grade NAT. One that can't be read counts as local.
+    private static func isLocal(_ ipv4: String) -> Bool {
+        guard let address = NetworkUtilities.ipv4ToUInt32(ipv4) else { return true }
+        let ranges: [(network: UInt32, bits: UInt32)] = [
+            (0x0A00_0000, 8), (0xAC10_0000, 12), (0xC0A8_0000, 16), (0x7F00_0000, 8), (0xA9FE_0000, 16), (0x6440_0000, 10)
+        ]
+        return ranges.contains { address >> (32 - $0.bits) == $0.network >> (32 - $0.bits) }
     }
 
     // MARK: - Real ICMP Traceroute
@@ -166,7 +220,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     if destination reached: break
     /// ```
     private func performICMPTrace(
-        socket: ICMPSocket,
+        send: Probe,
         host: String,
         targetIP: String,
         maxHops: Int,
@@ -182,13 +236,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Send multiple probes per hop
             for _ in 0..<probesPerHop {
-                guard isRunning else { break }
-
-                let response = await socket.sendProbe(
-                    to: targetIP,
-                    ttl: Int32(ttl),
-                    timeout: timeout
-                )
+                guard isRunning, let response = await send(targetIP, Int32(ttl), timeout) else { break }
 
                 switch response.kind {
                 case .echoReply:
@@ -271,7 +319,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         submitRequest.setValue("NetMonitor/2.0", forHTTPHeaderField: "User-Agent")
         submitRequest.timeoutInterval = 15
 
-        guard let (submitData, _) = try? await URLSession.shared.data(for: submitRequest),
+        guard let (submitData, _) = try? await session.data(for: submitRequest),
               let submitJSON = try? JSONSerialization.jsonObject(with: submitData) as? [String: Any],
               let requestId = submitJSON["request_id"] as? String,
               !requestId.isEmpty else {
@@ -291,7 +339,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             }
             guard isRunning else { return false }
 
-            guard let (pollData, _) = try? await URLSession.shared.data(for: pollRequest),
+            guard let (pollData, _) = try? await session.data(for: pollRequest),
                   let pollJSON = try? JSONSerialization.jsonObject(with: pollData) as? [String: Any] else {
                 continue
             }
@@ -370,7 +418,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             // Send probesPerHop probes at this TTL, matching standard traceroute behaviour
             for _ in 0..<probesPerHop {
-                let result = tcpProbe(host: targetIP, port: port, timeout: timeout, ttl: Int32(ttl))
+                let result = tcpProbeOverride?(targetIP, Int32(ttl)) ?? tcpProbe(host: targetIP, port: port, timeout: timeout, ttl: Int32(ttl))
                 switch result {
                 case .connected(let rtt), .refused(let rtt):
                     probeTimes.append(rtt)
@@ -398,7 +446,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - TCP Probe
 
-    private enum ProbeResult {
+    enum ProbeResult: Sendable {
         case connected(Double)   // RTT in milliseconds
         case refused(Double)     // Host responded with RST (still reachable)
         case timeout
@@ -492,10 +540,6 @@ public actor TracerouteService: TracerouteServiceProtocol {
     }
 
     // MARK: - DNS Resolution
-
-    nonisolated private func resolveHostname(_ hostname: String) -> String? {
-        ServiceUtilities.resolveHostnameSync(hostname)
-    }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
     private func reverseDNS(_ ipAddress: String) async -> String? {
