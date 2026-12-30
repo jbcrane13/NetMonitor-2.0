@@ -180,6 +180,42 @@ struct DashboardViewModelTests {
         #expect(discovery.lastScannedProfile?.id == profile.id)
     }
 
+    /// #1112: the Map saved another network as selected, which can be the only one saved.
+    @Test(arguments: [true, false])
+    func describesTheDevicesNetworkNotTheMapsSelection(ownNetworkSaved: Bool) throws {
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: 0xCB00_7100, broadcastAddress: 0xCB00_71FF, interfaceAddress: 0xCB00_7114, netmask: 0xFFFF_FF00
+        )
+        let own = NetworkProfile(interfaceName: "en0", ipAddress: "203.0.113.20", network: network, connectionType: .wifi)
+        let defaults = makeUserDefaults()
+        if ownNetworkSaved { _ = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [own] }) }
+        let office = try selectOffice(in: defaults)
+        let gateway = MockGatewayService()
+        gateway.gateway = GatewayInfo(ipAddress: "203.0.113.254", latency: 2)
+        let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [own] })
+        let vm = makeVM(gatewayService: gateway, networkProfileManager: manager, userDefaults: defaults)
+
+        #expect(vm.activeNetwork?.displayName == "Wi-Fi — 203.0.113.0/24")
+        #expect(vm.networkName == "Wi-Fi — 203.0.113.0/24", "The iPad sidebar, without a Wi-Fi name")
+        #expect(vm.gateway?.ipAddress == "203.0.113.254")
+        #expect(vm.deviceNetworkID == manager.localProfile?.id)
+        #expect(defaults.string(forKey: AppSettings.Keys.selectedNetworkProfileID) == office.uuidString, "The Map keeps its selection")
+    }
+
+    @Test func offlineWithOnlyAnotherNetworkSavedNamesNone() throws {
+        let defaults = makeUserDefaults()
+        _ = try selectOffice(in: defaults)
+        #expect(makeVM(userDefaults: defaults).activeNetwork == nil)
+    }
+
+    /// What adding a network on the Map leaves in the settings.
+    private func selectOffice(in defaults: UserDefaults) throws -> UUID {
+        let map = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [] })
+        let office = try #require(map.addProfile(gateway: "198.51.100.1", subnet: "198.51.100.0/24", name: "Example Office"))
+        defaults.set(office.id.uuidString, forKey: AppSettings.Keys.selectedNetworkProfileID)
+        return office.id
+    }
+
     @Test func addNetworkProfileRejectsUnreachableGateway() async {
         let pingService = MockPingService()
         pingService.mockResults = [

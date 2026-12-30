@@ -128,10 +128,15 @@ class IOSUITestCase: XCTestCase {
         return result == .completed
     }
 
+    /// A tab: in the tab bar on iPhone, in the sidebar on iPad.
+    func tab(_ title: String) -> XCUIElement {
+        UIDevice.current.userInterfaceIdiom == .pad ? app.byID("contentView_tab_\(title.lowercased())") : app.tabBars.buttons[title]
+    }
+
     /// Opens the Map's networks menu and taps Add Network once the menu has finished appearing: a tap
     /// while the menu animates in can be lost, leaving the menu open and no sheet.
     func openAddNetworkSheetFromMap(file: StaticString = #filePath, line: UInt = #line) {
-        app.tabBars.buttons["Map"].tap()
+        tab("Map").tap()
         let menu = app.buttons["networkMap_menu_networks"]
         XCTAssertTrue(menu.waitForExistence(timeout: 8), "Networks menu should exist", file: file, line: line)
         menu.tap()
