@@ -120,16 +120,20 @@ final class ScanPathChangeTimelineUITests: IOSUITestCase {
 
 /// #1115: the Map checks the gateway again when it is opened after a network change. Each scan ends with
 /// a simulated path change, and `UITEST_GATEWAY=moves` gives a gateway whose address follows those changes.
-/// Each scan runs 4 s, so the test sees the Map's own scan start and end.
+/// Each scan runs 6 s, so the test sees the Map's own scan start and end.
 @MainActor
 final class NetworkChangeGatewayUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_GATEWAY": "moves", "UITEST_SCAN_PATH_CHANGE": "1", "UITEST_SCAN_HOLD_SECONDS": "4"]
+        ["UITEST_GATEWAY": "moves", "UITEST_SCAN_PATH_CHANGE": "1", "UITEST_SCAN_HOLD_SECONDS": "6"]
     }
 
     func testTheMapShowsTheNewGatewayAfterANetworkChange() throws {
         let mapTab = requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist")
         mapTab.tap()
+        // The Map's own scan follows its gateway check. The scan button says "Refresh" unless a scan runs.
+        let scanButton = app.byID("networkMap_button_scan")
+        let spins = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != 'Refresh'"), object: scanButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [spins], timeout: Self.scanStartTimeout), .completed, "The Map's scan should start")
         let anyGateway = "192\\.0\\.2\\.\\d+"
         let old = requireExists(
             app.text(carrying: "networkMap_label_summary", matching: anyGateway), timeout: 20, message: "The card should show the gateway"
@@ -137,11 +141,7 @@ final class NetworkChangeGatewayUITests: IOSUITestCase {
         requireExists(
             app.text(carrying: "networkMap_label_summary", matching: "Gateway: Reachable"), timeout: 10, message: "The gateway should answer"
         )
-
-        // The path changes as the Map's own scan ends. The scan button says "Refresh" unless a scan runs.
-        let scanButton = app.byID("networkMap_button_scan")
-        let spins = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != 'Refresh'"), object: scanButton)
-        XCTAssertEqual(XCTWaiter().wait(for: [spins], timeout: Self.scanStartTimeout), .completed, "The Map's scan should start")
+        // The path changes as the scan ends.
         let ends = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == 'Refresh'"), object: scanButton)
         XCTAssertEqual(XCTWaiter().wait(for: [ends], timeout: 20), .completed, "The Map's scan should end")
 
