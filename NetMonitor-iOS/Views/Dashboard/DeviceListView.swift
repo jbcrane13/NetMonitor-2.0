@@ -442,7 +442,6 @@ extension DeviceListView {
             Text(text)
                 .font(.caption2)
                 .foregroundStyle(Theme.Colors.textTertiary)
-                .lineLimit(1)
                 .accessibilityIdentifier("deviceList_label_macIdentity_\(device.ipAddress.replacingOccurrences(of: ".", with: "_"))")
         }
     }
@@ -454,7 +453,6 @@ extension DeviceListView {
             Label(text, systemImage: "iphone")
                 .font(.caption2)
                 .foregroundStyle(Theme.Colors.textTertiary)
-                .lineLimit(1)
                 .accessibilityHidden(true)
                 .accessibilityIdentifier("deviceList_label_phoneSighting_\(device.ipAddress.replacingOccurrences(of: ".", with: "_"))")
         }

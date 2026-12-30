@@ -51,7 +51,6 @@ struct PresenceLine: View {
             Text(text)
                 .font(.caption2)
                 .foregroundStyle(freshness == .online ? Theme.Colors.success : Theme.Colors.textSecondary)
-                .lineLimit(1)
         }
         .accessibilityIdentifier(accessibilityID ?? "")
     }
