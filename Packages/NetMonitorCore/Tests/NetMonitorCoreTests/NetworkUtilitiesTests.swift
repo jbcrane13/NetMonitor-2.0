@@ -307,13 +307,21 @@ struct DefaultRouteTests {
         #expect(router(in: [("utun4", nil), (interface, "203.0.113.1")]) == "203.0.113.1")
     }
 
-    @Test(arguments: [LinkFixtures.host, 0x8, 0x1000]) func aHostRejectOrBlackholeRouteIsNoDefault(flag: Int32) {
-        let flags = LinkFixtures.up | LinkFixtures.gateway
-        let dump = [(flags, "198.51.100.1", UInt16(1)), (flags | flag, "192.0.2.1", 2)].flatMap { flags, router, index in
-            LinkFixtures.routeMessage(flags: flags, destination: "0.0.0.0", router: router, netmask: nil, interface: index)
+    /// Passed over but never dropped: a reject can have expired. Interface 1 is a VPN's, the others are LANs'.
+    @Test(arguments: [LinkFixtures.host, 0x8, 0x1000]) func aHostRejectOrBlackholeRouteIsOnlyTheFallback(flag: Int32) {
+        func router(_ routes: [(on: UInt16, flag: Int32)], askedFor wanted: UInt32? = nil) -> String? {
+            let dump = routes.enumerated().flatMap { index, route in
+                LinkFixtures.routeMessage(
+                    flags: LinkFixtures.up | LinkFixtures.gateway | route.flag, destination: "0.0.0.0", router: "192.0.2.\(index + 1)",
+                    netmask: nil, interface: route.on
+                )
+            }
+            return NetworkUtilities.defaultGateway(fromRoutingTable: dump, interface: wanted) { $0 == 1 ? "utun4" : "en\($0)" }
         }
-        #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump) { $0 == 1 ? "utun4" : "en0" } == "198.51.100.1")
-        #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump, interface: 2) == "192.0.2.1") // a named interface, as before
+        #expect(router([(1, 0), (2, flag)]) == "192.0.2.1")
+        #expect(router([(2, flag), (1, 0)]) == "192.0.2.1")
+        #expect(router([(2, flag), (3, 0)]) == "192.0.2.2")
+        #expect(router([(2, flag), (2, 0)], askedFor: 2) == "192.0.2.1") // a named interface, as before
     }
 
     @Test func anInterfaceThatIsGoneIsPassedOver() {
