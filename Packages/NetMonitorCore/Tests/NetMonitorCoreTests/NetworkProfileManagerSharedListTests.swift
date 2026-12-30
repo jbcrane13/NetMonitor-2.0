@@ -26,6 +26,18 @@ struct NetworkProfileManagerSharedListTests {
         #expect(list.saved == list.expected + ["198.18.0.0/24 -"])
     }
 
+    @Test func addingANetworkKeepsWhatAnotherCopySaved() throws {
+        let list = try SharedList()
+        #expect(list.older.addProfile(gateway: "198.18.0.1", subnet: "198.18.0.0/24", name: "Example Lab") != nil)
+        #expect(list.saved == list.expected + ["198.18.0.0/24 -"])
+    }
+
+    @Test func removingANetworkAnotherCopyAddedKeepsTheRest() throws {
+        let list = try SharedList()
+        #expect(list.older.removeProfile(id: list.office.id))
+        #expect(list.saved == ["203.0.113.0/24 7"])
+    }
+
     @Test func recordingAScanKeepsTheOtherNetworksAndTheirResults() throws {
         let list = try SharedList()
         list.older.updateProfileScanInfo(id: list.office.id, lastScanned: Date(), deviceCount: 3)
