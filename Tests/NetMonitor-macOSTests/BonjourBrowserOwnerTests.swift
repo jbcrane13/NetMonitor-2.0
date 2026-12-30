@@ -18,20 +18,17 @@ struct BonjourBrowserOwnerTests {
         /// The phase is browsing, so cancelling it now leads to its cleanup.
         private(set) var isBrowsing = false
         private(set) var reachedCleanup = false
-        private(set) var deliveredGeneration: UInt64?
         /// Whether the shared browser was running right after this phase's cleanup.
         private(set) var browserRunningAfterCleanup: Bool?
         private let cleanup = Gate()
         private let delivery = Gate()
 
-        /// What the phase's browser found: `service` once delivered, if the browser still runs then.
-        func services(_ service: BonjourServiceInfo?, from browser: BonjourDiscoveryService) async -> [BonjourServiceInfo] {
+        /// Read the browser's service list after the test allows delivery.
+        func services(_ provider: (@Sendable () async -> [BonjourServiceInfo])?) async -> [BonjourServiceInfo] {
             isBrowsing = true
-            guard let service else { return [] }
+            guard let provider else { return [] }
             await delivery.wait()
-            guard browser.isDiscovering else { return [] }
-            deliveredGeneration = browser.generation
-            return [service]
+            return await provider()
         }
 
         func holdCleanup() async {
@@ -75,6 +72,7 @@ struct BonjourBrowserOwnerTests {
     /// The phases in the order their pipelines were made.
     @MainActor
     final class HeldPhases {
+        nonisolated let emitters = Mutex<[@Sendable () -> Void]>([])
         private var phases: [HeldPhase] = []
         private var isReleased = false
 
@@ -194,8 +192,14 @@ struct BonjourBrowserOwnerTests {
         )
         let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [live] })
         let otherNetwork = try #require(manager.addProfile(gateway: "10.0.0.1", subnet: "10.0.0.0/24", name: "Lab"))
-        let browser = BonjourDiscoveryService(makeBrowser: { _, _ in NoOpScanBrowser() })
         let phases = HeldPhases()
+        let browser = BonjourDiscoveryService(makeBrowser: { type, report in
+            if let service, type == service.type {
+                let change = BonjourChange(kind: .added, name: service.name, type: type, domain: service.domain, txtRecords: service.txtRecord)
+                phases.emitters.withLock { $0.append { report([change]) } }
+            }
+            return NoOpScanBrowser()
+        })
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
             bonjourScanner: browser,
@@ -205,7 +209,7 @@ struct BonjourBrowserOwnerTests {
                 let isFirst = MainActor.assumeIsolated { phases.at(0) == nil }
                 let held = MainActor.assumeIsolated { phases.add() }
                 let phase = BonjourScanPhase(
-                    serviceProvider: { await held.services(isFirst ? nil : service, from: browser) },
+                    serviceProvider: { await held.services(isFirst || service == nil ? nil : inputs.bonjourServiceProvider) },
                     stopProvider: {
                         await held.holdCleanup()
                         await inputs.bonjourStopProvider()
@@ -230,7 +234,9 @@ struct BonjourBrowserOwnerTests {
             coordinator: coordinator, browser: browser, phases: phases, otherNetwork: otherNetwork, results: results, container: container
         )
     }
+}
 
+extension BonjourBrowserOwnerTests {
     /// A cancelled scan's task ends by reading its results. Holding them makes it end after the
     /// replacement's browser started; otherwise the order depends on how long starting a scan takes.
     @Test func aReplacedScansLateTaskLeavesTheReplacementsBrowserRunning() async throws {
@@ -274,9 +280,11 @@ struct BonjourBrowserOwnerTests {
             try await waitUntil("the old phase cleaned up") { setup.phases.at(0)?.browserRunningAfterCleanup != nil }
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == true)
 
+            let emit = try #require(setup.phases.emitters.withLock { $0.dropFirst().first })
+            emit()
+            try await waitUntil("the browser receives the fixture") { setup.browser.discoveredServices.contains { $0.name == service.name } }
+            #expect(setup.browser.generation == replacementGeneration, "the replacement browser receives the fixture")
             replacementPhase.deliverService()
-            try await waitUntil("the browser delivers the fixture") { replacementPhase.deliveredGeneration != nil }
-            #expect(replacementPhase.deliveredGeneration == replacementGeneration, "the replacement browser receives the fixture")
             // The replacement's own cleanup still stops its browser.
             replacementPhase.releaseCleanup()
             try #require(await ends(replacement), "the replacement ends")
