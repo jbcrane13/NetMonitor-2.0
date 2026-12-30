@@ -287,6 +287,7 @@ extension BonjourBrowserOwnerTests {
             try await waitUntil("the old phase cleaned up") { setup.phases.at(0)?.browserRunningAfterCleanup != nil }
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == true)
 
+            try await waitUntil("the original fixture browser is cancelled") { !originalBrowser.isLive }
             try await waitUntil("the replacement fixture browser starts") {
                 setup.phases.liveFixtureBrowser(excluding: originalBrowser) != nil
             }
@@ -302,6 +303,7 @@ extension BonjourBrowserOwnerTests {
             replacementPhase.releaseCleanup()
             try #require(await ends(replacement), "the replacement ends")
             #expect(replacementPhase.browserRunningAfterCleanup == false)
+            try await waitUntil("the replacement fixture browser is cancelled") { !replacementBrowser.isLive }
             #expect(setup.coordinator.discoveredDevices.map(\.ipAddress) == [fixtureServiceAddress], "the replacement reports the device")
         }
     }
