@@ -11,12 +11,8 @@ import NetworkScanKit
 final class ScanReconcilerTests {
     let home = UUID()
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    /// This test's own defaults suite for the scan history, removed when the test ends.
-    nonisolated let suiteName = "ScanReconcilerTests.\(UUID().uuidString)"
-
-    deinit {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
+    /// This test's own settings, for the scan history.
+    let defaults = InMemoryDefaults()
 
     /// The container is returned with the context: a context whose container is released crashes.
     func makeContext() throws -> (ModelContainer, ModelContext) {
@@ -28,7 +24,6 @@ final class ScanReconcilerTests {
         _ context: ModelContext,
         save: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> ScanReconciler {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         return ScanReconciler(context: context, history: ScanHistory(defaults: defaults), save: save)
     }
 
@@ -101,7 +96,7 @@ final class ScanReconcilerTests {
         let (container, context) = try makeContext()
         _ = container
         let reconciler = try makeReconciler(context)
-        let history = try ScanHistory(defaults: #require(UserDefaults(suiteName: suiteName)))
+        let history = ScanHistory(defaults: defaults)
         #expect(history.lastScanTime(for: home) == nil)
         try reconciler.reconcile([scanned(0)], networkProfileID: home, scanDate: start, now: minutes(1))
         try reconciler.reconcile([scanned(0)], networkProfileID: home, scanDate: minutes(10), now: minutes(11))
@@ -240,7 +235,6 @@ final class ScanReconcilerTests {
         nas.notes = "Backups"
         nas.lastSeen = start.addingTimeInterval(-60)
         context.insert(nas)
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         let reconciler = ScanReconciler(context: context, history: ScanHistory(defaults: defaults), holdsUnassignedForDetail: false)
         try reconciler.reconcile([device(ip: "192.168.7.10", mac: nil, name: nil)], networkProfileID: home, scanDate: start, now: start)
         let saved = try rows(context)
@@ -648,7 +642,6 @@ extension ScanReconcilerTests {
     }
 
     @Test func clearingTheHistoryForgetsEveryNetwork() throws {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         let history = ScanHistory(defaults: defaults)
         history.record(scan: start, reconciled: start, for: home)
         history.record(scan: start, reconciled: start, for: UUID())

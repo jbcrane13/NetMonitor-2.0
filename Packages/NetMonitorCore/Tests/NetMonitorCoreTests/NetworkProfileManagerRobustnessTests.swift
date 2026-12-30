@@ -15,7 +15,7 @@ import Testing
 
 private func makeFreshDefaults() -> (UserDefaults, String) {
     let suite = "NetMonitorRobustnessTests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
+    let defaults = InMemoryDefaults()
     defaults.removePersistentDomain(forName: suite)
     return (defaults, suite)
 }

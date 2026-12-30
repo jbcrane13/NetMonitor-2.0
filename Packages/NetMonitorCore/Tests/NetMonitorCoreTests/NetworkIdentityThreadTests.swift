@@ -59,9 +59,7 @@ extension NetworkIdentityControllerTests {
 @MainActor
 struct PreV1LocalProfileTests {
     @Test func theSavedLocalProfileIsAKnownLocalNetwork() throws {
-        let suite = "identity-prev1-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.168.1.10",
             network: NetworkUtilities.IPv4Network(

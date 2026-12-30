@@ -13,7 +13,7 @@ struct NetworkIdentityStoreTests {
     func makeEnvironment() throws -> (dir: URL, defaults: UserDefaults) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-store-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let defaults = try #require(UserDefaults(suiteName: "identity-store-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         return (dir, defaults)
     }
 

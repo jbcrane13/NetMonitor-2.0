@@ -79,7 +79,6 @@ extension ScanReconcilerTests {
     @Test func aFailedFetchSavesNothingAndTheSameScanAppliesLater() throws {
         let (container, context) = try makeContext()
         _ = container
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         struct StoreUnavailable: Error {}
         let failing = ScanReconciler(context: context, history: ScanHistory(defaults: defaults), fetch: { _ in throw StoreUnavailable() })
         #expect(throws: StoreUnavailable.self) {

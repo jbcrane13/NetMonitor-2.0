@@ -108,7 +108,7 @@ extension NetworkIdentityControllerTests {
     /// #645: a failed write keeps the question and says so; Retry saves it without a restart.
     @Test func aFailedAnswerWriteCanBeRetried() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         final class Switch {
             var fails = false
         }

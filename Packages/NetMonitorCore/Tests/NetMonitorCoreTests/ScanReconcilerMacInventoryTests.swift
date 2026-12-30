@@ -14,11 +14,7 @@ import Testing
 final class ScanReconcilerMacInventoryTests {
     let home = UUID()
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    nonisolated let suiteName = "ScanReconcilerMacInventoryTests.\(UUID().uuidString)"
-
-    deinit {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
+    let defaults = InMemoryDefaults()
 
     func makeContext() throws -> (ModelContainer, ModelContext) {
         let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -26,7 +22,7 @@ final class ScanReconcilerMacInventoryTests {
     }
 
     func makeReconciler(_ context: ModelContext) throws -> ScanReconciler {
-        try ScanReconciler(context: context, history: ScanHistory(defaults: #require(UserDefaults(suiteName: suiteName))))
+        ScanReconciler(context: context, history: ScanHistory(defaults: defaults))
     }
 
     func minutes(_ value: Double) -> Date {

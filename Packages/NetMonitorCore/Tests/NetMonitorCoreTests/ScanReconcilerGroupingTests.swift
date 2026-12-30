@@ -11,7 +11,7 @@ import Testing
 final class ScanReconcilerGroupingTests {
     let home = UUID()
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    nonisolated let suiteName = "ScanReconcilerGroupingTests.\(UUID().uuidString)"
+    let defaults = InMemoryDefaults()
     let container: ModelContainer
     let context: ModelContext
     let dispatcher = DeviceEventDispatcher()
@@ -23,17 +23,12 @@ final class ScanReconcilerGroupingTests {
         dispatcher.subscribe { [weak self] batch in self?.delivered.append(batch) }
     }
 
-    deinit {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    }
-
     func minutes(_ value: Double) -> Date {
         start.addingTimeInterval(value * 60)
     }
 
     @discardableResult
     func reconcile(_ scan: [DiscoveredDevice], at time: Double) throws -> [DeviceEvent] {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
         let reconciler = ScanReconciler(context: context, history: ScanHistory(defaults: defaults), dispatcher: dispatcher)
         guard case let .applied(_, _, events) = try reconciler.reconcile(
             scan, networkProfileID: home, scanDate: minutes(time), now: minutes(time)
@@ -276,10 +271,7 @@ final class ScanReconcilerGroupingTests {
         var outcomes: Set<String> = []
         for order in DeviceGroupingPlanTests.permutations(of: Array(scan.indices)) {
             let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-            let suite = "ScanReconcilerGroupingTests.perm.\(UUID().uuidString)"
-            let defaults = try #require(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let reconciler = ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: defaults))
+            let reconciler = ScanReconciler(context: container.mainContext, history: ScanHistory(defaults: InMemoryDefaults()))
             try reconciler.reconcile([routerSeen], networkProfileID: home, scanDate: minutes(0), now: minutes(0))
             guard case let .applied(_, _, events) = try reconciler.reconcile(
                 order.map { scan[$0] }, networkProfileID: home, scanDate: minutes(5), now: minutes(5)

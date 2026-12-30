@@ -13,7 +13,7 @@ extension NetworkIdentityControllerTests {
     /// One directory and defaults suite, as two copies of the app share them, and a way to open a copy.
     private func shared(_ clock: OrderingClock) throws -> (open: () -> NetworkIdentityStore, defaults: UserDefaults, dir: URL) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         let open = {
             NetworkIdentityStore(directory: dir, defaults: defaults, legacyNetworks: { [:] }, reservedIDs: { [] }, now: { clock.now })
         }

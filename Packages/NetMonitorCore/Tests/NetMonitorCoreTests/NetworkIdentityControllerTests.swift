@@ -34,7 +34,7 @@ struct NetworkIdentityControllerTests {
         legacy: [String: UUID] = [:], dir: URL? = nil, defaults: UserDefaults? = nil
     ) throws -> (NetworkIdentityStore, URL, UserDefaults) {
         let dir = dir ?? FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try defaults ?? #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = defaults ?? InMemoryDefaults()
         return (NetworkIdentityStore(directory: dir, defaults: defaults, legacyNetworks: { legacy }, reservedIDs: { [] }), dir, defaults)
     }
 
@@ -82,7 +82,7 @@ struct NetworkIdentityControllerTests {
     /// Today's ID is the network's own: its saved rows and profile use it, and must keep doing so.
     @Test func aNetworkKeepsTodaysIDThoughItsRowsReserveIt() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "identity-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let defaults = try #require(UserDefaults(suiteName: "identity-\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         let today = UUID()
         let store = NetworkIdentityStore(directory: dir, defaults: defaults, legacyNetworks: { [:] }, reservedIDs: { [today] })
         let harness = Harness()
@@ -344,9 +344,7 @@ extension NetworkJoinClock {
 @MainActor
 struct ProfileManagerIdentityHookTests {
     @Test func theDetectedLocalNetworkTakesTheIdentitysID() throws {
-        let suite = "identity-hook-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.168.1.10",
             network: NetworkUtilities.IPv4Network(
