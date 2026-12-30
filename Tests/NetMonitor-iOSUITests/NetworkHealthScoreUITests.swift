@@ -15,17 +15,21 @@ final class NetworkHealthScoreUITests: IOSUITestCase {
     /// The rows behind the score. Under UI tests the pings are stand-ins, so both answer (#1026).
     /// On iOS 27 each row carries the card's identifier instead of its own.
     func testTheHealthChecksShowRouterAndInternet() {
-        requireHealthCheck("gateway", "Router, Your router is answering.")
-        scrollToElement(requireHealthCheck("internet", "Internet, The internet is reachable."))
-        captureScreenshot(named: "Dashboard_HealthChecks")
+        showHealthCheck("gateway", "Router, Your router is answering.")
+        showHealthCheck("internet", "Internet, The internet is reachable.")
     }
 
-    @discardableResult
-    private func requireHealthCheck(_ kind: String, _ label: String) -> XCUIElement {
+    /// Finds the row, brings it on screen and captures it. One row at a time: a swipe can push the
+    /// first off the top before the second is in reach.
+    private func showHealthCheck(_ kind: String, _ label: String) {
         let identifiers = ["dashboard_healthCheck_\(kind)", "dashboard_card_healthChecks"]
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "(identifier == %@ OR identifier == %@) AND label == %@", identifiers[0], identifiers[1], label))
             .firstMatch
-        return requireExists(row, timeout: 20, message: "The health checks should show: \(label)")
+        requireExists(row, timeout: 20, message: "The health checks should show: \(label)")
+        scrollToElement(row)
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: row)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "The row should be on screen: \(label)")
+        captureScreenshot(named: "Dashboard_HealthCheck_\(kind)")
     }
 }
