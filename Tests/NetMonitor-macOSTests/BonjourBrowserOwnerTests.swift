@@ -158,10 +158,10 @@ struct BonjourBrowserOwnerTests {
             phases.releaseAll()
 
             if let probe {
-                #expect(await ends(probe, timeout: deadline - .now), "Probe did not finish within the 15-second cleanup deadline")
+                await drain(probe, retaining: container, by: deadline, named: "Probe")
             }
             for (index, scan) in scans.enumerated() {
-                #expect(await ends(scan, timeout: deadline - .now), "Scan \(index + 1) did not finish within the 15-second cleanup deadline")
+                await drain(scan, retaining: container, by: deadline, named: "Scan \(index + 1)")
             }
         }
     }
@@ -845,4 +845,17 @@ private func ends(_ task: Task<some Sendable, Never>, timeout: Duration = .secon
         _ = await task.value
         return true
     } == true
+}
+
+// A test deadline can stop waiting while the task still uses its ModelContext (#673).
+@MainActor
+private func drain(
+    _ task: Task<some Sendable, Never>, retaining container: ModelContainer, by deadline: ContinuousClock.Instant, named name: String
+) async {
+    if await ends(task, timeout: deadline - .now) { return }
+    Task { @MainActor [container] in
+        _ = await task.value
+        withExtendedLifetime(container) {}
+    }
+    Issue.record("\(name) did not finish within the 15-second cleanup deadline")
 }
