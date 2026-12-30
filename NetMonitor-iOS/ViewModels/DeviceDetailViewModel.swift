@@ -206,8 +206,7 @@ final class DeviceDetailViewModel {
         guard let device else {
             return
         }
-        suggester.accept(device)
-        saveContext()
+        change(device) { suggester.accept(device) }
         refreshSuggestionState()
     }
 
@@ -215,8 +214,11 @@ final class DeviceDetailViewModel {
         guard let device else {
             return
         }
-        suggester.dismiss(device)
-        saveContext()
+        if device.identity.withoutSuggestions == device.identity {
+            suggester.dismiss(device) // Only a suggested type, which isn't on the row: nothing to read or save.
+        } else {
+            change(device) { suggester.dismiss(device) }
+        }
         refreshSuggestionState()
     }
 
@@ -736,7 +738,9 @@ extension DeviceDetailViewModel {
         if let modelContext {
             var descriptor = FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.id == id })
             descriptor.fetchLimit = 1
-            if let row = (try? modelContext.fetch(descriptor))?.first {
+            // Unreadable: a write to the row detail shows would end the app (#1020).
+            guard let found = try? modelContext.fetch(descriptor) else { return nil }
+            if let row = found.first {
                 return row
             }
         }
