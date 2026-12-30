@@ -176,12 +176,129 @@ struct MonitoringMovedWhileDownTests {
     }
 }
 
+/// The "Gateway" target the app adds at first launch follows the router of the network the Mac is on (#1141). At home
+/// the router is the rig's device, at `Rig.home`.
+@Suite("The Gateway target follows the router (#1141)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct GatewayTargetTests {
+    private let away = "198.51.100.1"
+    private let down = ["Any down", "NAS down", "Target Down"]
+
+    /// Another device can answer at the old address too, so an answer is dropped like a failure.
+    @Test(arguments: [true, false]) func aCheckOfTheOldRouterIsDropped(up: Bool) async throws {
+        try await withRig(.gateway) { rig in
+            try await rig.step(up: true)
+            #expect(rig.graph == [10])
+
+            try rig.joinAnotherNetwork(router: away)
+            try await rig.step(up: up)
+            #expect(rig.posted().isEmpty)
+            #expect(rig.target.host == away)
+            #expect(await rig.checkedHost == away, "checked there at once")
+            #expect(rig.graph.isEmpty)
+        }
+    }
+
+    @Test func aNewRouterThatFailsIsReportedDownOnce() async throws {
+        try await withRig(.gateway) { rig in
+            try rig.joinAnotherNetwork(router: away)
+            try await rig.step(up: true)
+            try await rig.step(up: false)
+            #expect(rig.bodies().filter { $0.contains(away) }.count == 1)
+            try await rig.step(up: false)
+            #expect(rig.posted().isEmpty)
+        }
+    }
+
+    /// Leaving home, a check fails before another router is known. That outage ends at home, not at the other router,
+    /// or the rules would keep silent about the home router's next one.
+    @Test func anOutageEndsAtTheRouterItBeganAt() async throws {
+        try await withRig(.gateway) { rig in
+            try await rig.step(up: true)
+            rig.router = nil
+            try await rig.step(up: false)
+            #expect(rig.posted() == down)
+
+            try rig.joinAnotherNetwork(router: away)
+            try await rig.step(up: false)
+            try await rig.step(up: true)
+            #expect(rig.posted().isEmpty, "nothing was down there")
+
+            rig.router = Rig.home
+            try rig.scanFindsTheDevice(at: Rig.home)
+            try await rig.step(up: true)
+            try await rig.step(up: true)
+            #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
+            try await rig.step(up: false)
+            #expect(rig.posted() == down)
+
+            try rig.joinAnotherNetwork(router: away)
+            try await rig.step(up: false)
+            try await rig.step(up: false)
+            #expect(rig.posted() == ["Any down", "Target Down"], "the other router ran when the Mac left it")
+        }
+    }
+
+    /// The same when nothing told the app of the change in between: the dispatcher still has the failure (#1059).
+    @Test func anotherRoutersAnswerIsNoRecovery() async throws {
+        try await withRig(.gateway) { rig in
+            try await rig.step(up: false, restarts: false)
+            #expect(rig.posted() == down)
+            rig.router = away
+            let host = try #require(rig.session.movedRouter?(rig.target))
+            rig.alerts.targetChecked(TargetCheckOutcome(
+                targetID: rig.target.id, name: "Gateway", host: host, isReachable: true, latency: 10, wentDown: false, cameUp: false, token: nil
+            ))
+            #expect(rig.posted().isEmpty)
+        }
+    }
+
+    /// A "Gateway" that a rule linked follows its device only, and any stays while no router is found.
+    @Test(arguments: [true, false]) func aLinkedGatewayAndOneWithoutARouterStay(linked: Bool) async throws {
+        try await withRig(linked ? .linkedGateway : .gateway) { rig in
+            rig.router = linked ? away : nil
+            try await rig.step(up: true)
+            #expect(rig.target.host == Rig.home)
+            #expect(rig.graph == [10])
+        }
+    }
+
+    @Test func onlyTheTargetOfTheFirstLaunchFollows() throws {
+        let first = try #require(DefaultTargetsProvider.defaultTargets.first)
+        func follows(_ change: (NetworkTarget) -> Void = { _ in }) -> Bool {
+            let target = NetworkTarget(name: first.name, host: Rig.home, targetProtocol: first.protocol, checkInterval: first.interval, timeout: 3)
+            change(target)
+            return DefaultTargetsProvider.isStartingGateway(target)
+        }
+        #expect(follows())
+        #expect(!follows { $0.name = "gateway" })
+        #expect(!follows { $0.targetProtocol = .tcp })
+        #expect(!follows { $0.port = 80 })
+        #expect(!follows { $0.checkInterval = 5 })
+        #expect(!follows { $0.timeout = 5 })
+    }
+
+    @Test func onlyARouterOnTheMacsOwnNetworkCounts() {
+        func network(_ name: String, _ address: String) -> NetworkProfile {
+            let ip = NetworkUtilities.ipv4ToUInt32(address) ?? 0
+            return NetworkProfile(interfaceName: name, ipAddress: address, network: NetworkUtilities.IPv4Network(
+                networkAddress: ip & 0xFFFF_FF00, broadcastAddress: ip | 0xFF, interfaceAddress: ip, netmask: 0xFFFF_FF00
+            ), connectionType: .ethernet)
+        }
+        let networks = [network("en0", "192.0.2.10"), network("en7", "198.51.100.10"), network("utun4", "203.0.113.10")]
+        #expect(DefaultTargetsProvider.currentRouter(routed: "192.0.2.1", networks: networks) == "192.0.2.1")
+        #expect(DefaultTargetsProvider.currentRouter(routed: away, networks: networks) == away, "Ethernet beside Wi-Fi")
+        #expect(DefaultTargetsProvider.currentRouter(routed: "203.0.113.1", networks: networks) == nil, "a VPN's")
+        #expect(DefaultTargetsProvider.currentRouter(routed: nil, networks: networks) == nil)
+    }
+}
+
 // MARK: - Rig
 
 /// Runs `body` on a fresh rig and closes it, also when the body throws.
 @MainActor
-private func withRig(_ body: @MainActor (Rig) async throws -> Void) async throws {
-    let rig = try Rig()
+private func withRig(_ kind: Rig.Kind = .nas, _ body: @MainActor (Rig) async throws -> Void) async throws {
+    let rig = try Rig(kind)
     do {
         try await body(rig)
     } catch {
@@ -208,15 +325,20 @@ private final class Router {
 /// One saved device with a monitored target and rules naming it, monitoring under way.
 @MainActor
 private final class Rig {
+    /// The device's own target, the "Gateway" of the first launch, or that one linked to the device by a rule.
+    enum Kind { case nas, gateway, linkedGateway }
+    static let home = "192.0.2.40"
+    /// The Mac's router.
+    var router: String? = Rig.home
     let target: NetworkTarget
     let rules: AlertRuleStore
-    private let router = Router()
+    private let routerHint = Router()
     private let identity: NetworkIdentityController
-    private let session: MonitoringSession
+    let session: MonitoringSession
     private let coordinator: DeviceDiscoveryCoordinator
-    private let alerts: MacAlertDispatcher
+    let alerts: MacAlertDispatcher
     private let poster = Poster()
-    private let checks = HeldChecks()
+    let checks = HeldChecks()
     private let join = NetworkJoinClock.forTests
     private let folder: URL
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
@@ -226,7 +348,7 @@ private final class Rig {
     private let start = Date(timeIntervalSinceNow: -3600)
     private var scans = 0
 
-    init() throws {
+    init(_ kind: Kind) throws {
         defaults = try #require(UserDefaults(suiteName: suite))
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(
@@ -243,7 +365,7 @@ private final class Rig {
         folder = FileManager.default.temporaryDirectory.appending(path: suite)
         identity = NetworkIdentityController(
             store: NetworkIdentityStore(directory: folder, defaults: defaults, legacyNetworks: { [:] }, reservedIDs: { [] }),
-            clock: join, readHint: { [router] _ in router.hint }, probe: { _, _ in nil }, requestDetection: {}
+            clock: join, readHint: { [routerHint] _ in routerHint.hint }, probe: { _, _ in nil }, requestDetection: {}
         )
         manager.localNetworkIdentity = { [identity] in identity.resolveID(group: $0, defaultID: $1) }
         manager.detectLocalNetwork()
@@ -257,7 +379,11 @@ private final class Rig {
             modelContext: container.mainContext, anyHTTPService: checks, anyICMPService: checks, anyTCPService: checks, defaults: defaults
         )
         rules = AlertRuleStore(defaults: defaults)
-        alerts = MacAlertDispatcher(service: NotificationService(poster: poster, defaults: defaults), store: rules, defaults: defaults)
+        let current = CurrentRouter()
+        alerts = MacAlertDispatcher(
+            service: NotificationService(poster: poster, defaults: defaults), store: rules, defaults: defaults,
+            currentRouter: { current.rig?.router }
+        )
         alerts.attach(to: session, discovery: coordinator)
 
         #expect(coordinator.reconcileScan([Self.nas(at: "192.0.2.40")], profileID: networkID, now: start))
@@ -266,10 +392,15 @@ private final class Rig {
         rules.add(AlertRule(name: "Any back", trigger: .cameOnline))
         rules.add(AlertRule(name: "NAS down", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device)))
         rules.add(AlertRule(name: "NAS back", trigger: .cameOnline, conditions: AlertRuleConditions(deviceID: device)))
-        target = NetworkTarget(name: "NAS", host: "192.0.2.40", targetProtocol: .icmp, checkInterval: 0.05)
+        target = kind == .nas
+            ? NetworkTarget(name: "NAS", host: "192.0.2.40", targetProtocol: .icmp, checkInterval: 0.05)
+            : NetworkTarget(name: "Gateway", host: Rig.home, targetProtocol: .icmp, checkInterval: 30, timeout: 3)
         container.mainContext.insert(target)
         try container.mainContext.save()
-        rules.link(target: target.id, to: device)
+        if kind != .gateway {
+            rules.link(target: target.id, to: device)
+        }
+        current.rig = self
         session.startMonitoring()
     }
 
@@ -291,7 +422,7 @@ private final class Rig {
 
     /// The IPv6 default route names another router, and the app reads it as it does before saving a scan.
     func anotherRouterIsNoticed() throws {
-        router.hint = .present(RouterKey(["bbbb"]))
+        routerHint.hint = .present(RouterKey(["bbbb"]))
         try #require(!identity.authorizes(#require(networkID)))
     }
 
@@ -305,6 +436,39 @@ private final class Rig {
         try await waitForCheck()
         await checks.answer(up: up)
         try await waitForCheck()
+    }
+
+    /// Answers the held check; returns once the next one is held. A "Gateway" that was checked sleeps for 30 s, so
+    /// monitoring restarts; one that moved is checked again by itself.
+    func step(up: Bool, restarts: Bool = true) async throws {
+        try await waitForCheck()
+        let last = session.latestResults[target.id]
+        await checks.answer(up: up)
+        let deadline = ContinuousClock.now + .seconds(20)
+        while await !checks.isHolding, session.latestResults[target.id] == nil || session.latestResults[target.id] === last {
+            try #require(ContinuousClock.now < deadline, "the answer changed nothing")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard restarts else { return }
+        if await !checks.isHolding {
+            session.stopMonitoring()
+            session.startMonitoring()
+        }
+        try await waitForCheck()
+    }
+
+    var graph: [Double] { session.recentLatencies[target.id] ?? [] }
+    var checkedHost: String? { get async { await checks.host } }
+
+    /// The texts posted since the last call.
+    func bodies() -> [String] {
+        defer { poster.requests = [] }
+        return poster.requests.map(\.content.body)
+    }
+
+    func joinAnotherNetwork(router address: String) throws {
+        router = address
+        try joinAnotherNetwork()
     }
 
     /// Stops with a check under way, which is dropped, and starts on a network that doesn't have the device.
@@ -379,16 +543,25 @@ private final class Rig {
     }
 }
 
+/// Lets the dispatcher ask a rig that is still being made.
+@MainActor
+private final class CurrentRouter {
+    weak var rig: Rig?
+}
+
 /// Holds each check until the test answers it.
 private actor HeldChecks: NetMonitor_macOS.NetworkMonitorService {
     private var waiting: CheckedContinuation<Bool, Never>?
     private var isClosed = false
+    /// The address of the last check.
+    private(set) var host: String?
 
     var isHolding: Bool {
         waiting != nil
     }
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        host = request.host
         let up = isClosed ? true : await withCheckedContinuation { waiting = $0 }
         return MeasurementResult(targetID: request.id, timestamp: Date(), latency: up ? 10 : nil, isReachable: up, errorMessage: nil)
     }

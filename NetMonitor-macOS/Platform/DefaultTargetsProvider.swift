@@ -80,6 +80,19 @@ enum DefaultTargetsProvider {
         UserDefaults.standard.set(true, forKey: userDefaultsKey)
     }
 
+    /// Whether `target` is the "Gateway" added at first launch. Nothing marks it, so by all the app gave it.
+    static func isStartingGateway(_ target: NetworkTarget) -> Bool {
+        target.name == "Gateway" && target.targetProtocol == .icmp && target.port == nil && target.checkInterval == 30 && target.timeout == 3
+    }
+
+    /// The router of a wired, Wi-Fi or hotspot network this Mac is on; nil for a VPN's, or with none.
+    static func currentRouter(
+        routed: String? = NetworkUtilities.detectRoutedGateway(), networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
+    ) -> String? {
+        let own = networks.filter { NetworkUtilities.hasLocalNetwork([($0.interfaceName, $0.ipAddress)]) }
+        return routed.flatMap { router in own.contains { $0.network.contains(ipAddress: router) } ? router : nil }
+    }
+
     /// Detect the default gateway IP address using netstat
     /// - Returns: Gateway IP address or nil if detection fails
     static func detectGatewayIP(runner: any CommandRunning = ShellCommandRunner()) async -> String? {
