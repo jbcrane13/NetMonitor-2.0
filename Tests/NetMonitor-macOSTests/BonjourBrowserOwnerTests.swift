@@ -7,7 +7,7 @@ import Synchronization
 @testable import NetworkScanKit
 
 /// #842: scans and identification probes share one Bonjour browser, and each stops only the browse
-/// it started. "Still running" is `isDiscovering`: what a real browser finds depends on the network.
+/// it started. The tests check browse state and fixture delivery without relying on LAN replies.
 /// #847: a scan's end resets the scan state only while no newer scan has started.
 @Suite("Scan ownership (#842, #847)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
@@ -73,6 +73,11 @@ struct BonjourBrowserOwnerTests {
     @MainActor
     final class HeldPhases {
         nonisolated fileprivate let fixtureBrowsers = Mutex<[EmittingFixtureBrowser]>([])
+
+        fileprivate func liveFixtureBrowser(excluding previous: EmittingFixtureBrowser? = nil) -> EmittingFixtureBrowser? {
+            fixtureBrowsers.withLock { $0.first { $0 !== previous && $0.isLive } }
+        }
+
         private var phases: [HeldPhase] = []
         private var isReleased = false
 
@@ -263,7 +268,10 @@ extension BonjourBrowserOwnerTests {
         let service = BonjourServiceInfo(name: "Living Room", type: "_airplay._tcp", domain: "local.", txtRecord: ["model": "AppleTV14,1"])
         try await withSetup(finding: service) { setup in
             #expect(setup.coordinator.rescan(.user(setup.otherNetwork)))
-            try await waitUntil("the first scan browses") { setup.phases.at(0)?.isBrowsing == true }
+            try await waitUntil("the first scan browses and its fixture browser starts") {
+                setup.phases.at(0)?.isBrowsing == true && setup.phases.liveFixtureBrowser() != nil
+            }
+            let originalBrowser = try #require(setup.phases.liveFixtureBrowser())
             let replaced = try setup.currentScan()
             #expect(setup.coordinator.rescan(.networkChanged))
             let replacement = try setup.currentScan()
@@ -279,7 +287,10 @@ extension BonjourBrowserOwnerTests {
             try await waitUntil("the old phase cleaned up") { setup.phases.at(0)?.browserRunningAfterCleanup != nil }
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == true)
 
-            let replacementBrowser = try #require(setup.phases.fixtureBrowsers.withLock { $0.dropFirst().first })
+            try await waitUntil("the replacement fixture browser starts") {
+                setup.phases.liveFixtureBrowser(excluding: originalBrowser) != nil
+            }
+            let replacementBrowser = try #require(setup.phases.liveFixtureBrowser(excluding: originalBrowser))
             let change = BonjourChange(
                 kind: .added, name: service.name, type: service.type, domain: service.domain, txtRecords: service.txtRecord
             )
@@ -531,23 +542,25 @@ private func drain(
 }
 
 private final class EmittingFixtureBrowser: BonjourBrowsing {
-    private let isLive = Mutex(false)
+    private let live = Mutex(false)
     private let report: @Sendable ([BonjourChange]) -> Void
 
     init(report: @escaping @Sendable ([BonjourChange]) -> Void) {
         self.report = report
     }
 
+    var isLive: Bool { live.withLock { $0 } }
+
     func start(queue _: DispatchQueue) {
-        isLive.withLock { $0 = true }
+        live.withLock { $0 = true }
     }
 
     func cancel() {
-        isLive.withLock { $0 = false }
+        live.withLock { $0 = false }
     }
 
     func emit(_ change: BonjourChange) -> Bool {
-        let delivered = isLive.withLock { live in
+        let delivered = live.withLock { live in
             guard live else { return false }
             report([change])
             return true
