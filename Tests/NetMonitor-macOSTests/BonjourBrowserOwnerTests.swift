@@ -72,7 +72,7 @@ struct BonjourBrowserOwnerTests {
     /// The phases in the order their pipelines were made.
     @MainActor
     final class HeldPhases {
-        nonisolated let emitters = Mutex<[@Sendable () -> Void]>([])
+        nonisolated fileprivate let fixtureBrowsers = Mutex<[EmittingFixtureBrowser]>([])
         private var phases: [HeldPhase] = []
         private var isReleased = false
 
@@ -194,11 +194,10 @@ struct BonjourBrowserOwnerTests {
         let otherNetwork = try #require(manager.addProfile(gateway: "10.0.0.1", subnet: "10.0.0.0/24", name: "Lab"))
         let phases = HeldPhases()
         let browser = BonjourDiscoveryService(makeBrowser: { type, report in
-            if let service, type == service.type {
-                let change = BonjourChange(kind: .added, name: service.name, type: type, domain: service.domain, txtRecords: service.txtRecord)
-                phases.emitters.withLock { $0.append { report([change]) } }
-            }
-            return NoOpScanBrowser()
+            guard let service, type == service.type else { return NoOpScanBrowser() }
+            let fixture = EmittingFixtureBrowser(report: report)
+            phases.fixtureBrowsers.withLock { $0.append(fixture) }
+            return fixture
         })
         let coordinator = DeviceDiscoveryCoordinator(
             modelContext: context,
@@ -280,8 +279,11 @@ extension BonjourBrowserOwnerTests {
             try await waitUntil("the old phase cleaned up") { setup.phases.at(0)?.browserRunningAfterCleanup != nil }
             #expect(setup.phases.at(0)?.browserRunningAfterCleanup == true)
 
-            let emit = try #require(setup.phases.emitters.withLock { $0.dropFirst().first })
-            emit()
+            let replacementBrowser = try #require(setup.phases.fixtureBrowsers.withLock { $0.dropFirst().first })
+            let change = BonjourChange(
+                kind: .added, name: service.name, type: service.type, domain: service.domain, txtRecords: service.txtRecord
+            )
+            try #require(replacementBrowser.emit(change), "the replacement browser instance delivers while live")
             try await waitUntil("the browser receives the fixture") { setup.browser.discoveredServices.contains { $0.name == service.name } }
             #expect(setup.browser.generation == replacementGeneration, "the replacement browser receives the fixture")
             replacementPhase.deliverService()
@@ -526,6 +528,33 @@ private func drain(
         withExtendedLifetime(container) {}
     }
     Issue.record("\(name) did not finish within the 15-second cleanup deadline")
+}
+
+private final class EmittingFixtureBrowser: BonjourBrowsing {
+    private let isLive = Mutex(false)
+    private let report: @Sendable ([BonjourChange]) -> Void
+
+    init(report: @escaping @Sendable ([BonjourChange]) -> Void) {
+        self.report = report
+    }
+
+    func start(queue _: DispatchQueue) {
+        isLive.withLock { $0 = true }
+    }
+
+    func cancel() {
+        isLive.withLock { $0 = false }
+    }
+
+    func emit(_ change: BonjourChange) -> Bool {
+        let delivered = isLive.withLock { live in
+            guard live else { return false }
+            report([change])
+            return true
+        }
+        if !delivered { Issue.record("The fixture browser must be live to deliver a result") }
+        return delivered
+    }
 }
 
 /// Where the fixture service resolves to, on the synthetic network.
