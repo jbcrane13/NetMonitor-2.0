@@ -18,6 +18,8 @@ class MacOSUITestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // Xcode's click code looks up the display before the runner has set up CoreGraphics, and then aborts (#1047).
+        _ = CGMainDisplayID()
         app = XCUIApplication()
         app.launchArguments += ["--uitesting"]
         app.launchEnvironment["UITEST_MODE"] = "1"

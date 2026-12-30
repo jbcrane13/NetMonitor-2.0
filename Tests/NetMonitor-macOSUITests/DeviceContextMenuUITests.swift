@@ -19,6 +19,7 @@ final class DeviceContextMenuUITests: MacOSUITestCase {
     /// so this replaces the base launch instead of launching twice.
     override func setUpWithError() throws {
         continueAfterFailure = false
+        _ = CGMainDisplayID() // As in `MacOSUITestCase` (#1047), which this doesn't call.
         app = XCUIApplication()
         app.launchArguments += ["--uitesting", "--seed-test-device"]
         app.launchEnvironment["UITEST_MODE"] = "1"
