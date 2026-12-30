@@ -194,7 +194,6 @@ struct DashboardViewModelTests {
         gateway.gateway = GatewayInfo(ipAddress: "203.0.113.254", latency: 2)
         let manager = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [own] })
         let vm = makeVM(gatewayService: gateway, networkProfileManager: manager, userDefaults: defaults)
-
         #expect(vm.activeNetwork?.displayName == "Wi-Fi — 203.0.113.0/24")
         #expect(vm.networkName == "Wi-Fi — 203.0.113.0/24", "The iPad sidebar, without a Wi-Fi name")
         #expect(vm.gateway?.ipAddress == "203.0.113.254")

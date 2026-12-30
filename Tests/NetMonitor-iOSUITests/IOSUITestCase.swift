@@ -128,7 +128,6 @@ class IOSUITestCase: XCTestCase {
         return result == .completed
     }
 
-    /// A tab: in the tab bar on iPhone, in the sidebar on iPad.
     func tab(_ title: String) -> XCUIElement {
         UIDevice.current.userInterfaceIdiom == .pad ? app.byID("contentView_tab_\(title.lowercased())") : app.tabBars.buttons[title]
     }
@@ -145,6 +144,8 @@ class IOSUITestCase: XCTestCase {
         let shown = XCTWaiter().wait(for: [hittable], timeout: 5)
         XCTAssertEqual(shown, .completed, "Add Network should be in the networks menu", file: file, line: line)
         item.tap()
+        // On iPad the fixture's updates redraw the open menu, and a redraw can drop the tap: the menu stays open.
+        if !app.navigationBars["Add Network"].waitForExistence(timeout: 3), item.isHittable { item.tap() }
         XCTAssertTrue(
             app.navigationBars["Add Network"].waitForExistence(timeout: 8),
             "Add Network sheet should appear",
