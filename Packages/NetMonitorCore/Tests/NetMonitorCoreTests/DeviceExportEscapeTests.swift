@@ -16,7 +16,7 @@ struct DeviceExportEscapeTests {
         #expect(DeviceExport.csvEscape(value) == cell)
     }
 
-    /// Some spreadsheets may read a full-width sign as the plain one; only the first character counts (#977).
+    /// Some spreadsheets may read a full-width sign as the plain one; a sign later in the cell is left alone (#977).
     @Test(arguments: [
         ("\u{FF1D}1", "'\u{FF1D}1"),
         ("\u{FF0B}1", "'\u{FF0B}1"),
@@ -25,6 +25,21 @@ struct DeviceExportEscapeTests {
         ("a\u{FF1D}1", "a\u{FF1D}1")
     ])
     func fullWidthSigns(value: String, cell: String) {
+        #expect(DeviceExport.csvEscape(value) == cell)
+    }
+
+    /// LibreOffice Calc can trim leading spaces and then run what follows, so the sign behind them counts (#977).
+    @Test(arguments: [
+        (" =1", "' =1"),
+        ("   +1", "'   +1"),
+        (" =SUM(1,1)", "\"' =SUM(1,1)\""),
+        (" \u{FF1D}1", "' \u{FF1D}1"),
+        (" \t=1", "' \t=1"),
+        (" plain", " plain"),
+        ("a =1", "a =1"),
+        ("  ", "  ")
+    ])
+    func leadingSpaces(value: String, cell: String) {
         #expect(DeviceExport.csvEscape(value) == cell)
     }
 }
