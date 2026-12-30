@@ -22,7 +22,7 @@ final class MacInventoryUITests: PresenceUITestCase {
         ["UITEST_PAIRING_CODE": Self.code, "UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_MAC_INVENTORY": "1"]
     }
 
-    func testConnectedMacInventoryThenFallbackWhenTheMacLeaves() {
+    func testConnectedMacInventoryThenFallbackWhenTheMacLeaves() throws {
         scan()
         pairWithFakeMac()
 
@@ -62,6 +62,8 @@ final class MacInventoryUITests: PresenceUITestCase {
         expectValue(inGrace, startsWith: "Online, from your Mac, last seen 6 min ago", "The Mac's grace state")
         captureElement(banner, named: "585-01-banner-from-your-mac")
         captureElement(shared, named: "585-02-device-both-know")
+        // #1040: at the default text size on an iPhone 17 this status is wider than one line.
+        try expectDrawn("min ago", in: shared)
         captureElement(phoneOnly, named: "585-03-device-only-the-phone-knows")
 
         let doorbell = row("192.168.1.60")
