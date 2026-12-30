@@ -249,4 +249,62 @@ extension CheckHostTracerouteTests {
         #expect(lateHops.map(\.ipAddress) == ["8.8.4.1"])
         #expect(await service.isRunning == false)
     }
+
+    // MARK: Stopped before it is read (#938)
+
+    /// Stop can land after the view's own check: before `trace()` is called, before the first
+    /// read, or once that read has started the trace. Whatever answers the first probe, the name
+    /// isn't looked up and nothing goes to the target or to check-host.net.
+    @Test("a trace stopped before its name is looked up sends nothing, and ends", arguments: [
+        "cancelled before trace()", "cancelled before the first read", "stop() before the first read", "never read",
+        "cancelled just before the lookup"
+    ], ["echo", "silence", "no ICMP socket"])
+    func stoppedBeforeTheLookupSendsNothing(how: String, socket: String) async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let lookups = Mutex(0), probes = Mutex(0)
+        let reader = Mutex<Task<Void, Never>?>(nil)
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollAttempts: 3, pollSpacing: .milliseconds(1)),
+            probe: { target, ttl, timeout in
+                guard socket != "no ICMP socket" else { return nil }
+                probes.withLock { $0 += 1 }
+                return socket == "echo" ? await Self.echo(target, ttl, timeout) : ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
+            },
+            linkStanding: { _ in .elsewhere },
+            tcpProbe: { _, _ in
+                probes.withLock { $0 += 1 }
+                return .timeout
+            },
+            nameOf: { _ in nil },
+            resolve: { _ in
+                lookups.withLock { $0 += 1 }
+                return "8.8.4.9"
+            },
+            localAtStart: {
+                if how == "cancelled just before the lookup" { reader.withLock { $0 }?.cancel() }
+                return { _ in false }
+            }
+        )
+
+        let (published, publish) = AsyncStream.makeStream(of: Void.self)
+        let trace = Task {
+            if how == "cancelled just before the lookup" { for await _ in published { break } } // until `reader` holds this task
+            if how == "cancelled before trace()" { withUnsafeCurrentTask { $0?.cancel() } }
+            let stream = await service.trace(host: "example.test", maxHops: 3, timeout: 0.2)
+            if how == "cancelled before the first read" { withUnsafeCurrentTask { $0?.cancel() } }
+            if how == "stop() before the first read" { await service.stop() }
+            // Time for a trace that doesn't wait for its reader to send. A task of its own, because this one may be cancelled.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+            guard how != "never read" else { return }
+            for await _ in stream {}
+        }
+        reader.withLock { $0 = trace }
+        publish.yield()
+        await trace.value
+        await Self.waitUntil { await !service.isRunning }
+
+        #expect(lookups.withLock { $0 } == 0)
+        #expect(probes.withLock { $0 } == 0)
+        #expect(stub.requests.isEmpty)
+    }
 }

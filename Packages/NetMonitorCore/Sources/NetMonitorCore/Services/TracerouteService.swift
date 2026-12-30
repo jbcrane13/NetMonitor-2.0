@@ -105,9 +105,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
         let effectiveTimeout = timeout ?? defaultTimeout
 
         let (stream, continuation) = AsyncStream.makeStream(of: TracerouteHop.self)
+        let (firstRead, read) = AsyncStream.makeStream(of: Void.self)
         lastTraceID += 1
         let traceID = lastTraceID
         let producer = Task {
+            // Nothing is looked up or sent until a consumer that hasn't been stopped reads (#938).
+            for await _ in firstRead { break }
             await performTrace(host: host, maxHops: effectiveMaxHops, timeout: effectiveTimeout, continuation: continuation)
             producers[traceID] = nil
         }
@@ -115,7 +118,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // A consumer that stops listening (its task is cancelled, its view goes away)
         // ends this trace: no more probes, no more requests to a remote node.
         continuation.onTermination = { _ in producer.cancel() }
-        return stream
+        return AsyncStream(unfolding: {
+            read.yield()
+            return await stream.first { _ in true }
+        }, onCancel: { producer.cancel() })
     }
 
     /// Stops every trace under way.
@@ -527,8 +533,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
 extension TracerouteService {
     /// Resolves `host` away from the actor, which a blocking lookup would otherwise hold.
+    /// A trace stopped by now looks nothing up (#938).
     nonisolated private static func resolved(_ host: String, by resolve: Resolve) async -> String? {
-        resolve(host)
+        Task.isCancelled ? nil : resolve(host)
     }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.
