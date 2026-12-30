@@ -62,8 +62,9 @@ final class FakePingUITests: IOSUITestCase {
         XCTAssertTrue(
             waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "192.0.2.2 should answer, so the sheet should close"
         )
+        // The sheet opens with a name filled in, and typing over it can leave its end behind.
         requireExists(
-            app.text(carrying: "networkMap_label_summary", matching: "Example Office"), message: "The Map should show the added network"
+            app.text(carrying: "networkMap_label_summary", matching: ".*Example Office.*"), message: "The Map should show the added network"
         )
         captureScreenshot(named: "1026-network-added")
     }
@@ -76,14 +77,15 @@ final class FakePingUITests: IOSUITestCase {
         openTool(card: "tools_card_ping", screen: "screen_pingTool")
         clearAndTypeText("192.0.2.3", into: app.textFields["pingTool_input_host"])
         app.buttons["pingTool_button_run"].tap()
-        let statistics = app.byID("pingTool_card_statistics")
         requireExists(
-            statistics.staticTexts.matching(NSPredicate(format: "label == '73.0 ms'")).firstMatch, timeout: 20,
+            app.text(carrying: "pingTool_label_avg", matching: "73\\.0 ms"), timeout: 20,
             message: "The replies should average the stand-in's 73 ms"
         )
-        requireExists(
-            app.staticTexts.matching(NSPredicate(format: "label == '0.0%%'")).firstMatch, message: "No reply should be lost"
-        )
+        captureScreenshot(named: "1026-ping-average")
+        // The packet card's numbers are drawn once they are on screen.
+        let loss = app.staticTexts.matching(NSPredicate(format: "label == '0.0%%'")).firstMatch
+        scrollToElement(loss)
+        requireExists(loss, message: "No reply should be lost")
         captureScreenshot(named: "1026-ping-tool")
     }
 }
