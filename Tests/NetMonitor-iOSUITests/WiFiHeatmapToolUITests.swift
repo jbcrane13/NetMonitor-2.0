@@ -65,7 +65,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         )
     }
 
-    /// With a survey open, every item of the "…" menu can be tapped at once, and Open Survey opens a
+    /// With a survey open, every item of the "…" menu is enabled and can be tapped at once, and Open Survey opens a
     /// second survey and then the first one again (#1050).
     func testASecondSurveyOpensThroughTheToolbarMenu() throws {
         #if targetEnvironment(simulator)
@@ -120,8 +120,8 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         requireExists(ui("heatmap_menu_more"), message: "A survey is open").tap()
         for name in ["importNew", "openSurveyMenu", "save", "shortcutSetup"] {
             let item = app.buttons["heatmap_button_\(name)"]
-            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
-            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(name) should be tappable", file: file, line: line)
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true AND isHittable == true"), object: item)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(name) should be enabled and tappable", file: file, line: line)
         }
     }
 
