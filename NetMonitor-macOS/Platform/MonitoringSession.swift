@@ -52,6 +52,10 @@ final class MonitoringSession {
     /// Asked before a check is recorded: the address the target's device has moved to, when the
     /// checked one is no longer its. That check is dropped and the target moved there (#450).
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
+    /// Asked before a check is recorded: the router the target follows, when it checked another one (#1141).
+    var movedRouter: (@MainActor (NetworkTarget) -> String?)?
+    /// The routers each target left while they were down: back at one, its outage goes on or ends.
+    private var leftDown: [UUID: Set<String>] = [:]
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
@@ -338,8 +342,15 @@ final class MonitoringSession {
             moveTarget(target.id, to: host)
             return
         }
+        if let router = movedRouter?(target) {
+            if latestResults[target.id]?.isReachable == false { leftDown[target.id, default: []].insert(target.host) }
+            recentLatencies[target.id] = nil
+            moveTarget(target.id, to: router)
+            return
+        }
         let previous = latestResults[target.id]
-        let wasDown = previous.map { !$0.isReachable } ?? false
+        let wasLeftDown = leftDown[target.id]?.remove(target.host) != nil
+        let wasDown = previous.map { !$0.isReachable } ?? wasLeftDown
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
             onTargetDown?(target.name, target.host, target.id)
