@@ -65,35 +65,55 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         )
     }
 
-    /// With a survey open, every item of the "…" menu can be tapped at once. The menu starts a
-    /// second survey from a photo, then opens the saved one over it (#1050).
-    func testASecondSurveyOpensThroughTheToolbarMenu() {
+    /// With a survey open, every item of the "…" menu can be tapped at once, and Open Survey opens a
+    /// second survey and then the first one again (#1050).
+    func testASecondSurveyOpensThroughTheToolbarMenu() throws {
+        #if targetEnvironment(simulator)
         openSeededHeatmapSurvey()
         // The signal bar's identifier covers its texts, so the point count is the bar's number.
-        let bar = app.staticTexts.matching(identifier: "heatmap_hud_signal")
-        let points = bar.matching(NSPredicate(format: "label MATCHES '[0-9]+'")).firstMatch
+        let points = signalBar(matching: "[0-9]+")
         requireExists(points, timeout: 5, message: "The saved survey should be open")
-        let savedPoints = points.label
-        XCTAssertNotEqual(savedPoints, "0", "The saved survey has measurements")
+        let measured = points.label
+        XCTAssertNotEqual(measured, "0", "The saved survey has measurements")
+        try saveUnmeasuredSurvey(named: "UITest Unmeasured")
 
+        openSurveyThroughTheMenu("UITest Unmeasured", points: "0")
+        captureScreenshot(named: "Heatmap_SecondSurveyOpen")
+        openSurveyThroughTheMenu("UITest Weak Corner", points: measured)
+        captureScreenshot(named: "Heatmap_FirstSurveyOpenAgain")
+        #else
+        throw XCTSkip("Only a simulator lets the test save the second survey")
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    /// A second saved survey: a copy of the seeded one without its measurements. The test saves it,
+    /// because on iOS 26.0 XCUITest can't tap the photo picker's photos.
+    private func saveUnmeasuredSurvey(named name: String) throws {
+        let documents = try appContainer().appendingPathComponent("Documents")
+        let copy = documents.appendingPathComponent("\(name).netmonsurvey")
+        try? FileManager.default.removeItem(at: copy)
+        addTeardownBlock { try? FileManager.default.removeItem(at: copy) }
+        try FileManager.default.copyItem(at: documents.appendingPathComponent("UITest Weak Corner.netmonsurvey"), to: copy)
+        let file = copy.appendingPathComponent("survey.json")
+        var survey = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        survey["id"] = UUID().uuidString
+        survey["name"] = name
+        survey["measurementPoints"] = [Any]()
+        try JSONSerialization.data(withJSONObject: survey).write(to: file)
+    }
+    #endif
+
+    private func signalBar(matching pattern: String) -> XCUIElement {
+        app.text(carrying: "heatmap_hud_signal", matching: pattern)
+    }
+
+    private func openSurveyThroughTheMenu(_ name: String, points: String) {
         openToolbarMenu()
         captureScreenshot(named: "Heatmap_ToolbarMenu")
-        app.buttons["heatmap_button_importNew"].tap()
-        requireExists(app.buttons["heatmap_button_choosePhoto"].firstMatch, timeout: 5, message: "Import should offer Photos").tap()
-        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-        // The picker is another process, and lists a photo before it can be tapped.
-        let listed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: photo)
-        XCTAssertEqual(XCTWaiter().wait(for: [listed], timeout: 10), .completed, "The photo picker should offer a photo")
-        photo.tap()
-        requireExists(bar.matching(NSPredicate(format: "label == '0'")).firstMatch, timeout: 10, message: "The photo should be a new survey")
-
-        openToolbarMenu()
         app.buttons["heatmap_button_openSurveyMenu"].tap()
-        let survey = app.staticTexts["UITest Weak Corner"].firstMatch
-        requireExists(survey, timeout: 8, message: "Open Survey should list the saved survey").tap()
-        let restored = bar.matching(NSPredicate(format: "label == %@", savedPoints)).firstMatch
-        requireExists(restored, timeout: 10, message: "The saved survey should be open again")
-        captureScreenshot(named: "Heatmap_SecondSurveyOpen")
+        requireExists(app.staticTexts[name].firstMatch, timeout: 8, message: "Open Survey should list \(name)").tap()
+        requireExists(signalBar(matching: points), timeout: 10, message: "\(name) should be open, with \(points) points")
     }
 
     private func openToolbarMenu(file: StaticString = #filePath, line: UInt = #line) {
