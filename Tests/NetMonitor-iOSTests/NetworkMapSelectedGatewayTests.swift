@@ -9,7 +9,7 @@ import Testing
 struct NetworkMapSelectedGatewayTests {
     /// Answers a ping only when the test says so.
     @MainActor
-    private final class HeldPings: PingServiceProtocol {
+    private final class MockHeldPingService: PingServiceProtocol {
         private(set) var hosts: [String] = []
         private var continuations: [AsyncStream<PingResult>.Continuation] = []
 
@@ -30,7 +30,7 @@ struct NetworkMapSelectedGatewayTests {
         func calculateStatistics(_: [PingResult], requestedCount _: Int?) async -> PingStatistics? { nil }
     }
 
-    private let pings = HeldPings()
+    private let pings = MockHeldPingService()
     private let gateway = MockGatewayService()
     private let discovery = MockDeviceDiscoveryService()
     private let defaults: UserDefaults
@@ -116,6 +116,29 @@ struct NetworkMapSelectedGatewayTests {
         #expect(vm.gateway?.ipAddress == "192.0.2.1")
         await waitForPings(1)
         pings.end(0, replied: false)
+        await waitForHeader("Gateway: No reply", vm)
+    }
+
+    /// The card can change network without a scan: the answer it has belongs to the earlier one.
+    @Test func anAnswerIsNotShownForAnotherAddress() async throws {
+        let office = try add("192.0.2.1", "192.0.2.0/24")
+        let lab = try add("203.0.113.1", "203.0.113.0/24")
+        let vm = makeVM()
+        #expect(manager.switchProfile(id: office))
+        await vm.startScan()
+        await waitForPings(1)
+        pings.end(0, replied: true)
+        await waitForHeader("Gateway: Reachable", vm)
+
+        #expect(manager.switchProfile(id: lab))
+        #expect(vm.gateway?.ipAddress == "203.0.113.1")
+        #expect(vm.gatewayHeader.text == "Gateway: Checking…")
+
+        // The earlier network's answer doesn't stand in for this one's ping either.
+        await vm.startScan()
+        await waitForPings(2)
+        #expect(pings.hosts.last == "203.0.113.1")
+        pings.end(1, replied: false)
         await waitForHeader("Gateway: No reply", vm)
     }
 
