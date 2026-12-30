@@ -13,35 +13,100 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  swiftlint:
-    name: SwiftLint
+  mac-lint:
+    name: Lint (macOS)
+    # One job for the four Mac checks: GitHub runs five macOS jobs at a time, and the three test
+    # jobs need the other slots (#1096). The CI script tests need macOS for its bash 3.2 and BSD
+    # tools: the scripts run there in the test jobs and locally.
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install SwiftLint
-        run: brew install swiftlint
+      - name: Install required tools
+        run: |
+          brew install xcodegen swiftlint
+          scripts/ci/install-swiftformat.sh
 
-      - name: Run SwiftLint
+      # Every check below runs even after an earlier one failed, so one run reports them all.
+      # `xcodegen generate` comes after the lint checks, which read the tree as checked out.
+      - name: SwiftLint
+        if: ${{ !cancelled() }}
         run: swiftlint lint --strict --baseline .swiftlint_baseline.json --reporter github-actions-logging
 
-  swiftformat:
-    name: SwiftFormat
-    runs-on: macos-15
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install SwiftFormat (pinned)
-        run: scripts/ci/install-swiftformat.sh
-
-      - name: Check formatting
+      - name: SwiftFormat
+        if: ${{ !cancelled() }}
         run: swiftformat --lint . 2>&1
+
+      - name: Affected-area, test-log and coverage-gate script tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest scripts/ci/test_ci_scripts.py
+
+      - name: Verify scripts referenced in AGENTS.md are executable
+        if: ${{ !cancelled() }}
+        run: |
+          missing=0
+          for script in \
+            scripts/hooks/install-hooks.sh \
+            scripts/coverage/collect-and-gate.sh; do
+            if [[ ! -f "$script" ]]; then
+              echo "::error::Missing script: $script"
+              missing=1
+            elif [[ ! -x "$script" ]]; then
+              echo "::error::Script not executable: $script"
+              missing=1
+            else
+              echo "OK: $script"
+            fi
+          done
+          exit $missing
+
+      - name: Verify tools from AGENTS.md are available
+        if: ${{ !cancelled() }}
+        run: |
+          missing=0
+          for tool in xcodegen swiftlint swiftformat; do
+            if command -v "$tool" &>/dev/null; then
+              echo "OK: $tool ($(${tool} version 2>/dev/null | head -1 || echo 'found'))"
+            else
+              echo "::error::Tool not found: $tool"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Verify build commands from AGENTS.md are syntactically valid
+        if: ${{ !cancelled() }}
+        run: |
+          xcodegen generate
+          xcodebuild -scheme NetMonitor-macOS -configuration Debug build \
+            CODE_SIGN_IDENTITY='-' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            -dry-run 2>&1 | grep -E "PASS|xcodebuild|Skipping" | head -5
+          echo "Build command validation passed"
+
+      - name: Verify .factory/skills/ skill files exist and have frontmatter
+        if: ${{ !cancelled() }}
+        run: |
+          missing=0
+          for skill_dir in .factory/skills/*/; do
+            skill_file="${skill_dir}SKILL.md"
+            if [[ ! -f "$skill_file" ]]; then
+              echo "::error::Missing SKILL.md in $skill_dir"
+              missing=1
+            elif ! grep -q "^name:" "$skill_file"; then
+              echo "::error::Missing 'name:' frontmatter in $skill_file"
+              missing=1
+            elif ! grep -q "^description:" "$skill_file"; then
+              echo "::error::Missing 'description:' frontmatter in $skill_file"
+              missing=1
+            else
+              name=$(grep "^name:" "$skill_file" | head -1)
+              echo "OK: $skill_file ($name)"
+            fi
+          done
+          exit $missing
 
   accessibility-ids:
     name: Accessibility identifiers
@@ -57,19 +122,6 @@ jobs:
 
       - name: Every interactive control has an identifier
         run: python3 scripts/accessibility/audit-identifiers.py --check
-
-  ci-scripts:
-    name: CI scripts
-    # macOS for its bash 3.2 and BSD tools: the scripts run there in the test jobs and locally.
-    runs-on: macos-15
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Affected-area, test-log and coverage-gate script tests
-        run: python3 -m unittest scripts/ci/test_ci_scripts.py
 
   bare-todos:
     name: TODO ticket enforcement
@@ -99,77 +151,3 @@ jobs:
           fi
           # Warn only — do not fail the build
           exit 0
-
-  agents-md-validation:
-    name: AGENTS.md validation
-    runs-on: macos-15
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install required tools
-        run: |
-          brew install xcodegen swiftlint
-          scripts/ci/install-swiftformat.sh
-
-      - name: Verify scripts referenced in AGENTS.md are executable
-        run: |
-          missing=0
-          for script in \
-            scripts/hooks/install-hooks.sh \
-            scripts/coverage/collect-and-gate.sh; do
-            if [[ ! -f "$script" ]]; then
-              echo "::error::Missing script: $script"
-              missing=1
-            elif [[ ! -x "$script" ]]; then
-              echo "::error::Script not executable: $script"
-              missing=1
-            else
-              echo "OK: $script"
-            fi
-          done
-          exit $missing
-
-      - name: Verify tools from AGENTS.md are available
-        run: |
-          missing=0
-          for tool in xcodegen swiftlint swiftformat; do
-            if command -v "$tool" &>/dev/null; then
-              echo "OK: $tool ($(${tool} version 2>/dev/null | head -1 || echo 'found'))"
-            else
-              echo "::error::Tool not found: $tool"
-              missing=1
-            fi
-          done
-          exit $missing
-
-      - name: Verify build commands from AGENTS.md are syntactically valid
-        run: |
-          xcodegen generate
-          xcodebuild -scheme NetMonitor-macOS -configuration Debug build \
-            CODE_SIGN_IDENTITY='-' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            -dry-run 2>&1 | grep -E "PASS|xcodebuild|Skipping" | head -5
-          echo "Build command validation passed"
-
-      - name: Verify .factory/skills/ skill files exist and have frontmatter
-        run: |
-          missing=0
-          for skill_dir in .factory/skills/*/; do
-            skill_file="${skill_dir}SKILL.md"
-            if [[ ! -f "$skill_file" ]]; then
-              echo "::error::Missing SKILL.md in $skill_dir"
-              missing=1
-            elif ! grep -q "^name:" "$skill_file"; then
-              echo "::error::Missing 'name:' frontmatter in $skill_file"
-              missing=1
-            elif ! grep -q "^description:" "$skill_file"; then
-              echo "::error::Missing 'description:' frontmatter in $skill_file"
-              missing=1
-            else
-              name=$(grep "^name:" "$skill_file" | head -1)
-              echo "OK: $skill_file ($name)"
-            fi
-          done
-          exit $missing
