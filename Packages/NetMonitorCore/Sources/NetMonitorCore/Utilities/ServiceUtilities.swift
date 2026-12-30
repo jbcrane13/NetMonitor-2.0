@@ -94,7 +94,9 @@ public enum ServiceUtilities {
             guard getnameinfo(info.pointee.ai_addr, socklen_t(info.pointee.ai_addrlen),
                               &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let bytes = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
-            addresses.append(String(decoding: bytes, as: UTF8.self))
+            if let address = String(bytes: bytes, encoding: .utf8) {
+                addresses.append(address)
+            }
         }
         return addresses
     }

@@ -446,9 +446,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
             guard !destinationReached else { break }
         }
     }
+}
 
-    // MARK: - TCP Probe
+// MARK: - TCP probe and reverse DNS
 
+extension TracerouteService {
     enum ProbeResult: Sendable {
         case connected(Double)   // RTT in milliseconds
         case refused(Double)     // Host responded with RST (still reachable)
