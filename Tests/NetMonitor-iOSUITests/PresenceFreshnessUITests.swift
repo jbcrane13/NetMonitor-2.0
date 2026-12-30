@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// Helpers for the #583 flows below.
@@ -51,6 +52,23 @@ class PresenceUITestCase: IOSUITestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [met], timeout: 8), .completed, "\(message): \(value(element))")
     }
 
+    /// The text drawn in the element, lines joined with spaces because a text can wrap anywhere. The
+    /// accessibility value holds the whole text even when the screen cuts it (#1040).
+    func textDrawn(in element: XCUIElement) throws -> String {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    /// Fails unless the row draws `words`. The status's first word is checked too, so a picture that
+    /// couldn't be read doesn't pass for cut text.
+    func expectDrawn(_ words: String, in row: XCUIElement) throws {
+        let drawn = try textDrawn(in: row)
+        XCTAssertTrue(drawn.contains("Online") || drawn.contains("Offline"), "The row's status should be readable: \(drawn)")
+        XCTAssertTrue(drawn.contains(words), "The row should show '\(words)' whole: \(drawn)")
+    }
 }
 
 @MainActor
@@ -119,5 +137,34 @@ final class PresenceNotCheckedRecentlyUITests: PresenceUITestCase {
         expectValue(device, startsWith: "Not checked recently, last seen 1 hour ago", "An hour-old scan is not online now")
         XCTAssertFalse(value(device).hasPrefix("Online"), "Never online from an old scan: \(value(device))")
         keepCroppedEvidence(device, named: "583-ios-not-checked-recently-row")
+    }
+}
+
+/// #1040: at the largest text size the row still shows when the device was last seen.
+@MainActor
+final class PresenceLargeTextUITests: PresenceUITestCase {
+    override var additionalLaunchArguments: [String] {
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        // The scan clock holds the time at the scan, so a slow run still reads "just now".
+        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CLOCK": "1"]
+    }
+
+    func testTheRowShowsItsWholeLastSeenAtTheLargestTextSize() throws {
+        scan()
+        openDeviceList()
+        let device = row("192.168.1.10")
+        requireExists(device, timeout: 10, message: "The list should show the device")
+        // Pro view's fixed-size text fits, so it would prove nothing here.
+        XCTAssertFalse(ui("deviceList_label_proMode").exists, "Pro view should be off")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'deviceList_row_device_'"))
+        revealWhole(device, named: "The first row", in: ui("screen_deviceList"), marker: rows)
+        let attachment = XCTAttachment(screenshot: device.screenshot())
+        attachment.name = "1040-row-largest-text"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        try expectDrawn("Last seen just now", in: device)
     }
 }
