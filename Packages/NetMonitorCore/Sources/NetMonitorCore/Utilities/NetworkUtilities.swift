@@ -10,6 +10,7 @@ private let kRTF_GATEWAY: Int32 = 0x2
 private let kRTA_DST: Int32     = 0x1
 private let kRTA_GATEWAY: Int32 = 0x2
 private let kRTF_HOST: Int32    = 0x4
+private let kRTF_REJECT: Int32 = 0x8, kRTF_BLACKHOLE: Int32 = 0x1000
 private let kRTA_NETMASK: Int32 = 0x4
 /// Every address bit a route message can carry (RTA_DST … RTA_BRD).
 private let kRTA_KNOWN: Int32   = 0xFF
@@ -292,7 +293,7 @@ public enum NetworkUtilities {
     static func interfaceName(at index: UInt32) -> String? {
         var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
         guard if_indextoname(index, &name) != nil else { return nil }
-        return String(cString: name)
+        return String(bytes: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, encoding: .utf8)
     }
 
     static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int, interface: UInt32? = nil) -> String? {
@@ -300,7 +301,7 @@ public enum NetworkUtilities {
 
         guard hdr.rtm_flags & kRTF_UP != 0,
               hdr.rtm_flags & kRTF_GATEWAY != 0,
-              hdr.rtm_flags & kRTF_HOST == 0, // a route to the one host 0.0.0.0 is no default
+              hdr.rtm_flags & (kRTF_HOST | kRTF_REJECT | kRTF_BLACKHOLE) == 0, // one host's route, or one that drops
               interface == nil || interface == UInt32(hdr.rtm_index),
               hdr.rtm_addrs & kRTA_DST != 0,
               hdr.rtm_addrs & kRTA_GATEWAY != 0 else { return nil }

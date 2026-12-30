@@ -307,9 +307,9 @@ struct DefaultRouteTests {
         #expect(router(in: [("utun4", nil), (interface, "203.0.113.1")]) == "203.0.113.1")
     }
 
-    @Test func aHostRouteTo0000IsNotADefaultRoute() {
+    @Test(arguments: [LinkFixtures.host, 0x8, 0x1000]) func aHostRejectOrBlackholeRouteIsNoDefault(flag: Int32) {
         let flags = LinkFixtures.up | LinkFixtures.gateway
-        let dump = [(flags, "198.51.100.1", UInt16(1)), (flags | 0x4, "192.0.2.1", 2)].flatMap { flags, router, index in // 0x4: RTF_HOST
+        let dump = [(flags, "198.51.100.1", UInt16(1)), (flags | flag, "192.0.2.1", 2)].flatMap { flags, router, index in
             LinkFixtures.routeMessage(flags: flags, destination: "0.0.0.0", router: router, netmask: nil, interface: index)
         }
         #expect(NetworkUtilities.defaultGateway(fromRoutingTable: dump) { $0 == 1 ? "utun4" : "en0" } == "198.51.100.1")
