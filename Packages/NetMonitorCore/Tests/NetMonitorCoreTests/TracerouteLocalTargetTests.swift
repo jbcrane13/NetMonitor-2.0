@@ -25,9 +25,9 @@ struct TracerouteLocalTargetTests {
         var probes: [String] = []
     }
 
-    /// Traces `host`, which stands for `address`. `icmp` answers every ICMP probe; nil is a device
+    /// Traces `host`, which stands for `address` and then for `others`. `icmp` answers every ICMP probe; nil is a device
     /// with no ICMP socket. check-host.net refuses, and the TCP probe connects at once.
-    private func trace(_ host: String, at address: String, icmp: ICMPResponse.Kind?) async -> Outcome {
+    private func trace(_ host: String, at address: String, _ others: [String] = [], icmp: ICMPResponse.Kind?) async -> Outcome {
         let requests = Mutex<[String]>([]), probes = Mutex<[String]>([])
         let session = MockURLProtocol.makeSession { request in
             requests.withLock { $0.append(request.url?.absoluteString ?? "") }
@@ -35,7 +35,7 @@ struct TracerouteLocalTargetTests {
         }
         let service = TracerouteService(
             session: session,
-            resolve: { $0 == host ? address : nil },
+            resolve: { $0 == host ? [address] + others : [] },
             probe: { target, ttl, _ in
                 probes.withLock { $0.append("ICMP \(target) \(ttl)") }
                 return icmp.map { ICMPResponse(kind: $0, sourceIP: target, rtt: 1.5) }
@@ -93,6 +93,43 @@ struct TracerouteLocalTargetTests {
         #expect(outcome.requests.isEmpty)
         #expect(outcome.hops.map(\.isTimeout) == [true, true, true])
         #expect(outcome.probes.allSatisfy { $0.hasPrefix("ICMP") })
+    }
+
+    /// check-host.net would look the name up again, so one local address is enough to keep it here.
+    @Test("a name that also stands for a local address is not sent", arguments: local, [true, false])
+    func aNameWithALocalAddressAsksNobody(address: String, hasICMP: Bool) async {
+        let outcome = await trace("router.example", at: "203.0.113.7", ["8.8.8.8", address], icmp: hasICMP ? .echoReply(sequence: 1) : nil)
+
+        #expect(outcome.requests.isEmpty)
+        #expect(outcome.hops.map(\.ipAddress) == ["203.0.113.7"])
+        #expect(outcome.probes.contains("TCP 203.0.113.7 1"))
+    }
+
+    /// The real lookup, with input that never leaves this device.
+    @Test func theLookupReadsAddressesAndLocalhost() {
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("192.168.1.1") == ["192.168.1.1"])
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("localhost").contains("127.0.0.1"))
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("").isEmpty)
+    }
+
+    /// Stop while the first probe is out: its answer isn't shown.
+    @Test func aStoppedTraceShowsNothing() async {
+        let tracing = Mutex<TracerouteService?>(nil)
+        let service = TracerouteService(
+            session: MockURLProtocol.makeSession { _ in throw URLError(.notConnectedToInternet) },
+            resolve: { _ in ["192.168.1.1"] },
+            probe: { target, _, _ in
+                await tracing.withLock { $0 }?.stop()
+                return ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: target, rtt: 1.5)
+            },
+            tcpProbe: { _, _ in .connected(2.5) }
+        )
+        tracing.withLock { $0 = service }
+
+        var hops: [TracerouteHop] = []
+        for await hop in await service.trace(host: "router.example") { hops.append(hop) }
+
+        #expect(hops.isEmpty)
     }
 
     /// Everywhere else keeps the fallback: the control that shows a request would have been seen.

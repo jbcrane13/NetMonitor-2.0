@@ -75,4 +75,27 @@ public enum ServiceUtilities {
         let bytes = buffer.prefix(length).map { UInt8(bitPattern: $0) }
         return String(decoding: bytes, as: UTF8.self)
     }
+
+    /// Every IPv4 address of a hostname, in the resolver's order; empty if it has none.
+    /// An IPv4 address stands for itself. Must not be called on the main thread.
+    static func resolveIPv4AddressesSync(_ hostname: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(hostname, nil, &hints, &result) == 0 else { return [] }
+        defer { freeaddrinfo(result) }
+
+        var addresses: [String] = []
+        for info in sequence(first: result, next: { $0?.pointee.ai_next }) {
+            guard let info else { break }
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(info.pointee.ai_addr, socklen_t(info.pointee.ai_addrlen),
+                              &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+            addresses.append(String(decoding: bytes, as: UTF8.self))
+        }
+        return addresses
+    }
 }
