@@ -246,7 +246,7 @@ final class ToolOutcomeUITests: IOSUITestCase {
         )
     }
 
-    func testWakeOnLANValidationAndSendOutcome() {
+    func testWakeOnLANValidationAndSendOutcome() throws {
         openTool(cardID: "tools_card_wake_on_lan", screenID: "screen_wolTool")
 
         let sendButton = requireExists(
@@ -269,28 +269,7 @@ final class ToolOutcomeUITests: IOSUITestCase {
             message: "Valid MAC helper text should be visible for well-formed addresses"
         )
 
-        sendButton.tap()
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.buttons["Sending..."],
-                    app.staticTexts["Wake packet sent!"],
-                    app.staticTexts["Failed to send"]
-                ],
-                timeout: 8
-            ),
-            "Wake-on-LAN should show sending state or final success/failure message after sending"
-        )
-
-        // FUNCTIONAL: verify final outcome state
-        let success = app.staticTexts["Wake packet sent!"].exists
-        let failure = app.staticTexts["Failed to send"].exists
-        let stillSending = app.buttons["Sending..."].exists
-        XCTAssertTrue(
-            success || failure || stillSending,
-            "Wake-on-LAN should reach a conclusive or in-progress state after sending"
-        )
-
+        try sendWakePacketToThisMac()
         requireExists(ui("screen_wolTool"), message: "Wake-on-LAN screen should remain visible after sending")
     }
 
@@ -331,36 +310,9 @@ final class ToolOutcomeUITests: IOSUITestCase {
 
     func testBonjourStartStopOutcome() {
         openTool(cardID: "tools_card_bonjour", screenID: "screen_bonjourTool")
-
-        let runButton = requireExists(
-            app.buttons["bonjour_button_run"],
-            message: "Bonjour run button should exist"
-        )
-        runButton.tap()
-
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.staticTexts["Discovering services..."],
-                    app.byID("bonjour_section_services"),
-                    app.byID("bonjour_label_noServices")
-                ],
-                timeout: 10
-            ),
-            "Bonjour discovery should show visible discovery outcome after starting"
-        )
-
-        runButton.tap()
-        requireExists(runButton, message: "Bonjour run button should remain visible after stopping")
-
-        // FUNCTIONAL: verify discovery produced an outcome
-        let hasServices = app.byID("bonjour_section_services").exists
-        let hasNoServices = app.byID("bonjour_label_noServices").exists
-        let hasDiscovering = app.staticTexts["Discovering services..."].exists
-        XCTAssertTrue(
-            hasServices || hasNoServices || hasDiscovering,
-            "Bonjour should produce a discovery outcome (services found, no services, or still discovering)"
-        )
+        let printer = startBonjourSearch()
+        stopBonjourSearch()
+        XCTAssertTrue(printer.exists, "The printer should stay listed after Stop")
     }
 
     func testWebBrowserValidationAndBookmarksVisible() {

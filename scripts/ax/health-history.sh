@@ -2,7 +2,7 @@
 # #491 S5 macOS evidence: the dashboard health card with its history chart.
 # Launches the Debug build (never /Applications/NetMonitor-macOS.app) with the UI-test arguments,
 # seeds five health samples, and takes a window-only screenshot through scripts/ax/axdrive.swift.
-# Usage: scripts/ax/health-history.sh <NetMonitor-macOS.app from DerivedData> <output dir>
+# Usage: scripts/ax/run.sh health-history.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP="$1"
 OUT="$2"

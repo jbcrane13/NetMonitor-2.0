@@ -444,14 +444,14 @@ final class WiFiHeatmapViewModel {
 
     func undo() {
         state.undo()
-        if isHeatmapGenerated {
+        if isHeatmapGenerated || renderNumber > shownRender { // Shown, or being drawn (#1028).
             generateHeatmap()
         }
     }
 
     func deletePoint(id: UUID) {
         state.deleteMeasurement(id: id)
-        if isHeatmapGenerated {
+        if isHeatmapGenerated || renderNumber > shownRender { // Shown, or being drawn (#1028).
             generateHeatmap()
         }
     }

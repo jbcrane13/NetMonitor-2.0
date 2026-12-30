@@ -11,7 +11,7 @@
 #   3. Types "what's the weather" and sees the unsupported message; no rule is drafted.
 # Screenshots are the app window cropped to the draft, the rule's row or the message: only fixture devices, never the sidebar's network name.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/450-plain-rules.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 450-plain-rules.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

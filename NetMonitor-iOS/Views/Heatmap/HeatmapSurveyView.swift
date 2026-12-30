@@ -10,7 +10,7 @@ struct HeatmapSurveyView: View {
     @Environment(DeepLinkRouter.self) private var deepLinkRouter: DeepLinkRouter?
     /// Names access points in the heatmap advisor; a renamed device refreshes it.
     @Query private var devices: [LocalDevice]
-    @State private var viewModel: HeatmapSurveyViewModel
+    @State private var services = Services()
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImportOptions = false
     @State private var showRoomScanner = false
@@ -18,21 +18,22 @@ struct HeatmapSurveyView: View {
     @State private var showProjectsList = false
     @State private var shareItems: [Any] = []
     @State private var showShortcutSetup = false
-    @State private var shortcutsProvider: ShortcutsWiFiProvider
+    private var viewModel: HeatmapSurveyViewModel { services.viewModel }
+    private var shortcutsProvider: ShortcutsWiFiProvider { services.shortcutsProvider }
 
-    init() {
-        let provider = ShortcutsWiFiProvider()
-        let service = IOSHeatmapService(
-            wifiInfoService: WiFiInfoService(),
-            shortcutsProvider: provider,
-            speedTestService: SpeedTestService(),
-            pingService: PingService()
-        )
-        _shortcutsProvider = State(initialValue: provider)
-        _viewModel = State(initialValue: HeatmapSurveyViewModel(service: service))
+    /// Made when the body first asks, not in `init`: a `WiFiInfoService` made while the parent builds this
+    /// page ties the parent to it, and the page is rebuilt forever under its own menu (#1050).
+    @MainActor private final class Services {
+        let shortcutsProvider = ShortcutsWiFiProvider()
+        lazy var viewModel = HeatmapSurveyViewModel(service: IOSHeatmapService(
+            wifiInfoService: WiFiInfoService(), shortcutsProvider: shortcutsProvider,
+            speedTestService: SpeedTestService(), pingService: PingService()
+        ))
     }
 
     var body: some View {
+        @Bindable var viewModel = viewModel
+        let _ = shareItems // swiftlint:disable:this redundant_discardable_let - without this read the share sheet can open empty (#1050)
         ZStack {
             if viewModel.hasFloorPlan {
                 surveyContent

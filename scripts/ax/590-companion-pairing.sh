@@ -8,7 +8,7 @@
 #      then cancels, which closes the pairing window.
 # Screenshots are the app window cropped to a paired-phone row or the pairing sheet: fixture data only.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/590-companion-pairing.sh <Debug NetMonitor-macOS.app> <out-dir>
+# Usage: scripts/ax/run.sh 590-companion-pairing.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2

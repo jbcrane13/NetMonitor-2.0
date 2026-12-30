@@ -12,7 +12,9 @@ final class ARWiFiSignalUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments += ["--uitesting"]
-        app.launch()
+        app.launchEnvironment["UITEST_FAKE_ISP"] = "1"
+        app.launchEnvironment["UITEST_FAKE_DEVICES"] = "1"
+        try app.launchWithFixtureDevices()
     }
 
     override func tearDownWithError() throws {
@@ -103,7 +105,8 @@ final class ARWiFiSignalUITests: XCTestCase {
 
         // Check for specific fallback or AR-related messaging
         let hasARContent = app.staticTexts.matching(NSPredicate(format:
-            "label CONTAINS[c] 'AR' OR label CONTAINS[c] 'camera' OR label CONTAINS[c] 'not available' OR label CONTAINS[c] 'WiFi' OR label CONTAINS[c] 'signal'"
+            "label CONTAINS[c] 'AR' OR label CONTAINS[c] 'camera' OR label CONTAINS[c] 'not available'"
+                + " OR label CONTAINS[c] 'WiFi' OR label CONTAINS[c] 'signal'"
         )).firstMatch
 
         XCTAssertTrue(

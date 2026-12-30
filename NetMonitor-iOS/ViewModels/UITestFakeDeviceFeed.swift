@@ -13,7 +13,7 @@ import NetworkScanKit
 /// scan" condition that caused #318, without depending on real ARP/Bonjour
 /// discovery (not reliably available on automation hardware).
 ///
-/// Inert (`isEnabled == false`) in production and in ordinary UI tests.
+/// Inert (`isEnabled == false`) in production. UI tests get it by default (#1056).
 @MainActor
 @Observable
 final class UITestFakeDeviceFeed {
@@ -190,6 +190,29 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 }
 
+// MARK: - Name lookup on a device's page (#1058)
+
+extension UITestBootstrap {
+    /// Under `UITEST_FAKE_DEVICES=1` (Debug builds), a device's page asks no DNS server for its name:
+    /// it gets `UITEST_RESOLVED_NAME`, or no name without it. Nil otherwise: the real lookup.
+    static var nameResolver: (any DeviceNameResolverProtocol)? {
+        #if DEBUG
+        guard UITestFakeDeviceFeed.isEnabled else { return nil }
+        return UITestNameResolver(name: ProcessInfo.processInfo.environment["UITEST_RESOLVED_NAME"])
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if DEBUG
+struct UITestNameResolver: DeviceNameResolverProtocol {
+    let name: String?
+
+    func resolve(ipAddress _: String) async -> String? { name }
+}
+#endif
+
 #if DEBUG
 /// A fixed network path, so a test doesn't read the test host's (#722). `UITEST_OFFLINE=1` gives the
 /// app no path, which the simulator can't otherwise show; `UITEST_WIFI=1` a connected Wi-Fi one.
@@ -281,3 +304,37 @@ extension UITestBootstrap {
     }
     #endif
 }
+
+// MARK: - The Bonjour tool's search (#1063)
+
+extension UITestBootstrap {
+    /// Under `UITEST_FAKE_DEVICES=1` (Debug builds), the Bonjour tool finds one made-up printer, or
+    /// nothing with `UITEST_NO_BONJOUR=1`. Nil otherwise: the tool searches the real network.
+    static var bonjourService: (any BonjourDiscoveryServiceProtocol)? {
+        #if DEBUG
+        return UITestFakeDeviceFeed.isEnabled ? UITestBonjourService() : nil
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if DEBUG
+@MainActor
+final class UITestBonjourService: BonjourDiscoveryServiceProtocol {
+    private(set) var discoveredServices: [BonjourService] = []
+    private(set) var isDiscovering = false
+    var isBrowseUsable: Bool { isDiscovering }
+
+    func startDiscovery(serviceType _: String?) {
+        let isEmpty = ProcessInfo.processInfo.environment["UITEST_NO_BONJOUR"] == "1"
+        discoveredServices = isEmpty ? [] : [BonjourService(name: "uitest-printer", type: "_ipp._tcp", port: 631)]
+        isDiscovering = true
+    }
+
+    func stopDiscovery() { isDiscovering = false }
+    func browsersStarted() async -> Bool { isDiscovering }
+    func discoveryStream(serviceType _: String?) -> AsyncStream<BonjourService> { AsyncStream { $0.finish() } }
+    func resolveService(_ service: BonjourService) async -> BonjourService? { service }
+}
+#endif

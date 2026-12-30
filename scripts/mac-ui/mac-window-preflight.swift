@@ -9,15 +9,23 @@ import Foundation
 //   --prelaunch: the app under test may have no window yet
 //   --xcodebuild-active: a UI test is running, so XCTest's own full-screen overlay is allowed
 // NM_MAC_UI_APP: full path of the .app under test. Overlaps are judged against that copy's windows.
-// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable,
-// 77 no window of the app under test, 78 only a notification banner overlaps the app under test, 79 another
-// higher-layer window does.
-let prelaunch = CommandLine.arguments.dropFirst().contains("--prelaunch")
+// Exit codes: 0 clear, 64 no app under test given, 75 authentication window, 76 window list unavailable or a
+// hosted unit run without exactly one display, 77 no window of the app under test, 78 only a notification banner
+// overlaps the app under test, 79 another higher-layer window does.
+// XCTest opens a hosted unit suite's app itself and shows its window only for moments. So the app may have no
+// window, and the whole screen below the menu bar is judged instead. The bar is 31 pt high on both test Macs.
+let hostedUnit = ProcessInfo.processInfo.environment["NM_MAC_HOSTED_UNIT"] == "1"
+let prelaunch = hostedUnit || CommandLine.arguments.dropFirst().contains("--prelaunch")
 let xcodebuildActive = CommandLine.arguments.dropFirst().contains("--xcodebuild-active")
 let filter: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
 guard let windows = CGWindowListCopyWindowInfo(filter, kCGNullWindowID) as? [[String: Any]], !windows.isEmpty
 else {
     print("BLOCKED: on-screen window metadata unavailable")
+    exit(76)
+}
+
+if hostedUnit, NSScreen.screens.count != 1 {
+    print("BLOCKED: a hosted unit run needs exactly one display")
     exit(76)
 }
 
@@ -63,6 +71,7 @@ else {
     exit(77)
 }
 
+let guardedBounds = testAppBounds + (hostedUnit ? [display.divided(atDistance: 31, from: .minYEdge).remainder] : [])
 var blocked = false
 var bannerOverlaps = false
 var automationOverlays = 0
@@ -93,7 +102,7 @@ for window in windows {
     } else if menuOwners.contains(owner), menuBand.contains(bounds),
               bounds.width < 500, bounds.height < 400 {
         print("Allowed small system menu-bar window: \(detail)")
-    } else if layer > 0, testAppBounds.contains(where: { $0.intersects(bounds) }) {
+    } else if layer > 0, guardedBounds.contains(where: { $0.intersects(bounds) }) {
         print("Overlapping higher-layer window: \(detail)")
         // Notification Center has a window at layer 23, as big as the screen, only while its panel is open or a
         // notification shows: about 5 s for a banner, until someone dismisses it for an alert-style one. Its title

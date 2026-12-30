@@ -2,6 +2,10 @@ import XCTest
 
 @MainActor
 final class NetworkMapUITests: IOSUITestCase {
+    /// The Map lists the fixture's devices only on their own network (#1056).
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    override var additionalLaunchEnvironment: [String: String] { Self.datedScans }
 
     // Not in the async `setUp()`: an assertion failure there stalls the run (see `IOSUITestCase`).
     override func setUpWithError() throws {
@@ -13,12 +17,7 @@ final class NetworkMapUITests: IOSUITestCase {
 
     func testNetworkMapScreenExistsAndShowsContent() throws {
         requireExists(ui("screen_networkMap"), message: "Network map screen should exist after tapping Map tab")
-        // FUNCTIONAL: screen should contain at least a scan button or summary
-        XCTAssertTrue(
-            app.buttons["networkMap_button_scan"].waitForExistence(timeout: 3) ||
-            ui("networkMap_summary").waitForExistence(timeout: 3),
-            "Network map screen should contain scan button or network summary content"
-        )
+        requireExists(app.buttons["networkMap_button_scan"], message: "Network map screen should contain a scan button")
     }
 
     func testNavigationTitleExists() throws {
@@ -28,16 +27,10 @@ final class NetworkMapUITests: IOSUITestCase {
     // MARK: - Network Summary
 
     func testNetworkSummaryContainsData() throws {
-        let summary = ui("networkMap_summary")
-        guard summary.waitForExistence(timeout: 5) else {
-            // Summary may not appear if no network is configured — acceptable
-            return
-        }
-        // FUNCTIONAL: summary should contain text content (network name, device count, etc.)
-        XCTAssertTrue(
-            summary.staticTexts.count > 0,
-            "Network summary should contain visible text content, not be empty"
-        )
+        openMapWithFixtureDevices()
+        requireExists(ui("networkMap_label_summary"), message: "The Map should have its network summary")
+        XCTAssertTrue(app.staticTexts["UI Test Network"].exists, "The summary should name the network")
+        XCTAssertTrue(app.staticTexts["5 Devices"].exists, "The summary should count the fixture's five devices")
     }
 
     func testNetworkPickerExistsAndIsTappable() throws {
@@ -127,53 +120,17 @@ final class NetworkMapUITests: IOSUITestCase {
         XCTAssertTrue(scanButton.isEnabled, "Scan button should be tappable")
     }
 
-    func testScanButtonTriggersScan() throws {
-        let scanButton = requireExists(app.buttons["networkMap_button_scan"], message: "Scan button should exist")
-        scanButton.tap()
-        XCTAssertTrue(
-            waitForEither(
-                [
-                    app.activityIndicators.firstMatch,
-                    app.buttons["networkMap_button_scan"]
-                ],
-                timeout: 5
-            ),
-            "Scan button should still exist or activity indicator should appear after tapping scan"
-        )
-    }
+    // MARK: - Devices
 
-    // MARK: - Empty State
-
-    func testEmptyStateOrDeviceRowsVisible() throws {
-        let emptyLabel = ui("networkMap_label_empty")
-        let deviceRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'")).firstMatch
-        XCTAssertTrue(
-            emptyLabel.exists || deviceRow.exists || app.activityIndicators.firstMatch.exists,
-            "Network map should show devices, empty state, or activity indicator"
-        )
-        // FUNCTIONAL: if empty state is showing, it should contain instructional text
-        if emptyLabel.exists {
-            XCTAssertTrue(
-                emptyLabel.staticTexts.count > 0 || emptyLabel.label.count > 0,
-                "Empty state label should contain instructional text"
-            )
-        }
+    func testDeviceRowsReplaceTheEmptyState() throws {
+        openMapWithFixtureDevices()
+        XCTAssertFalse(ui("networkMap_label_empty").exists, "A Map with devices shouldn't say it has none")
     }
 
     // MARK: - Functional Tests
 
     func testScanButtonTriggersScanningState() {
-        let scanButton = requireExists(app.buttons["networkMap_button_scan"], message: "Scan button should exist")
-        scanButton.tap()
-
-        let stopButton = app.buttons["networkMap_button_stop"]
-        let progressIndicator = app.activityIndicators.firstMatch
-        let updatedScanButton = app.buttons["networkMap_button_scan"]
-
-        XCTAssertTrue(
-            waitForEither([stopButton, progressIndicator, updatedScanButton], timeout: 10),
-            "Tapping scan should transition to scanning state (stop button, progress, or updated scan button)"
-        )
+        scanFromTheMap()
     }
 
     func testSortPickerInteractionChangesSortOrder() {
@@ -274,14 +231,48 @@ final class NetworkMapUITests: IOSUITestCase {
     }
 }
 
+/// The default fixture devices on the Map, without a class-specific launch environment (#1056).
+@MainActor
+final class MapFixtureDevicesUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
+    /// Its own check, so that this test can't scan even without the base class's default and guard.
+    override func validateLaunchEnvironment() throws {
+        guard app.launchEnvironment["UITEST_FAKE_DEVICES"] == "1" else {
+            throw MissingFixtureDevices()
+        }
+    }
+
+    private struct MissingFixtureDevices: Error, CustomStringConvertible {
+        var description: String { "The default fixture devices are missing. Refusing to launch the app." }
+    }
+
+    func testTheMapListsTheFixtureDevicesByDefault() {
+        requireExists(app.tabBars.buttons["Map"], timeout: 10, message: "The Map tab should exist").tap()
+        for index in 0 ..< 5 {
+            let row = requireExists(
+                app.buttons["networkMap_row_192.168.1.\(10 + index)"], timeout: 15, message: "The Map should list fixture device \(index)"
+            )
+            let name = "uitest-device-\(index)"
+            XCTAssertTrue(row.label.contains(name) || row.staticTexts[name].exists, "The row should name \(name): \(row.label)")
+        }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
+        XCTAssertEqual(rows.count, 5, "The Map should list only the fixture's devices")
+        requireNoAlert(after: "the Map's own scan")
+    }
+}
+
 @MainActor
 final class ScanDeadlineUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
-    /// Without `UITEST_FAKE_DEVICES`, which would fill the device list with its own devices, not the scan's.
+    /// `UITEST_FAKE_DEVICES` off: it would fill the device list with its own devices, not the scan's.
     override var additionalLaunchEnvironment: [String: String] {
         [
             "UITEST_SCAN_DEADLINE": "1",
+            "UITEST_FAKE_DEVICES": "0",
             "UITEST_FAKE_ISP": "1",
             "UITEST_WIFI": "1"
         ]

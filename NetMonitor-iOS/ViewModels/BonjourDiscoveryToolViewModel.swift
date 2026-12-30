@@ -24,7 +24,7 @@ final class BonjourDiscoveryToolViewModel {
     private var pollingTask: Task<Void, Never>?
 
     init(
-        bonjourService: any BonjourDiscoveryServiceProtocol = BonjourDiscoveryService(),
+        bonjourService: any BonjourDiscoveryServiceProtocol = UITestBootstrap.bonjourService ?? BonjourDiscoveryService(),
         activityLog: ToolActivityLog = .shared
     ) {
         self.bonjourService = bonjourService

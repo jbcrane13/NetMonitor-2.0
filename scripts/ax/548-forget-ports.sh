@@ -8,7 +8,7 @@
 #   unprobed: no port gave an answer. The telnet finding stays, and the detail still lists 23.
 # Screenshots are the app window cropped to the readout or the detail sheet: only fixture devices.
 # Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/548-forget-ports.sh <Debug NetMonitor-macOS.app> <out-dir> closed|unprobed
+# Usage: scripts/ax/run.sh 548-forget-ports.sh <isolated test build .app> <out-dir> closed|unprobed
 set -euo pipefail
 APP=$1
 OUT=$2

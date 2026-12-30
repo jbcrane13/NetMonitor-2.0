@@ -100,21 +100,29 @@ swift build -c debug   # from Packages/NetMonitorCore or Packages/NetworkScanKit
 
 ## Test Execution Policy
 
-Run `xcodebuild test` on a test host, never in an ad-hoc local session:
+**Tests that open windows run on mini-pro-2** (`ssh blakes-mac-mini-2`). Follow **UI test host** in `~/AGENTS.md`: it has the shared lock and says when mini-pro-1 may be used instead. In this repo these tests open windows:
 
-- **mini-pro-2** (`ssh blakes-mac-mini-2`) is the automation node, preferred when it is reachable and has disk space. Run there over SSH from its checkout:
+- iOS and macOS XCUITest (`NetMonitor-iOSUITests`, `NetMonitor-macOSUITests`);
+- the click-through flows in `scripts/ax/`;
+- the macOS unit tests (`NetMonitor-macOSTests`): their host app shows the full NetMonitor window.
+
+Package tests and iOS unit tests open none, so they may run on either Mac.
+
+- **mini-pro-2:** every test run holds the shared lock:
 
   ```bash
-  ssh blakes-mac-mini-2 "cd ~/Projects/NetMonitor-2.0 && xcodebuild test -scheme NetMonitor-macOS -configuration Debug …"
+  ssh blakes-mac-mini-2 "cd <own worktree> && lockf -k -t 7200 /tmp/nm-node-test.lock timeout 1800 xcodebuild test -scheme NetMonitor-iOS …"
   ```
 
-- **mini-pro-1** is the current host while mini-pro-2 is unavailable. Run there after consulting Blake when he is actively using that machine; if he is not present, you may run there without consulting. Every run there goes through the shared lock and a timeout, so one hung run can't block the other workers:
+  Never open a macOS build with the bundle ID `com.netmonitor.NetMonitor` there: it shares the installed app's saved data and settings. Use the isolated test build (`com.netmonitor.NetMonitor.xcuitest`, ad hoc signed; #1053).
+
+- **mini-pro-1:** every run goes through that Mac's own lock and a timeout, so one hung run can't block the other workers:
 
   ```bash
   lockf -t 7200 /tmp/nm-mini1-test.lock timeout 1200 xcodebuild test … -derivedDataPath <private dir>
   ```
 
-  A log holding only the `lockf` line means the run never started; it is not a test failure.
+A log holding only the `lockf` line means the run never started; it is not a test failure.
 
 On either host:
 
@@ -125,7 +133,7 @@ On either host:
 - Before trusting a log, grep it for `Test run with`, `Restarting after unexpected` and `Fatal error`. xcodebuild hides crashing suites, so a green summary alone is not evidence.
 
 ```bash
-# macOS unit tests (add /SuiteName to -only-testing for a single suite)
+# macOS unit tests: mini-pro-1 fallback only; on mini-pro-2 use the isolated test build (#1053). Add /SuiteName to -only-testing for a single suite
 xcodebuild test -scheme NetMonitor-macOS -configuration Debug -destination 'platform=macOS' \
   CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
   -parallel-testing-enabled NO -derivedDataPath <private dir> \
@@ -138,9 +146,12 @@ xcodebuild test -scheme NetMonitor-iOS -configuration Debug \
   -parallel-testing-enabled NO -derivedDataPath <private dir> \
   -only-testing:NetMonitor-iOSTests
 
-# macOS UI tests (signed build and a GUI session)
-xcodebuild test -scheme NetMonitor-macOS -configuration Debug -destination 'platform=macOS' \
-  -only-testing:NetMonitor-macOSUITests
+# macOS UI tests: on mini-pro-2 use the isolated test build and the window guard (above), not a plain
+# `xcodebuild test`, which is signed with the installed app's bundle ID and records the whole screen
+# Push the commit, then from a worktree on mini-pro-1, with a new folder name each time (`./run.sh unit` runs the unit
+# suite). run.sh takes the shared lock itself: with a lockf in front it waits for its own caller
+scripts/mac-ui/prepare.sh <pushed sha> <name>
+ssh blakes-mac-mini-2 "cd ~/Builds/NetMonitor/<name> && ./run.sh build && ./run.sh test <Class/testMethod> …"
 
 # Swift packages
 cd Packages/NetMonitorCore && swift test --no-parallel

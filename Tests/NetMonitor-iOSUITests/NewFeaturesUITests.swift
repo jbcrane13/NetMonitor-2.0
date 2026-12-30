@@ -3,6 +3,9 @@ import XCTest
 @MainActor
 final class NewFeaturesUITests: IOSUITestCase {
 
+    /// The share-button test opens a device from the Map, which lists the fixture's only on their network.
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
+
     // MARK: - Onboarding Flow (#72)
 
     func testOnboardingNotShownForExistingUsers() {
@@ -50,17 +53,7 @@ final class NewFeaturesUITests: IOSUITestCase {
     // MARK: - Device Detail Share Button (#71)
 
     func testShareButtonExistsInDeviceDetail() {
-        // Navigate to Network Map and tap the first available device row
-        app.tabBars.buttons["Map"].tap()
-        requireExists(app.byID("screen_networkMap"), timeout: 8,
-                      message: "Network Map screen should appear")
-
-        let deviceRow = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'networkMap_row_'"))
-            .firstMatch
-        requireExists(deviceRow, timeout: 10, message: "The Network Map should list a device row to open")
-        deviceRow.tap()
-
+        openFixtureDevice()
         requireExists(app.byID("deviceDetail_button_share"), timeout: 8,
                       message: "Share button should appear in the device detail toolbar")
     }

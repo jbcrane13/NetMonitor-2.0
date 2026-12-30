@@ -13,6 +13,9 @@ final class MacAlertDispatcher {
     private var rules: MacRuleAlerts?
     /// The coordinator whose devices and network ID each alert carries.
     private weak var discovery: DeviceDiscoveryCoordinator?
+    /// Targets whose last check failed, with where the Mac was when it started. A target that follows its device to
+    /// a new address starts there without a last result: this makes an answer there the end of the outage (#1059).
+    private var failing: [UUID: JoinToken] = [:]
 
     /// With `insightService`, alert bodies are worded by the on-device model (#453); rule
     /// alerts keep the user's own text. `currentDevices` stands in for the attached
@@ -49,6 +52,9 @@ final class MacAlertDispatcher {
         session?.onTargetResult = { [weak self] result in self?.targetChecked(result) }
         session?.onMonitoringStopped = { [weak self] in self?.monitoringStopped() }
         session?.movedHost = { [weak self] targetID, host in self?.rules?.movedHost(forTarget: targetID, checkedAt: host) }
+        session?.joinToken = { [weak discovery] in
+            discovery.map { $0.joinClock.token(for: $0.networkProfileManager.localProfile?.id) }
+        }
         rules?.activeTargets = { [weak session] in session?.activeTargetIDs() ?? [] }
         discovery?.addDeviceChangeHandler { [weak self, weak discovery] events, profileID in
             self?.devicesChanged(events, devices: discovery?.discoveredDevices ?? [], networkID: profileID)
@@ -60,11 +66,19 @@ final class MacAlertDispatcher {
     }
 
     func targetChecked(_ result: TargetCheckOutcome) {
+        var result = result
+        let failed = failing.removeValue(forKey: result.targetID)
+        if !result.isReachable {
+            failing[result.targetID] = result.token
+        } else if let failed, let discovery, discovery.isCurrent(failed), discovery.identity?.heldNetworkIDs.isEmpty != false {
+            result.cameUp = true
+        }
         notifier.targetChecked(result)
         rules?.handle(targetResult: result)
     }
 
     func monitoringStopped() {
+        failing = [:]
         rules?.monitoringStopped()
     }
 

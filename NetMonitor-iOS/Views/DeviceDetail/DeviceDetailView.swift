@@ -62,7 +62,8 @@ struct DeviceDetailView: View {
                     if !viewModel.interfaces.isEmpty {
                         DeviceInterfacesSection(
                             interfaces: viewModel.interfaces, primary: device, presence: presence,
-                            groupLabel: viewModel.groupLabel(for:), onSeparate: viewModel.separateInterface, onRemove: requestRemoval
+                            groupLabel: viewModel.groupLabel(for:), onNotes: viewModel.setNotes,
+                            onSeparate: viewModel.separateInterface, onRemove: requestRemoval
                         )
                     }
                     SameDeviceAsButton(viewModel: viewModel) { showsSameDeviceAs = true }
@@ -637,7 +638,7 @@ extension DeviceDetailView {
 
             TextEditor(text: Binding(
                 get: { device.notes ?? "" },
-                set: { device.notes = $0.isEmpty ? nil : $0 }
+                set: { viewModel.setNotes($0, on: device) }
             ))
             .frame(minHeight: 100)
             .scrollContentBackground(.hidden)

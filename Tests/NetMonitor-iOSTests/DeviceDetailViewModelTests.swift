@@ -16,6 +16,11 @@ struct DeviceDetailViewModelTests {
         viewModel.loadDevice(ipAddress: ip, context: context)
     }
 
+    /// #1058: without `UITEST_FAKE_DEVICES`, a device's page uses the real name lookup.
+    @Test func theUITestNameLookupIsOffByDefault() {
+        #expect(UITestBootstrap.nameResolver == nil)
+    }
+
     @Test func loadDeviceCreatesRecordForAListedDevice() throws {
         let (container, context) = try makeInMemoryStore()
         _ = container

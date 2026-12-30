@@ -10,19 +10,19 @@ final class EventHistoryMigrationUITests: IOSUITestCase {
     private let corruptTitle = "Legacy: Corrupt element"
     private let newTitle = "Migration check"
 
-    func testLegacyEventsMigrateAndANewEventSurvivesRelaunch() {
+    func testLegacyEventsMigrateAndANewEventSurvivesRelaunch() throws {
         // setUp's launch passed --uitesting-reset, which cleared the files and the legacy key.
         app.terminate()
         app.launchArguments = [
             "--uitesting", "--seed-legacy-events", "--reset-history-files", "--log-test-event", newTitle
         ]
-        app.launch()
+        try app.launchWithFixtureDevices()
         expectTimelineShowsMigratedAndNewEvents(screenshot: "timeline-first-launch-migrated")
 
         // No reset, no seed and no new event: what's shown now comes from the saved file.
         app.terminate()
         app.launchArguments = ["--uitesting"]
-        app.launch()
+        try app.launchWithFixtureDevices()
         expectTimelineShowsMigratedAndNewEvents(screenshot: "timeline-after-relaunch")
     }
 

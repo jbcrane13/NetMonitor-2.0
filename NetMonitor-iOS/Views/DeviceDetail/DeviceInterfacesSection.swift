@@ -15,6 +15,8 @@ struct DeviceInterfacesSection: View {
     let presence: PresenceSnapshot
     /// "Grouped by Bonjour name" for an interface grouped automatically, else nil.
     let groupLabel: (LocalDevice) -> String?
+    /// The user typed in a member's notes.
+    let onNotes: (String, LocalDevice) -> Void
     /// "Not the same device": the member becomes a device of its own.
     let onSeparate: (LocalDevice) -> Void
     /// Asks to remove a member; device detail confirms first when the member has user content.
@@ -82,7 +84,7 @@ struct DeviceInterfacesSection: View {
             if member !== primary {
                 TextField("Notes about this interface", text: Binding(
                     get: { member.notes ?? "" },
-                    set: { member.notes = $0.isEmpty ? nil : $0 }
+                    set: { onNotes($0, member) }
                 ), axis: .vertical)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Colors.textPrimary)

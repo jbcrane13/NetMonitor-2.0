@@ -1,5 +1,6 @@
 import Foundation
 import NetworkScanKit
+import SwiftData
 import Synchronization
 import Testing
 @testable import NetMonitorCore
@@ -539,5 +540,50 @@ struct SuggestionClaimTests {
 
         let open = DeviceEvidence(hostname: "printer.lan")
         #expect(claim.checked(against: open) == claim, "nothing settled: every claim stays, unverified until accepted")
+    }
+}
+
+@Suite("Suggestions on saved devices (#1032)")
+@MainActor
+struct DeviceSuggestionSaveTests {
+    private let answer = DeviceSuggestion(maker: "Lutron", model: "Caseta Smart Bridge", confidence: .high)
+
+    /// A store over its own defaults suite, which the test removes.
+    private func store() throws -> (DeviceSuggestionStore, suite: String) {
+        let suite = "DeviceSuggestionSaveTests.\(UUID().uuidString)"
+        return try (DeviceSuggestionStore(defaults: #require(UserDefaults(suiteName: suite))), suite)
+    }
+
+    private func device(_ number: Int) -> LocalDevice {
+        LocalDevice(ipAddress: "192.0.2.\(number)", macAddress: "02:00:00:00:00:0\(number)", hostname: "example-bridge-\(number)")
+    }
+
+    @Test("each change is in the store before the model is asked about the next device")
+    func savedBeforeTheNextAsk() async throws {
+        let container = try ModelContainer(for: LocalDevice.self, configurations: ModelConfiguration(
+            UUID().uuidString, isStoredInMemoryOnly: true, cloudKitDatabase: .none
+        ))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let (store, suite) = try store()
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let devices = [device(1), device(2)]
+        for device in devices {
+            context.insert(device)
+            device.identity = DeviceIdentity(model: IdentityValue("Old Model", source: .modelSuggestion))
+            store.setRecord(DeviceSuggestionStore.Record(fingerprint: "old-evidence", suggestion: answer), for: device.id)
+        }
+        try context.save()
+        var saved: [[String]] = []
+        let service = ActingInsightService(answer: answer)
+        service.during = {
+            let rows = (try? ModelContext(container).fetch(FetchDescriptor<LocalDevice>())) ?? []
+            saved.append(rows.map { $0.modelName ?? "none" }.sorted())
+        }
+
+        await DeviceSuggester(service: service, store: store).suggest(for: devices)
+
+        // The device being asked about has lost its old suggestion; the one before it has its new one.
+        #expect(saved == [["Old Model", "none"], ["Caseta Smart Bridge", "none"]])
     }
 }

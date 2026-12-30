@@ -65,6 +65,66 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         )
     }
 
+    /// With a survey open, every item of the "…" menu is enabled and can be tapped at once, and Open Survey opens a
+    /// second survey and then the first one again (#1050).
+    func testASecondSurveyOpensThroughTheToolbarMenu() throws {
+        #if targetEnvironment(simulator)
+        openSeededHeatmapSurvey()
+        // The signal bar's identifier covers its texts, so the point count is the bar's number.
+        let points = signalBar(matching: "[0-9]+")
+        requireExists(points, timeout: 5, message: "The saved survey should be open")
+        let measured = points.label
+        XCTAssertNotEqual(measured, "0", "The saved survey has measurements")
+        try saveUnmeasuredSurvey(named: "UITest Unmeasured")
+
+        openSurveyThroughTheMenu("UITest Unmeasured", points: "0")
+        captureScreenshot(named: "Heatmap_SecondSurveyOpen")
+        openSurveyThroughTheMenu("UITest Weak Corner", points: measured)
+        captureScreenshot(named: "Heatmap_FirstSurveyOpenAgain")
+        #else
+        throw XCTSkip("Only a simulator lets the test save the second survey")
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    /// A second saved survey: a copy of the seeded one without its measurements. The test saves it,
+    /// because on iOS 26.0 XCUITest can't tap the photo picker's photos.
+    private func saveUnmeasuredSurvey(named name: String) throws {
+        let documents = try appContainer().appendingPathComponent("Documents")
+        let copy = documents.appendingPathComponent("\(name).netmonsurvey")
+        try? FileManager.default.removeItem(at: copy)
+        addTeardownBlock { try? FileManager.default.removeItem(at: copy) }
+        try FileManager.default.copyItem(at: documents.appendingPathComponent("UITest Weak Corner.netmonsurvey"), to: copy)
+        let file = copy.appendingPathComponent("survey.json")
+        var survey = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        survey["id"] = UUID().uuidString
+        survey["name"] = name
+        survey["measurementPoints"] = [Any]()
+        try JSONSerialization.data(withJSONObject: survey).write(to: file)
+    }
+    #endif
+
+    private func signalBar(matching pattern: String) -> XCUIElement {
+        app.text(carrying: "heatmap_hud_signal", matching: pattern)
+    }
+
+    private func openSurveyThroughTheMenu(_ name: String, points: String) {
+        openToolbarMenu()
+        captureScreenshot(named: "Heatmap_ToolbarMenu")
+        app.buttons["heatmap_button_openSurveyMenu"].tap()
+        requireExists(app.staticTexts[name].firstMatch, timeout: 8, message: "Open Survey should list \(name)").tap()
+        requireExists(signalBar(matching: points), timeout: 10, message: "\(name) should be open, with \(points) points")
+    }
+
+    private func openToolbarMenu(file: StaticString = #filePath, line: UInt = #line) {
+        requireExists(ui("heatmap_menu_more"), message: "A survey is open").tap()
+        for name in ["importNew", "openSurveyMenu", "save", "shortcutSetup"] {
+            let item = app.buttons["heatmap_button_\(name)"]
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true AND isHittable == true"), object: item)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "\(name) should be enabled and tappable", file: file, line: line)
+        }
+    }
+
     // MARK: - Sidebar Sheet
 
     func testSidebarSheetOpens() throws {
