@@ -326,7 +326,8 @@ struct DashboardViewModelEventLoggingTests {
     func makeVM(
         wifiService: MockWiFiInfoService = MockWiFiInfoService(),
         gatewayService: MockGatewayService = MockGatewayService(),
-        pingService: any PingServiceProtocol = MockPingService()
+        pingService: any PingServiceProtocol = MockPingService(),
+        activityLog: ToolActivityLog = .shared
     ) -> DashboardViewModel {
         let suiteName = "EventLoggingTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -341,6 +342,7 @@ struct DashboardViewModelEventLoggingTests {
             macConnectionService: MockMacConnectionService(),
             networkProfileManager: manager,
             pingService: pingService,
+            activityLog: activityLog,
             userDefaults: defaults
         )
     }
@@ -461,6 +463,24 @@ struct DashboardViewModelEventLoggingTests {
 
         let gatewayEvents = ToolActivityLog.shared.entries.filter { $0.tool == "Gateway" }
         #expect(gatewayEvents.count == 2)
+    }
+
+    /// #918: a guessed address is said to be one, whether or not it replied.
+    @Test(arguments: [
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), "4ms", true),
+        (GatewayInfo(ipAddress: "192.0.2.1"), "timeout", false),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), "4ms (guessed gateway)", true),
+        (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), "timeout (guessed gateway)", false)
+    ])
+    func gatewayEntrySaysWhenTheAddressIsGuessed(gateway: GatewayInfo, logged: String, success: Bool) async {
+        let gatewayService = MockGatewayService()
+        gatewayService.gateway = gateway
+        let log = ToolActivityLog()
+        await makeVM(gatewayService: gatewayService, activityLog: log).refresh()
+
+        let entries = log.entries.filter { $0.tool == "Gateway" }
+        #expect(entries.map(\.result) == [logged])
+        #expect(entries.map(\.success) == [success])
     }
 
     // MARK: Anchor Summary

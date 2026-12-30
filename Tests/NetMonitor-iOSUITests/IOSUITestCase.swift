@@ -255,7 +255,8 @@ class IOSUITestCase: XCTestCase {
         var searchUp = false
         for _ in 0..<24 {
             let top = app.navigationBars.firstMatch.frame.maxY
-            let bottom = app.tabBars.firstMatch.frame.minY
+            let tabBar = app.tabBars.firstMatch // An iPad has a sidebar instead.
+            let bottom = tabBar.exists ? tabBar.frame.minY : app.frame.maxY
             let isAbove = element.exists && element.frame.minY < top
             if element.exists, !isAbove, element.frame.maxY <= bottom, element.isHittable {
                 return
