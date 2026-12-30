@@ -14,7 +14,8 @@ final class WindowOpener {
 
     /// Opens the main window, creating it if it was closed.
     func openMainWindow() {
-        if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) {
+        // A window in the Dock is neither visible nor able to become main; `makeKeyAndOrderFront` brings it back (#958).
+        if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) ?? NSApp.windows.first(where: \.isMiniaturized) {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
         } else if let openWindow {
