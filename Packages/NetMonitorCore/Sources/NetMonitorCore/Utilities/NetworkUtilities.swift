@@ -10,6 +10,7 @@ private let kRTF_GATEWAY: Int32 = 0x2
 private let kRTA_DST: Int32     = 0x1
 private let kRTA_GATEWAY: Int32 = 0x2
 private let kRTF_HOST: Int32    = 0x4
+private let kRTF_REJECT: Int32 = 0x8, kRTF_BLACKHOLE: Int32 = 0x1000
 private let kRTA_NETMASK: Int32 = 0x4
 /// Every address bit a route message can carry (RTA_DST … RTA_BRD).
 private let kRTA_KNOWN: Int32   = 0xFF
@@ -251,18 +252,27 @@ public enum NetworkUtilities {
         }
         var buf = [UInt8](repeating: 0, count: bufLen)
         guard sysctl(&mib, UInt32(mib.count), &buf, &bufLen, nil, 0) == 0 else { return nil }
+        return defaultGateway(fromRoutingTable: Array(buf.prefix(bufLen)), interface: interface)
+    }
 
+    /// The gateway of the first default route in a routing-table dump, of one interface if given. Otherwise a VPN's
+    /// or cellular's is taken only when no other interface has one: the router is on the LAN (#984).
+    static func defaultGateway(
+        fromRoutingTable buf: [UInt8], interface: UInt32? = nil, interfaceName: (UInt32) -> String? = interfaceName(at:)
+    ) -> String? {
         let hdrSize = MemoryLayout<RouteMsgHdr>.size
         var offset = 0
+        var fallback: String?
 
-        while offset + hdrSize <= bufLen {
-            guard let msgLen = buf.withUnsafeBufferPointer({ ptr -> Int? in
+        while offset + hdrSize <= buf.count {
+            guard let hdr = buf.withUnsafeBufferPointer({ ptr -> RouteMsgHdr? in
                 guard let baseAddress = ptr.baseAddress else { return nil }
-                return Int(UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self).rtm_msglen)
+                return UnsafeRawPointer(baseAddress + offset).load(as: RouteMsgHdr.self)
             }) else {
                 return nil
             }
-            guard msgLen > hdrSize, offset + msgLen <= bufLen else { break }
+            let msgLen = Int(hdr.rtm_msglen)
+            guard msgLen > hdrSize, offset + msgLen <= buf.count else { break }
             defer { offset += msgLen }
 
             let result: String? = buf.withUnsafeBufferPointer { ptr in
@@ -272,10 +282,19 @@ public enum NetworkUtilities {
                 )
             }
             if let ip = result {
-                return ip
+                let name = interfaceName(UInt32(hdr.rtm_index)) ?? "tun" // gone: passed over
+                let flagged = hdr.rtm_flags & (kRTF_HOST | kRTF_REJECT | kRTF_BLACKHOLE) != 0 // one host's, or may drop
+                guard interface == nil, flagged || ["utun", "ipsec", "ppp", "tun", "tap", "pdp_ip"].contains(where: name.hasPrefix) else { return ip }
+                fallback = fallback ?? ip
             }
         }
-        return nil
+        return fallback
+    }
+
+    static func interfaceName(at index: UInt32) -> String? {
+        var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        guard if_indextoname(index, &name) != nil else { return nil }
+        return String(bytes: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, encoding: .utf8)
     }
 
     static func defaultGateway(fromRouteMessage base: UnsafeRawPointer, messageLength: Int, headerSize: Int, interface: UInt32? = nil) -> String? {
