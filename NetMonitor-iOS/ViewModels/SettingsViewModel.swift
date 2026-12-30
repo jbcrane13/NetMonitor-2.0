@@ -44,7 +44,12 @@ final class SettingsViewModel {
     }
 
     var backgroundRefreshEnabled: Bool {
-        didSet { defaults.set(backgroundRefreshEnabled, forKey: AppSettings.Keys.backgroundRefreshEnabled) }
+        didSet {
+            defaults.set(backgroundRefreshEnabled, forKey: AppSettings.Keys.backgroundRefreshEnabled)
+            // Off cancels each pending task, on schedules it (#1101).
+            backgroundTasks.scheduleRefreshTask()
+            backgroundTasks.scheduleSyncTask()
+        }
     }
 
     // MARK: - Notification Settings
