@@ -1,10 +1,10 @@
 import Testing
 import Foundation
-import NetworkScanKit
 import SwiftData
 import Synchronization
 @testable import NetMonitor_macOS
 @testable import NetMonitorCore
+@testable import NetworkScanKit
 
 /// #842: scans and identification probes share one Bonjour browser, and each stops only the browse
 /// it started. "Still running" is `isDiscovering`: what a real browser finds depends on the network.
@@ -200,6 +200,7 @@ struct BonjourBrowserOwnerTests {
             modelContext: context,
             bonjourScanner: browser,
             networkProfileManager: manager,
+            localInterfaces: { [(live.interfaceName, live.ipAddress)] },
             pipelineFactory: { inputs in
                 let isFirst = MainActor.assumeIsolated { phases.at(0) == nil }
                 let held = MainActor.assumeIsolated { phases.add() }
@@ -210,7 +211,9 @@ struct BonjourBrowserOwnerTests {
                         await inputs.bonjourStopProvider()
                         await held.noteCleanedUp(browserRunning: browser.isDiscovering)
                     },
-                    resolver: { _ in BonjourResolution(hostTarget: Self.serviceAddress, port: 7000) }
+                    resolver: { _ in BonjourResolution(hostTarget: fixtureServiceAddress, port: 7000) },
+                    addressResolver: unexpectedFixtureAddressLookup,
+                    deviceInfoQuery: unexpectedFixtureDeviceInfoLookup
                 )
                 guard isFirst, let results else {
                     return ScanPipeline(steps: [ScanPipeline.Step(phases: [phase], concurrent: false)])
@@ -227,9 +230,6 @@ struct BonjourBrowserOwnerTests {
             coordinator: coordinator, browser: browser, phases: phases, otherNetwork: otherNetwork, results: results, container: container
         )
     }
-
-    /// Where the fixture service resolves to, on the local network.
-    nonisolated private static let serviceAddress = "192.168.1.77"
 
     /// A cancelled scan's task ends by reading its results. Holding them makes it end after the
     /// replacement's browser started; otherwise the order depends on how long starting a scan takes.
@@ -281,7 +281,7 @@ struct BonjourBrowserOwnerTests {
             replacementPhase.releaseCleanup()
             try #require(await ends(replacement), "the replacement ends")
             #expect(replacementPhase.browserRunningAfterCleanup == false)
-            #expect(setup.coordinator.discoveredDevices.map(\.ipAddress) == [Self.serviceAddress], "the replacement reports the device")
+            #expect(setup.coordinator.discoveredDevices.map(\.ipAddress) == [fixtureServiceAddress], "the replacement reports the device")
         }
     }
 
@@ -518,4 +518,17 @@ private func drain(
         withExtendedLifetime(container) {}
     }
     Issue.record("\(name) did not finish within the 15-second cleanup deadline")
+}
+
+/// Where the fixture service resolves to, on the synthetic network.
+private let fixtureServiceAddress = "192.168.1.77"
+
+private let unexpectedFixtureAddressLookup: @Sendable (String) async -> [String] = { _ in
+    Issue.record("The Bonjour ownership fixture should supply a numeric host address")
+    return []
+}
+
+private let unexpectedFixtureDeviceInfoLookup: @Sendable (String) async -> String? = { _ in
+    Issue.record("The Bonjour ownership fixture should supply its model in TXT")
+    return nil
 }
