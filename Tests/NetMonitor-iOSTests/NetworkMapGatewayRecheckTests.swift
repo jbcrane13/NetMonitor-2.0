@@ -81,6 +81,19 @@ struct NetworkMapGatewayRecheckTests {
         try #require(pings.hosts.count == count, sourceLocation: sourceLocation)
     }
 
+    /// Stops the test when a task doesn't end: an unexpected ping, which nobody answers, would hang it.
+    @discardableResult
+    private func finish<T: Sendable>(_ task: Task<T, Never>, sourceLocation: SourceLocation = #_sourceLocation) async throws -> T {
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            _ = await task.value
+            ended.withLock { $0 = true }
+        }
+        await waitUntil({ ended.withLock { $0 } }, timeout: .seconds(4))
+        try #require(ended.withLock { $0 }, "The task should end", sourceLocation: sourceLocation)
+        return await task.value
+    }
+
     /// Time for something that should not happen.
     private func settle() async { for _ in 0 ..< 200 { await Task.yield() } }
 
@@ -102,7 +115,7 @@ struct NetworkMapGatewayRecheckTests {
         let opening = open()
         try await waitForPings(routerPings, 1)
         routerPings.end(0, replied: true)
-        await opening.value
+        try await finish(opening)
         #expect(card == "198.51.100.1 Gateway: Reachable")
     }
 
@@ -113,7 +126,7 @@ struct NetworkMapGatewayRecheckTests {
         try await waitForPings(routerPings, 2)
         #expect(card == "--- Gateway: Checking…")
         routerPings.end(1, replied: false)
-        await opening.value
+        try await finish(opening)
         #expect(card == "203.0.113.1 Gateway: No reply")
     }
 
@@ -124,7 +137,7 @@ struct NetworkMapGatewayRecheckTests {
         try await waitForPings(routerPings, 2)
         #expect(card == "198.51.100.1 Gateway: Checking…")
         routerPings.end(1, replied: false)
-        await opening.value
+        try await finish(opening)
         #expect(card == "198.51.100.1 Gateway: No reply")
     }
 
@@ -135,8 +148,8 @@ struct NetworkMapGatewayRecheckTests {
         let opening = open()
         try await waitForPings(routerPings, 2)
         routerPings.end(1, replied: true)
-        await opening.value
-        await open().value
+        try await finish(opening)
+        try await finish(open())
         #expect(routerPings.hosts.count == 2)
         #expect(card == "198.51.100.1 Gateway: Reachable")
     }
@@ -144,14 +157,14 @@ struct NetworkMapGatewayRecheckTests {
     /// The paired Mac's own network comes with the same notification: the phone hasn't moved then.
     @Test func theNotificationChecksAgainOnlyAfterAMove() async throws {
         try await openAndAnswer()
-        await notify().value
+        try await finish(notify())
         #expect(routerPings.hosts.count == 1)
         place.withLock { $0 = Self.cafe }
         let handler = notify()
         try await waitForPings(routerPings, 2)
         #expect(card == "--- Gateway: Checking…")
         routerPings.end(1, replied: true)
-        await handler.value
+        try await finish(handler)
         #expect(card == "203.0.113.1 Gateway: Reachable")
     }
 
@@ -169,8 +182,8 @@ struct NetworkMapGatewayRecheckTests {
         #expect(routerPings.hosts.last == "203.0.113.1")
         #expect(card == "--- Gateway: Checking…", "The old router's answer isn't shown")
         routerPings.end(1, replied: false)
-        await opening.value
-        await handler.value
+        try await finish(opening)
+        try await finish(handler)
         #expect(routerPings.hosts.count == 2)
         #expect(routerPings.mostAtOnce == 1)
         #expect(card == "203.0.113.1 Gateway: No reply")
@@ -186,7 +199,7 @@ struct NetworkMapGatewayRecheckTests {
         await settle()
         #expect(card == "198.51.100.1 Gateway: Reachable")
         #expect(routerPings.hosts.count == 1)
-        await opening.value
+        try await finish(opening)
     }
 
     /// The user leaves the Map during a check and opens it again, before or after that check has ended.
@@ -194,12 +207,12 @@ struct NetworkMapGatewayRecheckTests {
         let opening = open()
         try await waitForPings(routerPings, 1)
         opening.cancel()
-        if !beforeItEnds { await opening.value }
+        if !beforeItEnds { try await finish(opening) }
         let again = open()
         try await waitForPings(routerPings, 2)
         routerPings.end(1, replied: true)
-        await again.value
-        await opening.value
+        try await finish(again)
+        try await finish(opening)
         #expect(card == "198.51.100.1 Gateway: Reachable")
     }
 
@@ -216,8 +229,8 @@ struct NetworkMapGatewayRecheckTests {
         await settle()
         try #require(routerPings.hosts.count == 2, "A second check would be awaited for ever")
         routerPings.end(1, replied: true)
-        await handler.value
-        await again.value
+        try await finish(handler)
+        try await finish(again)
         #expect(routerPings.hosts.count == 2)
         #expect(routerPings.mostAtOnce == 1)
         #expect(card == "203.0.113.1 Gateway: Reachable")
@@ -231,7 +244,7 @@ struct NetworkMapGatewayRecheckTests {
         try await waitForPings(savedPings, 1)
         routerPings.end(0, replied: true)
         savedPings.end(0, replied: true)
-        #expect(await selecting.value)
+        #expect(try await finish(selecting))
         await expectCard("192.0.2.1 Gateway: Reachable")
     }
 
@@ -245,7 +258,7 @@ struct NetworkMapGatewayRecheckTests {
         await expectCard("192.0.2.1 Gateway: No reply")
         try await waitForPings(routerPings, 2)
         routerPings.end(1, replied: true)
-        await opening.value
+        try await finish(opening)
         #expect(card == "192.0.2.1 Gateway: No reply")
     }
 
@@ -255,7 +268,7 @@ struct NetworkMapGatewayRecheckTests {
         try await waitForPings(routerPings, 1)
         try await waitForPings(savedPings, 1)
         routerPings.end(0, replied: true)
-        #expect(await selecting.value)
+        #expect(try await finish(selecting))
         place.withLock { $0 = Self.cafe }
         let handler = notify()
         try await waitForPings(savedPings, 2)
@@ -266,7 +279,7 @@ struct NetworkMapGatewayRecheckTests {
         await expectCard("192.0.2.1 Gateway: No reply")
         try await waitForPings(routerPings, 2)
         routerPings.end(1, replied: true)
-        await handler.value
+        try await finish(handler)
         #expect(card == "192.0.2.1 Gateway: No reply")
     }
 
@@ -281,7 +294,7 @@ struct NetworkMapGatewayRecheckTests {
         savedPings.end(1, replied: false)
         try await waitForPings(routerPings, 2)
         routerPings.end(1, replied: true)
-        await handler.value
+        try await finish(handler)
         await expectCard("192.0.2.1 Gateway: No reply")
     }
 
@@ -293,8 +306,83 @@ struct NetworkMapGatewayRecheckTests {
         try await waitForPings(routerPings, 2)
         routerPings.end(0, replied: true)
         routerPings.end(1, replied: true)
-        await opening.value
-        await scan.value
+        try await finish(opening)
+        try await finish(scan)
+        #expect(card == "198.51.100.1 Gateway: Reachable")
+    }
+
+    /// A check runs, the phone moves, and Scan checks the new router. The old check ends last.
+    @Test func anOldChecksLateAnswerDoesNotReplaceTheScans() async throws {
+        let opening = open()
+        try await waitForPings(routerPings, 1)
+        place.withLock { $0 = Self.cafe }
+        let scan = Task { await vm.startScan(forceRefresh: true) }
+        try await waitForPings(routerPings, 2)
+        #expect(routerPings.hosts.last == "203.0.113.1")
+        routerPings.end(1, replied: false)
+        try await finish(scan)
+        #expect(card == "203.0.113.1 Gateway: No reply")
+        routerPings.end(0, replied: true)
+        try await finish(opening)
+        #expect(card == "203.0.113.1 Gateway: No reply", "The old router's late answer isn't shown")
+        try await finish(open())
+        #expect(card == "203.0.113.1 Gateway: No reply")
+        #expect(routerPings.hosts.count == 2)
+    }
+
+    /// The notification started the selected network's ping. Opening the Map meanwhile doesn't send it again.
+    @Test func openingDuringASelectedNetworksPingKeepsThatPing() async throws {
+        try await selectOffice()
+        clock.noteResume()
+        let handler = notify()
+        try await waitForPings(savedPings, 2)
+        try await waitForPings(routerPings, 2)
+        routerPings.end(1, replied: true)
+        try await finish(handler)
+        try await finish(open())
+        #expect(savedPings.hosts.count == 2)
+        savedPings.end(1, replied: false)
+        await expectCard("192.0.2.1 Gateway: No reply")
+    }
+}
+
+/// #1038: a Scan while another check runs, on another network or the same one.
+extension NetworkMapGatewayRecheckTests {
+    /// The other order: the card waits for the Scan's check, and so does someone who opens the Map.
+    @Test(arguments: [false, true]) func anOldCheckThatEndsFirstLeavesTheScansCheckRunning(moves: Bool) async throws {
+        let opening = open()
+        try await waitForPings(routerPings, 1)
+        if moves {
+            place.withLock { $0 = Self.cafe }
+            clock.noteResume()
+        }
+        let scan = Task { await vm.startScan(forceRefresh: true) }
+        try await waitForPings(routerPings, 2)
+        routerPings.end(0, replied: true)
+        try await finish(opening)
+        #expect(vm.gatewayHeader.text == "Gateway: Checking…")
+
+        let again = open()
+        await settle()
+        try #require(routerPings.hosts.count == 2, "A third check would be awaited for ever")
+        routerPings.end(1, replied: false)
+        try await finish(scan)
+        try await finish(again)
+        #expect(card == "\(moves ? "203.0.113.1" : "198.51.100.1") Gateway: No reply")
+    }
+
+    /// Someone opens the Map during a Scan's check and leaves again: the Scan's answer stays (#1038).
+    @Test func leavingDuringAScansCheckKeepsItsAnswer() async throws {
+        let scan = Task { await vm.startScan(forceRefresh: true) }
+        try await waitForPings(routerPings, 1)
+        let opening = open()
+        await settle()
+        opening.cancel()
+        await settle()
+        try #require(routerPings.hosts.count == 1, "A second check would be awaited for ever")
+        routerPings.end(0, replied: true)
+        try await finish(scan)
+        try await finish(opening)
         #expect(card == "198.51.100.1 Gateway: Reachable")
     }
 }
