@@ -33,6 +33,8 @@ public final class NetworkProfileManager {
     @ObservationIgnored public var localNetworkIdentity: (@MainActor (NetworkGroup, UUID) -> UUID)?
 
     nonisolated private static let storageKey = "netmonitor.networkProfiles"
+    /// The saved list as this copy last read it. When it differs, another copy has saved since (#1122).
+    @ObservationIgnored private var lastReadList: Data?
 
     public init(
         userDefaults: UserDefaults = .standard,
@@ -56,6 +58,7 @@ public final class NetworkProfileManager {
               gatewayValue >= cidr.networkAddress, gatewayValue <= cidr.broadcastAddress else {
             return nil
         }
+        takeInOtherCopiesChanges()
 
         let network = NetworkUtilities.IPv4Network(
             networkAddress: cidr.networkAddress,
@@ -128,6 +131,7 @@ public final class NetworkProfileManager {
               gatewayValue >= cidr.networkAddress, gatewayValue <= cidr.broadcastAddress else {
             return nil
         }
+        takeInOtherCopiesChanges()
 
         let normalizedInterface = interfaceName?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,11 +149,11 @@ public final class NetworkProfileManager {
         )
         let connectionType = Self.inferConnectionType(for: resolvedInterface)
 
-        // The companion is on the same network as this device: keep the local profile as-is.
-        if let local = profiles.first(where: {
-            $0.isLocal && $0.discoveryMethod == .auto && $0.gatewayIP == gateway && $0.subnet == cidr.cidr
+        // The companion is on this device's own network, or on one the user added: keep that profile as-is.
+        if let known = profiles.first(where: {
+            $0.discoveryMethod != .companion && $0.gatewayIP == gateway && $0.subnet == cidr.cidr
         }) {
-            return local
+            return known
         }
 
         if let existingIndex = profiles.firstIndex(where: {
@@ -200,6 +204,7 @@ public final class NetworkProfileManager {
 
     @discardableResult
     public func removeProfile(id: UUID) -> Bool {
+        takeInOtherCopiesChanges()
         guard let index = profiles.firstIndex(where: { $0.id == id }) else {
             return false
         }
@@ -237,6 +242,7 @@ public final class NetworkProfileManager {
             return
         }
 
+        takeInOtherCopiesChanges()
         detected.isLocal = true
         detected.discoveryMethod = .auto
         // Each network the device joins gets its own id, so devices found on one network
@@ -409,6 +415,7 @@ public final class NetworkProfileManager {
         deviceCount: Int,
         gatewayReachable: Bool? = nil
     ) {
+        takeInOtherCopiesChanges()
         if let index = profiles.firstIndex(where: { $0.id == id }) {
             profiles[index].lastScanned = lastScanned
             profiles[index].deviceCount = deviceCount
@@ -474,15 +481,28 @@ extension NetworkProfileManager {
     }
 
     private func loadProfiles() {
+        lastReadList = userDefaults.data(forKey: Self.storageKey)
         let decoded = Self.savedProfiles(in: userDefaults)
         guard !decoded.isEmpty else { return }
         profiles = decoded
         activeProfile = Self.primaryProfile(from: decoded)
     }
 
+    /// Run before each change: saving this copy's list must not undo what another copy saved since (#1122).
+    /// A missing, unreadable or empty list keeps the one in memory, and `activeProfile` stays this copy's own.
+    private func takeInOtherCopiesChanges() {
+        guard let data = userDefaults.data(forKey: Self.storageKey), data != lastReadList,
+              let saved = try? JSONDecoder().decode([NetworkProfile].self, from: data), !saved.isEmpty else { return }
+        lastReadList = data
+        profiles = saved
+        activeProfile = saved.first { $0.id == activeProfile?.id } ?? activeProfile
+    }
+
     private func persistProfiles() {
         guard let encoded = try? JSONEncoder().encode(profiles) else { return }
         userDefaults.set(encoded, forKey: Self.storageKey)
+        // Read back: a list given at launch (UI tests) hides the one just saved.
+        lastReadList = userDefaults.data(forKey: Self.storageKey)
     }
 
     // MARK: - Per-network ids
