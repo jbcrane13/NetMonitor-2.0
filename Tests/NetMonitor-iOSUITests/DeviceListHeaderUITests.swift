@@ -192,14 +192,16 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
         requireExists(app.byID("networkSheet_button_addManual"), message: "The sheet should offer to add").tap()
         XCTAssertTrue(waitForDisappearance(app.navigationBars["Add Network"], timeout: 30), "The network should be added")
         assertTheMapNamesTheOffice()
-        // iPad makes a new Dashboard on each visit, so it needs no restart. On iPhone a visit deletes the network (#1122).
-        if isPad { assertTheDashboardIsOnTheDevicesNetwork("before-restart") }
+        assertTheDashboardIsOnTheDevicesNetwork("before-restart")
 
         app.terminate()
         app.launchArguments.removeAll { $0 == "--uitesting-reset" }
         try app.launchWithFixtureDevices()
         assertTheDashboardIsOnTheDevicesNetwork("after-restart")
         assertTheMapNamesTheOffice()
+        let gateway = app.text(carrying: "networkMap_label_summary", matching: "198\\.51\\.100\\.1")
+        requireExists(gateway, timeout: 20, message: "The Map should show Example Office's gateway")
+        captureScreenshot(named: "1122-map-after-restart")
     }
 
     private func assertTheMapNamesTheOffice() {
