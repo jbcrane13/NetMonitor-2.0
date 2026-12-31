@@ -248,7 +248,10 @@ public protocol BonjourDiscoveryServiceProtocol: AnyObject, Sendable {
 
 /// Protocol for traceroute operations.
 public protocol TracerouteServiceProtocol: AnyObject, Sendable {
-    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop>
+    /// Traces from this device. The target is named to no one else.
+    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TraceEvent>
+    /// Asks another server for its route to `host`, once and only because the user said so. Cancel its task to stop it.
+    func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace
     func stop() async
 }
 

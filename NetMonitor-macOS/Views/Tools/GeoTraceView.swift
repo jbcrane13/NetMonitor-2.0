@@ -214,7 +214,7 @@ struct GeoTraceView: View {
             // Stopped before it started: nothing is sent (#751).
             guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
-            for await hop in stream {
+            for await case .hop(let hop) in stream {
                 guard !Task.isCancelled else { break }
                 let geoHop = GeoTraceHop(hop: hop)
                 hops.append(geoHop)

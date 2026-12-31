@@ -5,8 +5,9 @@ import NetMonitorCore
 struct TracerouteToolView: View {
     @State private var viewModel: TracerouteToolViewModel
 
-    init(initialHost: String? = nil) {
-        self._viewModel = State(initialValue: TracerouteToolViewModel(initialHost: initialHost))
+    /// Tests pass their own `viewModel`.
+    init(initialHost: String? = nil, viewModel: TracerouteToolViewModel? = nil) {
+        self._viewModel = State(initialValue: viewModel ?? TracerouteToolViewModel(initialHost: initialHost))
     }
 
     var body: some View {
@@ -15,6 +16,7 @@ struct TracerouteToolView: View {
                 inputSection
                 controlSection
                 hopsSection
+                noteSection
                 ToolInsightCard(screen: "tracerouteTool", request: viewModel.insightRequest)
             }
             .padding(.horizontal, Theme.Layout.screenPadding)
@@ -25,6 +27,7 @@ struct TracerouteToolView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .accessibilityIdentifier("screen_tracerouteTool")
+        .onDisappear { if viewModel.report.isAsking { viewModel.stopTrace() } }
     }
 
     // MARK: - Input Section
@@ -71,25 +74,28 @@ struct TracerouteToolView: View {
 
     // MARK: - Control Section
 
+    /// Stop ends a trace, and a request to another server.
+    private var isBusy: Bool { viewModel.isRunning || viewModel.report.isAsking }
+
     private var controlSection: some View {
         HStack(spacing: 12) {
             ToolRunButton(
                 title: "Start Trace",
                 icon: "play.fill",
-                isRunning: viewModel.isRunning,
+                isRunning: isBusy,
                 stopTitle: "Stop Trace",
                 action: {
-                    if viewModel.isRunning {
+                    if isBusy {
                         viewModel.stopTrace()
                     } else {
                         viewModel.startTrace()
                     }
                 }
             )
-            .disabled(!viewModel.canStartTrace && !viewModel.isRunning)
+            .disabled(!viewModel.canStartTrace && !isBusy)
             .accessibilityIdentifier("tracerouteTool_button_run")
 
-            if !viewModel.hops.isEmpty && !viewModel.isRunning {
+            if !viewModel.report.isEmpty && !viewModel.isRunning {
                 ToolClearButton(accessibilityID: "tracerouteTool_button_clear") {
                     viewModel.clearResults()
                 }
@@ -101,7 +107,8 @@ struct TracerouteToolView: View {
 
     @ViewBuilder
     private var hopsSection: some View {
-        if !viewModel.hops.isEmpty {
+        let rows = viewModel.report.rows
+        if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Route")
@@ -116,17 +123,28 @@ struct TracerouteToolView: View {
                             .scaleEffect(0.8)
                     }
 
-                    Text("\(viewModel.completedHops) hops")
+                    Text(viewModel.report.summary)
                         .font(.caption)
                         .foregroundStyle(Theme.Colors.textSecondary)
                 }
 
+                if let origin = viewModel.report.origin {
+                    // Not `viewModel.host`: the field may have been edited since.
+                    Text("Route to \(viewModel.report.host)")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                    Text(origin)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .accessibilityIdentifier("tracerouteTool_text_origin")
+                }
+
                 GlassCard {
                     VStack(spacing: 0) {
-                        ForEach(Array(viewModel.hops.enumerated()), id: \.element.id) { index, hop in
-                            TracerouteHopRow(hop: hop, isLast: index == viewModel.hops.count - 1)
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, hop in
+                            TracerouteHopRow(hop: hop, isLast: hop.id == viewModel.report.hops.last?.id)
 
-                            if index < viewModel.hops.count - 1 {
+                            if index < rows.count - 1 {
                                 HopConnector()
                             }
                         }
@@ -136,6 +154,31 @@ struct TracerouteToolView: View {
             // Without `.contain` this identifier replaces the identifiers of the views inside it.
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("tracerouteTool_section_hops")
+        }
+    }
+
+    // MARK: - Note Section
+
+    /// What there is to say apart from the rows, and the offer to ask another server.
+    @ViewBuilder
+    private var noteSection: some View {
+        if !viewModel.report.texts.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(viewModel.report.texts.joined(separator: "\n"))
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .accessibilityIdentifier("tracerouteTool_text_unknown")
+
+                if let offer = viewModel.report.offer {
+                    Text(offer)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .accessibilityIdentifier("tracerouteTool_text_offer")
+                    GlassButton(title: "Trace from another server", isFullWidth: true) { viewModel.askRemote() }
+                        .accessibilityLabel("Trace from another server. \(offer)")
+                        .accessibilityIdentifier("tracerouteTool_button_askRemote")
+                }
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// check-host.net's traceroute: one of its nodes traces a public host and reports the
-/// route. `TracerouteService` uses it when this device can't trace by itself.
+/// route. `TracerouteService` uses it when the user asks for it.
 ///
 /// API flow:
 /// 1. GET https://check-host.net/check-traceroute?host=HOST&max_nodes=1  →  request_id
@@ -14,10 +14,8 @@ struct CheckHostTraceroute: Sendable {
     /// result took 27 s to be ready (#726).
     var pollAttempts = 24
     var pollSpacing: Duration = .seconds(2)
-    /// A result that isn't ready by this poll (18 s of pauses, plus the requests' own time) is
-    /// late, and a service that has failed this many polls is given up on: the trace from this
-    /// device has waited long enough.
-    static let promptPolls = 10
+    /// A service that has failed this many polls is given up on.
+    static let failedPollLimit = 10
     /// The longest the whole exchange may take, from the request for a trace to its result,
     /// however slowly the service answers; no single request is given longer than ``requestLimit``.
     var pollLimit: Duration = .seconds(60)
@@ -40,13 +38,11 @@ struct CheckHostTraceroute: Sendable {
     /// - Parameters:
     ///   - maySend: asked in the task that sends the submit, with nothing between the
     ///     answer and the request: the last word on whether `host` may be named to the service.
-    ///   - acceptsLate: whether a route that wasn't ready by poll ``promptPolls`` will do.
     ///   - isRunning: asked before each poll; the wait ends when it says no.
-    /// - Returns: the route, or `nil` when the service didn't give one in which a hop answered.
-    func hops(
-        to host: String, maySend: @escaping @Sendable () -> Bool = { true },
-        acceptsLate: @Sendable ([TracerouteHop]) -> Bool = { _ in true }, isRunning: @Sendable () async -> Bool
-    ) async -> [TracerouteHop]? {
+    /// - Returns: the route and its node's place, or `nil` when the service didn't give one in which a hop answered.
+    func route(
+        to host: String, maySend: @escaping @Sendable () -> Bool = { true }, isRunning: @Sendable () async -> Bool
+    ) async -> (hops: [TracerouteHop], place: String?)? {
         guard var components = URLComponents(string: "https://check-host.net/check-traceroute") else {
             return nil
         }
@@ -72,7 +68,7 @@ struct CheckHostTraceroute: Sendable {
               // The nodes that were given the trace: only their answer is a result. A real
               // submit names its node (#726); one that names none is not waited for, since
               // nothing would tell a node's answer from any other key.
-              let nodes = (submitJSON["nodes"] as? [String: Any]).map({ Set($0.keys) }),
+              let nodes = submitJSON["nodes"] as? [String: Any],
               !nodes.isEmpty,
               let pollURL = URL(string: "https://check-host.net/check-result/\(requestId)") else {
             return nil
@@ -90,16 +86,16 @@ struct CheckHostTraceroute: Sendable {
             guard await isRunning(), remaining > .zero else { return nil }
 
             let poll = await data(for: pollRequest, within: min(requestLimit, remaining))
-            switch poll.map({ Self.read($0.0, $0.1, nodes: nodes) }) ?? .failed {
+            switch poll.map({ Self.read($0.0, $0.1, nodes: Set(nodes.keys)) }) ?? .failed {
             case .pending:
                 continue
             case .failed:
                 failedPolls += 1
-                guard failedPolls < Self.promptPolls else { return nil }
+                guard failedPolls < Self.failedPollLimit else { return nil }
             case .hops(let hops):
                 // An error or empty result reads as hops that never answered: not a route.
                 guard hops.contains(where: { !$0.isTimeout }) else { return nil }
-                return attempt < Self.promptPolls || acceptsLate(hops) ? hops : nil
+                return (hops, nodes.count == 1 ? nodes.values.first.flatMap(Self.place) : nil)
             case .unreadable:
                 return nil
             }
@@ -126,6 +122,14 @@ struct CheckHostTraceroute: Sendable {
             group.cancelAll()
             return first
         }
+    }
+
+    /// "Vienna, Austria" from a node's `["at", "Austria", "Vienna", …]`. It is outside text, so one short line of it at most.
+    static func place(_ node: Any) -> String? {
+        guard let node = node as? [Any], node.count > 2, let country = node[1] as? String, let city = node[2] as? String else { return nil }
+        let parts = [city, country].map { $0.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces) }
+        let place = parts.filter { !$0.isEmpty }.joined(separator: ", ")
+        return place.isEmpty ? nil : String(place.prefix(60))
     }
 
     private static func isSuccess(_ response: URLResponse) -> Bool {

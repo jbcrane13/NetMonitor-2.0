@@ -16,36 +16,28 @@ struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - DNS Resolution Failure
 
-    @Test("Unresolvable host yields a timeout hop instead of empty stream", .liveNetwork)
-    func unresolvableHostYieldsTimeoutHop() async {
+    @Test("A host that can't be looked up is an unknown route, not an empty stream", .liveNetwork)
+    func unresolvableHostIsUnknown() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "this.host.definitely.does.not.exist.invalid", maxHops: 5, timeout: 1.0)
 
-        var hops: [TracerouteHop] = []
-        for await hop in stream {
-            hops.append(hop)
-        }
+        var report = TraceReport(host: "")
+        for await event in stream { report.add(event) }
 
-        // The service should yield at least one hop indicating the failure,
-        // not silently produce an empty stream.
-        #expect(!hops.isEmpty, "DNS failure should yield at least one timeout hop, not an empty stream")
-        #expect(hops[0].isTimeout == true, "First hop should be marked as timeout for unresolvable host")
-        #expect(hops[0].ipAddress == nil, "Unresolvable host should have nil IP address")
+        #expect(report.texts == ["This device couldn't trace the route."])
+        #expect(report.offer == nil)
     }
 
-    @Test("Empty hostname yields a timeout hop")
-    func emptyHostnameYieldsTimeoutHop() async {
+    @Test("An empty hostname is an unknown route")
+    func emptyHostnameIsUnknown() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "", maxHops: 5, timeout: 1.0)
 
-        var hops: [TracerouteHop] = []
-        for await hop in stream {
-            hops.append(hop)
-        }
+        var report = TraceReport(host: "")
+        for await event in stream { report.add(event) }
 
-        // Empty hostname should not silently complete — it should surface the problem.
-        #expect(!hops.isEmpty, "Empty hostname should produce at least one hop indicating failure")
-        #expect(hops[0].isTimeout == true)
+        #expect(report.texts == ["This device couldn't trace the route."])
+        #expect(report.offer == nil)
     }
 
     // MARK: - Stop/Cancellation Behavior
@@ -80,24 +72,21 @@ struct TracerouteServiceErrorSurfacingTests {
 
     // MARK: - Max Hops Boundary
 
-    @Test("maxHops of 1 with unresolvable host still yields a hop", .liveNetwork)
+    @Test("maxHops of 1 with unresolvable host still says so", .liveNetwork)
     func maxHopsOneWithBadHostStillYieldsHop() async {
         let service = TracerouteService()
         let stream = await service.trace(host: "nonexistent.invalid", maxHops: 1, timeout: 0.5)
 
-        var hops: [TracerouteHop] = []
-        for await hop in stream {
-            hops.append(hop)
-        }
+        var report = TraceReport(host: "")
+        for await event in stream { report.add(event) }
 
-        #expect(!hops.isEmpty, "Even with maxHops=1, an unresolvable host should yield a timeout hop")
+        #expect(!report.texts.isEmpty)
     }
 
     /// The stand-ins leave one thing to keep this trace from check-host.net: the rule that a
     /// remote node can't reach loopback. The ping answers and the link check says "elsewhere",
     /// because a loopback target counts as on-link and the trace would end before that rule.
-    /// The TCP step is real, to 127.0.0.1.
-    @Test("Trace to localhost completes, and check-host.net is asked nothing", .timeLimit(.minutes(1)))
+    @Test("Trace to localhost completes, and check-host.net is asked nothing, not even after a tap", .timeLimit(.minutes(1)))
     func traceToLocalhostCompletesWithoutHanging() async {
         let requests = OSAllocatedUnfairLock(initialState: 0)
         let session = MockURLProtocol.makeSession { _ in
@@ -110,13 +99,14 @@ struct TracerouteServiceErrorSurfacingTests {
             linkStanding: { _ in .elsewhere }
         )
 
-        var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 1.0) {
-            hops.append(hop)
-        }
+        var report = TraceReport(host: "127.0.0.1")
+        for await event in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 1.0) { report.add(event) }
+        let answer = await service.traceRemotely(host: "127.0.0.1", maxHops: 3)
 
         #expect(requests.withLock { $0 } == 0)
-        #expect(!hops.isEmpty)
+        #expect(!report.isEmpty)
+        #expect(report.offer == nil)
+        if case .notSent = answer {} else { Issue.record("the tap wasn't refused") }
         let running = await service.isRunning
         #expect(running == false, "Trace to localhost should complete and set running to false")
     }
