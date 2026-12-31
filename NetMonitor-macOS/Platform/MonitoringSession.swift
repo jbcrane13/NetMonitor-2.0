@@ -57,6 +57,8 @@ final class MonitoringSession {
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
+    /// When the Mac joined that network: a changed path or a wake. A path reported again isn't a join (#1183).
+    var joinedAt: (@MainActor () -> Date?)?
     /// Whether which saved network the Mac is on is in question (#628).
     var networkIsHeld: (@MainActor () -> Bool)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
@@ -64,7 +66,8 @@ final class MonitoringSession {
 
     /// Where a check started: the join and network, and whether that network was in question.
     private struct Place: Equatable {
-        let token: JoinToken?
+        let joinedAt: Date?
+        let networkID: UUID?
         let isHeld: Bool
     }
 
@@ -279,14 +282,15 @@ final class MonitoringSession {
 
     // MARK: - Private
 
-    private var place: Place { Place(token: joinToken?(), isHeld: networkIsHeld?() ?? false) }
+    private var place: Place { Place(joinedAt: joinedAt?(), networkID: joinToken?()?.networkID, isHeld: networkIsHeld?() ?? false) }
 
     /// The readings taken where the Mac is now. While its network is in question, only those taken since.
-    /// A check that started before `joinToken` was set, at launch, counts until the next one.
+    /// A check that started before `joinedAt` was set, at launch, counts until the next one.
     private var shownReadings: [UUID: Readings] {
         let now = place
         return readings.filter { _, taken in
-            taken.place.token == nil || (taken.place.token == now.token && (taken.place.isHeld || !now.isHeld))
+            taken.place.joinedAt == nil || (taken.place.joinedAt == now.joinedAt && taken.place.networkID == now.networkID
+                && (taken.place.isHeld || !now.isHeld))
         }
     }
 
@@ -316,12 +320,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
-            let place = place
+            let token = joinToken?(), place = place
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target, at: place)
+            updateMeasurement(measurement, for: target, token: token, at: place)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -363,7 +367,7 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, at place: Place) {
+    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?, at place: Place) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
@@ -387,7 +391,7 @@ final class MonitoringSession {
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
-            token: place.token
+            token: token
         ))
 
         // A new graph for each place. An answer from an earlier one is kept but not shown, and replacing the

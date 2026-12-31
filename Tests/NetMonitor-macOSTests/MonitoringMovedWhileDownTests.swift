@@ -234,6 +234,18 @@ struct MonitoringReadingsPerJoinTests {
         }
     }
 
+    @Test func aPathReportedAgainKeepsTheGraph() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            rig.pathIsReportedAgain()
+            #expect(rig.shown == 1)
+            try await rig.answer(up: true)
+            rig.appDetectsTheNetwork()
+            try await rig.answer(up: true)
+            #expect(rig.shown == 3)
+        }
+    }
+
     /// While the network is in question, only readings taken since are shown, in a graph of their own.
     @Test func aHoldStartsAgainAndSoDoesItsEnd() async throws {
         try await withRig { rig in
@@ -268,10 +280,10 @@ struct MonitoringReadingsPerJoinTests {
     /// At launch the first check can start before the app has said where the Mac is.
     @Test func theFirstReadingAfterLaunchIsShown() async throws {
         try await withRig { rig in
-            let source = rig.session.joinToken
-            rig.session.joinToken = nil
+            let source = rig.session.joinedAt
+            rig.session.joinedAt = nil
             try await rig.waitForCheck()
-            rig.session.joinToken = source
+            rig.session.joinedAt = source
 
             try await rig.answer(up: true)
             #expect(rig.shown == 1)
@@ -441,8 +453,13 @@ private final class Rig {
         try #require(!identity.authorizes(#require(networkID)))
     }
 
-    /// A path update or a wake.
+    /// A changed path or a wake.
     func networkChanges() {
+        join.noteResume()
+    }
+
+    /// A path update with nothing changed: another app was installed, or macOS restarted one of its services.
+    func pathIsReportedAgain() {
         join.generation.advance()
     }
 
