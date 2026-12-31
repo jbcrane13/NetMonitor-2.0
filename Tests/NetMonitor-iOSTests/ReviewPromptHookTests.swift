@@ -158,6 +158,12 @@ struct ReviewPromptHookTests {
         #expect(harness.prompts == 0)
     }
 
+    private func startFromALeftScreen(_ vm: DashboardViewModel) async {
+        let left = Task { vm.startAutoRefresh() }
+        left.cancel()
+        await left.value
+    }
+
     /// A screen left during its first refresh still calls, cancelled (#1156): that starts no loop and stops no newer one.
     @Test(arguments: [false, true]) func aLeftDashboardsStartDoesNothing(aNewerVisitIsOn: Bool) async {
         let harness = Harness()
@@ -165,9 +171,7 @@ struct ReviewPromptHookTests {
         let vm = makeDashboard(harness, clock: clock)
         if aNewerVisitIsOn { vm.startAutoRefresh() }
 
-        let left = Task { vm.startAutoRefresh() }
-        left.cancel()
-        await left.value
+        await startFromALeftScreen(vm)
         clock.advance(minutes: 11)
         vm.stopAutoRefresh()
 
@@ -182,6 +186,7 @@ struct ReviewPromptHookTests {
         defer { vm.stopAutoRefresh() }
 
         vm.startAutoRefresh()
+        await startFromALeftScreen(vm) // The newer visit's loop has to survive this.
         await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(20))
 
         #expect(gateway.detectCallCount == 1)
