@@ -15,6 +15,8 @@ final class UITestFakePingService: PingServiceProtocol {
     private let calls = OSAllocatedUnfairLock(initialState: 0)
     /// Every call after the first answers in 250 ms (#749).
     private let worsens: Bool
+    /// Every call answers in 4.6 ms, to show how a fraction is rounded (#1217).
+    private let fraction = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"] == "fraction"
 
     init(answers: Bool = true, silentPings: Set<Int> = [], worsens: Bool = false) {
         self.answers = answers
@@ -29,7 +31,7 @@ final class UITestFakePingService: PingServiceProtocol {
             return count
         }
         let answers = answers && !silentPings.contains(call)
-        let time: Double = worsens && call > 1 ? 250 : 73
+        let time: Double = fraction ? 4.6 : worsens && call > 1 ? 250 : 73
         return AsyncStream { continuation in
             for index in 0..<count {
                 continuation.yield(PingResult(
@@ -51,11 +53,11 @@ final class UITestFakePingService: PingServiceProtocol {
 #endif
 
 extension UITestBootstrap {
-    /// The stand-in under `UITEST_FAKE_PING=1`, or `worsens` (#749). Nil otherwise, and always in release builds.
+    /// The stand-in under `UITEST_FAKE_PING=1`, `worsens` (#749) or `fraction` (#1217). Nil otherwise, and always in release builds.
     static var pingService: (any PingServiceProtocol)? {
         #if DEBUG
         let mode = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"]
-        guard isUITesting, mode == "1" || mode == "worsens" else { return nil }
+        guard isUITesting, mode == "1" || mode == "worsens" || mode == "fraction" else { return nil }
         return UITestFakePingService(worsens: mode == "worsens")
         #else
         return nil
