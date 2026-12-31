@@ -51,13 +51,8 @@ struct ToolInsightCard: View {
             // Without `.contain` the card's identifier replaces its button's and texts' (#457).
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("\(screen)_insight_card")
-            .onDisappear {
-                state.reset()
-                kept = nil
-            }
-            .onChange(of: request) { _, current in
-                if score == nil { state.resultChanged(to: current) }
-            }
+            .onDisappear { state.reset() }
+            .onChange(of: request) { _, current in state.resultChanged(to: open?.request ?? current) }
             .modifier(MacInsightConsentAlert(isPresented: $isAskingForMac, consent: routed.consent) {
                 explain(shown)
             })
@@ -182,14 +177,6 @@ struct KeptInsight {
     let request: InsightRequest
     let score: Int
 
-    /// What the card is about: the explained result while one is open, else the current one.
-    static func shown(_ kept: KeptInsight?, current: InsightRequest?) -> InsightRequest? {
-        kept?.request ?? current
-    }
-
-    /// The score has moved on from the one explained.
-    static func isOutdated(_ kept: KeptInsight?, score: Int?) -> Bool {
-        guard let kept, let score else { return false }
-        return score != kept.score
-    }
+    static func shown(_ kept: KeptInsight?, current: InsightRequest?) -> InsightRequest? { kept?.request ?? current }
+    static func isOutdated(_ kept: KeptInsight?, score: Int?) -> Bool { kept != nil && score != nil && kept?.score != score }
 }
