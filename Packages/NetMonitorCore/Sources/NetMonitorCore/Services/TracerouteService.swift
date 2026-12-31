@@ -173,7 +173,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
         if let send, let peekResponse {
             if case .echoReply = peekResponse.kind {
-                continuation.yield(answer(of: request, from: peekResponse.sourceIP, times: [peekResponse.rtt]))
+                answer(of: request, from: peekResponse.sourceIP, times: [peekResponse.rtt]).forEach { continuation.yield($0) }
             } else {
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
                 // trace by ICMP. What it finds is shown, and the trace ends there.
@@ -187,7 +187,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         }
         let time = await tcpResponseTime(target.ip, timeout: timeout)
         guard isActive else { return }
-        continuation.yield(time.map { answer(of: request, from: nil, times: [$0]) } ?? unknown(request, responseTime: nil))
+        (time.map { answer(of: request, from: nil, times: [$0]) } ?? [unknown(request, responseTime: nil)]).forEach { continuation.yield($0) }
     }
 
     private struct TraceRequest {
@@ -200,10 +200,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
     /// What the target's answer to a probe that should have gone one hop says: that it is one hop away only if
     /// every reading says on-link. Otherwise either the hop limit was ignored, or it really is one hop away by a path
     /// that proves nothing (a tunnel, a route this device can't read), and the two can't be told apart.
-    private func answer(of request: TraceRequest, from source: String?, times: [Double]) -> TraceEvent {
-        guard request.target.vantage.reading() == .onLink else { return unknown(request, responseTime: times.last) }
+    private func answer(of request: TraceRequest, from source: String?, times: [Double]) -> [TraceEvent] {
+        guard request.target.vantage.reading() == .onLink else { return [unknown(request, responseTime: times.last)] }
         let ip = request.target.ip
-        return .hop(TracerouteHop(hopNumber: 1, ipAddress: source ?? ip, hostname: request.host == ip ? nil : request.host, times: times))
+        let hop = TracerouteHop(hopNumber: 1, ipAddress: source ?? ip, hostname: request.host == ip ? nil : request.host, times: times)
+        return [.hop(hop), .ended(.target)]
     }
 
     private func unknown(_ request: TraceRequest, responseTime: Double?) -> TraceEvent {
@@ -247,6 +248,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         })
     }
 
+    /// A DNS name's case, and a dot at its end, make no difference.
+    private static func comparable(_ name: String) -> String { (name.hasSuffix(".") ? String(name.dropLast()) : name).lowercased() }
+
     /// Asks one check-host.net node for its route to `host` (see ``CheckHostTraceroute``). Nothing is carried over from an earlier
     /// trace: the name is looked up again, and every check runs afresh and once more where the request is sent.
     public func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
@@ -261,9 +265,13 @@ public actor TracerouteService: TracerouteServiceProtocol {
             wasSent.withLock { $0 = true }
             return true
         }, isRunning: { !Task.isCancelled })
-        let hops = route?.hops.filter { $0.hopNumber <= maxHops } ?? []
-        guard hops.contains(where: { !$0.isTimeout }) else { return wasSent.withLock { $0 } ? .failed : .notSent }
-        return .route(hops, place: route?.place)
+        guard let route else { return wasSent.withLock { $0 } ? .failed : .notSent }
+        let hops = route.hops.filter { $0.hopNumber <= maxHops }
+        // A node's route can stop at its own hop limit too: only the host's own address or name shows that it got there.
+        let isNamed = hops.last?.hostname.map(Self.comparable) == Self.comparable(host)
+        let isAtTarget = isNamed || hops.last?.ipAddress.map(target.addresses.contains) == true
+        let end: TraceEnd? = hops.count < route.hops.count ? .hopLimit(maxHops) : isAtTarget ? .target : nil
+        return .route(hops, place: route.place, end: end)
     }
 
     // MARK: - Real ICMP Traceroute
@@ -318,9 +326,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
                 case .timeExceeded(let routerIP, _):
                     probeTimes.append(response.rtt)
-                    if hopIP == nil {
-                        hopIP = routerIP
-                    }
+                    hopIP = hopIP ?? routerIP
 
                 case .timeout:
                     // No response for this probe — will show as missing time
@@ -352,10 +358,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             let hop = TracerouteHop(hopNumber: ttl, ipAddress: hopIP, hostname: hostname, times: probeTimes, isTimeout: allTimeout)
             // At TTL 1 the first probe was lost, and this echo proves no more than its echo would have (#815).
-            continuation.yield(destinationReached && ttl == 1 ? answer(of: request, from: hopIP, times: probeTimes) : .hop(hop))
+            let end = destinationReached && ttl == 1 ? answer(of: request, from: hopIP, times: probeTimes) : [.hop(hop), .ended(.target)]
+            (destinationReached ? end : [.hop(hop)]).forEach { continuation.yield($0) }
 
             guard !destinationReached else { return true }
         }
+        if isActive { continuation.yield(.ended(.hopLimit(request.maxHops))) }
         return anyoneAnswered
     }
 

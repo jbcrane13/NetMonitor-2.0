@@ -66,7 +66,7 @@ extension CheckHostTracerouteTests {
         #expect(report.rows.map(\.ipAddress) == ["192.0.2.1"])
         // When it answers again, the row holds those times, as on any other hop.
         #expect(report.rows.first?.times == (answers == 1 ? [1] : [2, 3, 4]))
-        #expect(report.texts == ["No reply after hop 1"])
+        #expect(report.texts == ["No reply after hop 1", Self.stopped])
         #expect(report.offer == nil)
     }
 
@@ -157,5 +157,57 @@ extension CheckHostTracerouteTests {
         #expect(report.rows.count == 5 && report.texts.isEmpty)
         report.end()
         #expect(report.rows.count == 1 && report.texts == ["No reply after hop 1"] && report.summary == "5 hops")
+    }
+
+    private static let stopped = "Stopped at Max Hops (3) before the target answered."
+
+    @Test("only the target's own answer marks it; when Max Hops ended the trace, the page says so (#1170)", arguments: [
+        (target: 1, silent: [], texts: []), (2, [], []), (3, [], []), (4, [], [stopped]), (4, [2, 3], ["No reply after hop 1", stopped]),
+        (4, [1, 2, 3], ["This device couldn't trace the route.", stopped])
+    ] as [(Int, [Int32], [String])])
+    func howATraceEnds(target: Int, silent: [Int32], texts: [String]) async {
+        let report = await Self.report(Self.asking(StubCheckHost { _ in Self.oneHop }, probe: { ip, ttl, _ in
+            if silent.contains(ttl) { return ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0) }
+            if ttl >= target { return ICMPResponse(kind: .echoReply(sequence: 1), sourceIP: ip, rtt: 9) }
+            return ICMPResponse(kind: .timeExceeded(routerIP: "192.0.2.\(ttl)", originalSequence: 1), sourceIP: "192.0.2.\(ttl)", rtt: 5)
+        }, standing: { _ in target == 1 ? .onLink : .elsewhere }), "files.example")
+
+        #expect(report.hops.count == (silent.count == 3 ? 0 : min(target, 3)))
+        #expect((report.offer != nil) == (silent.count == 3))
+        #expect(report.targetID == (target <= 3 ? report.hops.last?.id : nil))
+        #expect(report.texts == texts)
+    }
+
+    @Test("a last hop with the host's own name is the target, whatever its case or a dot at the end (#1170)", arguments: [
+        ("www.example.com", "www.example.com", true), ("WWW.Example.com", "www.example.com.", true),
+        ("www.example.com.", "WWW.example.com", true), ("example.com", "www.example.com", false)
+    ])
+    func theTargetByName(host: String, last: String, isTarget: Bool) async {
+        let stub = StubCheckHost { _ in Self.oneHop.replacing("8.8.4.1", with: last) }
+        var report = TraceReport(host: host)
+        await report.take(Self.asking(stub).traceRemotely(host: host, maxHops: 3))
+        #expect(report.hops.map(\.hostname) == [last])
+        #expect(report.targetID == (isTarget ? report.hops.last?.id : nil))
+        #expect(stub.requests.first?.contains("host=\(host)&") == true, "the server is asked for what was typed")
+    }
+
+    /// The server's route has five hops, 8.8.4.1 to 8.8.4.5.
+    @Test("another server's route ends at the target only at the host's own address, and what Max Hops left out is named", arguments: [
+        (maxHops: 5, address: "8.8.4.5", silent: 0, text: nil), (5, "8.8.4.9", 0, nil),
+        (3, "8.8.4.5", 0, "Hops after 3 aren't shown (Max Hops)."),
+        (3, "8.8.4.5", 4, "check-host.net got no reply up to hop 3. Raise Max Hops to see its route.")
+    ] as [(Int, String, Int, String?)])
+    func howARemoteRouteEnds(maxHops: Int, address: String, silent: Int, text: String?) async {
+        let hops = (1 ... 5).map { $0 > silent ? #"[{"host":"8.8.4.\#($0)","query_times":["1.5"]}]"# : "[{}]" }.joined(separator: ",")
+        let service = Self.asking(StubCheckHost { _ in #"{"ir1.node.check-host.net":[["# + hops + "]]}" }, resolve: { _ in [address] })
+        var report = await Self.report(service, "files.example")
+        _ = report.startAsking()
+        await report.take(service.traceRemotely(host: "files.example", maxHops: maxHops))
+
+        let isTarget = maxHops == 5 && address == "8.8.4.5"
+        #expect(report.hops.count == (silent == 0 ? maxHops : 0))
+        #expect(report.targetID == (isTarget ? report.hops.last?.id : nil))
+        #expect(report.texts.last == text)
+        #expect((report.offer != nil) == (silent > 0), "with nothing to show, the button stays")
     }
 }

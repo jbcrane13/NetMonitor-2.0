@@ -142,7 +142,7 @@ struct TracerouteToolView: View {
                 GlassCard {
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, hop in
-                            TracerouteHopRow(hop: hop, isLast: hop.id == viewModel.report.hops.last?.id)
+                            TracerouteHopRow(hop: hop, isTarget: hop.id == viewModel.report.targetID)
 
                             if index < rows.count - 1 {
                                 HopConnector()
@@ -187,7 +187,7 @@ struct TracerouteToolView: View {
 
 private struct TracerouteHopRow: View {
     let hop: TracerouteHop
-    let isLast: Bool
+    let isTarget: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -235,7 +235,7 @@ private struct TracerouteHopRow: View {
         if hop.isTimeout {
             return Theme.Colors.textTertiary
         }
-        return isLast ? Theme.Colors.success : Theme.Colors.accent
+        return isTarget ? Theme.Colors.success : Theme.Colors.accent
     }
 
     private var timeColor: Color {

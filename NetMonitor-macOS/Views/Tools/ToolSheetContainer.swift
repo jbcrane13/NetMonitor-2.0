@@ -28,6 +28,7 @@ struct ToolSheetContainer<InputArea: View, OutputArea: View, FooterContent: View
     private let footerAreaContent: FooterContent
     private var insightScreen = ""
     private var insightRequest: InsightRequest?
+    private var insightService: any InsightServiceProtocol = InsightService.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeTool) private var closeTool
 
@@ -68,9 +69,9 @@ struct ToolSheetContainer<InputArea: View, OutputArea: View, FooterContent: View
             }
 
             // No divider either when the model is unavailable, so older systems keep their layout.
-            if let insightRequest, InsightService.shared.isAvailable {
+            if let insightRequest, insightService.isAvailable {
                 Divider()
-                ToolInsightStrip(screen: insightScreen, request: insightRequest)
+                ToolInsightStrip(screen: insightScreen, request: insightRequest, service: insightService)
             }
 
             Divider()
@@ -98,10 +99,11 @@ struct ToolSheetContainer<InputArea: View, OutputArea: View, FooterContent: View
     }
 
     /// Adds an "Explain this result" strip above the footer while `request` is non-nil (#448).
-    func explaining(_ request: InsightRequest?, screen: String) -> Self {
+    func explaining(_ request: InsightRequest?, screen: String, by service: any InsightServiceProtocol = InsightService.shared) -> Self {
         var copy = self
         copy.insightRequest = request
         copy.insightScreen = screen
+        copy.insightService = service
         return copy
     }
 

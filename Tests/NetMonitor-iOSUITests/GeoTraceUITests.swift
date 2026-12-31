@@ -46,4 +46,27 @@ final class GeoTraceUITests: IOSUITestCase {
         XCTAssertFalse(app.maps.firstMatch.exists, "Traceroute has no map")
         captureScreenshot(named: "Traceroute_HopsTimesAndSilentHop")
     }
+
+    /// The user lowers Max Hops, and the trace ends at a router: the page says why (#1170). The pictures show which badge is green.
+    func testMaxHopsEndsATraceBeforeItsTarget() {
+        openTool(card: "tools_card_traceroute", screen: "screen_tracerouteTool")
+        app.byID("tracerouteTool_picker_maxHops").tap()
+        requireExists(app.buttons["15"], message: "Max Hops should offer 15").tap()
+        let field = app.textFields["tracerouteTool_input_host"]
+        clearAndTypeText("limit.invalid\n", into: field)
+        let line = app.staticTexts["Stopped at Max Hops (15) before the target answered."]
+        requireExists(line, timeout: 10, message: "The page should say that Max Hops ended the trace")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "The keyboard should close")
+        revealWhole(line, named: "The line", in: app.scrollViews.firstMatch, marker: app.buttons.matching(identifier: "tracerouteTool_button_run"))
+        let router = app.text(carrying: "tracerouteTool_row_15", matching: #"192\.0\.2\.15"#)
+        XCTAssertTrue(router.isHittable && router.frame.maxY < line.frame.minY, "The last router should be on screen above the line")
+        XCTAssertFalse(app.byID("tracerouteTool_row_16").exists)
+        captureScreenshot(named: "Traceroute_MaxHops_Router")
+
+        clearAndTypeText("target.invalid\n", into: field)
+        requireExists(app.text(carrying: "tracerouteTool_row_3", matching: #"203\.0\.113\.9"#), timeout: 10, message: "The target should answer")
+        XCTAssertFalse(line.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "The keyboard should close")
+        captureScreenshot(named: "Traceroute_MaxHops_Target")
+    }
 }
