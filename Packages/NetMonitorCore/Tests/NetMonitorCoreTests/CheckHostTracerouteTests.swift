@@ -441,7 +441,7 @@ struct CheckHostTracerouteTests {
 
 extension RemoteTrace {
     var hops: [TracerouteHop]? {
-        if case .route(let hops, _) = self { hops } else { nil }
+        if case .route(let hops, _, _) = self { hops } else { nil }
     }
 }
 

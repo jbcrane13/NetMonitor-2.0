@@ -14,10 +14,15 @@ struct TracerouteToolView: View {
     @State private var tracerouteTask: Task<Void, Never>?
 
     private let service: any TracerouteServiceProtocol
+    private let insightService: any InsightServiceProtocol
 
-    /// Tests pass their own `service`.
-    init(service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService()) {
+    /// Tests pass their own services.
+    init(
+        service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService(),
+        insightService: any InsightServiceProtocol = InsightService.shared
+    ) {
         self.service = service
+        self.insightService = insightService
     }
 
     var body: some View {
@@ -29,7 +34,7 @@ struct TracerouteToolView: View {
             outputArea: { outputArea },
             footerContent: { footer }
         )
-        .explaining(insightRequest, screen: "traceroute")
+        .explaining(insightRequest, screen: "traceroute", by: insightService)
         .onAppear {
             if host.isEmpty && !lastUsedTarget.isEmpty {
                 host = lastUsedTarget

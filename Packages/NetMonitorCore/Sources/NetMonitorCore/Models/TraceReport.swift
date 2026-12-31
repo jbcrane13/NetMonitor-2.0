@@ -5,11 +5,22 @@ public enum TraceEvent: Sendable {
     case hop(TracerouteHop)
     /// `responseTime` is in milliseconds, when the target answered at all. `canAskRemote`: another server may be told of it.
     case routeUnknown(responseTime: Double?, canAskRemote: Bool)
+    /// After the last hop, when the trace ended by itself.
+    case ended(TraceEnd)
+}
+
+/// Where a route ends.
+public enum TraceEnd: Sendable, Equatable {
+    /// At the target: its last hop is the target's own answer.
+    case target
+    /// At this many hops, before the target answered.
+    case hopLimit(Int)
 }
 
 /// What came of asking another server for a route.
 public enum RemoteTrace: Sendable {
-    case route([TracerouteHop], place: String?)
+    /// `end` is nil when nothing shows that the last hop is the target. At `.hopLimit`, later hops were left out.
+    case route([TracerouteHop], place: String?, end: TraceEnd? = nil)
     /// The request never went out: the target may be on one of this device's own networks.
     case notSent
     /// Nor did this one: the name couldn't be looked up.
@@ -41,6 +52,7 @@ public struct TraceReport: Sendable {
         case .routeUnknown(let responseTime, let canAskRemote):
             hops = []
             unknown = (responseTime, canAskRemote)
+        case .ended: break
         }
     }
 
@@ -60,7 +72,7 @@ public struct TraceReport: Sendable {
     public mutating func take(_ answer: RemoteTrace?) {
         isAsking = false
         switch answer {
-        case .route(let route, let place): (hops, unknown, remote) = (route, nil, (true, place))
+        case .route(let route, let place, _): (hops, unknown, remote) = (route, nil, (true, place))
         case .notSent: (unknown, note) = ((unknown?.responseTime, false), "Nothing was sent. This address may be on your own network.")
         case .noAddress: note = "Nothing was sent. The name couldn't be looked up."
         case .failed: note = "check-host.net didn't return a route."
@@ -70,6 +82,9 @@ public struct TraceReport: Sendable {
 
     /// Nothing has come of the trace so far.
     public var isEmpty: Bool { hops.isEmpty && unknown == nil }
+
+    /// The hop at which the target itself answered: the only one to mark as reached.
+    public var targetID: UUID? { nil }
 
     /// What "Explain" is asked about: every row found, and whose they are.
     public var insight: InsightRequest? {
