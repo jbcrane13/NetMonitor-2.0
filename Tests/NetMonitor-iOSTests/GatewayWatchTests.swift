@@ -8,9 +8,8 @@ struct GatewayWatchTests {
     enum Reading: Sendable {
         case reply, silent, none, guessSilent, guessReply, otherSilent, newPath
         var gateway: GatewayInfo? {
-            if self == .none { return nil }
             let latency: Double? = self == .reply || self == .guessReply ? 4 : nil
-            return GatewayInfo(
+            return self == .none ? nil : GatewayInfo(
                 ipAddress: self == .otherSilent ? "192.0.2.9" : "192.0.2.1", latency: latency,
                 isAssumed: self == .guessSilent || self == .guessReply
             )
@@ -33,11 +32,11 @@ struct GatewayWatchTests {
         #expect(watch.isSilent(at: changes) == isSilent)
     }
 
-    private func dashboard(_ gateway: any GatewayServiceProtocol, log: ToolActivityLog = ToolActivityLog()) -> DashboardViewModel {
+    private func dashboard(_ gateway: any GatewayServiceProtocol) -> DashboardViewModel {
         DashboardViewModel(
             networkMonitor: MockNetworkMonitorService(), wifiService: MockWiFiInfoService(), gatewayService: gateway,
             publicIPService: MockPublicIPService(), deviceDiscoveryService: MockDeviceDiscoveryService(),
-            macConnectionService: MockMacConnectionService(), pingService: MockPingService(), activityLog: log,
+            macConnectionService: MockMacConnectionService(), pingService: MockPingService(), activityLog: ToolActivityLog(),
             networkChanges: JoinGeneration()
         )
     }
@@ -54,12 +53,9 @@ struct GatewayWatchTests {
 
     @Test func aGuessedReplyTimeIsADashAndStaysOutOfTheHistory() async {
         let guessed = GatewayService(pingService: UITestFakePingService(), gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { nil })
-        let log = ToolActivityLog()
-        let vm = dashboard(guessed, log: log)
+        let vm = dashboard(guessed)
         await vm.refresh()
-        #expect(vm.healthGatewayText == "Gateway —")
         #expect(vm.hidesGuessedFigure)
-        #expect(log.entries.first { $0.tool == "Gateway" }?.result == "— (guessed gateway)")
         #expect(guessed.latencyHistory.isEmpty)
     }
 }

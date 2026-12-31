@@ -320,7 +320,7 @@ struct DashboardViewModelTests {
         (nil, nil, nil, nil),
         (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), 4, true, "Gateway 4ms"),
         (GatewayInfo(ipAddress: "192.0.2.1"), nil, false, nil),
-        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), nil, nil, "Gateway 4ms (guessed)"),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), nil, nil, "Gateway —"),
         (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), nil, nil, nil)
     ] as [(GatewayInfo?, Double?, Bool?, String?)])
     func aGuessedGatewayIsMarkedOrLeftOut(gateway: GatewayInfo?, sidebar: Double?, reachable: Bool?, card: String?) {
@@ -487,7 +487,7 @@ struct DashboardViewModelEventLoggingTests {
     @Test(arguments: [
         (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), "4ms", true),
         (GatewayInfo(ipAddress: "192.0.2.1"), "timeout", false),
-        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), "4ms (guessed gateway)", true),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), "— (guessed gateway)", true),
         (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), "timeout (guessed gateway)", false)
     ])
     func gatewayEntrySaysWhenTheAddressIsGuessed(gateway: GatewayInfo, logged: String, success: Bool) async {
