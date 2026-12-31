@@ -212,8 +212,8 @@ final class MonitoringSession {
     }
 
     /// Points a target at a new address, such as the new address of the device a rule linked it
-    /// to (#450), and restarts its checks there.
-    func moveTarget(_ targetID: UUID, to host: String) {
+    /// to (#450), and restarts its checks there, or leaves the first one for the target's next turn.
+    func moveTarget(_ targetID: UUID, to host: String, checksNow: Bool = true) {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID })
         guard let target = try? modelContext.fetch(descriptor).first, target.host != host else { return }
         target.host = host
@@ -223,7 +223,7 @@ final class MonitoringSession {
         } catch {
             Logger.monitoring.error("Failed to move a target: \(error, privacy: .public)")
         }
-        if monitoringTasks[targetID] != nil {
+        if checksNow, monitoringTasks[targetID] != nil {
             startMonitoringTarget(target)
         }
     }
@@ -345,7 +345,8 @@ final class MonitoringSession {
         if let router = movedRouter?(target) {
             if latestResults[target.id]?.isReachable == false { leftDown[target.id, default: []].insert(target.host) }
             recentLatencies[target.id] = nil
-            moveTarget(target.id, to: router)
+            // Back at one it left while down: checked at once, it could answer before the app has loaded the devices the rules name.
+            moveTarget(target.id, to: router, checksNow: leftDown[target.id]?.contains(router) != true)
             return
         }
         let previous = latestResults[target.id]

@@ -85,12 +85,13 @@ enum DefaultTargetsProvider {
         target.name == "Gateway" && target.targetProtocol == .icmp && target.port == nil && target.checkInterval == 30 && target.timeout == 3
     }
 
-    /// The router of a wired, Wi-Fi or hotspot network this Mac is on; nil for a VPN's, or with none.
+    /// The router of a wired, Wi-Fi or hotspot network this Mac is on. Its own route must name it: a VPN's address can be in that network.
     static func currentRouter(
-        routed: String? = NetworkUtilities.detectRoutedGateway(), networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
+        routed: String? = NetworkUtilities.detectRoutedGateway(), routerOf: (String) -> String? = NetworkUtilities.detectRouter(ofInterface:),
+        networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
     ) -> String? {
         let own = networks.filter { NetworkUtilities.hasLocalNetwork([($0.interfaceName, $0.ipAddress)]) }
-        return routed.flatMap { router in own.contains { $0.network.contains(ipAddress: router) } ? router : nil }
+        return routed.flatMap { ip in own.contains { $0.network.contains(ipAddress: ip) && routerOf($0.interfaceName) == ip } ? ip : nil }
     }
 
     /// Detect the default gateway IP address using netstat

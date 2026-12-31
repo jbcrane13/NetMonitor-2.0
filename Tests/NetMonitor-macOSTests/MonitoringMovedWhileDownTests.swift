@@ -194,7 +194,8 @@ struct GatewayTargetTests {
             try await rig.step(up: up)
             #expect(rig.posted().isEmpty)
             #expect(rig.target.host == away)
-            #expect(await rig.checkedHost == away, "checked there at once")
+            #expect(await rig.checkedHost == away)
+            #expect(!rig.restarted, "checked there at once")
             #expect(rig.graph.isEmpty)
         }
     }
@@ -225,8 +226,9 @@ struct GatewayTargetTests {
             #expect(rig.posted().isEmpty, "nothing was down there")
 
             rig.router = Rig.home
-            try rig.scanFindsTheDevice(at: Rig.home)
             try await rig.step(up: true)
+            #expect(rig.restarted, "checked at its next turn: the home devices load first")
+            try rig.scanFindsTheDevice(at: Rig.home)
             try await rig.step(up: true)
             #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
             try await rig.step(up: false)
@@ -236,6 +238,12 @@ struct GatewayTargetTests {
             try await rig.step(up: false)
             try await rig.step(up: false)
             #expect(rig.posted() == ["Any down", "Target Down"], "the other router ran when the Mac left it")
+
+            rig.router = Rig.home
+            try rig.scanFindsTheDevice(at: Rig.home)
+            try await rig.step(up: true)
+            try await rig.step(up: false)
+            #expect(rig.posted().isEmpty, "the home router is still down: the same outage")
         }
     }
 
@@ -286,10 +294,16 @@ struct GatewayTargetTests {
             ), connectionType: .ethernet)
         }
         let networks = [network("en0", "192.0.2.10"), network("en7", "198.51.100.10"), network("utun4", "203.0.113.10")]
-        #expect(DefaultTargetsProvider.currentRouter(routed: "192.0.2.1", networks: networks) == "192.0.2.1")
-        #expect(DefaultTargetsProvider.currentRouter(routed: away, networks: networks) == away, "Ethernet beside Wi-Fi")
-        #expect(DefaultTargetsProvider.currentRouter(routed: "203.0.113.1", networks: networks) == nil, "a VPN's")
-        #expect(DefaultTargetsProvider.currentRouter(routed: nil, networks: networks) == nil)
+        func router(_ routed: String?, _ routes: [String: String]) -> String? {
+            DefaultTargetsProvider.currentRouter(routed: routed, routerOf: { routes[$0] }, networks: networks)
+        }
+        let routes = ["en0": "192.0.2.1", "en7": away, "utun4": "203.0.113.1"]
+        #expect(router("192.0.2.1", routes) == "192.0.2.1")
+        #expect(router(away, routes) == away, "Ethernet beside Wi-Fi")
+        #expect(router("203.0.113.1", routes) == nil, "a VPN's")
+        #expect(router("192.0.2.254", ["utun4": "192.0.2.254"]) == nil, "a VPN's with an address of the Wi-Fi network")
+        #expect(router("192.0.2.254", ["en7": "192.0.2.254"]) == nil, "outside that interface's own network")
+        #expect(router(nil, routes) == nil)
     }
 }
 
@@ -438,25 +452,30 @@ private final class Rig {
         try await waitForCheck()
     }
 
-    /// Answers the held check; returns once the next one is held. A "Gateway" that was checked sleeps for 30 s, so
-    /// monitoring restarts; one that moved is checked again by itself.
+    /// Answers the held check; returns once the next one is held. A "Gateway" that was checked, or that moved without
+    /// a check, sleeps for 30 s, so monitoring restarts; any other that moved is checked again by itself.
     func step(up: Bool, restarts: Bool = true) async throws {
         try await waitForCheck()
-        let last = session.latestResults[target.id]
+        let last = session.latestResults[target.id], host = target.host
         await checks.answer(up: up)
         let deadline = ContinuousClock.now + .seconds(20)
-        while await !checks.isHolding, session.latestResults[target.id] == nil || session.latestResults[target.id] === last {
+        var turns = 0 // since it moved: a check that starts at once is held long before the last
+        while await !checks.isHolding, turns < 30, session.latestResults[target.id] == nil || session.latestResults[target.id] === last {
             try #require(ContinuousClock.now < deadline, "the answer changed nothing")
             try await Task.sleep(for: .milliseconds(10))
+            turns += target.host == host ? 0 : 1
         }
         guard restarts else { return }
-        if await !checks.isHolding {
+        restarted = await !checks.isHolding
+        if restarted {
             session.stopMonitoring()
             session.startMonitoring()
         }
         try await waitForCheck()
     }
 
+    /// Whether the last step had to restart monitoring to get the next check.
+    private(set) var restarted = false
     var graph: [Double] { session.recentLatencies[target.id] ?? [] }
     var checkedHost: String? { get async { await checks.host } }
 
