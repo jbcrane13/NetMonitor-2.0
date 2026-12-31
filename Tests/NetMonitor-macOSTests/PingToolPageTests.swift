@@ -17,11 +17,12 @@ struct PingToolPageTests {
             _ = hosted.element("ping_button_run")?.perform(NSSelectorFromString("accessibilityPerformPress"))
             try await HostedWindow.waitUntil("the run starts") { !ping.requests.isEmpty }
             #expect(ping.requests == ["192.0.2.7, 20 times"])
+            // One by one, as the app sends them, a second apart: the page scrolls once per frame, so a burst can end short of the last line (#1199).
             for number in 1 ... 20 {
                 ping.send(PingResult(sequence: number, host: "192.0.2.7", ttl: 64, time: answers ? 5 : 0, isTimeout: !answers))
-            }
-            if isPaused {
-                try await HostedWindow.waitUntil("the page has scrolled to the last result") { hosted.isInView("ping_row_20") }
+                if number < 20 || isPaused {
+                    try await HostedWindow.waitUntil("the page has scrolled to result \(number)") { hosted.isInView("ping_row_\(number)") }
+                }
             }
             ping.finish()
             try await HostedWindow.waitUntil("the run ends") { hosted.element("ping_button_clear") != nil }
