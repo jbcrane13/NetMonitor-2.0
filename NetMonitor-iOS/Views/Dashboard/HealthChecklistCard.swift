@@ -23,7 +23,10 @@ struct HealthChecklistCard: View {
                     }
                 }
 
-                ToolInsightCard(screen: "healthScore", request: healthViewModel.insightRequest, isEmbedded: true)
+                ToolInsightCard(
+                    screen: "healthScore", request: healthViewModel.insightRequest,
+                    score: healthViewModel.currentScore?.score, isEmbedded: true
+                )
 
                 Divider().background(Theme.Colors.divider)
 

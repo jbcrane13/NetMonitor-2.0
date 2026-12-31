@@ -9,51 +9,72 @@ struct ToolInsightCard: View {
     let screen: String
     /// The result to explain; nil hides the card.
     let request: InsightRequest?
+    /// The score behind `request`. With one, an open explanation stays through a recalculation (#749).
+    let score: Int?
     /// True inside another card, which already supplies the glass background.
     let isEmbedded: Bool
     /// This device's model, else a connected Mac once the user agreed (#457).
     let routed: RoutedInsightService
     @State private var state: ToolInsightState
     @State private var isAskingForMac = false
+    @State private var kept: KeptInsight?
 
     init(
         screen: String,
         request: InsightRequest?,
+        score: Int? = nil,
         isEmbedded: Bool = false,
         routed: RoutedInsightService = PhoneInsight.routed
     ) {
         self.screen = screen
         self.request = request
+        self.score = score
         self.isEmbedded = isEmbedded
         self.routed = routed
         _state = State(initialValue: ToolInsightState(service: routed))
     }
 
     var body: some View {
+        // An explanation that failed to start leaves nothing to keep.
+        let open = kept.flatMap { state.phase(for: $0.request) == .idle ? nil : $0 }
         // A request that ended stays on screen even if the model went away meanwhile, such as
         // a Mac that disconnected mid-request (#457), so the reader sees it failed.
-        if let request, routed.availability != .unavailable || state.phase(for: request) != .idle {
+        if let shown = KeptInsight.shown(open, current: request),
+           routed.availability != .unavailable || state.phase(for: shown) != .idle {
             Group {
                 if isEmbedded {
-                    stack(for: request)
+                    stack(for: shown, isOutdated: KeptInsight.isOutdated(open, score: score))
                 } else {
-                    stack(for: request).glassCard()
+                    stack(for: shown, isOutdated: false).glassCard()
                 }
             }
             // Without `.contain` the card's identifier replaces its button's and texts' (#457).
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("\(screen)_insight_card")
-            .onDisappear { state.reset() }
-            .onChange(of: request) { _, shown in state.resultChanged(to: shown) }
+            .onDisappear {
+                state.reset()
+                kept = nil
+            }
+            .onChange(of: request) { _, current in
+                if score == nil { state.resultChanged(to: current) }
+            }
             .modifier(MacInsightConsentAlert(isPresented: $isAskingForMac, consent: routed.consent) {
-                state.explain(request)
+                explain(shown)
             })
         }
     }
 
-    private func stack(for request: InsightRequest) -> some View {
+    private func explain(_ request: InsightRequest) {
+        kept = score.map { KeptInsight(request: request, score: $0) }
+        state.explain(request)
+    }
+
+    private func stack(for shown: InsightRequest, isOutdated: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            content(for: request)
+            content(for: shown)
+            if isOutdated, state.phase(for: shown) != .failed {
+                earlierScore
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -67,7 +88,7 @@ struct ToolInsightCard: View {
                 if routed.availability == .needsConsent {
                     isAskingForMac = true
                 } else {
-                    state.explain(request)
+                    explain(request)
                 }
             } label: {
                 Label("Explain this result", systemImage: "sparkles")
@@ -94,9 +115,23 @@ struct ToolInsightCard: View {
             Text("This result couldn't be explained.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.Colors.textSecondary)
-            Button("Try Again") { state.explain(request) }
+            Button("Try Again") { explain(self.request ?? request) }
                 .font(.subheadline)
                 .accessibilityIdentifier("\(screen)_insight_button_retry")
+        }
+    }
+
+    @ViewBuilder
+    private var earlierScore: some View {
+        Text("This describes the earlier score.")
+            .font(.subheadline)
+            .foregroundStyle(Theme.Colors.warning)
+            .accessibilityIdentifier("\(screen)_insight_label_outdated")
+        // Nil while the score is still being recalculated.
+        if let request {
+            Button("Explain the new score") { explain(request) }
+                .font(.subheadline)
+                .accessibilityIdentifier("\(screen)_insight_button_explainNew")
         }
     }
 
@@ -139,5 +174,22 @@ struct ToolInsightCard: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("\(screen)_insight_label_text")
+    }
+}
+
+/// The explanation a reader has open, kept while its result is recalculated (#749).
+struct KeptInsight {
+    let request: InsightRequest
+    let score: Int
+
+    /// What the card is about: the explained result while one is open, else the current one.
+    static func shown(_ kept: KeptInsight?, current: InsightRequest?) -> InsightRequest? {
+        kept?.request ?? current
+    }
+
+    /// The score has moved on from the one explained.
+    static func isOutdated(_ kept: KeptInsight?, score: Int?) -> Bool {
+        guard let kept, let score else { return false }
+        return score != kept.score
     }
 }
