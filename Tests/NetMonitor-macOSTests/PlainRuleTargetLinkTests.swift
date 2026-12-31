@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import SwiftData
+import SwiftUI
 import Testing
 @preconcurrency import UserNotifications
 @testable import NetMonitor_macOS
@@ -9,6 +10,127 @@ import Testing
 private final class ReviewPoster: NotificationRequestPosting {
     private(set) var requests: [UNNotificationRequest] = []
     func post(_ request: UNNotificationRequest) { requests.append(request) }
+}
+
+@Suite("Confirming a rule when its target cannot be saved (#1230)", .serialized)
+@MainActor
+struct PlainRuleSaveFailurePageTests {
+    enum Fault: String, CaseIterable {
+        case writes, readsAndWrites
+
+        var statements: (fail: String, recover: String) {
+            switch self {
+            case .writes: (
+                "CREATE TRIGGER failed_target_write BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END",
+                "DROP TRIGGER failed_target_write"
+            )
+            case .readsAndWrites: ("ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN_TARGETS", "ALTER TABLE ZHIDDEN_TARGETS RENAME TO ZNETWORKTARGET")
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)), arguments: Fault.allCases)
+    func failedConfirmKeepsTheDraftAndTheRetryChecksOneLinkedTarget(_ fault: Fault) async throws {
+        let suite = "nm-rule-confirm-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(suite).store")
+        let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+        try #require(!outcome.isDegraded)
+        let container = outcome.store, context = container.mainContext
+        HostedPageStores.keep(container)
+        let device = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "NAS", deviceType: .storage)
+        context.insert(device)
+        try context.save()
+        let model = PlainRuleMacViewModel(parser: FixedRuleIntentParser.uiTest, timing: RuleTiming(targetCheckInterval: 30))
+        let store = AlertRuleStore(defaults: defaults), stub = RuleTargetCheck()
+        let session = MonitoringSession(modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults)
+        let page = HostedWindow()
+        page.window.setContentSize(NSSize(width: 650, height: 460))
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            session.stopMonitoring()
+            page.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        page.show(Form {
+            PlainRuleSection(viewModel: model, networkID: nil, targets: [], isScanning: false, isMonitoring: false) {
+                model.confirm(store: store, context: context, session: session, startMonitoring: model.startsMonitoring && model.usesTarget)
+            }
+        }.modelContainer(container).environment(store))
+
+        let errorText = "That couldn't be saved. Try again."
+        func showsError() -> Bool { page.text("rules_draft_saveError") == errorText || page.texts.contains(errorText) }
+        func draft() async throws {
+            let previous = model.draft?.rule.id
+            model.text = "Tell me if the NAS is down for more than five minutes"
+            try await press("rules_button_parse", on: page)
+            try await HostedWindow.waitUntil("A fresh draft is shown") {
+                model.draft.map { $0.rule.id != previous && $0.offersTarget } == true
+            }
+        }
+        func confirmFails() async throws {
+            try await press("rules_button_confirm", on: page)
+            try await HostedWindow.waitUntil("The target save error is visible", showsError)
+            #expect(model.draft != nil && !session.isMonitoring)
+            #expect(AlertRuleStore(defaults: defaults).rules.isEmpty)
+        }
+
+        try await draft()
+        try sql(fault.statements.fail, at: url)
+        var faultActive = true
+        defer { if faultActive { try? sql(fault.statements.recover, at: url) } }
+        try await confirmFails()
+        let view = try #require(page.window.contentView?.superview)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try Attachment.record(Array(#require(bitmap.representation(using: .png, properties: [:]))), named: "1230-\(fault.rawValue).png")
+        if fault == .writes {
+            try await draft()
+            #expect(!showsError())
+            try await confirmFails()
+            try await press("rules_draft_cancel", on: page)
+            try await HostedWindow.waitUntil("Cancel clears the draft and error") { model.draft == nil && !showsError() }
+            try await draft()
+            try await confirmFails()
+        }
+
+        try sql(fault.statements.recover, at: url)
+        faultActive = false
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+        try await press("rules_button_confirm", on: page)
+        try await HostedWindow.waitUntil("The draft closed and a target was checked") { model.draft == nil && !session.latestResults.isEmpty }
+        let saved = try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>())
+        try #require(saved.count == 1)
+        #expect(AlertRuleStore(defaults: defaults).rules.count == 1)
+        #expect(store.device(forTarget: saved[0].id) == device.id)
+        #expect(session.latestResults[saved[0].id]?.isReachable == true)
+        await session.stopMonitoringAndWait()
+    }
+
+    private func press(_ id: String, on page: HostedWindow) async throws {
+        try await HostedWindow.waitUntil("The button \(id) is on screen") { page.element(id) != nil }
+        let button = try #require(page.element(id))
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        let action = try #require(button.method(for: selector))
+        typealias Press = @convention(c) (NSObject, Selector) -> Bool
+        _ = unsafeBitCast(action, to: Press.self)(button, selector)
+    }
+
+    private func sql(_ statement: String, at url: URL) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        process.arguments = [url.path, statement]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+}
+
+private actor RuleTargetCheck: NetMonitor_macOS.NetworkMonitorService {
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        MeasurementResult(targetID: request.id, timestamp: Date(), latency: 10, isReachable: true, errorMessage: nil)
+    }
 }
 
 /// The #574 review of described rules: one alert per outage, targets that come and go, links
