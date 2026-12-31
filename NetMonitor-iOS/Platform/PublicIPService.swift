@@ -10,9 +10,13 @@ final class PublicIPService: PublicIPServiceProtocol {
 
     private let session: URLSession
     private var lastFetch: Date?
+    private var fetchedUnder: UInt64?
+    private var askedUnder: UInt64?
     private let cacheDuration: TimeInterval = 300
+    private let changes: JoinGeneration
 
     init() {
+        changes = NetworkJoinClock.countingGeneration()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
@@ -23,14 +27,16 @@ final class PublicIPService: PublicIPServiceProtocol {
 
     /// Initialiser for testing — injects a custom URLSession (e.g. one configured with
     /// MockURLProtocol) so the request can be intercepted in tests.
-    init(session: URLSession) {
+    init(session: URLSession, changes: JoinGeneration = NetworkJoinClock.countingGeneration()) {
         self.session = session
+        self.changes = changes
     }
 
     func fetchPublicIP(forceRefresh: Bool = false) async {
         if !forceRefresh,
            let lastFetch = lastFetch,
            Date().timeIntervalSince(lastFetch) < cacheDuration,
+           changes.value == fetchedUnder,
            ispInfo != nil {
             return
         }
@@ -41,9 +47,15 @@ final class PublicIPService: PublicIPServiceProtocol {
         defer { isLoading = false }
 
         let lastFetchBefore = lastFetch
+        let count = changes.value
+        askedUnder = count
         do {
-            ispInfo = try await ISPInfo(publicIP: fetchAddress())
+            let info = try await ISPInfo(publicIP: fetchAddress())
+            // A later lookup has begun after a network change, so this reply is the old network's (#1158).
+            guard askedUnder == count else { return }
+            ispInfo = info
             lastFetch = Date()
+            fetchedUnder = count
         } catch {
             // Leaving the screen ends the lookup; that says nothing about the address. Nor does a failure
             // when an overlapping lookup has found one.
