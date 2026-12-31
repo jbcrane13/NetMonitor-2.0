@@ -209,7 +209,7 @@ struct MonitoringReadingsPerJoinTests {
             try await rig.answer(up: false)
             #expect(rig.posted() == ["Any down", "NAS down", "Target Down"])
 
-            try isJoin ? rig.networkChanges() : rig.anotherRouterIsNoticed()
+            if isJoin { rig.networkChanges() } else { try rig.anotherRouterIsNoticed() }
             #expect(rig.shown == nil)
             try await rig.answer(up: true)
             #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
