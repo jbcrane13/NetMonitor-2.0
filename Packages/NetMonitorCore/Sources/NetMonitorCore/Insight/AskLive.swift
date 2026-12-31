@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Observation
 
 /// The live measurements "Ask your network" may make (#579): a ping of one saved device and the
 /// current connection's status. The app measures and words every result; the model only picks the
@@ -186,6 +187,7 @@ public extension AskLiveTools {
 /// while `isCurrent` holds: no path update (counted on the monitor's queue, whatever its key), resume
 /// or join since, and the network the token names is still current (`networkIsCurrent`).
 @MainActor
+@Observable
 public final class NetworkJoinClock {
     /// Started once at app launch (both apps touch it at startup).
     public static let shared = NetworkJoinClock(changes: NetworkJoinClock.systemPathChanges(counting: sharedGeneration), generation: sharedGeneration)
@@ -206,12 +208,13 @@ public final class NetworkJoinClock {
     /// `App.init` (`NetworkProfileManager.observationNetworkIsCurrent`); the Mac passes its
     /// coordinator's manager to `isCurrent(_:networkIsCurrent:)` instead. Until set it fails closed:
     /// a token naming a network is not current, so nothing launched before it can write rows.
-    public var networkIsCurrent: @MainActor (UUID) -> Bool = { _ in false }
+    @ObservationIgnored public var networkIsCurrent: @MainActor (UUID) -> Bool = { _ in false }
+    /// Observed, so an open page drops the old network's readings at the join itself (#1194).
     public private(set) var joinedAt: Date
     /// When the last scan that ran wholly since the join was reconciled; nil until one has.
-    public private(set) var establishedAt: Date?
+    @ObservationIgnored public private(set) var establishedAt: Date?
     private let now: @Sendable () -> Date
-    private var task: Task<Void, Never>?
+    @ObservationIgnored private var task: Task<Void, Never>?
 
     /// - Parameters:
     ///   - changes: a key per path update; a new key is a new join.

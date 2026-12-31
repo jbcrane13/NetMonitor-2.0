@@ -345,6 +345,24 @@ struct MonitoringReadingsPerJoinTests {
             try await rig.answer(up: true)
             try await rig.answer(up: true)
             try await show("10ms", "Collecting data…", "next") // One reading, so no graph.
+
+            try await rig.answer(up: true)
+            await rig.stop()
+            try await show("0.0ms", "Stopped", "stopped")
+            try #require(menu.texts.contains("NAS") && rig.shown == 2)
+            let generation = rig.coordinator.joinClock.generation.value
+            rig.paths.yield("satisfied|wifi-en0")
+            try await show("0.0ms", "NAS", "same-path")
+            try #require(try await rig.openPageIsTold {
+                rig.paths.yield("unsatisfied")
+                try await HostedWindow.waitUntil("The clock received the disconnect") {
+                    rig.coordinator.joinClock.generation.value > generation
+                }
+            }, "An open page is told of the disconnect")
+            try await show("No gateway readings", "No gateway readings", "disconnected")
+            #expect(menu.texts.contains("No readings yet"))
+            #expect(rig.coordinator.joinClock.generation.value == generation + 1)
+
             rig.target.isEnabled = false
             rig.networkChanges()
             rig.appDetectsTheNetwork()
@@ -394,7 +412,8 @@ private final class Rig {
     private let alerts: MacAlertDispatcher
     private let poster = Poster()
     private let checks = HeldChecks()
-    private let join = NetworkJoinClock.forTests
+    private let join: NetworkJoinClock
+    let paths: AsyncStream<String>.Continuation
     private let folder: URL
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
     private let defaults: UserDefaults
@@ -404,6 +423,11 @@ private final class Rig {
     private var scans = 0
 
     init() throws {
+        let (pathKeys, paths) = AsyncStream<String>.makeStream()
+        self.paths = paths
+        join = NetworkJoinClock(changes: pathKeys)
+        join.networkIsCurrent = { _ in true }
+        paths.yield("satisfied|wifi-en0")
         defaults = try #require(UserDefaults(suiteName: suite))
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(
@@ -561,6 +585,7 @@ private final class Rig {
 
     func close() async {
         #expect(!coordinator.isScanning, "these tests never scan")
+        paths.finish()
         // Started before the held check is released, so it waits for the loop that holds it.
         let stopped = Task { await session.stopMonitoringAndWait() }
         await checks.releaseAll()

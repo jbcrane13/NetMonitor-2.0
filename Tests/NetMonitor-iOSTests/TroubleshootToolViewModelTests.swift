@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 import NetMonitorCore
+import Observation
+import Synchronization
 @testable import NetMonitor_iOS
 
 /// Tools ▸ Troubleshoot's wiring on iOS (#451).
@@ -114,6 +116,19 @@ struct TroubleshootToolViewModelTests {
         await viewModel.useModemReading(Self.redInternet)
         #expect(viewModel.state.isModemReadingCurrent)
         profile.id = UUID()
+        #expect(!viewModel.state.isModemReadingCurrent)
+    }
+
+    @Test func aResumeNotifiesTheModemLightsRow() async throws {
+        let time = Mutex(Date(timeIntervalSince1970: 1_000)), told = Mutex(false)
+        let join = NetworkJoinClock(changes: AsyncStream<String> { _ in }) { time.withLock { $0 } }
+        let viewModel = TroubleshootToolViewModel(env: env(), mode: nil, joinedAt: { join.joinedAt })
+        await viewModel.useModemReading(Self.redInternet)
+        try #require(viewModel.state.isModemReadingCurrent)
+        withObservationTracking { _ = viewModel.state.isModemReadingCurrent } onChange: { told.withLock { $0 = true } }
+        time.withLock { $0 = Date(timeIntervalSince1970: 2_000) }
+        join.noteResume()
+        #expect(told.withLock { $0 }, "The modem lights row is told when the phone resumes")
         #expect(!viewModel.state.isModemReadingCurrent)
     }
 }
