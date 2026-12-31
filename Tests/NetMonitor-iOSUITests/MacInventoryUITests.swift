@@ -102,7 +102,7 @@ final class MacInventoryUITests: PresenceUITestCase {
     }
 
     /// #1113: at the largest standard text size, where main cuts this line on every row, the Dashboard's
-    /// row shows the whole time. At the default size no row this fixture shows is cut on an iPhone 17.
+    /// card shows a whole time. At the default size no row this fixture shows is cut on an iPhone 17.
     func testTheDashboardRowShowsTheWholeSightingInLargeText() throws {
         app.terminate()
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
@@ -111,13 +111,14 @@ final class MacInventoryUITests: PresenceUITestCase {
         pairWithFakeMac()
         app.tabBars.buttons["Dashboard"].tap()
         app.tabBars.buttons["Dashboard"].tap()
-        let device = ui("dashboard_device_row_192.168.1.11")
-        revealWhole(device, named: "The Dashboard's row", in: app.scrollViews.firstMatch,
-                    marker: app.texts(carrying: "dashboard_card_healthScore"))
-        XCTAssertTrue(value(device).contains("Seen by this iPhone at"), "The Mac's inventory should be live: \(value(device))")
-        captureElement(device, named: "1113-dashboard-row")
-        let drawn = try textDrawn(in: device)
-        XCTAssertTrue(drawn.contains("192.168.1.11"), "The row should be readable: \(drawn)")
+        // The rows have no identifiers of their own inside the card's link, so the card's picture is read.
+        let card = ui("dashboard_link_devices")
+        scrollToElement(card)
+        requireExists(card, timeout: 10, message: "The dashboard's devices card should exist")
+        app.swipeUp(velocity: .slow)
+        captureElement(card, named: "1113-dashboard-card")
+        let drawn = try textDrawn(in: card)
+        XCTAssertTrue(drawn.contains("192.168.1.11"), "The rows should be readable: \(drawn)")
         XCTAssertNotNil(drawn.range(of: #"Seen by this iPhone at \d{1,2}:\d{2}\s?[AP]M"#, options: .regularExpression), "Cut: \(drawn)")
     }
 
