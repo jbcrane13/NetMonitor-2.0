@@ -10,6 +10,7 @@ final class PublicIPService: PublicIPServiceProtocol {
 
     private let session: URLSession
     private var lastFetch: Date?
+    private var fetchedUnder: UInt64?
     private let cacheDuration: TimeInterval = 300
     private let changes: JoinGeneration
 
@@ -34,6 +35,7 @@ final class PublicIPService: PublicIPServiceProtocol {
         if !forceRefresh,
            let lastFetch = lastFetch,
            Date().timeIntervalSince(lastFetch) < cacheDuration,
+           changes.value == fetchedUnder,
            ispInfo != nil {
             return
         }
@@ -44,13 +46,18 @@ final class PublicIPService: PublicIPServiceProtocol {
         defer { isLoading = false }
 
         let lastFetchBefore = lastFetch
+        // A reply or error from before a network change says nothing about this network (#1158).
+        let count = changes.value
         do {
-            ispInfo = try await ISPInfo(publicIP: fetchAddress())
+            let info = try await ISPInfo(publicIP: fetchAddress())
+            guard changes.value == count else { return }
+            ispInfo = info
             lastFetch = Date()
+            fetchedUnder = count
         } catch {
             // Leaving the screen ends the lookup; that says nothing about the address. Nor does a failure
             // when an overlapping lookup has found one.
-            guard !Task.isCancelled, lastFetch == lastFetchBefore else { return }
+            guard !Task.isCancelled, lastFetch == lastFetchBefore, changes.value == count else { return }
             ispInfo = nil
             lastError = error.localizedDescription
         }
