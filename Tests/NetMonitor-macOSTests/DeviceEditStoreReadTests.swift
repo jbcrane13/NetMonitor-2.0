@@ -11,6 +11,36 @@ import Testing
 @Suite("Device edits while the store can't be read (#1013)", .serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct DeviceEditStoreReadTests {
+    @Test func failedAddOnTheRealDevicePageCanBeRetried() async throws {
+        let store = try FileStore(hostsAPage: true)
+        defer { store.close() }
+        let device = LocalDevice(ipAddress: "198.51.100.24", macAddress: "02:00:00:00:00:24")
+        try store.add(device)
+        let page = HostedWindow()
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            page.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        page.show(DeviceDetailView(device: device).modelContainer(store.container))
+        try await HostedWindow.waitUntil("Add to Targets is shown") { page.element("deviceDetail_button_addToTargets") != nil }
+
+        try store.failTargetWrites()
+        Self.press("deviceDetail_button_addToTargets", on: page)
+        try await HostedWindow.waitUntil("the page reports the failed Add") {
+            page.dialogTexts.contains { $0.contains("Failed to add target") }
+        }
+        try store.restoreTargetWrites()
+        #expect(page.pressInDialog("OK"))
+        try await HostedWindow.waitUntil("the alert closes") { page.window.attachedSheet == nil }
+
+        Self.press("deviceDetail_button_addToTargets", on: page)
+        try await HostedWindow.waitUntil("the second Add answers") { page.window.attachedSheet != nil }
+        try page.picture("1184-target-add-second")
+        #expect(page.dialogTexts.contains { $0.contains("Successfully added") }, "second Add: \(page.dialogTexts)")
+        #expect(try store.savedTargets().map(\.host) == [device.ipAddress])
+    }
+
     @Test func doneOnTheMacPageSaysTheChangeWasNotSaved() async throws {
         let store = try FileStore(hostsAPage: true)
         defer { store.close() }
@@ -514,12 +544,15 @@ private final class FileStore {
     let container: ModelContainer
     var context: ModelContext { container.mainContext }
     private var files: UnreadableStore
+    private let url: URL
+    private var hasTargetWriteFault = false
 
     /// A hosted page can outlive its test, so only its container is kept.
     init(hostsAPage: Bool = false) throws {
         removeOldStores
         try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
         let url = storeFolder.appending(path: "DeviceEdit-\(getpid())-\(UUID().uuidString).store")
+        self.url = url
         let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
         if hostsAPage {
@@ -545,8 +578,30 @@ private final class FileStore {
         try files.restore()
     }
 
+    func failTargetWrites() throws {
+        try sql("CREATE TRIGGER failed_target_write BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END")
+        hasTargetWriteFault = true
+    }
+
+    func restoreTargetWrites() throws {
+        try sql("DROP TRIGGER failed_target_write")
+        hasTargetWriteFault = false
+    }
+
+    func savedTargets() throws -> [NetworkTarget] { try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>()) }
+
+    private func sql(_ command: String) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        process.arguments = [url.path, command]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+
     /// Puts the bytes back for whatever still has the store open.
     func close() {
+        if hasTargetWriteFault { try? restoreTargetWrites() }
         try? files.restore()
     }
 
