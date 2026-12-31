@@ -345,8 +345,8 @@ final class MonitoringSession {
         if let router = movedRouter?(target) {
             if latestResults[target.id]?.isReachable == false { leftDown[target.id, default: []].insert(target.host) }
             recentLatencies[target.id] = nil
-            // Back at one it left while down: checked at once, it could answer before the app has loaded the devices the rules name.
-            moveTarget(target.id, to: router, checksNow: leftDown[target.id]?.contains(router) != true)
+            // Checked at its next turn: until this network's devices are loaded, a rule can take the router for one of the last network's.
+            moveTarget(target.id, to: router, checksNow: false)
             return
         }
         let previous = latestResults[target.id]
