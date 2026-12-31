@@ -22,16 +22,22 @@ final class TracerouteAskUITests: IOSUITestCase {
         XCTAssertFalse(ask.exists, "A local address has no button")
         captureScreenshot(named: "Traceroute_NoRoute_Local")
 
-        trace("noroute.invalid")
+        let host = "noroute-203-0-113-9.us-west.compute.example.invalid"
+        trace(host)
         XCTAssertTrue(ask.isHittable, "The button should be on screen")
+        let offer = app.staticTexts["tracerouteTool_text_offer"]
+        XCTAssertLessThan(offer.frame.maxY, ask.frame.minY, "What is sent, and to whom, comes before the button")
+        XCTAssertEqual(ask.label, "Trace from another server. \(offer.label)")
         captureScreenshot(named: "Traceroute_NoRoute_Offer")
         // The offer and the request are about the traced host, whatever is typed next.
+        app.buttons["tracerouteTool_input_host_button_clear"].tap()
         clearAndTypeText("other.invalid", into: app.textFields["tracerouteTool_input_host"])
-        XCTAssertTrue(app.staticTexts["tracerouteTool_text_offer"].label.hasSuffix(": noroute.invalid"))
+        XCTAssertTrue(offer.label.hasSuffix(": \(host)"))
         ask.tap()
 
         let origin = app.staticTexts["Traced by check-host.net from Vienna, Austria, not from this device."]
         requireExists(origin, timeout: 10, message: "The page should say who traced")
+        XCTAssertTrue(app.staticTexts["Route to \(host)"].exists, "The page should say whose route it is")
         // The stand-in counts its requests in the last row's time.
         for (row, text) in [("1", #"198\.51\.100\.7"#), ("2", #"203\.0\.113\.9"#), ("2", #"1\.0 ms"#)] {
             let label = app.text(carrying: "tracerouteTool_row_\(row)", matching: text)

@@ -22,7 +22,7 @@ fail() { echo "FAIL: $1"; exit 1; }
 expect() { echo "$1"; [[ $1 == $2* ]] || fail "$3 (got: $1)"; }
 picture() { "$AX" capture-union "$SHOTS/$1" "${@:2}" || fail "no picture $1"; mv "$SHOTS/$1" "$OUT/$1"; }
 
-for HOST in noroute-local.invalid noroute.invalid; do
+for HOST in noroute-local.invalid noroute-203-0-113-9.us-west.compute.example.invalid; do
   UITEST_NOROUTE=1 "$APP/Contents/MacOS/NetMonitor-macOS" --uitesting --in-memory-store --reset-history-files --seed-heatmap-survey \
     --uitest-insight=unavailable -netmonitor.lastUsedTarget $HOST > "$OUT/app-811.log" 2>&1 &
   PID=$!
@@ -36,7 +36,7 @@ for HOST in noroute-local.invalid noroute.invalid; do
   expect "$("$AX" wait traceroute_textfield_host 10)" found "Traceroute never opened"
   expect "$("$AX" pressonly traceroute_button_run)" pressed "couldn't start the trace"
   expect "$("$AX" text "$HOST is reachable. It answered in 12 ms." 10)" "found text" "the page doesn't say the route is unknown"
-  [[ $HOST == noroute.invalid ]] && break
+  [[ $HOST != noroute-local* ]] && break
   expect "$("$AX" gone traceroute_button_askRemote 1)" gone "a local host has the button"
   picture 811-local.png traceroute_textfield_host traceroute_text_unknown traceroute_button_clear
   kill $PID && wait $PID 2>/dev/null || true
@@ -45,6 +45,7 @@ expect "$("$AX" text "check-host.net will receive the name or address you typed:
 picture 811-offer.png traceroute_textfield_host traceroute_text_unknown traceroute_button_askRemote traceroute_text_offer traceroute_button_clear
 expect "$("$AX" pressonly traceroute_button_askRemote)" pressed "couldn't ask"
 expect "$("$AX" text "Traced by check-host.net from Vienna, Austria, not from this device." 10)" "found text" "nothing says who traced"
+expect "$("$AX" text "Route to $HOST" 3)" "found text" "nothing says whose route it is"
 # The stand-in counts its requests in the last row's time.
 expect "$("$AX" textin traceroute_section_hops "1.00 ms" 3)" "found text" "it wasn't asked exactly once"
 expect "$("$AX" text "2 hops from Vienna, Austria" 3)" "found text" "the footer doesn't say whose hops they are"

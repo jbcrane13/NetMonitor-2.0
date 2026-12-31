@@ -88,7 +88,7 @@ struct DNSLookupReplyStatusTests {
 }
 
 extension HostedWindow {
-    fileprivate var textField: NSTextField? {
+    var textField: NSTextField? {
         func find(_ view: NSView) -> NSTextField? {
             if let field = view as? NSTextField, field.isEditable {
                 return field

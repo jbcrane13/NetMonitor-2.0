@@ -22,6 +22,7 @@ extension CheckHostTracerouteTests {
         switch answer {
         case .route: "route"
         case .notSent: "not sent"
+        case .noAddress: "no address"
         case .failed: "failed"
         }
     }
@@ -45,6 +46,25 @@ extension CheckHostTracerouteTests {
         #expect(report.texts.contains { $0.contains("reachable") } == (path != "silence"))
         #expect(report.offer?.hasSuffix(": files.example") == true)
         #expect(report.summary == "Route unknown")
+    }
+
+    @Test("a router that answers only the first probe is hop 1, and there is no button", arguments: [1, 4])
+    func theFirstReplyCounts(answers: Int) async {
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let probes = Mutex(0)
+        let report = await Self.report(Self.asking(stub, probe: { _, _, _ in
+            let count = probes.withLock { count in count += 1
+            return count
+            }
+            guard count <= answers else { return ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0) }
+            return ICMPResponse(kind: .timeExceeded(routerIP: "192.0.2.1", originalSequence: 1), sourceIP: "192.0.2.1", rtt: Double(count))
+        }), "files.example")
+
+        #expect(report.rows.map(\.ipAddress) == ["192.0.2.1"])
+        // When it answers again, the row holds those times, as on any other hop.
+        #expect(report.rows.first?.times == (answers == 1 ? [1] : [2, 3, 4]))
+        #expect(report.texts == ["No reply after hop 1"])
+        #expect(report.offer == nil)
     }
 
     @Test("one request names the host, and the place comes with the route")
@@ -121,7 +141,7 @@ extension CheckHostTracerouteTests {
         await report.take(service.traceRemotely(host: "files.example", maxHops: 3))
         #expect(stub.requests.isEmpty)
         #expect(report.offer != nil)
-        #expect(report.texts.last == "check-host.net didn't return a route.")
+        #expect(report.texts.last == "Nothing was sent. The name couldn't be looked up.")
     }
 
     @Test("silent rows at the end are one line once the trace has ended, and stay when it was stopped")

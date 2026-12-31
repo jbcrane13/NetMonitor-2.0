@@ -129,6 +129,10 @@ struct TracerouteToolView: View {
                 }
 
                 if let origin = viewModel.report.origin {
+                    // Not `viewModel.host`: the field may have been edited since.
+                    Text("Route to \(viewModel.report.host)")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Colors.textPrimary)
                     Text(origin)
                         .font(.subheadline)
                         .foregroundStyle(Theme.Colors.textSecondary)
@@ -165,11 +169,12 @@ struct TracerouteToolView: View {
                     .accessibilityIdentifier("tracerouteTool_text_unknown")
 
                 if let offer = viewModel.report.offer {
-                    GlassButton(title: "Trace from another server", isFullWidth: true) { viewModel.askRemote() }
-                        .accessibilityIdentifier("tracerouteTool_button_askRemote")
                     Text(offer)
                         .foregroundStyle(Theme.Colors.textSecondary)
                         .accessibilityIdentifier("tracerouteTool_text_offer")
+                    GlassButton(title: "Trace from another server", isFullWidth: true) { viewModel.askRemote() }
+                        .accessibilityLabel("Trace from another server. \(offer)")
+                        .accessibilityIdentifier("tracerouteTool_button_askRemote")
                 }
             }
             .font(.subheadline)

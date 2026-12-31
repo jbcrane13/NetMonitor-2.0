@@ -177,7 +177,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
             } else {
                 // TTL=1 expired at a router, or nothing answered (some routers don't):
                 // trace by ICMP. What it finds is shown, and the trace ends there.
-                let isAnswered = await performICMPTrace(request, send: send, continuation: continuation)
+                // A router that answered this probe is hop 1, also when it answers none of the next ones (#811).
+                var router: (String?, [Double]) = (nil, [])
+                if case .timeExceeded(let routerIP, _) = peekResponse.kind { router = (routerIP, [peekResponse.rtt]) }
+                let isAnswered = await performICMPTrace(request, router: router, send: send, continuation: continuation)
                 if isActive, !isAnswered { continuation.yield(unknown(request, responseTime: nil)) }
             }
             return
@@ -247,7 +250,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
     /// Asks one check-host.net node for its route to `host` (see ``CheckHostTraceroute``). Nothing is carried over from an earlier
     /// trace: the name is looked up again, and every check runs afresh and once more where the request is sent.
     public func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
-        guard let target = await target(host) else { return .failed }
+        guard let target = await target(host) else { return .noAddress }
         guard target.mayBeSent else { return .notSent }
         // Only a request that never went out may be called "not sent": the network can also change while its answer is awaited.
         let wasSent = OSAllocatedUnfairLock(initialState: false)
@@ -279,9 +282,11 @@ public actor TracerouteService: TracerouteServiceProtocol {
     ///     yield TracerouteHop
     ///     if destination reached: break
     /// ```
+    /// - Parameter router: who answered the probe at TTL 1 sent before these, and in what time.
     /// - Returns: whether anyone answered.
     private func performICMPTrace(
         _ request: TraceRequest,
+        router: (String?, [Double]),
         send: Probe,
         continuation: AsyncStream<TraceEvent>.Continuation
     ) async -> Bool {
@@ -329,6 +334,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
             }
 
             guard isActive else { return anyoneAnswered }
+            (hopIP, probeTimes) = ttl == 1 && probeTimes.isEmpty ? router : (hopIP, probeTimes)
             let allTimeout = probeTimes.isEmpty
             anyoneAnswered = anyoneAnswered || !allTimeout
 

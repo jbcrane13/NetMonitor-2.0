@@ -82,6 +82,8 @@ struct TracerouteToolView: View {
                             .padding(.top, 40)
                     } else {
                         if let origin = report.origin {
+                            // Not `host`: the field may have been edited since.
+                            Text("Route to \(report.host)").font(.headline)
                             Text(origin).accessibilityIdentifier("traceroute_text_origin")
                         }
                         // A real container, so the list id doesn't replace each row's id (#640).
@@ -106,7 +108,8 @@ struct TracerouteToolView: View {
             }
             .background(MacTheme.Colors.subtleBackground)
             .onChange(of: report.rows.count) { _, _ in
-                if let lastHop = report.rows.last {
+                // Another server's rows come all at once: who traced them stays in view above.
+                if report.origin == nil, let lastHop = report.rows.last {
                     proxy.scrollTo(lastHop.id, anchor: .bottom)
                 }
             }
@@ -120,12 +123,13 @@ struct TracerouteToolView: View {
             Text(report.texts.joined(separator: "\n")).accessibilityIdentifier("traceroute_text_unknown")
         }
         if let offer = report.offer {
-            Button("Trace from another server") { askRemote() }
-                .padding(.top, 8)
-                .accessibilityIdentifier("traceroute_button_askRemote")
             Text(offer)
                 .foregroundStyle(MacTheme.Colors.labelSecondary)
+                .padding(.top, 8)
                 .accessibilityIdentifier("traceroute_text_offer")
+            Button("Trace from another server") { askRemote() }
+                .accessibilityLabel("Trace from another server. \(offer)")
+                .accessibilityIdentifier("traceroute_button_askRemote")
         }
     }
 

@@ -12,6 +12,8 @@ public enum RemoteTrace: Sendable {
     case route([TracerouteHop], place: String?)
     /// The request never went out: the target may be on one of this device's own networks.
     case notSent
+    /// Nor did this one: the name couldn't be looked up.
+    case noAddress
     case failed
 }
 
@@ -60,6 +62,7 @@ public struct TraceReport: Sendable {
         switch answer {
         case .route(let route, let place): (hops, unknown, remote) = (route, nil, (true, place))
         case .notSent: (unknown, note) = ((unknown?.responseTime, false), "Nothing was sent. This address may be on your own network.")
+        case .noAddress: note = "Nothing was sent. The name couldn't be looked up."
         case .failed: note = "check-host.net didn't return a route."
         case nil: break
         }
@@ -97,7 +100,7 @@ public struct TraceReport: Sendable {
         return ["This device couldn't trace the route.", reachable, note].compactMap { $0 }
     }
 
-    /// Beside the button "Trace from another server"; nil when there is no button.
+    /// Above the button "Trace from another server"; nil when there is no button.
     public var offer: String? {
         unknown?.canAskRemote == true && !isAsking ? "check-host.net will receive the name or address you typed: \(host)" : nil
     }

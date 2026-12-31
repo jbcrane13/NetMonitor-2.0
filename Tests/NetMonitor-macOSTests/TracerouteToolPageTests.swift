@@ -59,26 +59,45 @@ struct TracerouteToolPageTests {
         trace.finish()
         try await HostedWindow.waitUntil("the offer") { hosted.element("traceroute_button_askRemote") != nil }
         #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\nroute.example is reachable. It answered in 4 ms.")
-        #expect(hosted.text("traceroute_text_offer")?.hasSuffix(": route.example") == true)
+        let offer = "check-host.net will receive the name or address you typed: route.example"
+        #expect(hosted.text("traceroute_text_offer") == offer)
+        #expect(hosted.text("traceroute_button_askRemote") == "Trace from another server. \(offer)")
+        // On screen, y grows upwards.
+        #expect(frame("traceroute_text_offer", in: hosted).minY > frame("traceroute_button_askRemote", in: hosted).maxY)
         #expect(hosted.texts.contains("Route unknown"))
         #expect(trace.asked.isEmpty)
         press("traceroute_button_askRemote", in: hosted)
         try await HostedWindow.waitUntil("the request") { !trace.asked.isEmpty }
     }
 
+    /// More rows than fit: who traced them stays on screen above.
     @Test func theAnswerIsShownAsAnotherServersRoute() async throws {
         try await withPage { hosted, trace in
             try await ask(hosted, trace)
-            trace.answerFromVienna()
+            trace.answerFromVienna(rows: 60)
             try await HostedWindow.waitUntil("who traced it") { hosted.element("traceroute_text_origin") != nil }
 
             #expect(trace.asked == ["route.example"])
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
-            #expect(Set(["203.0.113.9", "1 hop from Vienna, Austria"]).isSubset(of: hosted.texts))
+            #expect(hosted.window.frame.contains(frame("traceroute_text_origin", in: hosted)))
+            #expect(Set(["Route to route.example", "203.0.113.1", "60 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
             #expect(hosted.element("traceroute_text_unknown") == nil)
         }
     }
 
+    @Test func aTargetThatMayBeLocalByThenWasNotSent() async throws {
+        try await withPage { hosted, trace in
+            try await ask(hosted, trace)
+            trace.answer(.notSent)
+            try await HostedWindow.waitUntil("the request ends") { hosted.text("traceroute_text_unknown")?.hasPrefix("Asking") == false }
+
+            #expect(hosted.text("traceroute_text_unknown")?.hasSuffix("\nNothing was sent. This address may be on your own network.") == true)
+            #expect(hosted.element("traceroute_button_askRemote") == nil)
+            #expect(hosted.element("traceroute_text_offer") == nil)
+        }
+    }
+
+    /// "new trace" is Return in the host field, which stays open while another server is asked.
     @Test(arguments: ["stop", "new trace", "clear", "leave"])
     func aRequestTheUserEndedShowsNothing(ending: String) async throws {
         try await withPage { hosted, trace in
@@ -86,12 +105,11 @@ struct TracerouteToolPageTests {
             switch ending {
             case "clear": press("traceroute_button_clear", in: hosted)
             case "leave": hosted.show(Text("Another page"))
-            default: press("traceroute_button_run", in: hosted)
-            }
-            if ending == "new trace" {
-                try await HostedWindow.waitUntil("the offer is back") { hosted.element("traceroute_button_askRemote") != nil }
-                press("traceroute_button_run", in: hosted)
+            case "new trace":
+                hosted.window.makeFirstResponder(hosted.textField)
+                (hosted.window.firstResponder as? NSTextView)?.insertNewline(nil)
                 try await HostedWindow.waitUntil("the new trace") { trace.requests.count == 2 }
+            default: press("traceroute_button_run", in: hosted)
             }
             try await HostedWindow.waitUntil("nothing is asked") { hosted.text("traceroute_text_unknown")?.hasPrefix("Asking") != true }
             trace.answerFromVienna()
@@ -105,6 +123,10 @@ struct TracerouteToolPageTests {
 
     private func press(_ identifier: String, in hosted: HostedWindow) {
         _ = hosted.element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
+    }
+
+    private func frame(_ identifier: String, in hosted: HostedWindow) -> NSRect {
+        hosted.element(identifier)?.value(forKey: "accessibilityFrame") as? NSRect ?? .zero
     }
 
     /// The page with `route.example` filled in, as the last target used.
@@ -174,10 +196,12 @@ private final class FedTraceroute: TracerouteServiceProtocol {
         return answer
     }
 
-    func answerFromVienna() {
-        let route = [TracerouteHop(hopNumber: 1, ipAddress: "203.0.113.9", times: [31])]
-        state.withLock { $0.answer }?.resume(returning: .route(route, place: "Vienna, Austria"))
+    func answerFromVienna(rows: Int = 1) {
+        let route = (1 ... rows).map { TracerouteHop(hopNumber: $0, ipAddress: "203.0.113.\($0)", times: [31]) }
+        answer(.route(route, place: "Vienna, Austria"))
     }
+
+    func answer(_ answer: RemoteTrace) { state.withLock { $0.answer }?.resume(returning: answer) }
 
     func stop() async { finish() }
 
