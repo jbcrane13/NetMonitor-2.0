@@ -129,6 +129,8 @@ final class DeviceDiscoveryCoordinator {
     var queuedManual: NetworkProfile?
     /// The local network's scan asked for while identifying: it runs, under the identified ID, once settled.
     var localScanQueued = false
+    /// Identity holds that have ended, so that each has its own number (#1183).
+    @ObservationIgnored var endedHolds = 0
     /// The routed IPv4 gateway, for the identification probe's site anchor.
     let gatewayIP: @MainActor () -> String?
 

@@ -59,16 +59,16 @@ final class MonitoringSession {
     var joinToken: (@MainActor () -> JoinToken?)?
     /// When the Mac joined that network: a changed path or a wake. A path reported again isn't a join (#1183).
     var joinedAt: (@MainActor () -> Date?)?
-    /// Whether which saved network the Mac is on is in question (#628).
-    var networkIsHeld: (@MainActor () -> Bool)?
+    /// The number of the hold while it's in question which saved network the Mac is on (#628), else nil.
+    var identityHold: (@MainActor () -> Int?)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
     var onMonitoringStopped: (@MainActor () -> Void)?
 
-    /// Where a check started: the join and network, and whether that network was in question.
+    /// Where a check started: the join and network, and the hold if that network was in question.
     private struct Place: Equatable {
         let joinedAt: Date?
         let networkID: UUID?
-        let isHeld: Bool
+        let hold: Int?
     }
 
     private struct Readings {
@@ -282,15 +282,15 @@ final class MonitoringSession {
 
     // MARK: - Private
 
-    private var place: Place { Place(joinedAt: joinedAt?(), networkID: joinToken?()?.networkID, isHeld: networkIsHeld?() ?? false) }
+    private var place: Place { Place(joinedAt: joinedAt?(), networkID: joinToken?()?.networkID, hold: identityHold?()) }
 
-    /// The readings taken where the Mac is now. While its network is in question, only those taken since.
+    /// The readings taken where the Mac is now. While its network is in question, only those taken in this hold.
     /// A check that started before `joinedAt` was set, at launch, counts until the next one.
     private var shownReadings: [UUID: Readings] {
         let now = place
         return readings.filter { _, taken in
             taken.place.joinedAt == nil || (taken.place.joinedAt == now.joinedAt && taken.place.networkID == now.networkID
-                && (taken.place.isHeld || !now.isHeld))
+                && (now.hold == nil || taken.place.hold == now.hold))
         }
     }
 

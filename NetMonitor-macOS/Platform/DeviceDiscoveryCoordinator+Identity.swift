@@ -40,6 +40,7 @@ extension DeviceDiscoveryCoordinator {
     /// summaries for its questions.
     func wireIdentity() {
         identity?.onSettled = { [weak self] _ in
+            self?.endedHolds += 1
             Task { @MainActor in
                 guard let self else { return }
                 // A local scan already running (started as the probe ended) is the one for this settle.
