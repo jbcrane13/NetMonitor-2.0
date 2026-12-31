@@ -102,10 +102,10 @@ final class MacInventoryUITests: PresenceUITestCase {
     }
 
     /// #1113: at the largest standard text size, where main cuts this line on every row, the Dashboard's
-    /// card shows a whole time. At the default size no row this fixture shows is cut on an iPhone 17.
+    /// card shows every sighting line whole. At the default size no row this fixture shows is cut on an iPhone 17.
     func testTheDashboardRowShowsTheWholeSightingInLargeText() throws {
         app.terminate()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL", "-AppleLocale", "en_US"]
         try app.launchWithFixtureDevices()
         scan()
         pairWithFakeMac()
@@ -119,7 +119,9 @@ final class MacInventoryUITests: PresenceUITestCase {
         captureElement(card, named: "1113-dashboard-card")
         let drawn = try textDrawn(in: card)
         XCTAssertTrue(drawn.contains("192.168.1.11"), "The rows should be readable: \(drawn)")
-        XCTAssertNotNil(drawn.range(of: #"Seen by this iPhone at \d{1,2}:\d{2}\s?[AP]M"#, options: .regularExpression), "Cut: \(drawn)")
+        // With the whole lines taken out, any "Seen by" left is a cut row.
+        let rest = drawn.replacingOccurrences(of: #"Seen by this iPhone at \d{1,2}:\d{2}\s?[AP]M"#, with: "", options: .regularExpression)
+        XCTAssertTrue(rest != drawn && !rest.contains("Seen by"), "Cut: \(drawn)")
     }
 
     // MARK: - Helpers
