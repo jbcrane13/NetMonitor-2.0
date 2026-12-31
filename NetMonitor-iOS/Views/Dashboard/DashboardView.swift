@@ -675,7 +675,7 @@ struct AnchorMetricColumn: View {
                 .fill(dotColor)
                 .frame(width: 6, height: 6)
             if let ms = latency {
-                Text("\(Int(ms))")
+                Text(String(format: "%.0f", ms))
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
                     .foregroundStyle(Theme.Colors.textStrong)
                 Text("ms")
