@@ -73,6 +73,11 @@ struct NetMonitorApp: App {
         return false
     }
 
+    static func isCurrentNetwork(_ id: UUID, profileManager: NetworkProfileManager?) -> Bool {
+        profileManager?.detectLocalNetwork()
+        return profileManager?.connectedLocalProfile?.id == id
+    }
+
     private static let persistenceOutcome: PersistenceBootstrapOutcome<ModelContainer> = {
         do {
             // `--in-memory-store` keeps an evidence run off the user's saved data; UI tests always
@@ -216,8 +221,7 @@ struct NetMonitorApp: App {
                 modelContext: context,
                 // A reconnection counts for this network only if it is still the local one.
                 isCurrent: { [weak profileManager] id in
-                    profileManager?.detectLocalNetwork()
-                    return profileManager?.localProfile?.id == id
+                    Self.isCurrentNetwork(id, profileManager: profileManager)
                 },
                 onTransition: { [weak recorder] isOnline, profileID, timestamp in
                     recorder?.connectivityChanged(isOnline: isOnline, profileID: profileID, at: timestamp)

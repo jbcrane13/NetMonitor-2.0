@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import NetMonitorCore
+import Synchronization
 import Testing
 @testable import NetMonitor_macOS
 
@@ -53,11 +54,13 @@ private final class SamplePing {
 @MainActor
 struct ConnectivitySampleBoundaryTests {
     @MainActor
-    private final class Current { var valid = true }
+    private final class Current {
+        var valid = true
+        var checks = 0
+    }
 
     @MainActor
     private final class Harness {
-        let id = UUID()
         let clock = ManualClock()
         let ping = SamplePing()
         let current = Current()
@@ -65,16 +68,20 @@ struct ConnectivitySampleBoundaryTests {
         let monitor: ConnectivityMonitor
         var task: Task<Void, Never>?
 
-        init() throws {
+        init(profileID: UUID = UUID(), isCurrent: (@MainActor (UUID) -> Bool)? = nil) throws {
             let config = ModelConfiguration(UUID().uuidString, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             container = try ModelContainer(for: ConnectivityRecord.self, configurations: config)
             let history = ConnectivityHistory(container: container)
-            let profileID = id, testClock = clock, testPing = ping, testCurrent = current
+            let testClock = clock, testPing = ping, testCurrent = current
             monitor = ConnectivityMonitor(
                 profileID: profileID, gatewayIP: "192.0.2.1", history: history, sampleInterval: 0.02,
                 pathEvents: { AsyncStream { _ in } }, now: { testClock.now },
                 schedule: { delay, action in testClock.schedule(after: delay, action) },
-                isCurrent: { _ in testCurrent.valid }, ping: { _ in await testPing.run() }
+                isCurrent: { id in
+                    testCurrent.checks += 1
+                    return isCurrent?(id) ?? testCurrent.valid
+                },
+                ping: { _ in await testPing.run() }
             )
         }
 
@@ -88,6 +95,46 @@ struct ConnectivitySampleBoundaryTests {
         func rows() throws -> [ConnectivityRecord] {
             try ModelContext(container).fetch(FetchDescriptor<ConnectivityRecord>(sortBy: [SortDescriptor(\.timestamp)]))
         }
+    }
+
+    @Test func aReturnWithoutIPv4DoesNotMarkTheSavedNetworkOnlineOrStartAPing() async throws {
+        let interfaces = Mutex([profile(gateway: "192.0.2.1")])
+        let manager = NetworkProfileManager(
+            userDefaults: InMemoryDefaults(), activeProfilesProvider: { interfaces.withLock { $0 } }
+        )
+        let id = try #require(manager.connectedLocalProfile?.id)
+        try #require(NetMonitorApp.isCurrentNetwork(id, profileManager: manager))
+        let harness = try Harness(profileID: id, isCurrent: { NetMonitorApp.isCurrentNetwork($0, profileManager: manager) })
+        defer { harness.close() }
+
+        harness.monitor.pathChanged(online: false)
+        interfaces.withLock { $0.removeAll() }
+        harness.monitor.pathChanged(online: true)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        harness.start()
+
+        // Wait for the sample tick to either recheck the network or attempt the ping.
+        try #require(await eventually { harness.current.checks >= 2 || harness.ping.calls > 0 })
+        #expect(try harness.rows().map(\.isOnline) == [false])
+        #expect(harness.ping.calls == 0)
+    }
+
+    @Test func aReturnThatWasNotSavedIsSavedOnceThisNetworkIsConfirmed() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.current.valid = false
+        harness.ping.hold = true
+        harness.monitor.pathChanged(online: false)
+        harness.monitor.pathChanged(online: true)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        harness.start()
+
+        try #require(await eventually { harness.current.checks >= 2 })
+        #expect(harness.ping.calls == 0)
+        #expect(try harness.rows().filter { !$0.isSample && $0.isOnline }.isEmpty)
+        harness.current.valid = true
+        try #require(await eventually { harness.ping.calls == 1 })
+        #expect(try harness.rows().filter { !$0.isSample && $0.isOnline }.count == 1)
     }
 
     @Test func noSampleStartsWhileAReconnectionSettles() async throws {
