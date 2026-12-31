@@ -14,6 +14,8 @@ OUT=$2
 # Traceroute saves the last host in the app's preferences, so never run this on a regular build.
 ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
 [[ $ID == com.netmonitor.NetMonitor.xcuitest ]] || { echo "NOT RUN: $ID is not the isolated test build (#1053)"; exit 64; }
+# scripts/ax/run.sh sets this. A direct run would skip the lock and the window guard.
+[[ -x ${NM_MAC_WINDOW_GUARD:-} ]] || { echo "NOT RUN: start this flow with scripts/ax/run.sh"; exit 64; }
 mkdir -p "$OUT"
 # Never validate a previous run's artifacts.
 rm -f "$OUT"/1083-*.png(N)

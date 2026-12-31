@@ -17,7 +17,7 @@ DRIVER = """#!/bin/bash
 echo "$1" >> "$DRIVER_CALLS"
 case "$1" in
     select) [[ "$MOCK" != unselectable ]] || { echo "NOTSELECTED $2"; exit 1; }; echo "selected $2" ;;
-    wait) echo "found $2" ;;
+    wait) [[ "$MOCK $2" != "paneless contentView_nav_tools" ]] || { echo "TIMEOUT $2"; exit 0; }; echo "found $2" ;;
     gone) echo "gone $2" ;;
     notext) echo "no text $2" ;;
     text | textin) echo "found text" ;;
@@ -100,17 +100,32 @@ class RunTests(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
         self.assert_no_pass(lines)
 
-    def test_an_unselectable_sidebar_row_is_blocked(self):
-        status, lines, calls = self.run_flow("unselectable")
-        self.assertEqual(status, 72, lines)
-        self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
-        self.assertNotIn("pressonly", calls)
-        self.assert_no_pass(lines)
+    def test_tools_that_do_not_open_are_blocked(self):
+        for mock in ("unselectable", "paneless"): # the row can't be selected; it can, but the pane never appears
+            with self.subTest(mock):
+                (self.root / "driver-calls").unlink(missing_ok=True)
+                status, lines, calls = self.run_flow(mock)
+                self.assertEqual(status, 72, lines)
+                self.assertEqual(lines[-1], "NOT COUNTED: Tools could not be selected through Accessibility")
+                self.assertIn("select", calls)
+                self.assertNotIn("pressonly", calls)
+                self.assert_no_pass(lines)
 
     def test_a_failed_step_fails_without_pass(self):
-        status, lines, _ = self.run_flow("unpressable")
+        status, lines, calls = self.run_flow("unpressable")
         self.assertEqual(status, 1, lines)
+        self.assertEqual(lines[-1], "FAIL: couldn't open Traceroute (got: NOTPRESSED tools_card_traceroute)")
+        self.assertEqual(calls[-1], "pressonly", "nothing runs after the step that failed")
         self.assert_no_pass(lines)
+
+    def test_the_flow_refuses_a_direct_run(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
+        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(self.root / "driver-calls")}
+        result = subprocess.run(["zsh", self.root / "scripts/ax" / FLOW, self.app, self.root / "out"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertTrue(result.stdout.startswith("NOT RUN"), result.stdout)
+        self.assertFalse((self.root / "driver-calls").exists())
 
 
 if __name__ == "__main__":
