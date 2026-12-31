@@ -62,17 +62,40 @@ final class PingGatewayGuessedUITests: IOSUITestCase {
                     marker: app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tools_card_'")))
         attachPicture(of: entry, named: "918-recent-activity")
     }
+}
 
+/// #1113: at an accessibility text size the entry wraps, so its mark is still on screen.
+@MainActor
+final class LiveEventsLargeTextUITests: IOSUITestCase {
+    override var additionalLaunchArguments: [String] {
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+    }
+
+    override var additionalLaunchEnvironment: [String: String] {
+        ["UITEST_GATEWAY": "guessed"]
+    }
+
+    func testAnEventShowsItsWholeText() throws {
+        let event = app.staticTexts["Gateway: timeout (guessed gateway)"].firstMatch
+        requireExists(event, timeout: 20, message: "LIVE EVENTS should say the gateway is guessed")
+        revealWhole(event, named: "The gateway event", in: app.scrollViews.firstMatch,
+                    marker: app.texts(carrying: "dashboard_card_healthScore"))
+        attachPicture(of: event, named: "1113-live-events")
+        let drawn = try textDrawn(in: event)
+        XCTAssertTrue(drawn.contains("Gateway:"), "The entry should be readable: \(drawn)")
+        XCTAssertTrue(drawn.contains("guessed gateway"), "The entry should show its mark: \(drawn)")
+    }
+}
+
+extension IOSUITestCase {
     /// Only the text itself: a whole screen can show the host's network name.
-    private func attachPicture(of element: XCUIElement, named name: String) {
+    func attachPicture(of element: XCUIElement, named name: String) {
         let attachment = XCTAttachment(screenshot: element.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
-}
 
-extension IOSUITestCase {
     func assertGatewayPingShows(_ expected: String) {
         requireExists(app.tabBars.buttons["Tools"], message: "Tools tab should exist").tap()
         requireExists(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ping Gateway'")).firstMatch,
