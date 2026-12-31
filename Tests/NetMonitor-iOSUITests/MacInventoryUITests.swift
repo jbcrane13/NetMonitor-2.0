@@ -119,9 +119,9 @@ final class MacInventoryUITests: PresenceUITestCase {
         captureElement(card, named: "1113-dashboard-card")
         let drawn = try textDrawn(in: card)
         XCTAssertTrue(drawn.contains("192.168.1.11"), "The rows should be readable: \(drawn)")
-        // With the whole lines taken out, any "Seen by" left is a cut row.
-        let rest = drawn.replacingOccurrences(of: #"Seen by this iPhone at \d{1,2}:\d{2}\s?[AP]M"#, with: "", options: .regularExpression)
-        XCTAssertTrue(rest != drawn && !rest.contains("Seen by"), "Cut: \(drawn)")
+        // Four of the card's rows were seen by the phone: a cut, clipped or missing line leaves fewer whole ones.
+        let whole = drawn.matches(of: #/Seen by this iPhone at \d{1,2}:\d{2}\s?[AP]M/#).count
+        XCTAssertEqual(whole, 4, "Cut: \(drawn)")
     }
 
     // MARK: - Helpers
