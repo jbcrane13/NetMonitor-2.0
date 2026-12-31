@@ -133,6 +133,7 @@ struct PublicIPCardViewModelTests {
         let (gate, opener) = AsyncStream.makeStream(of: Void.self)
         let viewModel = ConnectivityCardViewModel(service: StubPublicIP(.success("203.0.113.42"), gate: gate), anchorPing: { _ in 12.5 })
         async let load: Void = viewModel.load()
+        let pings = Task { await viewModel.pingAnchors(every: .seconds(60)) }
         try await HostedWindow.waitUntil("all four anchors have answered") { viewModel.anchorLatencies.count == 4 }
         #expect(viewModel.anchorLatencies == ["Google": 12.5, "Cloudflare": 12.5, "AWS": 12.5, "Apple": 12.5])
         #expect(viewModel.publicIP == nil)
@@ -140,6 +141,22 @@ struct PublicIPCardViewModelTests {
         opener.finish()
         await load
         #expect(viewModel.publicIP == "203.0.113.42")
+        pings.cancel()
+        await pings.value
+    }
+
+    /// Leaving the page cuts the pings short. That is no "✕": nobody knows whether the address answers.
+    @Test func aPingCutShortIsNotShownAsNoAnswer() async throws {
+        let pings = CountedPings()
+        pings.makeSlow(true)
+        let viewModel = ConnectivityCardViewModel(service: StubPublicIP(.success("203.0.113.42")), anchorPing: pings.ping)
+        let page = Task { await viewModel.pingAnchors(every: .milliseconds(10)) }
+        try await HostedWindow.waitUntil("the four pings are under way") { pings.underWay == 4 }
+
+        page.cancel()
+        await page.value
+        #expect(viewModel.anchorLatencies.isEmpty)
+        #expect(pings.sent == 4)
     }
 }
 

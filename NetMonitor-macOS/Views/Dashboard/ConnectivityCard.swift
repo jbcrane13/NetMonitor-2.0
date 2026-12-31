@@ -76,7 +76,11 @@ struct ConnectivityCard: View {
         .accessibilityLabel("Connectivity")
         .accessibilityIdentifier("dashboard_card_connectivity")
         .task {
-            await vm.load(pingInterval: pingInterval)
+            await vm.load()
+        }
+        .task {
+            // On its own, so a slow lookup doesn't hold the pings up.
+            await vm.pingAnchors(every: pingInterval)
         }
     }
 
