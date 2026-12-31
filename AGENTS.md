@@ -297,7 +297,7 @@ Single-context: `GLOSSARY.md` at the root and the existing architecture records 
 
 ### Review and merge
 
-Reviewing or merging a pull request: follow `docs/agents/review-workflow.md` (two-axis review, gates on the final code, merge checks). A worker's own review never replaces it.
+Reviewing or merging a pull request: follow `docs/agents/review-workflow.md` (review by risk, gates on the final code, merge checks).
 
 ## Issue Tracking
 
