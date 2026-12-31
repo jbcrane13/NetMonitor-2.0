@@ -111,4 +111,13 @@ final class FakePingRoundingUITests: IOSUITestCase {
         requireExists(health, timeout: 20, message: "The health card should say the same")
         captureScreenshot(named: "1217-rounded")
     }
+
+    /// #1220: the same reply on the Internet Latency card.
+    func testTheInternetLatencyCardRoundsToo() {
+        scrollToElement(app.byID("dashboard_card_anchorLatency"))
+        let values = app.texts(carrying: "dashboard_card_anchorLatency").matching(NSPredicate(format: "label == '5'"))
+        let all = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 3"), object: values)
+        XCTAssertEqual(XCTWaiter().wait(for: [all], timeout: 20), .completed, "Google, Cloudflare and Apple should show 5")
+        captureScreenshot(named: "1220-rounded")
+    }
 }
