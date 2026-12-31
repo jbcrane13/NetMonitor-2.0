@@ -1,282 +1,191 @@
-import Testing
 import Foundation
 import NetMonitorCore
+import Synchronization
+import Testing
 @testable import NetMonitor_iOS
 
-/// Contract tests for PublicIPService — the iOS service that fetches the device's
-/// public IP from ipify.org (Step 1) and then enriches it with ISP details from
-/// ipapi.co (Step 2).
-///
-/// ## What is tested
-/// 1. Success path: ipify returns a plain-text IP; ipapi.co returns JSON with all
-///    known fields; the resulting `ISPInfo` maps every field correctly.
-/// 2. ipapi.co rate-limit (HTTP 429): `lastError` is set and `ispInfo` is nil.
-/// 3. ipify failure (network error): `lastError` is set and `ispInfo` is nil.
-/// 4. ipify returns invalid body: `lastError` is set.
-/// 5. ipapi.co returns malformed JSON: `lastError` is set.
-/// 6. Second call within cache window does NOT hit the network.
-/// 7. forceRefresh: true bypasses the cache and re-fetches.
-///
-/// All tests use the `init(session:)` injector added for testability, wired to
-/// a per-test `MockURLProtocol` session so no real network calls are made.
+/// The public IP address comes from api.ipify.org and no other service is asked, so the app has no
+/// provider name or location (#1086). Every request goes to a per-test stub.
 @MainActor
 struct PublicIPServiceContractTests {
+    /// A stub that gives these answers in turn, then the last one again, and records what was asked.
+    /// A 302 sends the request on to another host.
+    private final class Network: Sendable {
+        private let answers: Mutex<[Result<(status: Int, body: String), URLError>]>
+        private let asked = Mutex<[String]>([])
 
-    // MARK: - Fixture helpers
+        init(_ answers: Result<(status: Int, body: String), URLError>...) { self.answers = Mutex(answers) }
 
-    /// Canonical ipify response (plain text, no trailing newline needed).
-    private let ipifyIP = "203.0.113.1"
+        var requests: [String] { asked.withLock { $0 } }
 
-    /// Canonical ipapi.co success JSON matching ipapi-co-success.json fixture.
-    private let ipapiSuccessJSON = """
-    {
-      "ip": "203.0.113.1",
-      "city": "Ashburn",
-      "region": "Virginia",
-      "country_name": "United States",
-      "country_code": "US",
-      "org": "AS14618 Amazon.com, Inc.",
-      "asn": "AS14618",
-      "timezone": "America/New_York",
-      "latitude": 39.0481,
-      "longitude": -77.4728
-    }
-    """
-
-    /// Creates a session that serves ipify with a plain-text IP and ipapi.co
-    /// with the given JSON body and HTTP status code.
-    private func makeSession(
-        ipifyBody: String,
-        ipifyStatus: Int = 200,
-        ipapiJSON: String,
-        ipapiStatus: Int = 200
-    ) -> URLSession {
-        MockURLProtocol.makeSession { request in
-            let urlString = request.url?.absoluteString ?? ""
-            if urlString.contains("ipify.org") {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: ipifyStatus,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "text/plain"]
-                )!
-                return (response, Data(ipifyBody.utf8))
-            } else {
-                // ipapi.co request
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: ipapiStatus,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "application/json"]
-                )!
-                return (response, Data(ipapiJSON.utf8))
+        /// Not on the main actor: the stub answers on a networking thread.
+        func makeSession() -> URLSession {
+            MockURLProtocol.makeSession { [self] request in
+                let url = try #require(request.url)
+                asked.withLock { $0.append(url.absoluteString) }
+                let answer = try answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }.get()
+                let response = try #require(HTTPURLResponse(
+                    url: url, statusCode: answer.status, httpVersion: nil,
+                    headerFields: answer.status == 302 ? ["Location": "https://redirected.example/ip"] : nil
+                ))
+                return (response, Data(answer.body.utf8))
             }
         }
     }
 
-    // MARK: - Success path
+    private static let ipify = "https://api.ipify.org"
 
-    @Test("Success: all ISPInfo fields mapped correctly from ipapi.co response")
-    func successResponseMapsAllFields() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: ipifyIP,
-            ipapiJSON: ipapiSuccessJSON
-        ))
+    @Test func aLookupAsksOnlyIpifyAndKnowsOnlyTheAddress() async {
+        let network = Network(.success((200, "203.0.113.1\n")))
+        let service = PublicIPService(session: network.makeSession())
 
         await service.fetchPublicIP()
 
-        #expect(service.ispInfo != nil)
+        #expect(network.requests == [Self.ipify])
+        #expect(service.ispInfo?.publicIP == "203.0.113.1")
+        #expect(service.ispInfo?.ispName == nil)
+        #expect(service.ispInfo?.locationText == nil)
         #expect(service.lastError == nil)
-
-        let info = service.ispInfo!
-        #expect(info.publicIP == "203.0.113.1")
-        #expect(info.city == "Ashburn")
-        #expect(info.region == "Virginia")
-        #expect(info.country == "United States")
-        #expect(info.countryCode == "US")
-        #expect(info.organization == "AS14618 Amazon.com, Inc.")
-        #expect(info.timezone == "America/New_York")
+        #expect(!service.isLoading)
     }
 
-    @Test("Success: isLoading returns to false after fetch completes")
-    func isLoadingFalseAfterFetch() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: ipifyIP,
-            ipapiJSON: ipapiSuccessJSON
-        ))
-        await service.fetchPublicIP()
-        #expect(service.isLoading == false)
-    }
+    @Test("an answer that isn't an IPv4 address gives no address, and nobody else is asked", arguments: [
+        (200, ""), (200, "<html>Sign in to this network</html>"), (200, "2001:db8::1"), (200, "203.0.113"), (200, "203.0.113.1\0<html>"),
+        (302, "203.0.113.1"), (429, "203.0.113.1"), (500, "203.0.113.1")
+    ])
+    func aBadAnswerGivesNoAddress(status: Int, body: String) async {
+        let network = Network(.success((status, body)))
+        let service = PublicIPService(session: network.makeSession())
 
-    // MARK: - ipify failure
-
-    @Test("ipify network error: lastError is set, ispInfo remains nil")
-    func ipifyNetworkErrorSetsLastError() async {
-        let session = MockURLProtocol.makeSession { _ in
-            throw URLError(.notConnectedToInternet)
-        }
-        let service = PublicIPService(session: session)
         await service.fetchPublicIP()
 
+        #expect(network.requests == [Self.ipify])
         #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.lastError?.isEmpty == false)
-        #expect(service.isLoading == false)
+        #expect(service.lastError == PublicIPError.invalidResponse.errorDescription)
+        #expect(!service.isLoading)
     }
 
-    @Test("ipify returns HTTP 500: lastError is set, ispInfo remains nil")
-    func ipifyHTTP500SetsLastError() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: "",
-            ipifyStatus: 500,
-            ipapiJSON: "{}"
-        ))
+    @Test func aFailedLookupTakesTheOldAddressAwayAndTheNextOneBringsItBack() async {
+        let network = Network(.success((200, "203.0.113.1")), .failure(URLError(.notConnectedToInternet)), .success((200, "203.0.113.2")))
+        let service = PublicIPService(session: network.makeSession())
         await service.fetchPublicIP()
-
-        #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.isLoading == false)
-    }
-
-    @Test("ipify returns empty body: lastError is set, ispInfo remains nil")
-    func ipifyEmptyBodySetsLastError() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: "",   // empty — trimmed result is empty, guard fails
-            ipapiJSON: "{}"
-        ))
-        await service.fetchPublicIP()
-
-        #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.isLoading == false)
-    }
-
-    // MARK: - ipapi.co failure
-
-    @Test("ipapi.co HTTP 429 rate-limit: lastError is set, ispInfo remains nil")
-    func ipapiRateLimitSetsLastError() async {
-        let rateLimitJSON = """
-        {"message": "You have exceeded the rate limit.", "error": true}
-        """
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: ipifyIP,
-            ipapiJSON: rateLimitJSON,
-            ipapiStatus: 429
-        ))
-        await service.fetchPublicIP()
-
-        #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.isLoading == false)
-    }
-
-    @Test("ipapi.co malformed JSON: lastError is set, ispInfo remains nil")
-    func ipapiMalformedJSONSetsLastError() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: ipifyIP,
-            ipapiJSON: "not valid json at all"
-        ))
-        await service.fetchPublicIP()
-
-        #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.isLoading == false)
-    }
-
-    @Test("ipapi.co HTTP 500 server error: lastError is set, ispInfo remains nil")
-    func ipapiHTTP500SetsLastError() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: ipifyIP,
-            ipapiJSON: "{}",
-            ipapiStatus: 500
-        ))
-        await service.fetchPublicIP()
-
-        #expect(service.ispInfo == nil)
-        #expect(service.lastError != nil)
-        #expect(service.isLoading == false)
-    }
-
-    // MARK: - Caching
-
-    @Test("Second fetchPublicIP within cache window does not hit network again")
-    func secondFetchWithinCacheWindowSkipsNetwork() async {
-        var requestCount = 0
-        let session = MockURLProtocol.makeSession { request in
-            requestCount += 1
-            let urlString = request.url?.absoluteString ?? ""
-            if urlString.contains("ipify.org") {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "text/plain"]
-                )!
-                return (response, Data("203.0.113.1".utf8))
-            } else {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "application/json"]
-                )!
-                return (response, Data(self.ipapiSuccessJSON.utf8))
-            }
-        }
-
-        let service = PublicIPService(session: session)
-        await service.fetchPublicIP()
-        let countAfterFirst = requestCount
-
-        await service.fetchPublicIP() // second call — should use cache
-        #expect(requestCount == countAfterFirst,
-                "Second call within cache window should not trigger new network requests; got \(requestCount) total requests")
-    }
-
-    @Test("forceRefresh: true bypasses cache and re-fetches")
-    func forceRefreshBypassesCache() async {
-        var requestCount = 0
-        let session = MockURLProtocol.makeSession { request in
-            requestCount += 1
-            let urlString = request.url?.absoluteString ?? ""
-            if urlString.contains("ipify.org") {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "text/plain"]
-                )!
-                return (response, Data("203.0.113.1".utf8))
-            } else {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: nil,
-                    headerFields: ["Content-Type": "application/json"]
-                )!
-                return (response, Data(self.ipapiSuccessJSON.utf8))
-            }
-        }
-
-        let service = PublicIPService(session: session)
-        await service.fetchPublicIP()
-        let countAfterFirst = requestCount
 
         await service.fetchPublicIP(forceRefresh: true)
-        #expect(requestCount > countAfterFirst,
-                "forceRefresh should trigger new network requests; countAfterFirst=\(countAfterFirst), total=\(requestCount)")
+        #expect(service.ispInfo == nil)
+        #expect(service.lastError != nil)
+        #expect(!service.isLoading)
+
+        // Not forced: with no address there is nothing to reuse.
+        await service.fetchPublicIP()
+        #expect(service.ispInfo?.publicIP == "203.0.113.2")
+        #expect(service.lastError == nil)
+        #expect(network.requests == [Self.ipify, Self.ipify, Self.ipify])
     }
 
-    // MARK: - IP address handling
-
-    @Test("ipify response with surrounding whitespace is trimmed correctly")
-    func ipifyWhitespaceIsTrimmed() async {
-        let service = PublicIPService(session: makeSession(
-            ipifyBody: "  203.0.113.1  \n",
-            ipapiJSON: ipapiSuccessJSON
-        ))
+    @Test func aRecentAddressIsReusedUnlessARefreshIsForced() async {
+        let network = Network(.success((200, "203.0.113.1")), .success((200, "203.0.113.2")))
+        let service = PublicIPService(session: network.makeSession())
         await service.fetchPublicIP()
 
+        await service.fetchPublicIP()
+        #expect(network.requests.count == 1)
         #expect(service.ispInfo?.publicIP == "203.0.113.1")
+
+        await service.fetchPublicIP(forceRefresh: true)
+        #expect(network.requests.count == 2)
+        #expect(service.ispInfo?.publicIP == "203.0.113.2")
+    }
+
+    /// The dashboards share one service, so two lookups can overlap. One of them fails, the other finds the address.
+    @Test(.serialized, .timeLimit(.minutes(1)), arguments: [1, 2])
+    func aFailedLookupKeepsTheAddressAnOverlappingOneFound(failing: Int) async throws {
+        HoldsTheFirstRequest.state.withLock { $0 = (nil, failing) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HoldsTheFirstRequest.self]
+        let service = PublicIPService(session: URLSession(configuration: configuration))
+
+        let older = Task { await service.fetchPublicIP() }
+        while HoldsTheFirstRequest.state.withLock({ $0.held == nil }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await service.fetchPublicIP()
+        #expect(service.ispInfo?.publicIP == (failing == 1 ? "203.0.113.2" : nil))
+        HoldsTheFirstRequest.endTheFirst()
+        await older.value
+
+        #expect(service.ispInfo?.publicIP == (failing == 1 ? "203.0.113.2" : "203.0.113.1"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingTheScreenDuringALookupKeepsTheAddress() async throws {
+        let requests = Mutex(0)
+        let answer = DispatchSemaphore(value: 0)
+        // `@Sendable` keeps the stub off the main actor: it answers on a networking thread.
+        let service = PublicIPService(session: MockURLProtocol.makeSession { @Sendable request in
+            // The second request gets no answer until the screen has been left.
+            let number = requests.withLock { count in
+                count += 1
+                return count
+            }
+            if number == 2 {
+                _ = answer.wait(timeout: .now() + 20)
+            }
+            let response = try HTTPURLResponse(url: #require(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)
+            return try (#require(response), Data("203.0.113.1".utf8))
+        })
+        await service.fetchPublicIP()
+
+        let left = Task { await service.fetchPublicIP(forceRefresh: true) }
+        while requests.withLock({ $0 }) < 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(service.isLoading)
+        left.cancel()
+        await left.value
+        answer.signal()
+
+        #expect(service.ispInfo?.publicIP == "203.0.113.1")
+        #expect(service.lastError == nil)
+        #expect(!service.isLoading)
+    }
+}
+
+/// Holds the first request until told to end it, and ends the second at once. It must not block: every stub loads on
+/// one thread. For one test only, which sets the state before each case.
+private final class HoldsTheFirstRequest: URLProtocol, @unchecked Sendable {
+    static let state = Mutex<(held: (request: HoldsTheFirstRequest, thread: Thread)?, failing: Int)>((nil, 0))
+
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let thread = Thread.current
+        let isFirst = Self.state.withLock { state in
+            guard state.held == nil else { return false }
+            state.held = (self, thread)
+            return true
+        }
+        if !isFirst { finish(2) }
+    }
+
+    static func endTheFirst() {
+        state.withLock { state in
+            guard let held = state.held else { return }
+            held.request.perform(#selector(finishFirst), on: held.thread, with: nil, waitUntilDone: false)
+        }
+    }
+
+    @objc private func finishFirst() { finish(1) }
+
+    private func finish(_ number: Int) {
+        guard number != Self.state.withLock({ $0.failing }), let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("203.0.113.\(number)".utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

@@ -9,22 +9,22 @@ import Observation
 @MainActor
 @Observable
 final class ISPCardViewModel {
-    private(set) var ispInfo: ISPLookupService.ISPInfo?
-    private(set) var isLoading = true
+    private(set) var publicIP: String?
     var errorMessage: String?
 
-    private let service: any ISPLookupServiceProtocol
+    private let service: any PublicIPLookupServiceProtocol
 
-    init(service: any ISPLookupServiceProtocol = ISPLookupService()) {
+    init(service: any PublicIPLookupServiceProtocol = PublicIPLookupService()) {
         self.service = service
     }
 
     func load() async {
+        publicIP = nil
+        errorMessage = nil
         do {
-            ispInfo = try await service.lookup()
+            publicIP = try await service.lookup()
         } catch {
             errorMessage = error.localizedDescription
         }
-        isLoading = false
     }
 }

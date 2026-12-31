@@ -596,12 +596,6 @@ struct WANInfoCard: View {
 
                 VStack(spacing: 0) {
                     ConnectivityRow(
-                        label: "ISP",
-                        value: viewModel.ispInfo?.ispName ?? "Detecting…",
-                        icon: "antenna.radiowaves.left.and.right"
-                    )
-                    Divider().background(Theme.Colors.divider).padding(.vertical, 6)
-                    ConnectivityRow(
                         label: "Public IP",
                         value: viewModel.ispInfo?.publicIP ?? "—",
                         icon: "network"

@@ -43,6 +43,12 @@ struct ServiceUtilitiesTests {
         #expect(ServiceUtilities.isIPv4Address("10.0.0.254") == true)
     }
 
+    @Test("isIPv4Address returns false when text follows a NUL")
+    func isIPv4AddressRejectsTextAfterANUL() {
+        #expect(!ServiceUtilities.isIPv4Address("192.168.1.1\0"))
+        #expect(!ServiceUtilities.isIPv4Address("192.168.1.1\0<html>"))
+    }
+
     @Test("isIPv4Address returns false for IPv6 addresses")
     func isIPv4AddressRejectsIPv6() {
         #expect(ServiceUtilities.isIPv4Address("::1") == false)

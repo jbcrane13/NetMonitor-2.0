@@ -17,7 +17,8 @@ public enum ServiceUtilities {
     /// Returns `true` if the string is a valid IPv4 address.
     public static func isIPv4Address(_ string: String) -> Bool {
         var addr = in_addr()
-        return inet_pton(AF_INET, string, &addr) == 1
+        // C stops reading at a NUL, and would accept anything after one.
+        return !string.utf8.contains(0) && inet_pton(AF_INET, string, &addr) == 1
     }
 
     // MARK: - DNS Resolution

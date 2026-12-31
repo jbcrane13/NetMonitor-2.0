@@ -80,17 +80,9 @@ final class DashboardUITests: IOSUITestCase {
         let panel = ui("dashboard_card_wan")
         scrollToElement(panel)
         requireExists(panel, message: "Connectivity panel should exist on dashboard")
-        // FUNCTIONAL: the WAN card shows the fixture provider and public IP (UITEST_FAKE_ISP).
+        // FUNCTIONAL: the WAN card shows the fixture public IP (UITEST_FAKE_ISP).
         requireExists(
-            app.text(carrying: "dashboard_card_wan", matching: "ISP"),
-            message: "WAN card should have its ISP row"
-        )
-        requireExists(
-            app.text(carrying: "dashboard_card_wan", matching: "Example Test ISP"), timeout: 8,
-            message: "WAN card should show the fixture ISP name"
-        )
-        requireExists(
-            app.text(carrying: "dashboard_card_wan", matching: "203\\.0\\.113\\.7"),
+            app.text(carrying: "dashboard_card_wan", matching: "203\\.0\\.113\\.7"), timeout: 8,
             message: "WAN card should show the fixture public IP"
         )
     }
@@ -102,14 +94,6 @@ final class DashboardUITests: IOSUITestCase {
             Self.monitoringBadgeWords.contains(monitoringBadge.label),
             "Monitoring status should be one of \(Self.monitoringBadgeWords), got '\(monitoringBadge.label)'"
         )
-    }
-
-    func testConnectivityInfoDisplaysISP() throws {
-        let panel = ui("dashboard_card_wan")
-        scrollToElement(panel)
-        requireExists(panel, message: "Connectivity panel should exist")
-        // ProConnectivityPanel always shows ISP row label
-        requireExists(app.staticTexts["ISP"], message: "ISP label should be visible in connectivity panel")
     }
 
     func testLocalDevicesCardDisplaysDeviceCount() throws {
