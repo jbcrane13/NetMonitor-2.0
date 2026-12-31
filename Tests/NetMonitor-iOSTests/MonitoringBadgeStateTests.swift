@@ -90,6 +90,7 @@ struct MonitoringBadgeStateTests {
             .offline: "OFFLINE",
             .cellular: "CELLULAR",
             .scanning: "SCANNING",
+            .noGateway: "NO GATEWAY",
             .manual: "MANUAL",
             .live: "LIVE"
         ])
@@ -106,6 +107,7 @@ struct MonitoringBadgeStateTests {
             .offline: .offline,
             .cellular: .unknown,
             .scanning: .online,
+            .noGateway: .offline,
             .manual: .unknown,
             .live: .online
         ])

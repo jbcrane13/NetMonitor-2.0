@@ -476,7 +476,7 @@ extension IOSUITestCase {
     static let cappedLetterWidth: CGFloat = 7.7
 
     /// Every word the Home badge can show.
-    static let monitoringBadgeWords = ["OFFLINE", "CELLULAR", "SCANNING", "MANUAL", "LIVE"]
+    static let monitoringBadgeWords = ["OFFLINE", "CELLULAR", "SCANNING", "NO GATEWAY", "MANUAL", "LIVE"]
 
     /// The Home badge: one element whose label is its word.
     var monitoringBadge: XCUIElement {

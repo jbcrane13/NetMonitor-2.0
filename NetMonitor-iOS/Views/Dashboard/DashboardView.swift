@@ -8,6 +8,8 @@ import SwiftData
 struct DashboardView: View {
     @State private var viewModel: DashboardViewModel
     @State private var healthViewModel: NetworkHealthScoreViewModel
+    /// The pull's refresh, to end it when the Dashboard is left.
+    @State private var pullTask: Task<Void, Never>?
     @State private var lastHealthRefresh: Date?
     @State private var changeBrief = ChangeBriefViewModel.dashboard
     @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
@@ -65,7 +67,10 @@ struct DashboardView: View {
                     }
                 }
                 .refreshable {
-                    await viewModel.refresh(forceIP: true)
+                    // In its own task: SwiftUI cancels this one as the view redraws, which cut the pull's probe.
+                    let pull = Task { await viewModel.refresh(forceIP: true) }
+                    pullTask = pull
+                    await pull.value
                     // Not awaited: the spinner shouldn't wait for the model.
                     Task { await refreshChangeBrief() }
                 }
@@ -101,6 +106,7 @@ struct DashboardView: View {
                     }
                 }
                 .onDisappear {
+                    pullTask?.cancel()
                     viewModel.stopAutoRefresh()
                 }
                 .accessibilityIdentifier("screen_dashboard")
@@ -334,12 +340,12 @@ struct TacticalHUDHeader: View {
                                             endPoint: .bottom
                                         )
                                     )
-                                if let latency = viewModel.gateway?.latency {
-                                    Text("\(latency, specifier: "%.0f") ms")
+                                if viewModel.gateway?.latency != nil {
+                                    Text(viewModel.gatewayLatency.map { String(format: "%.0f ms", $0) } ?? "—")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                                         .foregroundStyle(Theme.Colors.textSecondary)
                                 }
-                            } else if let latency = viewModel.gateway?.latency {
+                            } else if let latency = viewModel.gatewayLatency {
                                 // No WiFi info — show latency as hero
                                 Text("\(latency, specifier: "%.0f") ms")
                                     .font(.system(size: 24, weight: .semibold, design: .rounded))

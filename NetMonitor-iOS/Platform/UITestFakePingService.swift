@@ -1,5 +1,6 @@
 import Foundation
 import NetMonitorCore
+import os
 
 #if DEBUG
 /// A ping stand-in for UI tests (#1026): every host answers at once in 73 ms, or never, and nothing
@@ -9,12 +10,22 @@ final class UITestFakePingService: PingServiceProtocol {
     private let real = PingService()
     private let answers: Bool
 
-    init(answers: Bool = true) {
+    /// Which calls of `ping`, counted from 1, go unanswered.
+    private let silentPings: Set<Int>
+    private let calls = OSAllocatedUnfairLock(initialState: 0)
+
+    init(answers: Bool = true, silentPings: Set<Int> = []) {
         self.answers = answers
+        self.silentPings = silentPings
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         if host.hasPrefix("127."), ServiceUtilities.isIPv4Address(host) { return await real.ping(host: host, count: count, timeout: timeout) }
+        let call = calls.withLock { count in
+            count += 1
+            return count
+        }
+        let answers = answers && !silentPings.contains(call)
         return AsyncStream { continuation in
             for index in 0..<count {
                 continuation.yield(PingResult(
