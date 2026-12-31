@@ -195,6 +195,7 @@ final class ConnectivityHistory {
 
     func save(sample: ConnectivityRecord? = nil) {
         let context = ModelContext(container)
+        context.autosaveEnabled = false // A failed save must not replay its rows through autosave.
         for (profileID, isOnline, timestamp) in unsaved {
             context.insert(ConnectivityRecord(profileID: profileID, timestamp: timestamp, isOnline: isOnline, isSample: false))
         }

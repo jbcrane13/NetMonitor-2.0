@@ -44,6 +44,7 @@ enum DefaultTargetsProvider {
             let router = findRouter()
             // In its own context: after a failed save, the app's would save them later, and nothing would check them.
             let new = ModelContext(context.container)
+            new.autosaveEnabled = false // A failed save must not add these targets later.
             for (name, host, targetProtocol, interval) in defaultTargets where saved.isEmpty || host == "GATEWAY_IP" {
                 guard let address = host == "GATEWAY_IP" ? router : host,
                       !saved.contains(where: { $0.host == address || $0.name == name }) else { continue }

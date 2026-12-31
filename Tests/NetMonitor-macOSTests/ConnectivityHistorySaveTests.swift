@@ -167,4 +167,49 @@ struct ConnectivityHistorySaveTests {
         #expect(rows.filter { $0.profileID == fixture.first.id && !$0.isOnline }.count == 1)
         #expect(rows.filter { $0.profileID == fixture.second.id && $0.isOnline }.count == 1)
     }
+
+    @Test("Failed history and starting targets cannot autosave after storage recovers")
+    func failedWritesStayPendingOnlyAsPlainTransitions() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try fixture.setFault(.writes)
+        try fixture.sql("CREATE TRIGGER failed_target_write BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END")
+        defer { try? fixture.sql("DROP TRIGGER IF EXISTS failed_target_write") }
+
+        try fixture.change(false)
+        fixture.clock.time.addTimeInterval(14 * 60)
+        try fixture.change(true)
+        let defaults = InMemoryDefaults()
+        #expect(throws: (any Error).self) {
+            try DefaultTargetsProvider.addMissing(
+                to: fixture.container.mainContext, session: nil, defaults: defaults, findRouter: { "192.0.2.1" }
+            )
+        }
+
+        // The control is created last with autosave on. Its failed save proves the target trigger fired.
+        let control = ModelContext(fixture.container)
+        #expect(control.autosaveEnabled)
+        let marker = NetworkTarget(name: "Fixture Control", host: "203.0.113.70", targetProtocol: .icmp)
+        control.insert(marker)
+        #expect(throws: (any Error).self) { try control.save() }
+        try fixture.recover()
+        try fixture.sql("DROP TRIGGER failed_target_write")
+
+        let deadline = ContinuousClock.now + .seconds(40)
+        var targets: [NetworkTarget] = []
+        repeat {
+            targets = try ModelContext(fixture.container).fetch(FetchDescriptor<NetworkTarget>())
+            if targets.contains(where: { $0.id == marker.id }) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        #expect(targets.contains { $0.id == marker.id }, "The autosave-on control never recovered")
+        #expect(targets.allSatisfy { $0.id == marker.id }, "Failed starting targets must not autosave")
+        #expect(try fixture.rows().isEmpty, "Failed history must wait for the next history save")
+
+        try fixture.sample(37)
+        let transitions = try fixture.rows().filter { !$0.isSample }
+        #expect(transitions.count == 2)
+        #expect(Set(transitions.map(\.id)).count == 2)
+        #expect(Set(transitions.map(\.isOnline)) == [true, false])
+    }
 }
