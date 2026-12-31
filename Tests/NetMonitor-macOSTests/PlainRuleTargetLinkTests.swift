@@ -42,6 +42,7 @@ struct PlainRuleSaveFailurePageTests {
         let device = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "NAS", deviceType: .storage)
         context.insert(device)
         try context.save()
+        try #require(RuleDevice.candidates(network: nil, in: context).map(\.id) == [device.id])
         let model = PlainRuleMacViewModel(parser: FixedRuleIntentParser.uiTest, timing: RuleTiming(targetCheckInterval: 30))
         let store = AlertRuleStore(defaults: defaults), stub = RuleTargetCheck()
         let session = MonitoringSession(modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults)
@@ -109,7 +110,9 @@ struct PlainRuleSaveFailurePageTests {
     }
 
     private func press(_ id: String, on page: HostedWindow) async throws {
-        try await HostedWindow.waitUntil("The button \(id) is on screen") { page.element(id) != nil }
+        try await HostedWindow.waitUntil("The button \(id) is enabled") {
+            page.element(id)?.value(forKey: "accessibilityEnabled") as? Bool == true
+        }
         let button = try #require(page.element(id))
         let selector = NSSelectorFromString("accessibilityPerformPress")
         let action = try #require(button.method(for: selector))
