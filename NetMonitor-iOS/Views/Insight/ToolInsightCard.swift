@@ -60,7 +60,7 @@ struct ToolInsightCard: View {
     }
 
     private func explain(_ request: InsightRequest) {
-        kept = score.map { KeptInsight(request: request, score: $0) }
+        kept = KeptInsight.asking(request, score: score, kept: kept)
         state.explain(request)
     }
 
@@ -176,6 +176,11 @@ struct ToolInsightCard: View {
 struct KeptInsight {
     let request: InsightRequest
     let score: Int
+
+    /// The same request again, such as Try Again during a recalculation, keeps its score (#1190).
+    static func asking(_ request: InsightRequest, score: Int?, kept: KeptInsight?) -> KeptInsight? {
+        kept?.request == request ? kept : score.map { KeptInsight(request: request, score: $0) }
+    }
 
     static func shown(_ kept: KeptInsight?, current: InsightRequest?) -> InsightRequest? { kept?.request ?? current }
     static func isOutdated(_ kept: KeptInsight?, score: Int?) -> Bool { kept != nil && score != nil && kept?.score != score }

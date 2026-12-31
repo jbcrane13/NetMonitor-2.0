@@ -46,6 +46,14 @@ struct KeptInsightTests {
         #expect(state.phase(for: kept.request) == .finished("Done."))
     }
 
+    /// #1190: Try Again during a recalculation has only the old request to ask about.
+    @Test func askingTheSameRequestAgainKeepsItsScore() {
+        let again = KeptInsight.asking(kept.request, score: 50, kept: kept)
+        #expect(again?.score == 90)
+        #expect(KeptInsight.isOutdated(again, score: 50))
+        #expect(KeptInsight.asking(Self.result(latency: 250), score: 50, kept: kept)?.score == 50)
+    }
+
     @Test func withNothingExplainedTheCardFollowsTheCurrentResult() {
         let current = Self.result(latency: 30)
         #expect(KeptInsight.shown(nil, current: current) == current)
