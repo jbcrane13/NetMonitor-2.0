@@ -89,9 +89,10 @@ class MacOSUITestCase: XCTestCase {
     }
 
     /// Captures a screenshot of the app's window, or of another of its windows such as an open menu,
-    /// and attaches it to the test for visual review.
-    func captureScreenshot(named name: String, of target: XCUIElement? = nil) {
-        guard let attachment = windowAttachment(named: name, of: target) else { return }
+    /// and attaches it to the test for visual review. `elements` crops it to the area they cover, which keeps the
+    /// sidebar's network names out; when that fails there is no picture.
+    func captureScreenshot(named name: String, of target: XCUIElement? = nil, croppedTo elements: [XCUIElement]? = nil) {
+        guard let attachment = windowAttachment(named: name, of: target, croppedTo: elements) else { return }
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -102,12 +103,14 @@ class MacOSUITestCase: XCTestCase {
     /// It is also skipped with anything from another process on top, looked at right before and
     /// right after. A skipped picture is logged and doesn't fail the test.
     /// `target` is another window of the app, such as an open menu; the main window by default.
-    func windowAttachment(named name: String, of target: XCUIElement? = nil) -> XCTAttachment? {
+    func windowAttachment(named name: String, of target: XCUIElement? = nil, croppedTo elements: [XCUIElement]? = nil) -> XCTAttachment? {
         // Never asks: without the permission there is no picture, and no prompt.
         guard CGPreflightScreenCaptureAccess() else { return logSkipped(name, "no screen-capture permission") }
         let window = target ?? app.windows.firstMatch
         guard window.exists else { return logSkipped(name, "no app window") }
         let frame = window.frame
+        let area = elements?.filter(\.exists).map(\.frame).filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }.intersection(frame)
+        guard area?.isEmpty != true else { return logSkipped(name, "nothing to crop to") }
         guard let windowID = uncoveredWindow(at: frame, name: name) else { return nil }
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
@@ -127,13 +130,23 @@ class MacOSUITestCase: XCTestCase {
             if finished.wait(timeout: .now() + 2) != .success { kill(capture.processIdentifier, SIGKILL) }
             return logSkipped(name, "screencapture did not finish")
         }
-        guard capture.terminationStatus == 0, let data = try? Data(contentsOf: file),
+        guard capture.terminationStatus == 0, var data = try? Data(contentsOf: file),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return logSkipped(name, "screencapture wrote no picture (status \(capture.terminationStatus))")
         }
         guard let after = uncoveredWindow(at: frame, name: name) else { return nil }
         guard after == windowID else { return logSkipped(name, "another window took its place") }
+        if let area {
+            let scale = CGFloat(image.width) / frame.width
+            let pixels = CGRect(x: (area.minX - frame.minX) * scale, y: (area.minY - frame.minY) * scale,
+                                width: area.width * scale, height: area.height * scale)
+            guard let cropped = image.cropping(to: pixels),
+                  let png = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:]) else {
+                return logSkipped(name, "it could not be cropped")
+            }
+            (image, data) = (cropped, png)
+        }
 
         print("Screenshot '\(name)' captured: window frame \(frame), image \(image.width)x\(image.height) px")
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")

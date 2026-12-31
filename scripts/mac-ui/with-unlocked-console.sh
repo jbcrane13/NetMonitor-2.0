@@ -95,7 +95,7 @@ open_app() {
         rc=0
         "$NM_MAC_WINDOW_GUARD" > /dev/null || rc=$?
         ((rc == 77)) || return 0
-        ((attempt > 0)) || open -g -a "$NM_MAC_UI_APP" --args --uitesting --seed-heatmap-survey || true
+        ((attempt > 0)) || open -g -a "$NM_MAC_UI_APP" --args --uitesting --seed-heatmap-survey --uitest-insight=unavailable || true
         sleep 1
     done
     echo 'BLOCKED: the app under test opened no window'
