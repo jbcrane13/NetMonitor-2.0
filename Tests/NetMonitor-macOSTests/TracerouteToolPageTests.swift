@@ -78,7 +78,7 @@ struct TracerouteToolPageTests {
         try await HostedWindow.waitUntil("the request") { !trace.asked.isEmpty }
     }
 
-    /// More rows than fit: who traced them stays on screen above.
+    /// More rows than fit: who traced them stays on screen above. The silent one at the end counts, too.
     @Test func theAnswerIsShownAsAnotherServersRoute() async throws {
         try await withPage { hosted, trace in
             try await ask(hosted, trace)
@@ -88,7 +88,7 @@ struct TracerouteToolPageTests {
             #expect(trace.asked == ["route.example"])
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
             #expect(hosted.window.frame.contains(frame("traceroute_text_origin", in: hosted)))
-            #expect(Set(["Route to route.example", "203.0.113.1", "60 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
+            #expect(Set(["Route to route.example", "203.0.113.1", "61 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
             #expect(hosted.element("traceroute_text_unknown") == nil)
         }
     }
@@ -206,7 +206,7 @@ private final class FedTraceroute: TracerouteServiceProtocol {
 
     func answerFromVienna(rows: Int = 1) {
         let route = (1 ... rows).map { TracerouteHop(hopNumber: $0, ipAddress: "203.0.113.\($0)", times: [31]) }
-        answer(.route(route, place: "Vienna, Austria"))
+        answer(.route(route + [TracerouteHop(hopNumber: rows + 1, isTimeout: true)], place: "Vienna, Austria"))
     }
 
     func answer(_ answer: RemoteTrace) { state.withLock { $0.answer }?.resume(returning: answer) }

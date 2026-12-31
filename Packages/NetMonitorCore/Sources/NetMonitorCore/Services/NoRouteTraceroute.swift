@@ -15,12 +15,12 @@ public final class NoRouteTraceroute: TracerouteServiceProtocol {
         }
     }
 
-    /// The last row's time is how often this was asked.
+    /// The last row is the host this was asked about, and its time how often it was asked.
     public func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
         let count = timesAsked.add(1, ordering: .relaxed).newValue
         return .route([
             TracerouteHop(hopNumber: 1, ipAddress: "198.51.100.7", times: [18.4]),
-            TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.9", times: [Double(count)])
+            TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.9", hostname: host, times: [Double(count)])
         ], place: "Vienna, Austria")
     }
 

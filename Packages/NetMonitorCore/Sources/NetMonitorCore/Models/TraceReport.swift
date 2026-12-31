@@ -105,10 +105,10 @@ public struct TraceReport: Sendable {
         unknown?.canAskRemote == true && !isAsking ? "check-host.net will receive the name or address you typed: \(host)" : nil
     }
 
-    /// For the footer and the activity log.
+    /// For the footer and the activity log. Every hop counts, also the silent ones at the end that aren't listed.
     public var summary: String {
         guard unknown == nil else { return "Route unknown" }
-        let count = "\(rows.count) \(rows.count == 1 ? "hop" : "hops")"
+        let count = "\(hops.count) \(hops.count == 1 ? "hop" : "hops")"
         return remote.0 ? "\(count) from \(remote.place ?? "check-host.net")" : count
     }
 }

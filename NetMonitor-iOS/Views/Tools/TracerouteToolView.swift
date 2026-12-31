@@ -142,7 +142,7 @@ struct TracerouteToolView: View {
                 GlassCard {
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, hop in
-                            TracerouteHopRow(hop: hop, isLast: index == rows.count - 1)
+                            TracerouteHopRow(hop: hop, isLast: hop.id == viewModel.report.hops.last?.id)
 
                             if index < rows.count - 1 {
                                 HopConnector()

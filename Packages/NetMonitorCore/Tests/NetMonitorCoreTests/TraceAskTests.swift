@@ -152,6 +152,6 @@ extension CheckHostTracerouteTests {
         for hop in 2 ... 5 { report.add(.hop(TracerouteHop(hopNumber: hop, isTimeout: true))) }
         #expect(report.rows.count == 5 && report.texts.isEmpty)
         report.end()
-        #expect(report.rows.count == 1 && report.texts == ["No reply after hop 1"] && report.hops.count == 5)
+        #expect(report.rows.count == 1 && report.texts == ["No reply after hop 1"] && report.summary == "5 hops")
     }
 }

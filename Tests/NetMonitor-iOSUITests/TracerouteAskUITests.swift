@@ -38,8 +38,8 @@ final class TracerouteAskUITests: IOSUITestCase {
         let origin = app.staticTexts["Traced by check-host.net from Vienna, Austria, not from this device."]
         requireExists(origin, timeout: 10, message: "The page should say who traced")
         XCTAssertTrue(app.staticTexts["Route to \(host)"].exists, "The page should say whose route it is")
-        // The stand-in counts its requests in the last row's time.
-        for (row, text) in [("1", #"198\.51\.100\.7"#), ("2", #"203\.0\.113\.9"#), ("2", #"1\.0 ms"#)] {
+        // The stand-in's last row is the host it was asked about, and its time how often it was asked.
+        for (row, text) in [("1", #"198\.51\.100\.7"#), ("2", NSRegularExpression.escapedPattern(for: host)), ("2", #"1\.0 ms"#)] {
             let label = app.text(carrying: "tracerouteTool_row_\(row)", matching: text)
             XCTAssertTrue(label.exists && label.frame.minY > origin.frame.maxY, "Row \(row) should show \(text) below who traced")
         }
