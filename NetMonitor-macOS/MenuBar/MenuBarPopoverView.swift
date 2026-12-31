@@ -417,7 +417,7 @@ struct MenuBarPopoverView: View {
                 }
 
                 if session.latestResults.isEmpty {
-                    Text("No targets configured")
+                    Text(session.activeTargetIDs().isEmpty ? "No targets configured" : "No readings yet")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .padding()

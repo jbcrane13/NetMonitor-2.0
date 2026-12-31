@@ -2,6 +2,7 @@ import Foundation
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
+import SwiftUI
 import Testing
 @preconcurrency import UserNotifications
 @testable import NetMonitor_macOS
@@ -278,6 +279,48 @@ struct MonitoringReadingsPerJoinTests {
             #expect(rig.shown == 1)
         }
     }
+
+    /// The network page's Latency card and the menu bar, open through a join.
+    @Test func theCardAndTheMenuBarStartAgain() async throws {
+        try await withRig { rig in
+            HostedPageStores.keep(rig.container) // The windows close before the rig does; a late redraw still reads its rows.
+            let card = HostedWindow(), menu = HostedWindow()
+            card.window.setContentSize(NSSize(width: 580, height: 210))
+            menu.window.setContentSize(NSSize(width: 360, height: 540))
+            HostedWindow.readTextAsAccessibility(true)
+            defer {
+                card.close()
+                menu.close()
+                HostedWindow.readTextAsAccessibility(false)
+            }
+            @MainActor func show(_ inCard: String, _ inMenu: String, _ step: String) async throws {
+                try await HostedWindow.waitUntil("\(step): \(inCard), \(inMenu)") { card.texts.contains(inCard) && menu.texts.contains(inMenu) }
+                for (name, window) in [("card", card), ("menu", menu)] {
+                    let view = try #require(window.window.contentView?.superview)
+                    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    try Attachment.record(Array(#require(bitmap.representation(using: .png, properties: [:]))), named: "1183-\(step)-\(name).png")
+                }
+            }
+            card.show(GeometryReader { _ in NetworkDetailView.gatewayCard(session: rig.session, findRouter: { "192.0.2.40" }) })
+            menu.show(MenuBarPopoverView(session: rig.session, deviceDiscovery: rig.coordinator, findRouter: { "192.0.2.40" }, onClose: {}))
+            try await rig.answer(up: true)
+            try await show("10ms", "NAS", "before")
+
+            rig.networkChanges()
+            rig.appDetectsTheNetwork()
+            try await show("No gateway readings", "No readings yet", "joined")
+
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            try await show("10ms", "NAS", "next")
+
+            rig.target.isEnabled = false
+            rig.networkChanges()
+            rig.appDetectsTheNetwork()
+            try await show("No gateway readings", "No targets configured", "none")
+        }
+    }
 }
 
 // MARK: - Rig
@@ -317,7 +360,7 @@ private final class Rig {
     private let router = Router()
     private let identity: NetworkIdentityController
     let session: MonitoringSession
-    private let coordinator: DeviceDiscoveryCoordinator
+    let coordinator: DeviceDiscoveryCoordinator
     private let alerts: MacAlertDispatcher
     private let poster = Poster()
     private let checks = HeldChecks()
