@@ -6,7 +6,10 @@ final class HealthExplanationUITests: IOSUITestCase {
     override var additionalLaunchArguments: [String] { ["-autoRefreshInterval", "<integer>0</integer>"] }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_PING": "worsens", "UITEST_MAC_INSIGHT": "answer", "UITEST_MAC_CONSENT": "agreed"]
+        [
+            "UITEST_FAKE_PING": "worsens", "UITEST_FAKE_ISP": "1", "UITEST_FAKE_DEVICES": "1",
+            "UITEST_MAC_INSIGHT": "answer", "UITEST_MAC_CONSENT": "agreed"
+        ]
     }
 
     private var slowPoint: XCUIElement { app.staticTexts["Latency of 250 ms is high."].firstMatch }
@@ -21,15 +24,17 @@ final class HealthExplanationUITests: IOSUITestCase {
         }
     }
 
-    func testAnOpenExplanationStaysThroughAHealthRefresh() {
+    private func tapExplain() {
         requireExists(score("81"), timeout: 20, message: "The first health score")
-        // The health score refreshes at most once a minute.
-        let minute = expectation(description: "a minute since the first score")
-        minute.isInverted = true
         let explain = element("button_explain")
         scroll(to: explain)
         requireExists(explain, message: "Explain should be offered").tap()
-        requireExists(element("label_text"), timeout: 20, message: "The explanation")
+    }
+
+    /// The health score refreshes at most once a minute.
+    private func pullForTheNewScoreAfterAMinute() {
+        let minute = expectation(description: "a minute since the first score")
+        minute.isInverted = true
         wait(for: [minute], timeout: 61)
 
         let dashboard = app.scrollViews.firstMatch
@@ -38,6 +43,12 @@ final class HealthExplanationUITests: IOSUITestCase {
                 .press(forDuration: 0.1, thenDragTo: dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         }
         requireExists(score("50"), message: "The pull should recalculate the score")
+    }
+
+    func testAnOpenExplanationStaysThroughAHealthRefresh() {
+        tapExplain()
+        requireExists(element("label_text"), timeout: 20, message: "The explanation")
+        pullForTheNewScoreAfterAMinute()
         let explainNew = element("button_explainNew")
         scroll(to: explainNew)
         requireExists(element("label_text"), message: "The explanation should still be there")
@@ -49,5 +60,31 @@ final class HealthExplanationUITests: IOSUITestCase {
         requireExists(slowPoint, timeout: 20, message: "The new explanation's key point")
         XCTAssertTrue(element("label_outdated").waitForNonExistence(timeout: 5), "The note should go")
         attachPicture(of: app, named: "749-new")
+    }
+
+    func testLeavingTheDashboardClearsTheExplanation() {
+        tapExplain()
+        requireExists(element("label_text"), timeout: 20, message: "The explanation")
+        tap(tab("Tools"), until: app.scrollViews["screen_tools"].firstMatch)
+        tap(tab("Dashboard"), until: app.scrollViews["screen_dashboard"].firstMatch)
+        let explain = element("button_explain")
+        scroll(to: explain)
+        requireExists(explain, message: "Explain should be offered again")
+        XCTAssertFalse(element("label_text").exists, "The text should be gone")
+    }
+
+    func testAFailedExplanationStaysThroughAHealthRefresh() {
+        app.terminate()
+        app.launchEnvironment["UITEST_MAC_INSIGHT"] = "disconnect"
+        app.launch()
+        tapExplain()
+        let failed = app.staticTexts["This result couldn't be explained."]
+        requireExists(failed, timeout: 20, message: "The Mac drops mid-request")
+        pullForTheNewScoreAfterAMinute()
+        let retry = element("button_retry")
+        scroll(to: retry)
+        requireExists(failed, message: "The failure should still be there")
+        requireExists(retry, message: "With Try Again")
+        XCTAssertFalse(slowPoint.exists, "The kept explanation has its own key points")
     }
 }
