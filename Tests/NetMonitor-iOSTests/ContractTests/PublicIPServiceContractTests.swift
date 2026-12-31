@@ -96,6 +96,26 @@ struct PublicIPServiceContractTests {
         #expect(service.ispInfo?.publicIP == "203.0.113.2")
     }
 
+    /// The dashboards share one service, so two lookups can overlap. One of them fails, the other finds the address.
+    @Test(.serialized, .timeLimit(.minutes(1)), arguments: [1, 2])
+    func aFailedLookupKeepsTheAddressAnOverlappingOneFound(failing: Int) async throws {
+        HoldsTheFirstRequest.state.withLock { $0 = (nil, failing) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HoldsTheFirstRequest.self]
+        let service = PublicIPService(session: URLSession(configuration: configuration))
+
+        let older = Task { await service.fetchPublicIP() }
+        while HoldsTheFirstRequest.state.withLock({ $0.held == nil }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await service.fetchPublicIP()
+        #expect(service.ispInfo?.publicIP == (failing == 1 ? "203.0.113.2" : nil))
+        HoldsTheFirstRequest.endTheFirst()
+        await older.value
+
+        #expect(service.ispInfo?.publicIP == (failing == 1 ? "203.0.113.2" : "203.0.113.1"))
+    }
+
     @Test(.timeLimit(.minutes(1))) func leavingTheScreenDuringALookupKeepsTheAddress() async throws {
         let requests = Mutex(0)
         let answer = DispatchSemaphore(value: 0)
@@ -126,5 +146,46 @@ struct PublicIPServiceContractTests {
         #expect(service.ispInfo?.publicIP == "203.0.113.1")
         #expect(service.lastError == nil)
         #expect(!service.isLoading)
+    }
+}
+
+/// Holds the first request until told to end it, and ends the second at once. It must not block: every stub loads on
+/// one thread. For one test only, which sets the state before each case.
+private final class HoldsTheFirstRequest: URLProtocol, @unchecked Sendable {
+    static let state = Mutex<(held: (request: HoldsTheFirstRequest, thread: Thread)?, failing: Int)>((nil, 0))
+
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let thread = Thread.current
+        let isFirst = Self.state.withLock { state in
+            guard state.held == nil else { return false }
+            state.held = (self, thread)
+            return true
+        }
+        if !isFirst { finish(2) }
+    }
+
+    static func endTheFirst() {
+        state.withLock { state in
+            guard let held = state.held else { return }
+            held.request.perform(#selector(finishFirst), on: held.thread, with: nil, waitUntilDone: false)
+        }
+    }
+
+    @objc private func finishFirst() { finish(1) }
+
+    private func finish(_ number: Int) {
+        guard number != Self.state.withLock({ $0.failing }), let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("203.0.113.\(number)".utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

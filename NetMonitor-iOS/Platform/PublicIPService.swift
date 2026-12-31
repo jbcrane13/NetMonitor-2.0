@@ -40,12 +40,14 @@ final class PublicIPService: PublicIPServiceProtocol {
 
         defer { isLoading = false }
 
+        let lastFetchBefore = lastFetch
         do {
             ispInfo = try await ISPInfo(publicIP: fetchAddress())
             lastFetch = Date()
         } catch {
-            // Leaving the screen ends the lookup; that says nothing about the address.
-            guard !Task.isCancelled else { return }
+            // Leaving the screen ends the lookup; that says nothing about the address. Nor does a failure
+            // when an overlapping lookup has found one.
+            guard !Task.isCancelled, lastFetch == lastFetchBefore else { return }
             ispInfo = nil
             lastError = error.localizedDescription
         }
