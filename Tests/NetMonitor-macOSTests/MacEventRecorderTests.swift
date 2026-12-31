@@ -61,7 +61,6 @@ struct ConnectivitySampleBoundaryTests {
 
     @MainActor
     private final class Harness {
-        let id: UUID
         let clock = ManualClock()
         let ping = SamplePing()
         let current = Current()
@@ -69,12 +68,11 @@ struct ConnectivitySampleBoundaryTests {
         let monitor: ConnectivityMonitor
         var task: Task<Void, Never>?
 
-        init(id: UUID = UUID(), isCurrent: (@MainActor (UUID) -> Bool)? = nil) throws {
-            self.id = id
+        init(profileID: UUID = UUID(), isCurrent: (@MainActor (UUID) -> Bool)? = nil) throws {
             let config = ModelConfiguration(UUID().uuidString, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             container = try ModelContainer(for: ConnectivityRecord.self, configurations: config)
             let history = ConnectivityHistory(container: container)
-            let profileID = id, testClock = clock, testPing = ping, testCurrent = current
+            let testClock = clock, testPing = ping, testCurrent = current
             monitor = ConnectivityMonitor(
                 profileID: profileID, gatewayIP: "192.0.2.1", history: history, sampleInterval: 0.02,
                 pathEvents: { AsyncStream { _ in } }, now: { testClock.now },
@@ -106,7 +104,7 @@ struct ConnectivitySampleBoundaryTests {
         )
         let id = try #require(manager.connectedLocalProfile?.id)
         try #require(NetMonitorApp.isCurrentNetwork(id, profileManager: manager))
-        let harness = try Harness(id: id, isCurrent: { NetMonitorApp.isCurrentNetwork($0, profileManager: manager) })
+        let harness = try Harness(profileID: id, isCurrent: { NetMonitorApp.isCurrentNetwork($0, profileManager: manager) })
         defer { harness.close() }
 
         harness.monitor.pathChanged(online: false)

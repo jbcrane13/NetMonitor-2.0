@@ -75,7 +75,7 @@ struct NetMonitorApp: App {
 
     static func isCurrentNetwork(_ id: UUID, profileManager: NetworkProfileManager?) -> Bool {
         profileManager?.detectLocalNetwork()
-        return profileManager?.localProfile?.id == id
+        return profileManager?.connectedLocalProfile?.id == id
     }
 
     private static let persistenceOutcome: PersistenceBootstrapOutcome<ModelContainer> = {
