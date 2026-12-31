@@ -236,7 +236,7 @@ final class MacRuleAlerts {
             return
         }
         guard movedHost(forTarget: result.targetID, checkedAt: result.host) == nil else { return }
-        let (rows, networkID) = currentDevices()
+        let (rows, networkID) = result.isElsewhere ? ([], nil) : currentDevices()
         // Devices, not rows (#594): a device is every interface's row.
         let resolver = DeviceGroupResolver(rows: rows)
         var linked = store.device(forTarget: result.targetID)

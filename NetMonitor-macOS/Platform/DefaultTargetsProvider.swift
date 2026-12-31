@@ -80,9 +80,14 @@ enum DefaultTargetsProvider {
         UserDefaults.standard.set(true, forKey: userDefaultsKey)
     }
 
-    /// Whether `target` is the "Gateway" added at first launch. Nothing marks it, so by all the app gave it.
+    /// Whether `target` is the "Gateway" added at first launch. Nothing marks it, so by all the app gave it, and by the
+    /// other targets added in the same moment: the user adds a device named "Gateway" by itself.
     static func isStartingGateway(_ target: NetworkTarget) -> Bool {
-        target.name == "Gateway" && target.targetProtocol == .icmp && target.port == nil && target.checkInterval == 30 && target.timeout == 3
+        guard target.name == "Gateway", target.targetProtocol == .icmp, target.port == nil,
+              target.checkInterval == 30, target.timeout == 3 else { return false }
+        let (from, to) = (target.createdAt - 1, target.createdAt + 1)
+        let together = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.createdAt > from && $0.createdAt < to })
+        return ((try? target.modelContext?.fetchCount(together)) ?? 0) > 1
     }
 
     /// The router of a wired (VLAN and bond too), Wi-Fi or hotspot network this Mac is on. Its own route must name it: a VPN's address can be in that network.

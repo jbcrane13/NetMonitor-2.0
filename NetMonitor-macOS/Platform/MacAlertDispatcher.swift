@@ -57,7 +57,7 @@ final class MacAlertDispatcher {
         session?.onTargetResult = { [weak self] result in self?.targetChecked(result) }
         session?.onMonitoringStopped = { [weak self] in self?.monitoringStopped() }
         session?.movedHost = { [weak self] targetID, host in self?.rules?.movedHost(forTarget: targetID, checkedAt: host) }
-        session?.movedRouter = { [weak self] in self?.movedRouter(of: $0) }
+        session?.movedRouter = { [weak self] in self?.movedRouter(of: $0, checkedAt: $1) }
         session?.joinToken = { [weak discovery] in
             discovery.map { $0.joinClock.token(for: $0.networkProfileManager.localProfile?.id) }
         }
@@ -67,12 +67,16 @@ final class MacAlertDispatcher {
         }
     }
 
-    /// The current router, when `target` is the starting "Gateway" and checks another one (#1141). One that a rule
-    /// linked follows its device only: asked for both, it would go back and forth between them without a pause.
-    func movedRouter(of target: NetworkTarget) -> String? {
+    /// The current router, when `target` is the starting "Gateway" and was checked at another one, `host` (#1141).
+    /// One that a rule linked follows its device only.
+    func movedRouter(of target: NetworkTarget, checkedAt host: String) -> String? {
         guard DefaultTargetsProvider.isStartingGateway(target), store.device(forTarget: target.id) == nil,
-              let router = currentRouter(), router != target.host else { return nil }
-        failing[target.id] = nil // that was the old router
+              let router = currentRouter(), router != host else { return nil }
+        // The old router's outage and its slow answers aren't the new one's.
+        failing[target.id] = nil
+        targetChecked(TargetCheckOutcome(
+            targetID: target.id, name: target.name, host: host, isReachable: true, latency: 0, wentDown: false, cameUp: false, isElsewhere: true
+        ))
         return router
     }
 

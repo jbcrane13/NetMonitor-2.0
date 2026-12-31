@@ -30,6 +30,8 @@ struct TargetCheckOutcome: Equatable {
     var cameUp: Bool
     /// Where the Mac was when the check started (#628).
     var token: JoinToken?
+    /// Checked at another router than the saved address (#1141): it is no saved device's check.
+    var isElsewhere = false
 }
 
 // MARK: - MonitoringSession
@@ -53,7 +55,9 @@ final class MonitoringSession {
     /// checked one is no longer its. That check is dropped and the target moved there (#450).
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
     /// Asked before a check is recorded: the router the target follows, when it checked another one (#1141).
-    var movedRouter: (@MainActor (NetworkTarget) -> String?)?
+    var movedRouter: (@MainActor (_ target: NetworkTarget, _ host: String) -> String?)?
+    /// Where a target that follows the router is checked. Its saved address stays.
+    private var routers: [UUID: String] = [:]
     /// The routers each target left while they were down: back at one, its outage goes on or ends.
     private var leftDown: [UUID: Set<String>] = [:]
     /// Where the Mac is now, read as each check starts (#628).
@@ -212,8 +216,8 @@ final class MonitoringSession {
     }
 
     /// Points a target at a new address, such as the new address of the device a rule linked it
-    /// to (#450), and restarts its checks there, or leaves the first one for the target's next turn.
-    func moveTarget(_ targetID: UUID, to host: String, checksNow: Bool = true) {
+    /// to (#450), and restarts its checks there.
+    func moveTarget(_ targetID: UUID, to host: String) {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID })
         guard let target = try? modelContext.fetch(descriptor).first, target.host != host else { return }
         target.host = host
@@ -223,7 +227,7 @@ final class MonitoringSession {
         } catch {
             Logger.monitoring.error("Failed to move a target: \(error, privacy: .public)")
         }
-        if checksNow, monitoringTasks[targetID] != nil {
+        if monitoringTasks[targetID] != nil {
             startMonitoringTarget(target)
         }
     }
@@ -240,6 +244,9 @@ final class MonitoringSession {
             return Set(monitoringTasks.keys)
         }
     }
+
+    /// Whether the target is checked at another address than its saved one (#1141).
+    func isElsewhere(_ target: NetworkTarget) -> Bool { routers[target.id].map { $0 != target.host } ?? false }
 
     func latestMeasurement(for targetID: UUID) -> TargetMeasurement? {
         latestResults[targetID]
@@ -273,6 +280,7 @@ final class MonitoringSession {
     }
 
     private func monitorTarget(_ target: NetworkTarget) async {
+        if latestResults[target.id] == nil, let router = movedRouter?(target, routers[target.id] ?? target.host) { routers[target.id] = router }
         while !Task.isCancelled && isMonitoring {
             let service = switch target.targetProtocol {
             case .http, .https: httpService
@@ -282,7 +290,7 @@ final class MonitoringSession {
 
             let req = TargetCheckRequest(
                 id: target.id,
-                host: target.host,
+                host: routers[target.id] ?? target.host,
                 port: target.port,
                 targetProtocol: target.targetProtocol,
                 timeout: target.timeout
@@ -342,29 +350,30 @@ final class MonitoringSession {
             moveTarget(target.id, to: host)
             return
         }
-        if let router = movedRouter?(target) {
-            if latestResults[target.id]?.isReachable == false { leftDown[target.id, default: []].insert(target.host) }
-            recentLatencies[target.id] = nil
-            // Checked at its next turn: until this network's devices are loaded, a rule can take the router for one of the last network's.
-            moveTarget(target.id, to: router, checksNow: false)
+        let host = routers[target.id] ?? target.host
+        if let router = movedRouter?(target, host) {
+            if latestResults[target.id]?.isReachable == false { leftDown[target.id, default: []].insert(host) }
+            (latestResults[target.id], recentLatencies[target.id]) = (nil, nil)
+            routers[target.id] = router // checked at its next turn: back home, the home devices load first
             return
         }
         let previous = latestResults[target.id]
-        let wasLeftDown = leftDown[target.id]?.remove(target.host) != nil
+        let wasLeftDown = leftDown[target.id]?.remove(host) != nil
         let wasDown = previous.map { !$0.isReachable } ?? wasLeftDown
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
-            onTargetDown?(target.name, target.host, target.id)
+            onTargetDown?(target.name, host, target.id)
         }
         onTargetResult?(TargetCheckOutcome(
             targetID: target.id,
             name: target.name,
-            host: target.host,
+            host: host,
             isReachable: measurement.isReachable,
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
-            token: token
+            token: token,
+            isElsewhere: host != target.host
         ))
 
         // Maintain rolling latency history for live sparklines

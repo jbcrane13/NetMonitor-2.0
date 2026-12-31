@@ -41,7 +41,7 @@ private struct RulesForm: View {
                 PlainRuleSection(
                     viewModel: plainRule,
                     networkID: profileManager?.activeProfile?.id,
-                    targets: targets,
+                    targets: targetsAtTheirAddress,
                     isScanning: discovery?.isScanning ?? false,
                     isMonitoring: monitoringSession?.isMonitoring ?? false,
                     onConfirm: {
@@ -125,6 +125,9 @@ extension RulesForm {
         FetchDescriptor<NetworkTarget>()
     }
 
+    /// Without a "Gateway" that checks another router now (#1141): it checks no device.
+    private var targetsAtTheirAddress: [NetworkTarget] { targets.filter { monitoringSession?.isElsewhere($0) != true } }
+
     /// Whether an enabled monitoring target checks the device, by the draft's rule.
     private func deviceHasTarget(_ deviceID: UUID?) -> Bool {
         guard let deviceID else { return false }
@@ -133,7 +136,7 @@ extension RulesForm {
         return PlainRuleMacViewModel.isMonitored(
             deviceID: deviceID,
             address: device?.ipAddress,
-            targets: targets,
+            targets: targetsAtTheirAddress,
             linkedDevice: store.device(forTarget:),
             memberIDs: device?.memberIDs ?? [],
             addresses: Set(device?.members.map(\.ipAddress) ?? [])

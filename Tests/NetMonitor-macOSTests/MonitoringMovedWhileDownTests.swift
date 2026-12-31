@@ -193,10 +193,11 @@ struct GatewayTargetTests {
             try rig.joinAnotherNetwork(router: away)
             try await rig.step(up: up)
             #expect(rig.posted().isEmpty)
-            #expect(rig.target.host == away)
             #expect(await rig.checkedHost == away)
             #expect(rig.restarted, "checked there at its next turn")
             #expect(rig.graph.isEmpty)
+            #expect(rig.target.host == Rig.home, "the saved address stays")
+            #expect(rig.session.isElsewhere(rig.target))
         }
     }
 
@@ -251,19 +252,46 @@ struct GatewayTargetTests {
         }
     }
 
-    /// The app shows the home devices for a few seconds more. A check in that time would take the new router for the home
-    /// device at its address, and leave that device's rule silent at home.
-    @Test func aRouterAtAHomeDevicesAddressIsNotThatDevice() async throws {
-        try await withRig(.gateway) { rig in
-            rig.router = "192.0.2.1"
+    /// At another network with home's subnet, the app can show the home devices for as long as the Mac is there: while it
+    /// asks which network this is, or because without IPv6 it can't tell them apart. The router there is none of them.
+    @Test(arguments: [true, false]) func aRouterAtAHomeDevicesAddressIsNotThatDevice(noticed: Bool) async throws {
+        try await withRig(.gateway, gateway: "192.0.2.1") { rig in
             try await rig.step(up: true)
             rig.networkChanges()
-            rig.router = Rig.home
-            try await rig.step(up: true)
-            #expect(rig.restarted, "checked at its next turn: the new network's devices load first")
-            try rig.showAnotherNetwork()
+            if noticed { try rig.anotherRouterIsNoticed() }
+            rig.router = Rig.home // the NAS's address
+            try await rig.step(up: false)
             try await rig.step(up: false)
             #expect(rig.posted() == ["Any down", "Target Down"])
+
+            rig.router = "192.0.2.1"
+            try await rig.step(up: true)
+            try await rig.step(up: true)
+            try rig.scanWithoutTheDeviceUntilItIsOffline()
+            #expect(rig.posted().contains("NAS down"), "the NAS's own outage")
+        }
+    }
+
+    @Test func aSlowRouterIsReportedAlsoAfterAnotherSlowOne() async throws {
+        try await withRig(.gateway) { rig in
+            rig.rules.add(AlertRule(name: "Slow", trigger: .latencyAbove(milliseconds: 5)))
+            try await rig.step(up: true)
+            #expect(rig.posted() == ["Slow"])
+            for router in [away, Rig.home] {
+                try rig.joinAnotherNetwork(router: router)
+                try await rig.step(up: true)
+                try await rig.step(up: true)
+                #expect(rig.posted() == ["Slow"])
+            }
+        }
+    }
+
+    /// Nothing is known of either router yet, so there is no turn to wait for.
+    @Test func startedOnAnotherNetworkItChecksTheRouterThereAtOnce() async throws {
+        try await withRig(.gateway, router: away) { rig in
+            try await rig.step(up: true)
+            #expect(await rig.checkedHost == away)
+            #expect(rig.graph == [10])
         }
     }
 
@@ -273,7 +301,7 @@ struct GatewayTargetTests {
             try await rig.step(up: false, restarts: false)
             #expect(rig.posted() == down)
             rig.router = away
-            let host = try #require(rig.session.movedRouter?(rig.target))
+            let host = try #require(rig.session.movedRouter?(rig.target, Rig.home))
             rig.alerts.targetChecked(TargetCheckOutcome(
                 targetID: rig.target.id, name: "Gateway", host: host, isReachable: true, latency: 10, wentDown: false, cameUp: false, token: nil
             ))
@@ -286,24 +314,30 @@ struct GatewayTargetTests {
         try await withRig(linked ? .linkedGateway : .gateway) { rig in
             rig.router = linked ? away : nil
             try await rig.step(up: true)
-            #expect(rig.target.host == Rig.home)
+            #expect(await rig.checkedHost == Rig.home)
             #expect(rig.graph == [10])
         }
     }
 
+    /// The app adds all its targets at once. The user can name a device "Gateway" and add it, but only by itself.
     @Test func onlyTheTargetOfTheFirstLaunchFollows() throws {
         let first = try #require(DefaultTargetsProvider.defaultTargets.first)
-        func follows(_ change: (NetworkTarget) -> Void = { _ in }) -> Bool {
+        let container = try Rig.container()
+        func follows(addedAfter wait: TimeInterval = 0, _ change: (NetworkTarget) -> Void = { _ in }) throws -> Bool {
+            let context = ModelContext(container)
             let target = NetworkTarget(name: first.name, host: Rig.home, targetProtocol: first.protocol, checkInterval: first.interval, timeout: 3)
             change(target)
+            context.insert(target)
+            context.insert(NetworkTarget(name: "Example DNS", host: "192.0.2.53", targetProtocol: .icmp, createdAt: target.createdAt - wait))
             return DefaultTargetsProvider.isStartingGateway(target)
         }
-        #expect(follows())
-        #expect(!follows { $0.name = "gateway" })
-        #expect(!follows { $0.targetProtocol = .tcp })
-        #expect(!follows { $0.port = 80 })
-        #expect(!follows { $0.checkInterval = 5 })
-        #expect(!follows { $0.timeout = 5 })
+        #expect(try follows())
+        #expect(try !follows(addedAfter: 5))
+        #expect(try !follows { $0.name = "gateway" })
+        #expect(try !follows { $0.targetProtocol = .tcp })
+        #expect(try !follows { $0.port = 80 })
+        #expect(try !follows { $0.checkInterval = 5 })
+        #expect(try !follows { $0.timeout = 5 })
     }
 
     @Test func onlyARouterOnTheMacsOwnNetworkCounts() {
@@ -334,8 +368,10 @@ struct GatewayTargetTests {
 
 /// Runs `body` on a fresh rig and closes it, also when the body throws.
 @MainActor
-private func withRig(_ kind: Rig.Kind = .nas, _ body: @MainActor (Rig) async throws -> Void) async throws {
-    let rig = try Rig(kind)
+private func withRig(
+    _ kind: Rig.Kind = .nas, gateway: String = Rig.home, router: String? = nil, _ body: @MainActor (Rig) async throws -> Void
+) async throws {
+    let rig = try Rig(kind, gateway: gateway, router: router ?? gateway)
     do {
         try await body(rig)
     } catch {
@@ -366,7 +402,7 @@ private final class Rig {
     enum Kind { case nas, gateway, linkedGateway }
     static let home = "192.0.2.40"
     /// The Mac's router.
-    var router: String? = Rig.home
+    var router: String?
     let target: NetworkTarget
     let rules: AlertRuleStore
     private let routerHint = Router()
@@ -385,12 +421,10 @@ private final class Rig {
     private let start = Date(timeIntervalSinceNow: -3600)
     private var scans = 0
 
-    init(_ kind: Kind) throws {
+    init(_ kind: Kind, gateway: String, router: String) throws {
+        self.router = router
         defaults = try #require(UserDefaults(suiteName: suite))
-        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
-        container = try ModelContainer(for: schema, configurations: ModelConfiguration(
-            UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none
-        ))
+        container = try Self.container()
         let live = NetworkProfile(
             interfaceName: "en0", ipAddress: "192.0.2.10",
             network: NetworkUtilities.IPv4Network(
@@ -409,6 +443,7 @@ private final class Rig {
         networkID = manager.localProfile?.id
         coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: manager,
+            localInterfaces: { [] }, // so nothing here can start a real scan
             scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), joinClock: join
         )
         coordinator.identity = identity
@@ -419,7 +454,7 @@ private final class Rig {
         let current = CurrentRouter()
         alerts = MacAlertDispatcher(
             service: NotificationService(poster: poster, defaults: defaults), store: rules, defaults: defaults,
-            currentRouter: { current.rig?.router }
+            currentRouter: { current.rig?.askedForTheRouter() }
         )
         alerts.attach(to: session, discovery: coordinator)
 
@@ -431,14 +466,23 @@ private final class Rig {
         rules.add(AlertRule(name: "NAS back", trigger: .cameOnline, conditions: AlertRuleConditions(deviceID: device)))
         target = kind == .nas
             ? NetworkTarget(name: "NAS", host: "192.0.2.40", targetProtocol: .icmp, checkInterval: 0.05)
-            : NetworkTarget(name: "Gateway", host: Rig.home, targetProtocol: .icmp, checkInterval: 30, timeout: 3)
+            : NetworkTarget(name: "Gateway", host: gateway, targetProtocol: .icmp, checkInterval: 30, timeout: 3)
         container.mainContext.insert(target)
+        // The first launch adds "Gateway" with others. This one isn't checked.
+        container.mainContext.insert(NetworkTarget(name: "Example DNS", host: "192.0.2.53", targetProtocol: .icmp, isEnabled: false))
         try container.mainContext.save()
         if kind != .gateway {
             rules.link(target: target.id, to: device)
         }
         current.rig = self
         session.startMonitoring()
+    }
+
+    static func container() throws -> ModelContainer {
+        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
+        return try ModelContainer(for: schema, configurations: ModelConfiguration(
+            UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none
+        ))
     }
 
     /// A scan, five minutes after the last, that finds the same device, by its MAC, at `address`.
@@ -479,14 +523,14 @@ private final class Rig {
     /// monitoring restarts; any other that moved is checked again by itself.
     func step(up: Bool, restarts: Bool = true) async throws {
         try await waitForCheck()
-        let last = session.latestResults[target.id], host = target.host
+        let last = session.latestResults[target.id], before = asked
         await checks.answer(up: up)
         let deadline = ContinuousClock.now + .seconds(20)
-        var turns = 0 // since it moved: a check that starts at once is held long before the last
+        var turns = 0 // since the check ended: one that starts at once is held long before the last
         while await !checks.isHolding, turns < 30, session.latestResults[target.id] == nil || session.latestResults[target.id] === last {
             try #require(ContinuousClock.now < deadline, "the answer changed nothing")
             try await Task.sleep(for: .milliseconds(10))
-            turns += target.host == host ? 0 : 1
+            turns += asked == before ? 0 : 1
         }
         guard restarts else { return }
         restarted = await !checks.isHolding
@@ -496,6 +540,14 @@ private final class Rig {
         }
         try await waitForCheck()
     }
+
+    func askedForTheRouter() -> String? {
+        asked += 1
+        return router
+    }
+
+    /// Counts the checks of a "Gateway" that ended.
+    private var asked = 0
 
     /// Whether the last step had to restart monitoring to get the next check.
     private(set) var restarted = false

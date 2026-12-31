@@ -571,7 +571,7 @@ struct DeviceDetailView: View {
         )
 
         do {
-            let existingTargets = try modelContext.fetch(descriptor)
+            let existingTargets = try modelContext.fetch(descriptor).filter { monitoringSession?.isElsewhere($0) != true }
 
             if !existingTargets.isEmpty {
                 // Target already exists
