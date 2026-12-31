@@ -49,16 +49,20 @@ struct PingToolPageTests {
         let rect = area.convert(area.bounds, to: nil)
         let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
         let top = Int((view.bounds.height - rect.maxY) * scale)
-        return (top ..< top + Int(40 * scale)).reduce(0) { count, y in
-            // All three channels: on a dark background blue fill barely changes red.
-            func channels(_ x: Int) -> [CGFloat] {
-                bitmap.colorAt(x: x, y: y).map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
-            }
-            let background = channels(Int((rect.minX + 8) * scale))
-            return count + (Int((rect.minX + rect.width * 0.6) * scale) ..< Int((rect.maxX - 30) * scale)).count { x in
-                zip(channels(x), background).contains { abs($0 - $1) > 0.02 }
+        // All three channels: on a dark background blue fill barely changes red. A missing pixel fails.
+        func channels(_ x: Int, _ y: Int) throws -> [CGFloat] {
+            let color = try #require(bitmap.colorAt(x: x, y: y))
+            return [color.redComponent, color.greenComponent, color.blueComponent]
+        }
+        let columns = Int((rect.minX + rect.width * 0.6) * scale) ..< Int((rect.maxX - 30) * scale)
+        var filled = 0
+        for y in top ..< top + Int(40 * scale) {
+            let background = try channels(Int((rect.minX + 8) * scale), y)
+            for x in columns where try zip(channels(x, y), background).contains(where: { abs($0 - $1) > 0.02 }) {
+                filled += 1
             }
         }
+        return filled
     }
 
     /// The window's own contents, drawn by the window: nothing else on the screen is read.
