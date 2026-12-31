@@ -117,9 +117,7 @@ struct NetworkMapView: View {
                     } else {
                         VStack(spacing: 8) {
                             ForEach(sortedDevices) { device in
-                                NavigationLink(value: AppDestination.deviceDetail(
-                            ipAddress: device.ipAddress, networkID: device.networkProfileID, macAddress: device.macAddress
-                        )) {
+                                NavigationLink(value: AppDestination.listed(device)) {
                                     ProDeviceRow(
                                         device: device, isScanning: viewModel.isScanning,
                                         isRecent: PresenceFreshness.isRecent(device.discoveredAt, now: presence.now, policy: presence.policy)

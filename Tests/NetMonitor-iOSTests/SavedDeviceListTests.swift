@@ -177,8 +177,24 @@ struct SavedDeviceListTests {
         let list = SavedDeviceList(saved: [saved], live: [found], network: home, sort: .ip, showPast: false, presence: presence)
         #expect(list.entries.map(\.destination) == [
             .savedDevice(id: saved.id),
-            .deviceDetail(ipAddress: "192.168.1.42", networkID: home, macAddress: "AA:00:00:00:00:42")
+            .deviceDetail(
+                ipAddress: "192.168.1.42", networkID: home, macAddress: "AA:00:00:00:00:42",
+                listed: ListedIdentity(name: "live-192.168.1.42", maker: nil)
+            )
         ])
+    }
+
+    /// #720: after a cold launch the lists show the last scan from disk. A tapped entry still gives its
+    /// page the name and maker the list knows, so the page needs no lookup to show them.
+    @Test func anEntryReadFromDiskGivesItsPageTheNameAndMaker() throws {
+        let scanned = DiscoveredDevice(
+            ipAddress: "192.0.2.99", hostname: "printer", vendor: "Example Maker", macAddress: nil, latency: nil,
+            discoveredAt: scan, source: .local, networkProfileID: home, isCached: true
+        )
+        let fromDisk = try JSONDecoder().decode(DiscoveredDevice.self, from: JSONEncoder().encode(scanned))
+        #expect(AppDestination.listed(fromDisk) == .deviceDetail(
+            ipAddress: "192.0.2.99", networkID: home, macAddress: nil, listed: ListedIdentity(name: "printer", maker: "Example Maker")
+        ))
     }
 
     /// A row saved before rows had a network: the reconciler leaves the scanned device for detail to

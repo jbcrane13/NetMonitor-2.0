@@ -52,7 +52,25 @@ final class UITestFakeDeviceFeed {
                 // finds the rows scans saved there (#582).
                 networkProfileID: UITestBootstrap.networkProfileID
             )
-        } + UITestBootstrap.cachedScanDevices
+        } + UITestBootstrap.cachedScanDevices + Self.cachedDetailDevice
+    }
+
+    #if DEBUG
+    private static let cachedDetailID = UUID()
+    #endif
+
+    private static var cachedDetailDevice: [DiscoveredDevice] {
+        #if DEBUG
+        guard isEnabled, ProcessInfo.processInfo.arguments.contains("--uitesting"),
+              ProcessInfo.processInfo.environment["UITEST_SCAN_CACHED_DEVICE"] == "detail" else { return [] }
+        return [DiscoveredDevice(
+            id: cachedDetailID, ipAddress: "192.0.2.99", hostname: "uitest-cached", vendor: "Example Maker",
+            macAddress: "02:00:00:07:20:99", latency: 7, discoveredAt: Date(), source: .local,
+            networkProfileID: UITestBootstrap.networkProfileID, isCached: true
+        )]
+        #else
+        return []
+        #endif
     }
 
     func startIfNeeded() {

@@ -350,6 +350,7 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
     var scanCallCount = 0
     var lastScannedSubnet: String? = nil
     var lastScannedProfile: NetMonitorCore.NetworkProfile? = nil
+    var duringProfileScan: (() -> Void)?
 
     func scanNetwork(subnet: String?) async {
         scanCallCount += 1
@@ -361,6 +362,7 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
         scanCallCount += 1
         lastScannedProfile = profile
         dropIfAsked()
+        duringProfileScan?()
     }
 
     private func dropIfAsked() {
@@ -373,7 +375,9 @@ final class MockDeviceDiscoveryService: DeviceDiscoveryServiceProtocol, @uncheck
         discoveredDevices
     }
 
-    func stopScan() {}
+    func stopScan() {
+        isScanning = false
+    }
 }
 
 // MARK: - Mock Mac Connection Service
