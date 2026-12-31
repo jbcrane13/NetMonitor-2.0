@@ -10,6 +10,7 @@ Device detail view showing comprehensive information about a single network devi
 | File | Description |
 |------|-------------|
 | `DeviceDetailView.swift` | Comprehensive device detail screen with multiple sections |
+| `DeviceDetailStatusView.swift` | Device presence and the unavailable state with Scan Again |
 | `DeviceInterfacesSection.swift` | Interfaces of a device of several rows (#594): address, MAC, ports, notes, "Grouped by Bonjour name", "Not the same device", "Remove this interface" |
 | `DeviceDetailView+Interfaces.swift` | Wake on LAN to every interface's MAC; well-known port names |
 | `DeviceDetailView+Grouping.swift` | #594 PR2: suggestion banner, "Same device as…" picker sheet, override confirmation and undo toast (`DeviceGroupingPresentation`). State and actions live in `ViewModels/DeviceDetailViewModel+Grouping.swift` (`DeviceGroupingState`); candidates, search and wording come from Core `DeviceGroupingChoices`. The picker's devices load once as it opens (`loadSameDeviceCandidates`, from `SameDeviceAsButton`); search filters them in memory, never in `body` |
@@ -23,6 +24,7 @@ Device detail view showing comprehensive information about a single network devi
 - Device is identified by IP address passed as parameter
 - View automatically enriches device data on appear (ports, services)
 - Accessibility prefix: `deviceDetail_`; the "Same device as…" sheet uses `sameDeviceAs_` (`screen_sameDeviceAs`, `sameDeviceAs_row_<ip>`, `sameDeviceAs_label_empty`, `sameDeviceAs_button_cancel`)
+- Unavailable detail uses `deviceDetail_label_notFound` for its title and `deviceDetail_button_scanAgain` for the discovery retry.
 - Grouping IDs (#594 PR2; the Mac uses the same names, except that its suggestion banners and their buttons also carry the suggested device's ID, as it can list several): `deviceDetail_banner_suggestion`, `deviceDetail_label_suggestion`, `deviceDetail_button_suggestionSameDevice` / `_suggestionNotSameDevice`, `deviceDetail_button_sameDeviceAs`, `deviceDetail_button_confirmGroupOverride` / `_cancelGroupOverride`, `deviceDetail_toast_undo`, `deviceDetail_label_toastMessage`, `deviceDetail_button_undo`, `deviceDetail_button_dismissToast`, `deviceDetail_button_notSameDevice_<ip>`, `deviceDetail_label_groupedByBonjour_<ip>`, the picker's `screen_sameDeviceAs`, `sameDeviceAs_row_<ip>` (`DeviceGroupingChoices.AccessibilityID.sameDeviceAsRow`), `sameDeviceAs_button_cancel`, `sameDeviceAs_label_empty` (`<ip>` with dots as underscores, like the other interface IDs)
 
 ### Testing Requirements

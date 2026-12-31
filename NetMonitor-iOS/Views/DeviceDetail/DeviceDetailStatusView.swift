@@ -52,3 +52,32 @@ struct DeviceDetailStatusView: View {
         }
     }
 }
+
+struct DeviceDetailUnavailableView: View {
+    let viewModel: DeviceDetailViewModel
+    let enteredAddress: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var scanRequested = false
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Device Not Found", systemImage: "questionmark.circle")
+                .accessibilityIdentifier("deviceDetail_label_notFound")
+        } description: {
+            Text(viewModel.error ?? "No device found at \(enteredAddress)")
+        } actions: {
+            if viewModel.canScanAgain {
+                Button(viewModel.isDiscoveryScanning ? "Scanning…" : "Scan Again") {
+                    scanRequested = true
+                }
+                .disabled(scanRequested || viewModel.isDiscoveryScanning)
+                .accessibilityIdentifier("deviceDetail_button_scanAgain")
+            }
+        }
+        .task(id: scanRequested) {
+            guard scanRequested else { return }
+            defer { scanRequested = false }
+            if await viewModel.scanAgain(), !Task.isCancelled { dismiss() }
+        }
+    }
+}

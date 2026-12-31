@@ -584,7 +584,9 @@ extension DeviceDetailViewModel {
         guard canScanAgain, !isDiscoveryScanning else { return false }
         // A fresh discovery uses the current network, independent of the address on this page.
         let dropped = deviceDiscoveryService.droppedScanCount
+        let previousScan = deviceDiscoveryService.lastScanDate
         await deviceDiscoveryService.scanNetwork(profile: CurrentNetwork.detected())
+        guard let completedScan = deviceDiscoveryService.lastScanDate, completedScan != previousScan else { return false }
         return !Task.isCancelled && !deviceDiscoveryService.lastScanLackedNetwork
             && deviceDiscoveryService.droppedScanCount == dropped && deviceDiscoveryService.lastScanIsCurrent
     }

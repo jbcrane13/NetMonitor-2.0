@@ -22,7 +22,6 @@ struct DeviceDetailView: View {
     /// Whether "Same device as…"'s picker is up (#594 PR2).
     @State private var showsSameDeviceAs = false
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
     @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
 
     init(ipAddress: String, networkID: UUID? = nil, macAddress: String? = nil) {
@@ -78,19 +77,7 @@ struct DeviceDetailView: View {
                     .tint(Theme.Colors.accent)
                     .accessibilityIdentifier("deviceDetail_label_loading")
             } else {
-                ContentUnavailableView {
-                    Label("Device Not Found", systemImage: "questionmark.circle").accessibilityIdentifier("deviceDetail_label_notFound")
-                } description: {
-                    Text(viewModel.error ?? "No device found at \(enteredAddress)")
-                } actions: {
-                    if viewModel.canScanAgain {
-                        Button(viewModel.isDiscoveryScanning ? "Scanning…" : "Scan Again") {
-                            Task { if await viewModel.scanAgain() { dismiss() } }
-                        }
-                        .disabled(viewModel.isDiscoveryScanning)
-                        .accessibilityIdentifier("deviceDetail_button_scanAgain")
-                    }
-                }
+                DeviceDetailUnavailableView(viewModel: viewModel, enteredAddress: enteredAddress)
             }
         }
         .themedBackground()

@@ -8,7 +8,8 @@ import Testing
 /// #628: device detail writes rows only from a device the current scan lists, under a token still
 /// current, and probes save only under the token of the observation that placed the device.
 extension DeviceDetailViewModelTests {
-    @Test func retryingAStaleDeviceRunsDiscoveryWithoutOpeningOrSavingIt() async throws {
+    @Test(arguments: [true, false])
+    func retryingAStaleDeviceDismissesOnlyAfterANewScan(stopped: Bool) async throws {
         let (container, context) = try makeInMemoryStore()
         defer { withExtendedLifetime(container) {} }
         let join = NetworkJoinClock.forTests
@@ -19,12 +20,23 @@ extension DeviceDetailViewModelTests {
         ]
         discovery.discoveredDevicesToken = join.token(for: network)
         join.noteResume()
+        let previousScan = Date(timeIntervalSinceReferenceDate: 100)
+        discovery.lastScanDate = previousScan
+        discovery.duringProfileScan = { [weak discovery] in
+            if stopped {
+                discovery?.isScanning = true
+                discovery?.stopScan()
+            } else {
+                discovery?.lastScanDate = previousScan.addingTimeInterval(1)
+            }
+        }
         let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
         viewModel.loadDevice(ipAddress: "192.0.2.99", networkID: network, context: context)
 
         #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
-        _ = await viewModel.scanAgain()
+        let shouldDismiss = await viewModel.scanAgain()
 
+        #expect(shouldDismiss == !stopped)
         #expect(discovery.scanCallCount == 1)
         #expect(viewModel.device == nil)
         #expect(viewModel.probeAddress == nil)
