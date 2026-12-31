@@ -337,7 +337,9 @@ struct DashboardViewModelTests {
         (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), 4, true, "Gateway 4ms"),
         (GatewayInfo(ipAddress: "192.0.2.1"), nil, false, nil),
         (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), nil, nil, "Gateway —"),
-        (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), nil, nil, nil)
+        (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), nil, nil, nil),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4.6), 4.6, true, "Gateway 5ms"),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4.5), 4.5, true, "Gateway 4ms")
     ] as [(GatewayInfo?, Double?, Bool?, String?)])
     func aGuessedGatewayIsMarkedOrLeftOut(gateway: GatewayInfo?, sidebar: Double?, reachable: Bool?, card: String?) {
         let service = MockGatewayService()

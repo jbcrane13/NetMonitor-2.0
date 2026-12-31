@@ -98,3 +98,17 @@ final class FakePingUITests: IOSUITestCase {
         captureScreenshot(named: "1026-ping-tool")
     }
 }
+
+/// #1217: both cards round the same reply. The stand-in answers in 4.6 ms.
+@MainActor
+final class FakePingRoundingUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_PING": "fraction"] }
+
+    func testBothCardsRoundTheGatewayTimeTheSameWay() {
+        let gateway = app.text(carrying: "dashboard_label_network", matching: "5 ms")
+        requireExists(gateway, timeout: 20, message: "The gateway card should round 4.6 ms to 5")
+        let health = app.text(carrying: "dashboard_card_healthScore", matching: ".*Gateway 5ms.*")
+        requireExists(health, timeout: 20, message: "The health card should say the same")
+        captureScreenshot(named: "1217-rounded")
+    }
+}
