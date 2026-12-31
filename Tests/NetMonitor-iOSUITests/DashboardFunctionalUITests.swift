@@ -279,3 +279,23 @@ final class DashboardWANCardUITests: IOSUITestCase {
         add(attachment)
     }
 }
+
+/// #1227: a move to another network while the Dashboard is open.
+@MainActor
+final class DashboardNetworkMoveUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+    override var additionalLaunchArguments: [String] { ["-autoRefreshInterval", "<integer>10</integer>"] } // A bare 10 is read as text, so 60
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_NETWORK_MOVE": "1"] }
+
+    func testAnAutomaticRefreshReplacesTheOldNetworksPublicIP() {
+        requireExists(app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.1$"), timeout: 20, message: "The first network's address")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "In the background")
+        app.activate()
+        // No pull and no other page: either asks again by force.
+        let moved = app.text(carrying: "dashboard_card_wan", matching: "^198\\.51\\.100\\.1$")
+        requireExists(moved, timeout: 30, message: "The new network's address after an automatic refresh")
+        scrollToElement(moved)
+        attachPicture(of: moved, named: "1227-moved") // Not the card: its DNS row shows the test Mac's servers
+    }
+}
