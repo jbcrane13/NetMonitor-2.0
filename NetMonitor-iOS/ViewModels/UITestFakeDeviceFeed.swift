@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import NetworkScanKit
+import UIKit
 
 /// Deterministic device fixture for UI tests (see #318).
 ///
@@ -356,3 +357,49 @@ final class UITestBonjourService: BonjourDiscoveryServiceProtocol {
     func resolveService(_ service: BonjourService) async -> BonjourService? { service }
 }
 #endif
+
+// MARK: - A move to another network (#1125)
+
+/// `UITEST_NETWORK_MOVE=1` with the fixture devices (Debug builds): the app starts on a made-up network that
+/// has them, and is on another one, without them, once it has been in the background.
+@MainActor
+enum UITestNetworkMove {
+    static let isEnabled: Bool = {
+        #if DEBUG
+        return UITestFakeDeviceFeed.isEnabled && ProcessInfo.processInfo.environment["UITEST_NETWORK_MOVE"] == "1"
+        #else
+        return false
+        #endif
+    }()
+
+    private(set) static var hasMoved = false
+    /// Shared by the managers like the app's settings, but never the app's own.
+    private static let defaults = UserDefaults(suiteName: "uitest-network-move-\(UUID())")
+
+    /// A new manager for each caller, as in the app: with one for the sidebar and the monitor, the sidebar
+    /// would follow the move even if it never refreshed. Nil for the real networks.
+    static var manager: NetworkProfileManager? {
+        guard isEnabled, let defaults else { return nil }
+        return NetworkProfileManager(userDefaults: defaults) { MainActor.assumeIsolated { [network] } }
+    }
+
+    /// The change monitor, which UI tests otherwise don't have. It hears no real path update and scans nothing.
+    static func monitor() -> LocalNetworkChangeMonitor? {
+        guard let manager else { return nil }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { hasMoved = true }
+        }
+        return LocalNetworkChangeMonitor(profileManager: manager, pathEvents: AsyncStream { $0.finish() }) { _ in }
+    }
+
+    /// 192.0.2.0/24, then 198.51.100.0/24. The manager keeps the first ID it sees for each.
+    private static var network: NetworkProfile {
+        let start: UInt32 = hasMoved ? 0xC633_6400 : 0xC000_0200
+        return NetworkProfile(
+            id: hasMoved ? UUID() : UITestBootstrap.networkProfileID, interfaceName: "en0", ipAddress: NetworkUtilities.uint32ToIPv4(start + 20),
+            network: .init(networkAddress: start, broadcastAddress: start + 255, interfaceAddress: start + 20, netmask: 0xFFFF_FF00),
+            connectionType: .wifi, name: "UI Test Network", gatewayIP: NetworkUtilities.uint32ToIPv4(start + 1),
+            subnet: "\(NetworkUtilities.uint32ToIPv4(start))/24", isLocal: true, discoveryMethod: .auto
+        )
+    }
+}
