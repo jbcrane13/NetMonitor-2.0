@@ -116,13 +116,15 @@ struct TracerouteToolPageTests {
     }
 
     /// A trace that found no route, then the click on "Trace from another server" (#811).
-    private func ask(_ hosted: HostedWindow, _ trace: FedTraceroute) async throws {
+    private func ask(_ hosted: HostedWindow, _ trace: FedTraceroute, isSilent: Bool = false) async throws {
         press("traceroute_button_run", in: hosted)
         try await HostedWindow.waitUntil("the trace starts") { trace.requests.count == 1 }
-        trace.send(.routeUnknown(responseTime: 4, canAskRemote: true))
+        if isSilent { trace.send(.ended(.hopLimit(30))) }
+        trace.send(.routeUnknown(responseTime: isSilent ? nil : 4, canAskRemote: true))
         trace.finish()
         try await HostedWindow.waitUntil("offer") { hosted.texts.contains("Route unknown") && hosted.element("traceroute_button_askRemote") != nil }
-        #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\nroute.example is reachable. It answered in 4 ms.")
+        let reason = isSilent ? "Stopped at Max Hops (30) before the target answered." : "route.example is reachable. It answered in 4 ms."
+        #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\n\(reason)")
         let offer = "check-host.net will receive the name or address you typed: route.example"
         #expect(hosted.text("traceroute_text_offer") == offer)
         #expect(hosted.text("traceroute_button_askRemote") == "Trace from another server. \(offer)")
@@ -144,6 +146,22 @@ struct TracerouteToolPageTests {
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
             #expect(isInView("traceroute_text_origin", in: hosted))
             #expect(Set(["Route to route.example", "203.0.113.1", "61 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
+        }
+    }
+
+    /// Its rows don't fit, and the Explain strip takes room, too (#1172).
+    @Test func anotherServersCutRouteSaysSoInView() async throws {
+        try await withPage(FixedAnswerInsightService(answer: "")) { hosted, trace in
+            hosted.window.setContentSize(NSSize(width: 1000, height: 548))
+            try await ask(hosted, trace, isSilent: true)
+            let route = (1 ... 30).map { TracerouteHop(hopNumber: $0, ipAddress: "203.0.113.\($0)", times: [31]) }
+            trace.answer(.route(route, place: "Vienna, Austria", end: .hopLimit(30)))
+            try await HostedWindow.waitUntil("the strip") { hosted.element("traceroute_insight_card") != nil }
+            try picture(hosted, "1170-another server")
+            #expect(hosted.text("traceroute_text_unknown") == "Hops after 30 aren't shown (Max Hops).")
+            try await HostedWindow.waitUntil("who traced it, and that it was cut") {
+                isInView("traceroute_text_origin", in: hosted) && isInView("traceroute_text_unknown", in: hosted)
+            }
         }
     }
 

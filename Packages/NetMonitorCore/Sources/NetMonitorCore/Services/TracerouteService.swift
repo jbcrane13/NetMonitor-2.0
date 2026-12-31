@@ -248,6 +248,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         })
     }
 
+    /// A DNS name's case, and a dot at its end, make no difference.
+    private static func comparable(_ name: String) -> String { (name.hasSuffix(".") ? String(name.dropLast()) : name).lowercased() }
+
     /// Asks one check-host.net node for its route to `host` (see ``CheckHostTraceroute``). Nothing is carried over from an earlier
     /// trace: the name is looked up again, and every check runs afresh and once more where the request is sent.
     public func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
@@ -265,7 +268,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
         guard let route else { return wasSent.withLock { $0 } ? .failed : .notSent }
         let hops = route.hops.filter { $0.hopNumber <= maxHops }
         // A node's route can stop at its own hop limit too: only the host's own address or name shows that it got there.
-        let isAtTarget = hops.last.map { $0.hostname == host || $0.ipAddress.map(target.addresses.contains) == true } == true
+        let isNamed = hops.last?.hostname.map(Self.comparable) == Self.comparable(host)
+        let isAtTarget = isNamed || hops.last?.ipAddress.map(target.addresses.contains) == true
         let end: TraceEnd? = hops.count < route.hops.count ? .hopLimit(maxHops) : isAtTarget ? .target : nil
         return .route(hops, place: route.place, end: end)
     }
@@ -359,7 +363,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
             guard !destinationReached else { return true }
         }
-        if anyoneAnswered, isActive { continuation.yield(.ended(.hopLimit(request.maxHops))) }
+        if isActive { continuation.yield(.ended(.hopLimit(request.maxHops))) }
         return anyoneAnswered
     }
 

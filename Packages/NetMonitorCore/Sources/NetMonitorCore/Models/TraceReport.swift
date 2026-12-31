@@ -1,11 +1,11 @@
 import Foundation
 
-/// What a trace tells its reader: each hop as it is found and, last, that this device couldn't trace the route.
+/// What a trace tells its reader: each hop as it is found, then how the trace ended, or that this device couldn't trace the route.
 public enum TraceEvent: Sendable {
     case hop(TracerouteHop)
     /// `responseTime` is in milliseconds, when the target answered at all. `canAskRemote`: another server may be told of it.
     case routeUnknown(responseTime: Double?, canAskRemote: Bool)
-    /// After the last hop, when the trace ended by itself.
+    /// After the last hop, when the trace ended by itself; at the hop limit, `routeUnknown` follows if nobody answered.
     case ended(TraceEnd)
 }
 
@@ -106,14 +106,15 @@ public struct TraceReport: Sendable {
     /// What there is to say apart from the rows, in order.
     public var texts: [String] {
         if isAsking { return ["Asking check-host.net. This can take up to a minute."] }
+        var cut: String?
+        if case .hopLimit(let limit)? = ending {
+            cut = remote.0 ? "Hops after \(limit) aren't shown (Max Hops)." : "Stopped at Max Hops (\(limit)) before the target answered."
+        }
         guard let unknown else {
-            let silence = hasEnded && silentAtEnd > 0 ? ["No reply after hop \(rows.last?.hopNumber ?? 0)"] : []
-            guard case .hopLimit(let limit)? = ending else { return silence }
-            return silence + [remote.0 ? "Hops after \(limit) aren't shown (Max Hops)."
-                : "Stopped at Max Hops (\(limit)) before the target answered."]
+            return [hasEnded && silentAtEnd > 0 ? "No reply after hop \(rows.last?.hopNumber ?? 0)" : nil, cut].compactMap { $0 }
         }
         let reachable = unknown.responseTime.map { "\(host) is reachable. It answered in \(String(format: "%.0f", $0)) ms." }
-        return ["This device couldn't trace the route.", reachable, note].compactMap { $0 }
+        return ["This device couldn't trace the route.", reachable, cut, note].compactMap { $0 }
     }
 
     /// Above the button "Trace from another server"; nil when there is no button.

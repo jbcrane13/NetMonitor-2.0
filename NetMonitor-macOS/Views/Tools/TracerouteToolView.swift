@@ -88,6 +88,7 @@ struct TracerouteToolView: View {
                             // Not `host`: the field may have been edited since.
                             Text("Route to \(report.host)").font(.headline)
                             Text(origin).accessibilityIdentifier("traceroute_text_origin")
+                            note // Its rows come all at once, and may not fit: below them, nobody would see that some were left out.
                         }
                         // A real container, so the list id doesn't replace each row's id (#640).
                         VStack(alignment: .leading, spacing: 4) {
@@ -98,7 +99,7 @@ struct TracerouteToolView: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Traceroute Hops")
                         .accessibilityIdentifier("traceroute_section_hops")
-                        note
+                        if report.origin == nil { note }
                         if let error = errorMessage {
                             Text(error)
                                 .font(.system(.body, design: .monospaced))

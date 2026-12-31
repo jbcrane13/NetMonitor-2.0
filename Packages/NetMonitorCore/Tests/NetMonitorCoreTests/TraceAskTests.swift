@@ -162,7 +162,8 @@ extension CheckHostTracerouteTests {
     private static let stopped = "Stopped at Max Hops (3) before the target answered."
 
     @Test("only the target's own answer marks it; when Max Hops ended the trace, the page says so (#1170)", arguments: [
-        (target: 1, silent: [], texts: []), (2, [], []), (3, [], []), (4, [], [stopped]), (4, [2, 3], ["No reply after hop 1", stopped])
+        (target: 1, silent: [], texts: []), (2, [], []), (3, [], []), (4, [], [stopped]), (4, [2, 3], ["No reply after hop 1", stopped]),
+        (4, [1, 2, 3], ["This device couldn't trace the route.", stopped])
     ] as [(Int, [Int32], [String])])
     func howATraceEnds(target: Int, silent: [Int32], texts: [String]) async {
         let report = await Self.report(Self.asking(StubCheckHost { _ in Self.oneHop }, probe: { ip, ttl, _ in
@@ -171,9 +172,23 @@ extension CheckHostTracerouteTests {
             return ICMPResponse(kind: .timeExceeded(routerIP: "192.0.2.\(ttl)", originalSequence: 1), sourceIP: "192.0.2.\(ttl)", rtt: 5)
         }, standing: { _ in target == 1 ? .onLink : .elsewhere }), "files.example")
 
-        #expect(report.hops.count == min(target, 3))
+        #expect(report.hops.count == (silent.count == 3 ? 0 : min(target, 3)))
+        #expect((report.offer != nil) == (silent.count == 3))
         #expect(report.targetID == (target <= 3 ? report.hops.last?.id : nil))
         #expect(report.texts == texts)
+    }
+
+    @Test("a last hop with the host's own name is the target, whatever its case or a dot at the end (#1170)", arguments: [
+        ("www.example.com", "www.example.com", true), ("WWW.Example.com", "www.example.com.", true),
+        ("www.example.com.", "WWW.example.com", true), ("example.com", "www.example.com", false)
+    ])
+    func theTargetByName(host: String, last: String, isTarget: Bool) async {
+        let stub = StubCheckHost { _ in Self.oneHop.replacing("8.8.4.1", with: last) }
+        var report = TraceReport(host: host)
+        await report.take(Self.asking(stub).traceRemotely(host: host, maxHops: 3))
+        #expect(report.hops.map(\.hostname) == [last])
+        #expect(report.targetID == (isTarget ? report.hops.last?.id : nil))
+        #expect(stub.requests.first?.contains("host=\(host)&") == true, "the server is asked for what was typed")
     }
 
     /// The server's route has five hops, 8.8.4.1 to 8.8.4.5.
