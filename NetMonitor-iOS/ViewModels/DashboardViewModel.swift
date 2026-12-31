@@ -136,7 +136,7 @@ final class DashboardViewModel {
     /// The iPad sidebar's gateway time (#1179). "—" unless the Dashboard is refreshing it: it may be another network's.
     var sidebarGatewayText: String? {
         guard gateway != nil else { return nil }
-        guard autoRefreshTask != nil else { return "—" }
+        guard autoRefreshTask != nil, autoRefreshSetting > 0 else { return "—" }
         return gatewayLatency.map { $0 < 1 ? "<1ms" : "\(Int($0))ms" } ?? "—"
     }
 

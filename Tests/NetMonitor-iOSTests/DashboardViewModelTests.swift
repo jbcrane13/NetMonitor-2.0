@@ -317,12 +317,18 @@ struct DashboardViewModelTests {
 
     @Test func theSidebarShowsAGatewayTimeOnlyWhileTheDashboardRefreshesIt() async {
         let service = MockGatewayService()
-        let vm = makeVM(gatewayService: service)
+        let defaults = makeUserDefaults()
+        let vm = makeVM(gatewayService: service, userDefaults: defaults)
         await vm.refresh()
         vm.startAutoRefresh()
         #expect(vm.sidebarGatewayText == nil)
         service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
         #expect(vm.sidebarGatewayText == "4ms")
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
+        vm.startAutoRefresh()
+        #expect(vm.sidebarGatewayText == "—") // Manual: nothing refreshes it
+        defaults.removeObject(forKey: AppSettings.Keys.autoRefreshInterval)
+        vm.startAutoRefresh()
         vm.stopAutoRefresh()
         #expect(vm.sidebarGatewayText == "—")
         service.gateway = nil
