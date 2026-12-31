@@ -535,13 +535,9 @@ extension UITestBootstrap {
     /// device detail can't open it. It keeps its last latency (7 ms), as the scan cache does (#730).
     static var cachedScanDevices: [DiscoveredDevice] {
         #if DEBUG
-        guard isUITesting else { return [] }
-        let fixture = ProcessInfo.processInfo.environment["UITEST_SCAN_CACHED_DEVICE"]
-        let detail = fixture == "detail" && ProcessInfo.processInfo.arguments.contains("--uitesting")
-        guard fixture == "1" || detail else { return [] }
+        guard isUITesting, ProcessInfo.processInfo.environment["UITEST_SCAN_CACHED_DEVICE"] == "1" else { return [] }
         return [DiscoveredDevice(
-            id: cachedScanDeviceID, ipAddress: detail ? "192.0.2.99" : "192.168.1.99", hostname: "uitest-cached",
-            vendor: detail ? "Example Maker" : nil, macAddress: "02:00:00:07:20:99",
+            id: cachedScanDeviceID, ipAddress: "192.168.1.99", hostname: "uitest-cached", vendor: nil, macAddress: "02:00:00:07:20:99",
             latency: 7, discoveredAt: Date(), source: .local, networkProfileID: networkProfileID, isCached: true
         )]
         #else

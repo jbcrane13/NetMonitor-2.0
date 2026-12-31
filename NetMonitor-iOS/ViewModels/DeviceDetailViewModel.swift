@@ -234,10 +234,6 @@ final class DeviceDetailViewModel {
         suggestionSource = suggester.suggestionSource(for: device)
     }
 
-    func scanAgain() async -> Bool {
-        false
-    }
-
     func saveContext() {
         try? modelContext?.save()
     }
@@ -572,6 +568,25 @@ extension DeviceDetailViewModel {
         guard probeAddress == address, probedMember?.row.id == rowID, let row = rowToUpdate(rowID, startedWith: token) else { return }
         row.openPorts = openPorts.sorted()
         startSuggestion()
+    }
+}
+
+// MARK: - Discovery retry
+
+extension DeviceDetailViewModel {
+    var canScanAgain: Bool {
+        error == Self.interruptedScanMessage || error == Self.notInLatestScanMessage
+    }
+
+    var isDiscoveryScanning: Bool { deviceDiscoveryService.isScanning }
+
+    func scanAgain() async -> Bool {
+        guard canScanAgain, !isDiscoveryScanning else { return false }
+        // A fresh discovery uses the current network, independent of the address on this page.
+        let dropped = deviceDiscoveryService.droppedScanCount
+        await deviceDiscoveryService.scanNetwork(profile: CurrentNetwork.detected())
+        return !Task.isCancelled && !deviceDiscoveryService.lastScanLackedNetwork
+            && deviceDiscoveryService.droppedScanCount == dropped && deviceDiscoveryService.lastScanIsCurrent
     }
 }
 
