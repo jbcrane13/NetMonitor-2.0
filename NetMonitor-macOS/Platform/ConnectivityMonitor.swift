@@ -147,6 +147,8 @@ final class ConnectivityMonitor {
             try? await Task.sleep(for: .seconds(sampleInterval))
             guard !Task.isCancelled else { break }
             guard isOnline == true, !isSettling else { continue }
+            // A return that wasn't saved may have been to another network: ask again before sampling.
+            guard lastRecorded == true || isCurrent(profileID) else { continue }
             await takeSample()
         }
     }

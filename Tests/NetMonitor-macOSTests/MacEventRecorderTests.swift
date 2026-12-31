@@ -127,7 +127,7 @@ struct ConnectivitySampleBoundaryTests {
         #expect(try harness.rows().filter(\.isSample).isEmpty)
     }
 
-    @Test func aSampleAfterAnUnsavedReturnLetsTheNextDropBeRecorded() async throws {
+    @Test func afterAnUnsavedReturnSamplesWaitForThisNetworkAndLetTheNextDropBeRecorded() async throws {
         let harness = try Harness()
         defer { harness.close() }
         harness.current.valid = false
@@ -135,6 +135,9 @@ struct ConnectivitySampleBoundaryTests {
         harness.monitor.pathChanged(online: true)
         harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
         harness.start()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(harness.ping.calls == 0)
+        harness.current.valid = true
         #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
         harness.monitor.pathChanged(online: false)
         #expect(try harness.rows().filter { !$0.isSample && !$0.isOnline }.count == 2)
