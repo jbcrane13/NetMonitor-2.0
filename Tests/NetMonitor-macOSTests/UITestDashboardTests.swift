@@ -3,6 +3,7 @@ import Foundation
 import NetMonitorCore
 @testable import NetMonitor_macOS
 
+@Suite("Mac dashboard network fixtures (#1153)")
 struct UITestDashboardTests {
     @Test(arguments: [UITestDashboard.Launch(arguments: [], environment: [:]),
                       UITestDashboard.Launch(arguments: ["--uitesting"], environment: [:]),
@@ -34,14 +35,14 @@ struct UITestDashboardTests {
     @Test(arguments: ["127.0.0.9", "127.example.invalid"])
     func onlyNumericLoopbackReachesTheRealPing(host: String) async throws {
         let launch = UITestDashboard.Launch(arguments: ["--uitesting"], environment: ["UITEST_FAKE_PING": "1"])
-        let service = try #require(UITestDashboard.pingService(launch, real: LoopbackPingSpy()))
+        let service = try #require(UITestDashboard.pingService(launch, real: MockLoopbackPing()))
         let replies: [Double] = await service.ping(host: host, count: 2, timeout: 1).reduce(into: []) { $0.append($1.time) }
         #expect(replies == (host == "127.0.0.9" ? [11] : [73, 73]))
     }
     #endif
 }
 
-private final class LoopbackPingSpy: PingServiceProtocol {
+private final class MockLoopbackPing: PingServiceProtocol {
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         #expect(host == "127.0.0.9")
         return AsyncStream { continuation in
