@@ -12,7 +12,12 @@ struct PingToolView: View {
     @State private var statistics: PingStatistics?
     @State private var errorMessage: String?
     @State private var pingTask: Task<Void, Never>?
-    @State private var pingService = PingService()
+    @State private var pingService: any PingServiceProtocol
+
+    /// Tests pass their own `service`.
+    init(service: any PingServiceProtocol = PingService()) {
+        _pingService = State(initialValue: service)
+    }
 
     var body: some View {
         ToolSheetContainer(
@@ -84,6 +89,7 @@ struct PingToolView: View {
                                 .font(.system(.body, design: .monospaced))
                                 .textSelection(.enabled)
                                 .id(index)
+                                .accessibilityIdentifier("ping_row_\(index)")
                         }
 
                         if let error = errorMessage {
@@ -93,15 +99,18 @@ struct PingToolView: View {
                         }
 
                         if let stats = statistics {
-                            summaryView(stats)
+                            summaryView(stats).id("summary")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
                 }
                 .background(MacTheme.Colors.subtleBackground)
-                .onChange(of: outputLines.count) { _, _ in
-                    if let lastIndex = outputLines.indices.last {
+                // Also at the end: the summary comes below the last line (#1176).
+                .onChange(of: [outputLines.count, statistics == nil ? 0 : 1]) { _, _ in
+                    if statistics != nil {
+                        proxy.scrollTo("summary", anchor: .bottom)
+                    } else if let lastIndex = outputLines.indices.last {
                         proxy.scrollTo(lastIndex, anchor: .bottom)
                     }
                 }
@@ -238,9 +247,11 @@ struct PingToolView: View {
                 .fontWeight(.bold)
             Text("\(stats.transmitted) packets transmitted, \(stats.received) received, \(stats.packetLossText) packet loss")
                 .font(.system(.body, design: .monospaced))
+                .accessibilityIdentifier("ping_text_packets")
             if stats.received > 0 {
                 Text("round-trip min/avg/max = \(String(format: "%.2f", stats.minTime))/\(String(format: "%.2f", stats.avgTime))/\(String(format: "%.2f", stats.maxTime)) ms")
                     .font(.system(.body, design: .monospaced))
+                    .accessibilityIdentifier("ping_text_roundTrip")
             }
         }
     }
