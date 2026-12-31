@@ -31,16 +31,23 @@ final class HealthExplanationUITests: IOSUITestCase {
         requireExists(explain, message: "Explain should be offered").tap()
     }
 
+    private func idle(_ seconds: TimeInterval) {
+        let pause = expectation(description: "\(seconds) s")
+        pause.isInverted = true
+        wait(for: [pause], timeout: seconds)
+    }
+
+    private func pullDown() {
+        let dashboard = app.scrollViews.firstMatch
+        dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+            .press(forDuration: 0.1, thenDragTo: dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+    }
+
     /// The health score refreshes at most once a minute.
     private func pullForTheNewScoreAfterAMinute() {
-        let minute = expectation(description: "a minute since the first score")
-        minute.isInverted = true
-        wait(for: [minute], timeout: 61)
-
-        let dashboard = app.scrollViews.firstMatch
+        idle(61)
         for _ in 0 ..< 8 where !score("50").waitForExistence(timeout: 5) {
-            dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-                .press(forDuration: 0.1, thenDragTo: dashboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+            pullDown()
         }
         requireExists(score("50"), message: "The pull should recalculate the score")
     }
@@ -86,5 +93,29 @@ final class HealthExplanationUITests: IOSUITestCase {
         requireExists(failed, message: "The failure should still be there")
         requireExists(retry, message: "With Try Again")
         XCTAssertFalse(slowPoint.exists, "The kept explanation has its own key points")
+    }
+
+    /// #1190: Try Again while the score, already changed, is recalculated again.
+    func testTryAgainDuringARecalculationSaysItDescribesTheEarlierScore() {
+        app.terminate()
+        app.launchEnvironment["UITEST_FAKE_PING"] = "worsensSlowly"
+        app.launchEnvironment["UITEST_MAC_INSIGHT"] = "failsOnce"
+        app.launch()
+        tapExplain()
+        requireExists(app.staticTexts["This result couldn't be explained."], timeout: 20, message: "The first one fails")
+        pullForTheNewScoreAfterAMinute()
+        // The third reading waits for Try Again. A second pull within the minute is ignored.
+        idle(61)
+        pullDown()
+        pullDown()
+        idle(5)
+        let retry = element("button_retry")
+        scroll(to: retry)
+        requireExists(retry, message: "With Try Again").tap()
+        requireExists(element("label_text"), timeout: 20, message: "The explanation")
+        XCTAssertFalse(slowPoint.exists, "The tap came too early")
+        requireExists(element("label_outdated"), timeout: 30, message: "It describes the earlier score")
+        requireExists(element("button_explainNew"), timeout: 30, message: "The recalculation has finished")
+        attachPicture(of: app, named: "1200-retried")
     }
 }
