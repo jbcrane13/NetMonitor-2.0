@@ -324,13 +324,12 @@ struct DashboardViewModelTests {
         #expect(vm.sidebarGatewayText == nil)
         service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
         #expect(vm.sidebarGatewayText == "4ms")
+        vm.stopAutoRefresh()
+        #expect(vm.sidebarGatewayText == "—")
         defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
         vm.startAutoRefresh()
         #expect(vm.sidebarGatewayText == "—") // Manual: nothing refreshes it
-        defaults.removeObject(forKey: AppSettings.Keys.autoRefreshInterval)
-        vm.startAutoRefresh()
         vm.stopAutoRefresh()
-        #expect(vm.sidebarGatewayText == "—")
         service.gateway = nil
         #expect(vm.sidebarGatewayText == nil)
     }
