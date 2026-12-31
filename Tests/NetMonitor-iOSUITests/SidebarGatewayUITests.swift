@@ -3,6 +3,7 @@ import XCTest
 /// #1179: the iPad sidebar's gateway time. Only the Dashboard refreshes it.
 @MainActor
 final class SidebarGatewayUITests: IOSUITestCase {
+    override var additionalLaunchArguments: [String] { ["-autoRefreshInterval", "<integer>0</integer>"] } // Manual
     override func setUp() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The sidebar is the iPad's")
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -23,7 +24,7 @@ final class SidebarGatewayUITests: IOSUITestCase {
         requireExists(app.byID("contentView_tab_dashboard").firstMatch, message: "Dashboard in the sidebar").tap()
         sidebarShows("73ms", "The time again")
         requireExists(app.byID("dashboard_button_settings"), message: "Settings").tap()
-        sidebarShows("—", "Nothing refreshes it under Settings")
+        sidebarShows("—", "Settings covers the Dashboard")
     }
 
     func testAGuessedGatewayHasNoTimeInTheSidebar() {

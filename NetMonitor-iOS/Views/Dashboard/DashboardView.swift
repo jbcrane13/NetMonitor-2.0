@@ -106,7 +106,9 @@ struct DashboardView: View {
                         await refreshChangeBrief()
                     }
                 }
+                .onAppear { viewModel.isDashboardOnScreen = true }
                 .onDisappear {
+                    viewModel.isDashboardOnScreen = false
                     pullTask?.cancel()
                     viewModel.stopAutoRefresh()
                 }

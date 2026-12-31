@@ -133,10 +133,13 @@ final class DashboardViewModel {
         gateway?.isAssumed == true ? nil : gateway?.latency
     }
 
-    /// The iPad sidebar's gateway time (#1179). "—" unless the Dashboard is refreshing it: it may be another network's.
+    /// False on other tabs, and while Settings or the device list covers the Dashboard.
+    var isDashboardOnScreen = false
+
+    /// The iPad sidebar's gateway time (#1179). "—" off the Dashboard: it may be another network's.
     var sidebarGatewayText: String? {
         guard gateway != nil else { return nil }
-        guard autoRefreshTask != nil, autoRefreshSetting > 0 else { return "—" }
+        guard isDashboardOnScreen else { return "—" }
         return gatewayLatency.map { $0 < 1 ? "<1ms" : "\(Int($0))ms" } ?? "—"
     }
 

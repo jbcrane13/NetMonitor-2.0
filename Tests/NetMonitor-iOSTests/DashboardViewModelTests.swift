@@ -315,21 +315,18 @@ struct DashboardViewModelTests {
         #expect(vm.recentEvents.count == 3) // prefix(3) caps the result
     }
 
-    @Test func theSidebarShowsAGatewayTimeOnlyWhileTheDashboardRefreshesIt() async {
+    @Test func theSidebarShowsAGatewayTimeOnlyWhileTheDashboardIsOnScreen() async {
         let service = MockGatewayService()
         let defaults = makeUserDefaults()
+        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval) // Manual, like the card
         let vm = makeVM(gatewayService: service, userDefaults: defaults)
         await vm.refresh()
-        vm.startAutoRefresh()
+        vm.isDashboardOnScreen = true
         #expect(vm.sidebarGatewayText == nil)
         service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
         #expect(vm.sidebarGatewayText == "4ms")
-        vm.stopAutoRefresh()
+        vm.isDashboardOnScreen = false
         #expect(vm.sidebarGatewayText == "—")
-        defaults.set(0, forKey: AppSettings.Keys.autoRefreshInterval)
-        vm.startAutoRefresh()
-        #expect(vm.sidebarGatewayText == "—") // Manual: nothing refreshes it
-        vm.stopAutoRefresh()
         service.gateway = nil
         #expect(vm.sidebarGatewayText == nil)
     }
