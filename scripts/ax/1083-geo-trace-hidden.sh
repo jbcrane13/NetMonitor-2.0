@@ -2,9 +2,9 @@
 # #1083 user flow (macOS AX procedure).
 # Launches a Debug build with UI-test arguments and opens Tools: Wake on LAN has a card and Geo Trace,
 # which stood beside it, has none. Then Traceroute still works: a trace to this Mac lists one hop with
-# its address and time. A host saved by an earlier run is replaced at launch, so the trace stays on this
-# Mac. The dashboard, which every launch opens first, still asks for the public IP address and pings its
-# public targets, as in every flow here. TracerouteToolPageTests covers a silent hop and Stop.
+# its address and time. No outside service is asked: a host saved by an earlier run is replaced at launch, and
+# --seed-heatmap-survey opens the app on Wi-Fi Heatmap, so the dashboard, which asks for the public IP
+# address and pings public hosts, never shows. TracerouteToolPageTests covers a silent hop and Stop.
 # Screenshots are the app window cropped to the tool cards or the Traceroute page: no network names.
 # Never touches an installed /Applications copy: it drives only the process it started.
 # Usage: scripts/ax/run.sh 1083-geo-trace-hidden.sh <isolated test build .app> <out-dir>
@@ -20,7 +20,7 @@ rm -f "$OUT"/1083-*.png(N)
 AX=$OUT/axdrive
 swiftc -O "${0:A:h}/axdrive.swift" -o "$AX" 2>/dev/null
 
-"$APP/Contents/MacOS/NetMonitor-macOS" --uitesting --in-memory-store --reset-history-files --seed-test-device \
+"$APP/Contents/MacOS/NetMonitor-macOS" --uitesting --in-memory-store --reset-history-files --seed-heatmap-survey \
   -netmonitor.lastUsedTarget 127.0.0.1 > "$OUT/app-1083.log" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT
@@ -29,7 +29,8 @@ export AX_PID=$PID
 fail() { echo "FAIL: $1"; exit 1; }
 expect() { echo "$1"; [[ $1 == $2* ]] || fail "$3 (got: $1)"; }
 
-expect "$("$AX" wait networkDetail_section_devices 40)" found "the dashboard never appeared"
+expect "$("$AX" wait sidebar_nav_tools 40)" found "the sidebar never appeared"
+expect "$("$AX" gone contentView_nav_network 1)" gone "the dashboard opened, and it contacts outside services"
 # The Actions cards are the last ones, and cards out of view don't exist yet.
 "$AX" resize 1300 1000 > /dev/null
 "$AX" click sidebar_nav_tools > /dev/null
