@@ -177,11 +177,10 @@ struct DataExportTests {
         try await withStore { store in
             try store.addTarget()
             try store.container.mainContext.save()
-            // A clear that goes through also resets scan history and suggestions in the app's defaults.
-            let domain = try #require(Bundle.main.bundleIdentifier)
-            let defaults = UserDefaults.standard.persistentDomain(forName: domain)
-            defer { UserDefaults.standard.setPersistentDomain(defaults ?? [:], forName: domain) }
-            let page = store.showPage { DataSettingsView(status: $0, storeIsDegraded: false) }
+            // A clear that goes through also changes settings and looks up the router: not this Mac's.
+            let page = store.showPage {
+                DataSettingsView(status: $0, storeIsDegraded: false, defaults: InMemoryDefaults(), findRouter: { nil })
+            }
             try await page.press("settings_button_clearData")
             try await HostedWindow.waitUntil("Clear's question is up") { page.hosted.window.attachedSheet != nil }
 

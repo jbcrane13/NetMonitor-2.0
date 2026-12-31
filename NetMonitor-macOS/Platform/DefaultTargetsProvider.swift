@@ -13,8 +13,8 @@ import os
 
 /// Provides default monitoring targets for database seeding on first launch
 enum DefaultTargetsProvider {
-    /// UserDefaults key to track if default targets have been seeded
-    static let userDefaultsKey = "netmonitor.hasSeededDefaultTargets"
+    /// Set while "Gateway" couldn't be added because no router was found.
+    static let gatewayWaitsKey = "netmonitor.gatewayTargetWaitsForRouter"
 
     /// Default targets to seed on first launch
     /// Gateway will be detected at runtime and replaced with actual IP
@@ -27,93 +27,48 @@ enum DefaultTargetsProvider {
         ("Apple", "apple.com", .https, 60)
     ]
 
-    /// Seed default targets if this is the first launch
-    /// - Parameter modelContext: SwiftData model context for persistence
-    @MainActor static func seedIfNeeded(modelContext: ModelContext) async {
-        // Check if we've already seeded
-        guard !UserDefaults.standard.bool(forKey: userDefaultsKey) else {
-            return
-        }
-
-        // Check if database already has targets (safety check)
-        let descriptor = FetchDescriptor<NetworkTarget>()
-        let existingCount = (try? modelContext.fetchCount(descriptor)) ?? 0
-
-        guard existingCount == 0 else {
-            // Database has targets, mark as seeded to avoid future checks
-            UserDefaults.standard.set(true, forKey: userDefaultsKey)
-            return
-        }
-
-        // Detect gateway IP
-        let gatewayIP = await detectGatewayIP()
-
-        // Insert default targets
-        for (name, host, targetProtocol, interval) in defaultTargets {
-            // Skip gateway target if detection failed
-            if host == "GATEWAY_IP" && gatewayIP == nil {
-                continue
-            }
-
-            let finalHost = host == "GATEWAY_IP" ? (gatewayIP ?? host) : host
-
-            let target = NetworkTarget(
-                name: name,
-                host: finalHost,
-                targetProtocol: targetProtocol,
-                checkInterval: interval,
-                timeout: 3.0,
-                isEnabled: true
-            )
-
-            modelContext.insert(target)
-        }
-
-        // Save changes
+    /// Adds the targets the app starts with when there are none: at the first launch, and after Clear All Data. Without a
+    /// router then, "Gateway" waits and is added alone once there is one. Any other list stays as it is (#1146).
+    @MainActor static func addMissing(
+        to context: ModelContext,
+        session: MonitoringSession? = nil,
+        defaults: UserDefaults = .standard,
+        findRouter: () -> String? = { currentRouter() }
+    ) {
         do {
-            try modelContext.save()
-        } catch {
-            Logger.data.error("Failed to save default targets: \(error)")
-        }
-
-        // Mark as seeded
-        UserDefaults.standard.set(true, forKey: userDefaultsKey)
-    }
-
-    /// Detect the default gateway IP address using netstat
-    /// - Returns: Gateway IP address or nil if detection fails
-    static func detectGatewayIP(runner: any CommandRunning = ShellCommandRunner()) async -> String? {
-        do {
-            let output = try await runner.run(
-                "/usr/sbin/netstat",
-                arguments: ["-nr"],
-                timeout: 5
-            )
-
-            // Parse netstat output to find default gateway
-            // Looking for lines like: "default            192.168.1.1        UGScg          en0"
-            let lines = output.stdout.components(separatedBy: .newlines)
-
-            for line in lines {
-                let components = line.components(separatedBy: .whitespaces)
-                    .filter { !$0.isEmpty }
-
-                // Look for "default" in first column and valid IP in second
-                if components.count >= 2 && components[0] == "default" {
-                    let potentialIP = components[1]
-
-                    // Basic IPv4 validation (x.x.x.x format)
-                    if isValidIPv4Address(potentialIP) {
-                        return potentialIP
-                    }
-                }
+            // A store that can't be read isn't empty: this throws, and nothing is added.
+            let saved = try context.fetch(FetchDescriptor<NetworkTarget>())
+            guard saved.isEmpty || defaults.bool(forKey: gatewayWaitsKey) else { return }
+            defaults.set(true, forKey: gatewayWaitsKey) // until "Gateway" is saved
+            let router = findRouter()
+            var added: [NetworkTarget] = []
+            for (name, host, targetProtocol, interval) in defaultTargets where saved.isEmpty || host == "GATEWAY_IP" {
+                guard let address = host == "GATEWAY_IP" ? router : host,
+                      !saved.contains(where: { $0.host == address || $0.name == name }) else { continue }
+                added.append(NetworkTarget(name: name, host: address, targetProtocol: targetProtocol, checkInterval: interval, timeout: 3.0))
             }
-
-            return nil
-        } catch {
-            // If gateway detection fails, return nil to skip gateway target
-            return nil
+            added.forEach(context.insert)
+            try context.save()
+            if router != nil { defaults.set(false, forKey: gatewayWaitsKey) }
+            added.forEach { session?.monitorAddedTarget($0) }
+        } catch let error as NSError {
+            Logger.data.error("Couldn't add the starting targets (\(error.domain, privacy: .public) \(error.code))")
         }
     }
 
+    /// The router the Mac's traffic goes through, if it is one of `currentRouters()`; nil while only a VPN has one.
+    static func currentRouter(
+        routed: String? = NetworkUtilities.detectRoutedGateway(), routers: Set<String> = currentRouters()
+    ) -> String? {
+        routed.flatMap { routers.contains($0) ? $0 : nil }
+    }
+
+    /// The routers of the wired (VLAN and bond too), Wi-Fi and hotspot networks the Mac is on. A VPN's doesn't count.
+    static func currentRouters(
+        routerOf: (String) -> String? = NetworkUtilities.detectRouter(ofInterface:),
+        networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
+    ) -> Set<String> {
+        let own = networks.map(\.interfaceName).filter { ["en", "bridge", "vlan", "bond"].contains(where: $0.hasPrefix) }
+        return Set(own.compactMap(routerOf))
+    }
 }

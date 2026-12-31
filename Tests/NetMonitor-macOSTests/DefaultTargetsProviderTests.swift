@@ -1,12 +1,10 @@
-import Testing
+import Foundation
 import NetMonitorCore
+import SwiftData
+import Testing
 @testable import NetMonitor_macOS
 
 struct DefaultTargetsProviderTests {
-
-    @Test func userDefaultsKeyValue() {
-        #expect(DefaultTargetsProvider.userDefaultsKey == "netmonitor.hasSeededDefaultTargets")
-    }
 
     @Test func defaultTargetsCountIsSix() {
         #expect(DefaultTargetsProvider.defaultTargets.count == 6)
@@ -137,11 +135,6 @@ struct DefaultTargetsProviderTests {
 
     // MARK: - Fallback behavior
 
-    @Test func userDefaultsKeyIsStable() {
-        // Verify the key doesn't change accidentally — it controls seeding behavior
-        #expect(DefaultTargetsProvider.userDefaultsKey == "netmonitor.hasSeededDefaultTargets")
-    }
-
     @Test func defaultTargetsArrayIsNotEmpty() {
         #expect(!DefaultTargetsProvider.defaultTargets.isEmpty,
                 "Default targets must not be empty for first-launch seeding")
@@ -156,34 +149,157 @@ struct DefaultTargetsProviderTests {
     }
 }
 
-struct DefaultTargetsGatewayDetectionTests {
+/// What is saved at a launch, after Clear and when the network changes, in the app's own store in a file (#1146).
+@Suite("The targets the app starts with (#1146)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct StartingTargetsTests {
+    private static let five = ["Apple", "Cloudflare DNS", "Google", "Google DNS", "Quad9 DNS"]
+    nonisolated private static let older = [
+        ("Cloudflare DNS", "1.1.1.1"), ("Google DNS", "8.8.8.8"), ("Quad9 DNS", "9.9.9.9"), ("Google", "google.com"), ("Apple", "apple.com")
+    ]
 
-    private static let netstat = "/usr/sbin/netstat"
+    @Test("no targets: all six are added once, at a first launch or after an earlier version emptied the list", arguments: [false, true])
+    func anEmptyListGetsAllSix(isOlder: Bool) throws {
+        let store = try Store()
+        if isOlder { store.defaults.set(true, forKey: "netmonitor.hasSeededDefaultTargets") }
+        store.addMissing("192.0.2.1")
+        #expect(try store.names() == (Self.five + ["Gateway"]).sorted())
+        #expect(!store.gatewayWaits)
 
-    @Test func gatewayIsTheFirstDefaultRouteWithAnIPv4Address() async {
-        let runner = MockCommandRunner([Self.netstat: MockCommandRunner.output("""
-        Routing tables
-        Internet:
-        Destination        Gateway            Flags        Netif
-        198.51.100/24      203.0.113.9        UGSc         en0
-        default            link#14            UCSg         utun0
-        default            192.0.2.1          UGScg        en0
-        default            192.0.2.254        UGScIg       en1
-        """)])
-
-        let gateway = await DefaultTargetsProvider.detectGatewayIP(runner: runner)
-
-        #expect(gateway == "192.0.2.1")
-        #expect(await runner.calls == [MockCommandRunner.Call(executable: Self.netstat, arguments: ["-nr"], timeout: 5)])
+        store.addMissing("198.51.100.1")
+        #expect(try store.gateways() == ["192.0.2.1"])
+        #expect(try store.names().count == 6)
     }
 
-    @Test func noGatewayWithoutADefaultRoute() async {
-        let runner = MockCommandRunner([Self.netstat: MockCommandRunner.output("192.0.2/24  link#14  UCS  en0\n")])
-
-        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: runner) == nil)
+    @Test func gatewayWaitsForTheFirstRouter() throws {
+        let store = try Store()
+        for _ in 1 ... 2 {
+            store.addMissing(nil)
+            #expect(try store.names() == Self.five)
+            #expect(store.gatewayWaits)
+        }
+        for router in ["192.0.2.1", "198.51.100.1"] {
+            store.addMissing(router)
+            #expect(try store.gateways() == ["192.0.2.1"])
+            #expect(try store.names().count == 6)
+        }
     }
 
-    @Test func noGatewayWhenNetstatFails() async {
-        #expect(await DefaultTargetsProvider.detectGatewayIP(runner: MockCommandRunner([:])) == nil)
+    @Test func aGatewayAddedWhileMonitoringRunsIsCheckedAtOnce() async throws {
+        let store = try Store()
+        store.addMissing(nil)
+        let answers = Answers()
+        let session = MonitoringSession(
+            modelContext: store.context, anyHTTPService: answers, anyICMPService: answers, anyTCPService: answers, defaults: store.defaults
+        )
+        session.startMonitoring()
+        store.addMissing("192.0.2.1", session: session)
+
+        let gateway = try store.context.fetch(FetchDescriptor<NetworkTarget>()).first { $0.name == "Gateway" }?.id
+        try? await HostedWindow.waitUntil("all six are checked") { session.latestResults.count == 6 }
+        #expect(gateway.flatMap { session.latestResults[$0] }?.isReachable == true)
+        await session.stopMonitoringAndWait()
+    }
+
+    /// Nothing says at which network such a Mac is now, so it gets no "Gateway" (#1175).
+    @Test(arguments: [older, older + [("Gateway", "203.0.113.1")], [("NAS", "203.0.113.9")]])
+    func anOlderListStaysAsItIs(list: [(String, String)]) throws {
+        let store = try Store(list)
+        for router in ["192.0.2.1", nil, "198.51.100.1"] { store.addMissing(router) }
+        #expect(try store.names() == list.map(\.0).sorted())
+        #expect(try store.gateways() == list.filter { $0.0 == "Gateway" }.map(\.1))
+        #expect(!store.gatewayWaits)
+    }
+
+    @Test func aRouterTheUserAddedIsNotAddedAgain() throws {
+        let store = try Store(Self.older + [("Home router", "192.0.2.1")], gatewayWaits: true)
+        for router in ["192.0.2.1", "198.51.100.1"] { store.addMissing(router) }
+        #expect(try store.gateways().isEmpty)
+        #expect(try store.names().count == 6)
+        #expect(!store.gatewayWaits)
+    }
+
+    @Test(arguments: [false, true])
+    func aListThatCannotBeReadIsNotAnEmptyOne(gatewayWaits: Bool) throws {
+        let store = try Store(Self.older + [("Gateway", "203.0.113.1")], gatewayWaits: gatewayWaits)
+        try store.sql("ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN")
+        store.addMissing("192.0.2.1")
+        #expect(store.gatewayWaits == gatewayWaits)
+        #expect(store.context.insertedModelsArray.isEmpty)
+
+        try store.sql("ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET")
+        try store.context.save()
+        #expect(try store.names().count == 6)
+        #expect(try store.gateways() == ["203.0.113.1"])
+    }
+
+    @Test("only the router of a wired, Wi-Fi or hotspot network counts, never a VPN's", arguments: [
+        ("192.0.2.1", ["en0": "192.0.2.1"], "192.0.2.1"),
+        ("192.0.2.1", ["en0": "192.0.2.1", "utun4": "203.0.113.1"], "192.0.2.1"),
+        ("203.0.113.1", ["utun4": "203.0.113.1"], nil),
+        ("203.0.113.1", ["en0": "192.0.2.1", "utun4": "203.0.113.1"], nil),
+        ("198.51.100.1", ["en0": "192.0.2.1", "en7": "198.51.100.1"], "198.51.100.1"),
+        ("198.51.100.1", ["bridge100": "198.51.100.1"], "198.51.100.1"),
+        (nil, [:], nil)
+    ] as [(String?, [String: String], String?)])
+    func whichRouter(routed: String?, routers: [String: String], expected: String?) {
+        let subnet = NetworkUtilities.IPv4Network(networkAddress: 0, broadcastAddress: 255, interfaceAddress: 10, netmask: 0xFFFF_FF00)
+        // en5 is up too, without a router.
+        let networks = (routers.keys + ["en5"]).map {
+            NetworkProfile(interfaceName: $0, ipAddress: "192.0.2.10", network: subnet, connectionType: .wifi)
+        }
+        let own = DefaultTargetsProvider.currentRouters(routerOf: { routers[$0] }, networks: networks)
+        #expect(DefaultTargetsProvider.currentRouter(routed: routed, routers: own) == expected)
+    }
+}
+
+private actor Answers: NetMonitor_macOS.NetworkMonitorService {
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        MeasurementResult(targetID: request.id, timestamp: Date(), latency: 4, isReachable: true, errorMessage: nil)
+    }
+}
+
+/// The stores' own folder. A store stays open until the process ends, so the next run deletes this one's.
+private let storeFolder: URL = {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "NetMonitorTests-StartingTargets", directoryHint: .isDirectory)
+    try? FileManager.default.removeItem(at: folder)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+}()
+
+/// The app's store in a file of its own, and settings that never touch the disk.
+@MainActor
+private final class Store {
+    let defaults = InMemoryDefaults(suiteName: "nm-tests-unused") ?? InMemoryDefaults()
+    var context: ModelContext { container.mainContext }
+    var gatewayWaits: Bool { defaults.object(forKey: DefaultTargetsProvider.gatewayWaitsKey) as? Bool ?? false }
+    private let container: ModelContainer
+    private let url = storeFolder.appending(path: "\(UUID().uuidString).store")
+
+    init(_ targets: [(String, String)] = [], gatewayWaits: Bool = false) throws {
+        let launch = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+        try #require(!launch.isDegraded)
+        container = launch.store
+        for (name, host) in targets { context.insert(NetworkTarget(name: name, host: host, targetProtocol: .icmp)) }
+        try context.save()
+        if gatewayWaits { defaults.set(true, forKey: DefaultTargetsProvider.gatewayWaitsKey) }
+    }
+
+    func addMissing(_ router: String?, session: MonitoringSession? = nil) {
+        DefaultTargetsProvider.addMissing(to: context, session: session, defaults: defaults, findRouter: { router })
+    }
+
+    /// What is saved, as another context reads it.
+    func names() throws -> [String] { try saved().map(\.name).sorted() }
+    func gateways() throws -> [String] { try saved().filter { $0.name == "Gateway" }.map(\.host) }
+    private func saved() throws -> [NetworkTarget] { try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>()) }
+
+    func sql(_ statement: String) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        process.arguments = [url.path, statement]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
     }
 }

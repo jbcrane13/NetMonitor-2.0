@@ -24,6 +24,7 @@ struct DataSettingsView: View {
     var storeIsDegraded = NetMonitorApp.storeIsDegraded
     /// Where Clear forgets what is kept outside the store; a test gives its own.
     var defaults: UserDefaults = .standard
+    var findRouter: () -> String? = { DefaultTargetsProvider.currentRouter() }
     /// Runs the save panel; a test answers for it.
     var chooseSaveURL: @MainActor (NSSavePanel) -> URL? = { $0.runModal() == .OK ? $0.url : nil }
     var writeExport: @MainActor (ModelContainer, URL) async throws -> Void = { try await DataExporter.export($0, to: $1) }
@@ -88,7 +89,8 @@ struct DataSettingsView: View {
             }
             .accessibilityIdentifier("settings_button_confirmClearData")
         } message: {
-            Text("This will delete all targets, measurements, and discovered devices. This action cannot be undone.")
+            Text("This will delete all targets, measurements, and discovered devices. "
+                + "The targets the app starts with are added again. This action cannot be undone.")
         }
     }
 
@@ -140,6 +142,7 @@ struct DataSettingsView: View {
             ScanHistory(defaults: defaults).clearAll()
             DeviceSuggestionStore(defaults: defaults).clearAll()
             HealthScoreHistoryStore.shared.clearAll()
+            DefaultTargetsProvider.addMissing(to: modelContext, defaults: defaults, findRouter: findRouter)
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
             clearFailed = true

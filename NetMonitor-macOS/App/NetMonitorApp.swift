@@ -172,7 +172,7 @@ struct NetMonitorApp: App {
             return
         }
 
-        await DefaultTargetsProvider.seedIfNeeded(modelContext: context)
+        DefaultTargetsProvider.addMissing(to: context, session: monitoringSession)
 
         let httpService = HTTPMonitorService()
         let icmpService = ICMPMonitorService()
@@ -233,6 +233,7 @@ struct NetMonitorApp: App {
             let watcher = LocalNetworkChangeMonitor.rescanning(discovery, profileManager: profileManager) { [weak recorder] local in
                 recorder?.localNetworkObserved(local)
                 connectivity.run(for: local)
+                DefaultTargetsProvider.addMissing(to: context, session: monitoringSession)
             }
             watcher.start()
             watcherRef.watcher = watcher
