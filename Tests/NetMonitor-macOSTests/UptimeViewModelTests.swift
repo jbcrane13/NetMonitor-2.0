@@ -1,6 +1,8 @@
+import AppKit
 import Testing
 import Foundation
 import SwiftData
+import SwiftUI
 import NetMonitorCore
 @testable import NetMonitor_macOS
 
@@ -141,5 +143,91 @@ struct UptimeViewModelTests {
         vm.load()
 
         #expect(vm.latestLatencyMs == 8)
+    }
+
+    private func lostRecovery(latency: Double?) throws -> (ModelContainer, UUID) {
+        let container = try makeContainer()
+        let id = UUID()
+        let context = container.mainContext
+        insertRecord(in: context, profileID: id, hoursAgo: 240, isOnline: false)
+        insertRecord(in: context, profileID: id, hoursAgo: 240 - 14.0 / 60, isOnline: true, isSample: true, latencyMs: latency)
+        try context.save()
+        return (container, id)
+    }
+
+    @Test("A sample proves an unrecorded recovery after a 14-minute outage", arguments: [true, false])
+    func sampleClosesAnOpenOutage(answers: Bool) throws {
+        let (container, id) = try lostRecovery(latency: answers ? 11 : nil)
+        let vm = UptimeViewModel(profileID: id, modelContext: container.mainContext)
+        vm.load()
+        let pct = try #require(vm.uptimePct)
+        #expect(pct > 99 && pct < 100)
+        #expect(vm.outageCount == 1)
+        #expect(vm.uptimeBar.count == 30 && vm.uptimeBar.allSatisfy { $0 })
+    }
+
+    @Test("Repeated came-online lines cannot erase earlier online time")
+    func repeatedOnlineLinesKeepTheFullOnlineInterval() throws {
+        let container = try makeContainer()
+        let id = UUID()
+        let context = container.mainContext
+        insertRecord(in: context, profileID: id, hoursAgo: 719, isOnline: true, isSample: true, latencyMs: 8)
+        for hours in [600.0, 400, 200] {
+            insertRecord(in: context, profileID: id, hoursAgo: hours, isOnline: true)
+            insertRecord(in: context, profileID: id, hoursAgo: hours - 1, isOnline: true, isSample: true, latencyMs: 8)
+        }
+        let vm = UptimeViewModel(profileID: id, modelContext: context)
+        vm.load()
+        #expect((vm.uptimePct ?? 0) > 99)
+        #expect(vm.outageCount == 0)
+    }
+
+    @Test("A ping finishing nine seconds after a drop does not end the outage")
+    func latePingDoesNotCountAsRecovery() throws {
+        let container = try makeContainer()
+        let id = UUID()
+        let context = container.mainContext
+        let dropped = Date().addingTimeInterval(-2 * 86400)
+        context.insert(ConnectivityRecord(profileID: id, timestamp: dropped, isOnline: false, isSample: false))
+        context.insert(ConnectivityRecord(profileID: id, timestamp: dropped.addingTimeInterval(9), isOnline: true, isSample: true))
+        let vm = UptimeViewModel(profileID: id, modelContext: context)
+        vm.load()
+        let pct = try #require(vm.uptimePct)
+        #expect(pct > 93 && pct < 94)
+        #expect(vm.outageCount == 1)
+    }
+
+    @Test("An outage outside the window does not turn later samples into downtime")
+    func oldOpenOutageStaysOutsideTheWindow() throws {
+        let container = try makeContainer()
+        let id = UUID()
+        let context = container.mainContext
+        insertRecord(in: context, profileID: id, hoursAgo: 40 * 24, isOnline: false)
+        insertRecord(in: context, profileID: id, hoursAgo: 20 * 24, isOnline: true, isSample: true, latencyMs: 6)
+        let vm = UptimeViewModel(profileID: id, modelContext: context)
+        vm.load()
+        #expect(vm.uptimePct == 100)
+        #expect(vm.outageCount == 0)
+    }
+
+    @Test("The Uptime History page shows the repaired uptime and one outage")
+    func pageShowsTheRecoveredHistory() async throws {
+        let (container, id) = try lostRecovery(latency: 11)
+        HostedPageStores.keep(container)
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = HostedWindow()
+        defer { page.close() }
+        page.show(UptimeHistoryView(profileID: id).modelContainer(container))
+        try await HostedWindow.waitUntil("one outage on the history page") { page.texts.contains("1 outage") }
+        let percent = try #require(page.texts.first { $0.hasSuffix("%") }.flatMap { Double($0.dropLast()) })
+        #expect(percent > 99)
+        let view = try #require(page.window.contentView?.superview)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = try #require(bitmap.representation(using: .png, properties: [:]))
+        let path = FileManager.default.temporaryDirectory.appending(path: "1201-uptime-window.png")
+        try image.write(to: path)
+        print("PICTURE \(path.path)")
     }
 }
