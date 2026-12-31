@@ -61,13 +61,25 @@ extension CheckHostTracerouteTests {
         #expect(trace.requests.first?.contains("host=files.example&") == true)
     }
 
+    /// `address` is on this device's networks as the trace begins, and at no later reading.
+    static func heldAtStart(_ address: String) -> TracerouteService.LocalAtStart {
+        let readings = Mutex(0)
+        return {
+            let isStart = readings.withLock { count in
+                count += 1
+                return count == 1
+            }
+            return { isStart && $0 == address }
+        }
+    }
+
     /// Only 8.8.4.77 is on a network this device was on as the trace began.
     private static func traceName(standingFor addresses: [String], hasICMPSocket: Bool) async -> (hops: [TracerouteHop], requests: [String]) {
         let stub = StubCheckHost { _ in oneHop }
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: hasICMPSocket ? echo : noSocket, linkStanding: { _ in .elsewhere }, tcpProbe: tcpReached, nameOf: { _ in nil },
-            resolve: { _ in addresses }, localAtStart: { { $0 == "8.8.4.77" } }
+            resolve: { _ in addresses }, localAtStart: heldAtStart("8.8.4.77")
         )
         let hops = await collect(service.trace(host: "files.example", maxHops: 3, timeout: 0.2)).value
         return (hops, stub.requests)

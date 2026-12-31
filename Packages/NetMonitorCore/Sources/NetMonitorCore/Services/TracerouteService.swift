@@ -189,11 +189,12 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // is named to a remote node only if every reading, up to the request, says
         // elsewhere. A reading taken after the network has changed at all (by the change
         // counter, so leaving and coming back counts) proves neither, and nor does
-        // "elsewhere" for an address that may have been on the networks the trace started on.
-        let vantage = Vantage { [linkStanding, generation] in
+        // "elsewhere" while any of the name's addresses may be on this device's networks, then or now.
+        let vantage = Vantage { [linkStanding, generation, networks = localAtStart] in
             let now = linkStanding(targetIP)
+            let mayBeLocalNow = networks()
             guard generation.value == generationAtStart else { return .possiblyLocal }
-            return now == .elsewhere && addresses.contains(where: mayBeLocalAtStart) ? .possiblyLocal : now
+            return now == .elsewhere && addresses.contains { mayBeLocalAtStart($0) || mayBeLocalNow($0) } ? .possiblyLocal : now
         }
         _ = vantage.reading()
         guard isActive else { return }
