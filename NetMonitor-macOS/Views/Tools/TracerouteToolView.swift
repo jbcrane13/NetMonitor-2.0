@@ -74,7 +74,8 @@ struct TracerouteToolView: View {
     private var outputArea: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                // Not lazy: when silent rows at the end fold into one line, a lazy stack leaves the page scrolled past its end.
+                VStack(alignment: .leading, spacing: 4) {
                     if report.isEmpty && errorMessage == nil && !isRunning {
                         Text("Enter a hostname to trace the network path")
                             .foregroundStyle(MacTheme.Colors.labelTertiary)
@@ -110,7 +111,7 @@ struct TracerouteToolView: View {
             .onChange(of: report.rows.count) { _, _ in
                 // Another server's rows come all at once: who traced them stays in view above.
                 if report.origin == nil, let lastHop = report.rows.last {
-                    proxy.scrollTo(lastHop.id, anchor: .bottom)
+                    proxy.scrollTo(lastHop.id, anchor: report.texts.isEmpty ? .bottom : .center) // The line below it fits, too.
                 }
             }
         }
