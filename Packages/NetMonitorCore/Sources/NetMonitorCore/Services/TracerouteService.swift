@@ -39,8 +39,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
     private let generation: JoinGeneration
     private let localAtStart: LocalAtStart
 
-    /// The IPv4 address a host name stands for.
-    typealias Resolve = @Sendable (_ host: String) -> String?
+    /// Every IPv4 address a host name stands for, in the resolver's order. The first is traced.
+    typealias Resolve = @Sendable (_ host: String) -> [String]
     /// Reads this device's networks once, and answers whether an address may be on them.
     typealias LocalAtStart = @Sendable () -> @Sendable (_ ipv4: String) -> Bool
     /// One ICMP probe of a target with a TTL; nil when no ICMP socket opens.
@@ -58,7 +58,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         linkStanding = NetworkUtilities.LinkEvidence.standing
         tcpProbeOverride = nil
         nameOf = Self.reverseDNS
-        resolve = ServiceUtilities.resolveHostnameSync
+        resolve = ServiceUtilities.resolveIPv4AddressesSync
         generation = NetworkJoinClock.countingGeneration()
         localAtStart = {
             let networks = NetworkUtilities.LocalNetworks.current()
@@ -74,7 +74,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         linkStanding: @escaping Standing = NetworkUtilities.LinkEvidence.standing,
         tcpProbe: TCPProbe? = nil,
         nameOf: @escaping NameLookup = TracerouteService.reverseDNS,
-        resolve: @escaping Resolve = ServiceUtilities.resolveHostnameSync,
+        resolve: @escaping Resolve = ServiceUtilities.resolveIPv4AddressesSync,
         generation: JoinGeneration = JoinGeneration(),
         localAtStart: @escaping LocalAtStart = { { _ in false } }
     ) {
@@ -153,9 +153,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
         // Resolve hostname to IP, off the actor: a stop during it is then seen as soon as
         // the answer is back, before anything is sent.
-        let resolvedIP = await Self.resolved(host, by: resolve)
+        let addresses = await Self.resolved(host, by: resolve)
         guard isActive else { return }
-        guard let targetIP = resolvedIP else {
+        guard let targetIP = addresses.first else {
             continuation.yield(TracerouteHop(
                 hopNumber: 1,
                 ipAddress: nil,
@@ -176,8 +176,9 @@ public actor TracerouteService: TracerouteServiceProtocol {
         // an echo reply to it is believed only with evidence the target is on this device's
         // link (``NetworkUtilities/LinkEvidence``).
         // A loopback or private target means nothing to a remote node, so it is never
-        // sent to check-host.net (#726).
-        let remoteNodeCanReachTarget = CheckHostTraceroute.canReach(targetIP)
+        // sent to check-host.net (#726). Nor is a name with one among its other addresses:
+        // the node looks the name up again.
+        let remoteNodeCanReachTarget = addresses.allSatisfy(CheckHostTraceroute.canReach)
         var send = probe
         if send == nil, let socket = try? ICMPSocket() {
             send = { targetIP, ttl, timeout in await socket.sendProbe(to: targetIP, ttl: ttl, timeout: timeout) }
@@ -192,7 +193,7 @@ public actor TracerouteService: TracerouteServiceProtocol {
         let vantage = Vantage { [linkStanding, generation] in
             let now = linkStanding(targetIP)
             guard generation.value == generationAtStart else { return .possiblyLocal }
-            return now == .elsewhere && mayBeLocalAtStart(targetIP) ? .possiblyLocal : now
+            return now == .elsewhere && addresses.contains(where: mayBeLocalAtStart) ? .possiblyLocal : now
         }
         _ = vantage.reading()
         guard isActive else { return }
@@ -534,8 +535,8 @@ public actor TracerouteService: TracerouteServiceProtocol {
 extension TracerouteService {
     /// Resolves `host` away from the actor, which a blocking lookup would otherwise hold.
     /// A trace stopped by now looks nothing up (#938).
-    nonisolated private static func resolved(_ host: String, by resolve: Resolve) async -> String? {
-        Task.isCancelled ? nil : resolve(host)
+    nonisolated private static func resolved(_ host: String, by resolve: Resolve) async -> [String] {
+        Task.isCancelled ? [] : resolve(host)
     }
 
     /// Reverse DNS lookup for a hop IP address. Returns the hostname if available.

@@ -244,7 +244,7 @@ extension CheckHostTracerouteTests {
                 isResolving.withLock { $0 = true }
                 // Held until the network has changed (10 s at most).
                 _ = release.wait(timeout: .now() + 10)
-                return "8.8.4.9"
+                return ["8.8.4.9"]
             },
             generation: counter, localAtStart: { { _ in heldAtStart } }
         )
@@ -265,7 +265,7 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: Self.tcpReached, nameOf: { _ in nil },
-            resolve: { _ in "8.8.4.9" }, generation: counter, localAtStart: { { _ in false } }
+            resolve: { _ in ["8.8.4.9"] }, generation: counter, localAtStart: { { _ in false } }
         )
 
         let hops = await Self.collect(service.trace(host: "example.test", maxHops: 3, timeout: 0.2)).value
@@ -359,7 +359,7 @@ extension CheckHostTracerouteTests {
                 isResolving.withLock { $0 = true }
                 // Held until the trace has been stopped (3 s at most).
                 _ = release.wait(timeout: .now() + 3)
-                return "8.8.4.9"
+                return ["8.8.4.9"]
             }
         )
 

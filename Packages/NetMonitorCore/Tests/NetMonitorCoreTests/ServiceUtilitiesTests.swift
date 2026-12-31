@@ -84,6 +84,13 @@ struct ServiceUtilitiesTests {
         }
     }
 
+    /// The real lookup, with input that never leaves this device.
+    @Test func resolveIPv4AddressesSyncReadsAddressesAndLocalhost() {
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("192.168.1.1") == ["192.168.1.1"])
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("localhost").contains("127.0.0.1"))
+        #expect(ServiceUtilities.resolveIPv4AddressesSync("").isEmpty)
+    }
+
     @Test("resolveHostnameSync returns nil for unresolvable hostname", .liveNetwork)
     func resolveHostnameSyncInvalidHostname() {
         let result = ServiceUtilities.resolveHostnameSync("this.is.not.a.valid.hostname.xyzabc123invalid")

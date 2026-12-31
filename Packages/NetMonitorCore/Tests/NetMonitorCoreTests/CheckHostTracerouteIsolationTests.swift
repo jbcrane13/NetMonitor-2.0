@@ -18,7 +18,7 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: Self.echo, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
-            resolve: { $0 == typed ? "8.8.4.9" : nil }
+            resolve: { $0 == typed ? ["8.8.4.9"] : [] }
         )
 
         let hops = await Self.collect(service.trace(host: typed, maxHops: 3, timeout: 0.2)).value
@@ -35,13 +35,42 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: Self.echo, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: { _, _ in .timeout }, nameOf: { _ in nil },
-            resolve: { _ in "192.168.1.40" }
+            resolve: { _ in ["192.168.1.40"] }
         )
 
         let hops = await Self.collect(service.trace(host: "printer", maxHops: 3, timeout: 0.2)).value
 
         #expect(hops.map(\.ipAddress) == ["192.168.1.40"])
         #expect(stub.requests.isEmpty)
+    }
+
+    /// The public address comes first and is the one traced. The node would look the name up again, so
+    /// one local answer keeps it here: a private or carrier-NAT address, or a public one on this device's network.
+    @Test("a hostname with any local address stays off check-host.net", arguments: ["10.0.0.5", "100.64.0.1", "8.8.4.77"], [true, false])
+    func nameWithALocalAddressStaysHere(other: String, hasICMPSocket: Bool) async {
+        let trace = await Self.traceName(standingFor: ["8.8.4.9", "1.1.1.1", other], hasICMPSocket: hasICMPSocket)
+
+        Self.expectReachedOverTCP(trace, at: "8.8.4.9")
+    }
+
+    @Test("a name with only public addresses is still traced by check-host.net", arguments: [true, false])
+    func nameWithPublicAddressesIsSent(hasICMPSocket: Bool) async {
+        let trace = await Self.traceName(standingFor: ["8.8.4.9", "1.1.1.1"], hasICMPSocket: hasICMPSocket)
+
+        #expect(trace.hops.map(\.ipAddress) == ["8.8.4.1"])
+        #expect(trace.requests.first?.contains("host=files.example&") == true)
+    }
+
+    /// Only 8.8.4.77 is on a network this device was on as the trace began.
+    private static func traceName(standingFor addresses: [String], hasICMPSocket: Bool) async -> (hops: [TracerouteHop], requests: [String]) {
+        let stub = StubCheckHost { _ in oneHop }
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: hasICMPSocket ? echo : noSocket, linkStanding: { _ in .elsewhere }, tcpProbe: tcpReached, nameOf: { _ in nil },
+            resolve: { _ in addresses }, localAtStart: { { $0 == "8.8.4.77" } }
+        )
+        let hops = await collect(service.trace(host: "files.example", maxHops: 3, timeout: 0.2)).value
+        return (hops, stub.requests)
     }
 
     /// The result endpoint accepts the request and then says nothing. The wait is bounded
@@ -278,7 +307,7 @@ extension CheckHostTracerouteTests {
             nameOf: { _ in nil },
             resolve: { _ in
                 lookups.withLock { $0 += 1 }
-                return "8.8.4.9"
+                return ["8.8.4.9"]
             },
             localAtStart: {
                 if how == "cancelled just before the lookup" { reader.withLock { $0 }?.cancel() }
