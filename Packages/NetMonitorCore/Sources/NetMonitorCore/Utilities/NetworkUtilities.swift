@@ -239,7 +239,12 @@ public enum NetworkUtilities {
         #else
         let wifi = "en0"
         #endif
-        let index = if_nametoindex(wifi)
+        return detectRouter(ofInterface: wifi)
+    }
+
+    /// The router of this interface's own default route; nil when it has none.
+    public static func detectRouter(ofInterface name: String) -> String? {
+        let index = if_nametoindex(name)
         return index == 0 ? nil : detectDefaultGatewayViaSysctl(interface: index)
     }
 

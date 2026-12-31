@@ -172,7 +172,7 @@ struct NetMonitorApp: App {
             return
         }
 
-        await DefaultTargetsProvider.seedIfNeeded(modelContext: context)
+        try? DefaultTargetsProvider.addMissing(to: context, session: monitoringSession)
 
         let httpService = HTTPMonitorService()
         let icmpService = ICMPMonitorService()
@@ -233,8 +233,11 @@ struct NetMonitorApp: App {
             let watcher = LocalNetworkChangeMonitor.rescanning(discovery, profileManager: profileManager) { [weak recorder] local in
                 recorder?.localNetworkObserved(local)
                 connectivity.run(for: local)
+                try? DefaultTargetsProvider.addMissing(to: context, session: monitoringSession, gatewayOnly: true)
             }
             watcher.start()
+            // A router found since the first try isn't a change to the watcher.
+            try? DefaultTargetsProvider.addMissing(to: context, session: monitoringSession, gatewayOnly: true)
             watcherRef.watcher = watcher
             networkChangeWatcher = watcher
             // Rescan at the user's chosen scan frequency while the app runs (#392).
