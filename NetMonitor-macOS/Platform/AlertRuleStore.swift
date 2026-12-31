@@ -297,8 +297,8 @@ final class MacRuleAlerts {
             events.append(AlertRuleEvent(kind: .cameOnline, subject: subject))
         }
         if result.isBack {
-            // Away, no failure ended a slow spell: the time away isn't part of it.
-            events.append(AlertRuleEvent(kind: .latency(milliseconds: 0), subject: subject))
+            // Away, no failure ended a slow spell, for whichever device or network: the time away isn't part of it.
+            evaluator.retainTargets((activeTargets?() ?? []).subtracting([result.targetID]))
         }
         if let latency = result.latency {
             events.append(AlertRuleEvent(kind: .latency(milliseconds: latency), subject: subject))

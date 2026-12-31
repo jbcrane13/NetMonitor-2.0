@@ -59,8 +59,8 @@ final class MonitoringSession {
     /// Those routers when such a target last answered, and all it ever answered with away from its own network.
     private var answeredWith: [UUID: Set<String>] = [:]
     private var answeredAway: [UUID: Set<String>] = [:]
-    /// Its last result, while its failures don't count.
-    private var setAside: [UUID: TargetMeasurement] = [:]
+    /// While its failures don't count: whether it was down before. Not the result itself, which can be deleted meanwhile.
+    private var setAside: [UUID: Bool] = [:]
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
@@ -196,7 +196,7 @@ final class MonitoringSession {
     /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
     func forgetResults() {
         latestResults = [:]
-        setAside = [:]
+        setAside = setAside.mapValues { _ in false }
         recentLatencies = [:]
     }
 
@@ -358,12 +358,12 @@ final class MonitoringSession {
                 if !now.contains(target.host) { answeredAway[target.id, default: []].formUnion(now) }
             }
         } else if [now, routers].contains(where: { !$0.isEmpty && !$0.contains(target.host) && $0.isDisjoint(with: answered) }) {
-            if let last = latestResults.removeValue(forKey: target.id) { setAside[target.id] = last }
+            setAside[target.id] = latestResults.removeValue(forKey: target.id).map { !$0.isReachable } ?? setAside[target.id] ?? false
             return
         }
-        let isBack = measurement.isReachable && setAside[target.id] != nil
-        let previous = latestResults[target.id] ?? setAside.removeValue(forKey: target.id)
-        let wasDown = previous.map { !$0.isReachable } ?? false
+        let before = measurement.isReachable ? setAside.removeValue(forKey: target.id) : setAside[target.id]
+        let previous = latestResults[target.id]
+        let wasDown = previous.map { !$0.isReachable } ?? before ?? false
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
             onTargetDown?(target.name, target.host, target.id)
@@ -377,7 +377,7 @@ final class MonitoringSession {
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
             token: token,
-            isBack: isBack
+            isBack: measurement.isReachable && before != nil
         ))
 
         // Maintain rolling latency history for live sparklines

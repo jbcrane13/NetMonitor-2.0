@@ -245,7 +245,7 @@ struct GatewayTargetTests {
         }
     }
 
-    /// Clear All Data can fail and leave the target. Its old result isn't read after that.
+    /// Clear All Data can fail and leave the target. Its old result isn't read after that, but the outage that rules hold ends.
     @Test func aForgottenResultDoesNotComeBack() async throws {
         try await withRig(.quickGateway) { rig in
             try await rig.answer(up: false)
@@ -257,8 +257,29 @@ struct GatewayTargetTests {
             rig.session.forgetResults()
             rig.routers = [Rig.home]
             try await rig.start()
+            try await rig.answer(up: true)
+            #expect(rig.posted() == ["Any back", "NAS back"])
             try await rig.answer(up: false)
-            #expect(rig.posted() == ["Target Down"])
+            #expect(rig.posted() == down)
+        }
+    }
+
+    /// The same when the trip begins after that. It ends a slow spell too.
+    @Test(arguments: [true, false]) func aTripAfterAFailedClearCounts(slow: Bool) async throws {
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: slow, latency: 600)
+            await rig.stop()
+            rig.session.forgetResults()
+            rig.routers = [away]
+            try await rig.start()
+            try await rig.answer(up: false)
+            _ = rig.posted()
+
+            rig.routers = [Rig.home]
+            try await rig.answer(up: true, latency: 600)
+            #expect(rig.posted() == (slow ? ["High Latency Detected"] : ["Any back", "High Latency Detected", "NAS back"]))
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
         }
     }
 
@@ -313,20 +334,26 @@ struct GatewayTargetTests {
         }
     }
 
-    /// A failure ends a slow spell. Where failures don't count, the first answer after them does.
-    @Test func aSlowSpellEndsWithATrip() async throws {
+    /// A failure ends a slow spell. Where failures don't count, the first answer after them does. That goes for every rule, also
+    /// for one that names the home network while another one is shown, and if a check at home fails first.
+    @Test(arguments: [(true, true), (false, true), (false, false)]) func aSlowSpellEndsWithATrip(stillAway: Bool, up: Bool) async throws {
         try await withRig(.quickGateway) { rig in
-            rig.rules.add(AlertRule(name: "Slow for long", trigger: .latencyAbove(milliseconds: 100), minimumDuration: 0.5))
+            let slow = AlertRuleTrigger.latencyAbove(milliseconds: 100), home = AlertRuleConditions(networkID: rig.networkID)
+            rig.rules.add(AlertRule(name: "Slow for long", trigger: slow, minimumDuration: 0.5))
+            rig.rules.add(AlertRule(name: "Slow at home", trigger: slow, conditions: home, minimumDuration: 0.5))
             try await rig.answer(up: true, latency: 600)
             #expect(rig.posted() == ["High Latency Detected"])
 
             try rig.joinAnotherNetwork(router: away)
             try await rig.answer(up: false)
             try await Task.sleep(for: .seconds(0.5))
-            rig.routers = [Rig.home]
+            rig.routers = [stillAway ? away : Rig.home]
             try await rig.answer(up: false) // began at the other network
+            try await rig.answer(up: up, latency: 600)
+            #expect(rig.posted() == (up ? ["High Latency Detected"] : ["Any down", "Target Down"]), "slow again, but not for long")
+            try rig.scanFindsTheDevice(at: Rig.home) // the home network is shown again
             try await rig.answer(up: true, latency: 600)
-            #expect(rig.posted() == ["High Latency Detected"], "slow again, but not for long")
+            #expect(!rig.posted().contains("Slow at home"))
         }
     }
 
@@ -477,7 +504,7 @@ private final class Rig {
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
     private let defaults: UserDefaults
     private let container: ModelContainer
-    private let networkID: UUID?
+    let networkID: UUID?
     private let start = Date(timeIntervalSinceNow: -3600)
     private var scans = 0
 
