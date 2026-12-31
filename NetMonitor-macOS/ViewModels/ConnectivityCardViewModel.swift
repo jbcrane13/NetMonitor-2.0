@@ -23,9 +23,8 @@ final class ConnectivityCardViewModel {
     typealias AnchorPing = @Sendable (_ host: String) async -> Double?
 
     private let service: any PublicIPLookupServiceProtocol
-    /// Pings the public anchors; tests pass a stand-in so `load()` sends nothing.
+    /// Pings the public anchors; tests pass a stand-in that sends nothing.
     private let anchorPing: AnchorPing
-    private var anchorRefreshTask: Task<Void, Never>?
 
     init(
         service: any PublicIPLookupServiceProtocol = PublicIPLookupService(),
@@ -35,12 +34,10 @@ final class ConnectivityCardViewModel {
         self.anchorPing = anchorPing
     }
 
-    func load(pingInterval: Duration = .seconds(60)) async {
+    func load() async {
         async let publicIPTask: () = loadPublicIP()
         loadDNS()
         loadIPv6()
-        // Started first: a slow lookup must not hold them up.
-        await pingAllAnchors(every: pingInterval)
         await publicIPTask
     }
 
@@ -114,14 +111,11 @@ final class ConnectivityCardViewModel {
         ("Apple", "17.253.144.10"),
     ]
 
-    private func pingAllAnchors(every interval: Duration) async {
-        anchorRefreshTask?.cancel()
-        anchorRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            repeat {
-                await self.runAnchorPings()
-                try? await Task.sleep(for: interval)
-            } while !Task.isCancelled
+    /// Pings the anchors again and again until it is cancelled: the card's `.task` does that when the card goes (#1198).
+    func pingAnchors(every interval: Duration) async {
+        while !Task.isCancelled {
+            await runAnchorPings()
+            try? await Task.sleep(for: interval)
         }
     }
 
