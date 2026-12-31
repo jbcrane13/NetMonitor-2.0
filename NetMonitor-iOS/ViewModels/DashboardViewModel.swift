@@ -460,7 +460,7 @@ extension DashboardViewModel {
     /// The health card's gateway time; a dash when the address is a guess.
     var healthGatewayText: String? {
         guard let gateway, let latency = gateway.latency else { return nil }
-        return gateway.isAssumed ? "Gateway —" : "Gateway \(Int(latency))ms"
+        return gateway.isAssumed ? "Gateway —" : "Gateway \(String(format: "%.0f", latency))ms" // Rounded as the gateway card does
     }
 
     // MARK: - Home badge (#722)
