@@ -40,6 +40,7 @@ final class ConnectivityMonitor {
     private let now: () -> Date
     private let schedule: MacEventRecorder.Scheduler
     private let isCurrent: @MainActor (UUID) -> Bool
+    private let ping: @Sendable (_ host: String) async -> Double?
     /// The last state written; a transition is written only when it differs.
     private var lastRecorded: Bool?
     /// Bumped by every path change and by `stop()`, so a pending reconnection can tell it is stale.
@@ -62,7 +63,8 @@ final class ConnectivityMonitor {
         pathEvents: @escaping @Sendable () -> AsyncStream<Bool> = LocalNetworkChangeMonitor.systemPathEvents,
         now: @escaping () -> Date = Date.init,
         schedule: @escaping MacEventRecorder.Scheduler = MacEventRecorder.sleepThenRun,
-        isCurrent: @escaping @MainActor (UUID) -> Bool = { _ in true }
+        isCurrent: @escaping @MainActor (UUID) -> Bool = { _ in true },
+        ping: @escaping @Sendable (_ host: String) async -> Double? = ConnectivityMonitor.gatewayLatency
     ) {
         self.profileID = profileID
         self.gatewayIP = gatewayIP
@@ -74,6 +76,7 @@ final class ConnectivityMonitor {
         self.now = now
         self.schedule = schedule
         self.isCurrent = isCurrent
+        self.ping = ping
     }
 
     // MARK: - Lifecycle
@@ -143,19 +146,22 @@ final class ConnectivityMonitor {
     }
 
     private func takeSample() async {
+        let latency = await ping(gatewayIP)
+        currentLatencyMs = latency
+        writeSample(latencyMs: latency)
+    }
+
+    nonisolated static func gatewayLatency(_ host: String) async -> Double? {
         // ShellPingService is an actor; we create a local instance per sample
         // to avoid holding a reference that could conflict with other callers.
         let pingService = ShellPingService()
-        let latency: Double?
         do {
-            let result = try await pingService.ping(host: gatewayIP, count: 3, timeout: 5)
-            latency = result.isReachable ? result.avgLatency : nil
+            let result = try await pingService.ping(host: host, count: 3, timeout: 5)
+            return result.isReachable ? result.avgLatency : nil
         } catch {
             Logger.monitoring.warning("Gateway ping failed during sample: \(error, privacy: .public)")
-            latency = nil
+            return nil
         }
-        currentLatencyMs = latency
-        writeSample(latencyMs: latency)
     }
 
     // MARK: - Persistence
