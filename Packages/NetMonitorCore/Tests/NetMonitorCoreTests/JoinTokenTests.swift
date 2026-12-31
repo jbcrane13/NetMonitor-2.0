@@ -1,5 +1,7 @@
 import Foundation
 import NetworkScanKit
+import Observation
+import Synchronization
 import Testing
 @testable import NetMonitorCore
 
@@ -38,6 +40,29 @@ struct JoinTokenTests {
         let token = clock.token(for: network)
         #expect(token.networkID == network)
         #expect(clock.isCurrent(token))
+    }
+
+    @Test func aChangedPathNotifiesAReaderOfTheJoinTime() async {
+        let paths = ["satisfied|wifi-en0", "satisfied|wifi-en0", "unsatisfied"]
+        let index = Mutex(0), told = Mutex(false)
+        let time = Mutex(Date(timeIntervalSince1970: 0))
+        let joined = Date(timeIntervalSince1970: 60)
+        let changes = AsyncStream<String>(unfolding: {
+            index.withLock { next in
+                guard next < paths.count else { return nil }
+                if next == 2 {
+                    #expect(!told.withLock { $0 }, "The first and repeated reports leave the reader alone")
+                    time.withLock { $0 = joined }
+                }
+                defer { next += 1 }
+                return paths[next]
+            }
+        })
+        let join = NetworkJoinClock(changes: changes) { time.withLock { $0 } }
+        withObservationTracking { _ = join.joinedAt } onChange: { told.withLock { $0 = true } }
+        await waitUntil { join.joinedAt == joined }
+        #expect(join.joinedAt == joined)
+        #expect(told.withLock { $0 }, "An unsatisfied path notifies the reader")
     }
 
     @Test func thePathTheAppStartedOnDoesNotInvalidate() {
