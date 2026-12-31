@@ -210,5 +210,6 @@ struct ConnectivityHistorySaveTests {
         let transitions = try fixture.rows().filter { !$0.isSample }
         #expect(transitions.count == 2)
         #expect(Set(transitions.map(\.id)).count == 2)
+        #expect(Set(transitions.map(\.isOnline)) == [true, false])
     }
 }
