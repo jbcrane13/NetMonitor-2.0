@@ -43,7 +43,7 @@ struct ScanOfflineRefusalTests {
         )
         let home = NetworkProfile(interfaceName: interface, ipAddress: "10.20.0.5", network: network, connectionType: .ethernet)
         let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [home] })
-        let schema = Schema([LocalDevice.self])
+        let schema = Schema([LocalDevice.self, NetworkTarget.self, TargetMeasurement.self, SessionRecord.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
         interfaces.store = container
@@ -264,6 +264,76 @@ struct ScanOfflineRefusalTests {
         #expect(coordinator.rescan(.user(home)))
         #expect(coordinator.isScanning)
         #expect(!coordinator.scanLackedNetwork)
+    }
+
+    // MARK: - The menu bar (#1225)
+
+    private let lan = (name: "en1", address: "10.20.0.5"), vpn = (name: "utun4", address: "192.0.2.77")
+
+    private func makeSession() throws -> MonitoringSession {
+        try MonitoringSession(modelContext: #require(interfaces.store).mainContext, defaults: InMemoryDefaults())
+    }
+
+    /// Runs `body` with the popover open, on the network and with a VPN on top.
+    private func withPopover(_ body: @MainActor (HostedWindow) async throws -> Void) async throws {
+        let (coordinator, _, _) = try make()
+        interfaces.up = [lan, vpn]
+        let hosted = HostedWindow()
+        hosted.window.setContentSize(NSSize(width: 360, height: 540))
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            hosted.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        try hosted.show(MenuBarPopoverView(session: makeSession(), deviceDiscovery: coordinator, findRouter: { "10.20.0.1" }, onClose: {}))
+        try await HostedWindow.waitUntil("the popover says Online") { hosted.texts.contains("Online") }
+        #expect(hosted.texts.contains("Gateway: 10.20.0.1"))
+        try await body(hosted)
+    }
+
+    @Test func anOpenPopoverSaysOfflineWhenTheNetworkGoes() async throws {
+        try await withPopover { hosted in
+            hosted.savePicture("1225-popover-online")
+            interfaces.up = [vpn]
+            try await HostedWindow.waitUntil("it says Offline") { hosted.texts.contains("Offline") }
+            #expect(hosted.texts.contains("No Connection"))
+            #expect(!hosted.texts.contains { $0 == "Online" || $0.hasPrefix("Gateway: ") })
+            hosted.savePicture("1225-popover-offline")
+
+            interfaces.up = [("en5", "10.20.0.6")]
+            try await HostedWindow.waitUntil("it says Online again, on another interface") { hosted.texts.contains("Online") }
+            #expect(hosted.texts.contains("Gateway: 10.20.0.1"))
+            hosted.savePicture("1225-popover-back")
+        }
+    }
+
+    @Test func aPopoverClosedMeanwhileSaysOfflineWhenItOpens() async throws {
+        try await withPopover { hosted in
+            hosted.window.orderOut(nil)
+            interfaces.up = [vpn]
+            hosted.window.orderBack(nil)
+            try await HostedWindow.waitUntil("it says Offline") { hosted.texts.contains("Offline") }
+        }
+    }
+
+    @Test func theIconTurnsRedWhileTheNetworkIsGone() async throws {
+        let (coordinator, _, _) = try make()
+        interfaces.up = [lan]
+        let controller = try MenuBarController(monitoringSession: makeSession(), deviceDiscovery: coordinator)
+        controller.setup()
+        defer { controller.teardown() }
+        let item = Mirror(reflecting: controller).children.first { $0.label == "_statusItem" }?.value as? NSStatusItem
+        let button = try #require(item?.button)
+        func shows(_ symbol: String, _ tint: NSColor) -> Bool {
+            let picture = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.tiffRepresentation
+            return button.contentTintColor == tint && picture != nil && button.image?.tiffRepresentation == picture
+        }
+
+        try await HostedWindow.waitUntil("the icon is green") { shows(ConnectionType.ethernet.iconName, .systemGreen) }
+        interfaces.up = [vpn]
+        try await HostedWindow.waitUntil("the icon is red and crossed out") { shows("wifi.slash", .systemRed) }
+        interfaces.up = [lan]
+        try await HostedWindow.waitUntil("the icon is green again") { shows(ConnectionType.ethernet.iconName, .systemGreen) }
     }
 }
 
