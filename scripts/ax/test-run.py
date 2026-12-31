@@ -1,0 +1,132 @@
+"""Exercise run.sh with the Geo Trace flow and the real console guard, without an app, a window or an input event.
+
+    python3 scripts/ax/test-run.py
+"""
+
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+FLOW = "1083-geo-trace-hidden.sh"
+DRIVER = """#!/bin/bash
+echo "$1" >> "$DRIVER_CALLS"
+case "$1" in
+    select) [[ "$MOCK" != unselectable ]] || { echo "NOTSELECTED $2"; exit 1; }; echo "selected $2" ;;
+    wait) [[ "$MOCK $2" != "paneless contentView_nav_tools" ]] || { echo "TIMEOUT $2"; exit 0; }; echo "found $2" ;;
+    gone) echo "gone $2" ;;
+    notext) echo "no text $2" ;;
+    text | textin) echo "found text" ;;
+    value) echo 127.0.0.1 ;;
+    pressonly) [[ "$MOCK" != unpressable ]] || { echo "NOTPRESSED $2"; exit 1; }; echo "pressed $2" ;;
+    capture-union) echo picture > "$2" ;;
+esac
+"""
+# The first look at the screen while the flow runs finds a notification banner.
+WINDOW_CHECK = """#!/bin/bash
+if [[ "$MOCK" == banner && "$*" == *--xcodebuild-active* && ! -e "$DRIVER_CALLS.banner" ]]; then
+    touch "$DRIVER_CALLS.banner"
+    exit 78
+fi
+"""
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        ax, guard, self.bin = (self.root / name for name in ("scripts/ax", "scripts/mac-ui", "bin"))
+        for folder in (ax, guard, self.bin):
+            folder.mkdir(parents=True)
+        runner = (SCRIPTS / "ax/run.sh").read_text()
+        self.assertIn("/tmp/nm-node-test.lock", runner)
+        (ax / "run.sh").write_text(runner.replace("/tmp/nm-node-test.lock", str(self.root / "test.lock")))
+        shutil.copy(SCRIPTS / "ax" / FLOW, ax)
+        shutil.copy(SCRIPTS / "mac-ui/with-unlocked-console.sh", guard)
+        (guard / "check-internal-space.sh").write_text("exit 0\n")
+        self.app = self.root / "NetMonitor-macOS.app"
+        self.executable(self.app / "Contents/MacOS/NetMonitor-macOS", "#!/bin/bash\nexec sleep 30\n")
+        (self.app / "Contents/Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "com.netmonitor.NetMonitor.xcuitest"}))
+        (self.root / "driver").write_text(DRIVER)
+        (self.root / "window-check").write_text(WINDOW_CHECK)
+        build = 'while [[ "$1" != -o ]]; do shift; done\ncp "{}" "$2"\nchmod +x "$2"\n'
+        for name, code in {
+            "swiftc": build.format(self.root / "driver"),
+            "xcrun": build.format(self.root / "window-check"),
+            "ioreg": "echo fixture\n",
+            "plutil": "cat > /dev/null\necho '\"kCGSSessionOnConsoleKey\" => true'\n",
+            "lsappinfo": "echo com.example.fixture\n",
+            "pgrep": "exit 1\n",
+            "open": "exit 99\n",
+        }.items():
+            self.executable(self.bin / name, "#!/bin/bash\n" + code)
+
+    @staticmethod
+    def executable(path, code):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code)
+        path.chmod(0o755)
+
+    def run_flow(self, mock=""):
+        """The exit status, the output's lines and the driver's commands."""
+        calls = self.root / "driver-calls"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
+        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock}
+        result = subprocess.run(["bash", self.root / "scripts/ax/run.sh", FLOW, self.app, self.root / "out"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return result.returncode, result.stdout.splitlines(), calls.read_text().split()
+
+    def assert_no_pass(self, lines):
+        self.assertFalse([line for line in lines if line.startswith("PASS")], lines)
+
+    def test_pass_is_the_last_line_of_a_clear_run_that_sent_no_input(self):
+        status, lines, calls = self.run_flow()
+        self.assertEqual((status, lines[-1]), (0, "PASS"), lines)
+        self.assertEqual(lines.count("PASS"), 1)
+        # These post mouse or key events to the whole Mac; press and pressin do when AXPress fails.
+        self.assertFalse(set(calls) & {"click", "clickat", "press", "pressin", "type", "typefield", "key", "scroll", "menutitles"})
+        self.assertEqual(len(list((self.root / "out").glob("1083-*.png"))), 2)
+
+    def test_a_banner_during_the_flow_exits_78_without_pass(self):
+        status, lines, _ = self.run_flow("banner")
+        self.assertEqual(status, 78, lines)
+        self.assertIn("All checks held", lines)
+        self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
+        self.assert_no_pass(lines)
+
+    def test_tools_that_do_not_open_are_blocked(self):
+        for mock in ("unselectable", "paneless"): # the row can't be selected; it can, but the pane never appears
+            with self.subTest(mock):
+                (self.root / "driver-calls").unlink(missing_ok=True)
+                status, lines, calls = self.run_flow(mock)
+                self.assertEqual(status, 72, lines)
+                self.assertEqual(lines[-1], "NOT COUNTED: Tools could not be selected through Accessibility")
+                self.assertIn("select", calls)
+                self.assertNotIn("pressonly", calls)
+                self.assert_no_pass(lines)
+
+    def test_a_failed_step_fails_without_pass(self):
+        status, lines, calls = self.run_flow("unpressable")
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(lines[-1], "FAIL: couldn't open Traceroute (got: NOTPRESSED tools_card_traceroute)")
+        self.assertEqual(calls[-1], "pressonly", "nothing runs after the step that failed")
+        self.assert_no_pass(lines)
+
+    def test_the_flow_refuses_a_direct_run(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
+        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(self.root / "driver-calls")}
+        result = subprocess.run(["zsh", self.root / "scripts/ax" / FLOW, self.app, self.root / "out"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 64, result.stdout)
+        self.assertTrue(result.stdout.startswith("NOT RUN"), result.stdout)
+        self.assertFalse((self.root / "driver-calls").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -204,7 +204,6 @@ struct ContentView: View {
             case .wakeOnLan: WakeOnLanToolView()
             case .subnetCalculator: SubnetCalculatorToolView()
             case .worldPing: WorldPingToolView()
-            case .geoTrace: GeoTraceView()
             case .sslMonitor: SSLCertificateMonitorView()
             case .wifiHeatmap: WiFiHeatmapView(pendingSurveyURL: $pendingSurveyURL, viewModel: heatmap.model)
             case .portForwards: PortForwardsToolView()

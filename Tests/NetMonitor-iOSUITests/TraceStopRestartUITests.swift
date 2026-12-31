@@ -44,16 +44,4 @@ final class TraceStopRestartUITests: IOSUITestCase {
         XCTAssertFalse(held.exists, "The stopped trace's hop should be gone")
         captureScreenshot(named: "Traceroute_StopThenRestart")
     }
-
-    func testGeoTraceStopThenRestartShowsTheNewTrace() {
-        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
-        stopThenRestart(field: "geoTrace_input_host", button: "geoTrace_button_trace", clear: "geoTrace_button_clear")
-        // Only the second trace's hops have places, so a marker on the map is its own.
-        let placed = NSPredicate(
-            format: "identifier BEGINSWITH 'geoTrace_label_annotation' OR (identifier == 'VKPointFeature' AND label == 'Map pin')"
-        )
-        let marker = app.descendants(matching: .any).matching(placed).firstMatch
-        requireExists(marker, timeout: 30, message: "A place of the second trace should be on the map")
-        captureScreenshot(named: "GeoTrace_StopThenRestart")
-    }
 }

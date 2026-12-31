@@ -4,6 +4,8 @@ import ApplicationServices
 // Drives the running NetMonitor-macOS app through the Accessibility API, by accessibility
 // identifier, and captures only its window. Build: swiftc -O scripts/ax/axdrive.swift -o <out>. Usage:
 //   axdrive press <id> | click <id> | type <id> <text> | wait <id> <seconds> | gone <id> <seconds>
+//   axdrive pressonly <id>  (press without the mouse click that press falls back on)
+//   axdrive select <id>  (selects the row around <id>; no mouse or key event)
 //   axdrive capture <file.png> | ids | value <id> | menu <menu item title>
 //   axdrive menutitles <menu bar title>  (opens that menu, prints its items' titles, closes it)
 //   axdrive text <substring> <seconds> | notext <substring> <seconds>  (any element's value, title or description)
@@ -362,6 +364,23 @@ case "click":
     }
     mouseClick(point)
     print("clicked \(args[2]) at \(point)")
+case "pressonly":
+    guard let el = find(args[2]), AXUIElementPerformAction(el, kAXPressAction as CFString) == .success else {
+        print("NOTPRESSED \(args[2])")
+        exit(1)
+    }
+    print("pressed \(args[2])")
+case "select":
+    // Selects the row around <id>, such as a sidebar row, which AXPress doesn't select. No mouse or key event is sent.
+    var row = find(args[2])
+    while let el = row, attr(el, kAXRoleAttribute) as? String != kAXRowRole {
+        row = attr(el, kAXParentAttribute).map { $0 as! AXUIElement } // swiftlint:disable:this force_cast
+    }
+    guard let row, AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else {
+        print("NOTSELECTED \(args[2])")
+        exit(1)
+    }
+    print("selected \(args[2])")
 case "type", "typefield":
     guard let found = find(args[2]) else { print("NOTFOUND \(args[2])")
     exit(1)
@@ -553,8 +572,9 @@ case "capture-in":
         exit(1)
     }
     CGImageDestinationAddImage(dest, cropped, nil)
+    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
     try? FileManager.default.removeItem(atPath: full)
-    guard CGImageDestinationFinalize(dest) else { print("NOWRITE \(args[3])")
+    guard isWritten else { print("NOWRITE \(args[3])")
         exit(1)
     }
     print("captured \(args[2]) to \(args[3])")
@@ -577,8 +597,9 @@ case "capture-union":
         exit(1)
     }
     CGImageDestinationAddImage(dest, cropped, nil)
+    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
     try? FileManager.default.removeItem(atPath: full)
-    guard CGImageDestinationFinalize(dest) else { print("NOWRITE \(args[2])")
+    guard isWritten else { print("NOWRITE \(args[2])")
         exit(1)
     }
     print("captured \(frames.count) elements to \(args[2])")

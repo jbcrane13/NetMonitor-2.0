@@ -87,14 +87,15 @@ wait_for_clear_window() {
     return "$status"
 }
 
-# Opens the app under test unless it already has a window on screen.
+# Opens the app under test unless it already has a window on screen. It opens on Wi-Fi Heatmap, because the dashboard
+# asks for the public IP address and pings public hosts (#1083).
 open_app() {
     local attempt rc
     for attempt in {0..15}; do
         rc=0
         "$NM_MAC_WINDOW_GUARD" > /dev/null || rc=$?
         ((rc == 77)) || return 0
-        ((attempt > 0)) || open -g -a "$NM_MAC_UI_APP" --args --uitesting || true
+        ((attempt > 0)) || open -g -a "$NM_MAC_UI_APP" --args --uitesting --seed-heatmap-survey --uitest-insight=unavailable || true
         sleep 1
     done
     echo 'BLOCKED: the app under test opened no window'

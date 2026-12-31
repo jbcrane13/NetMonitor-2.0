@@ -15,19 +15,11 @@ enum LiveTestGate {
     static var isEnabled: Bool {
         ProcessInfo.processInfo.environment["NETMONITOR_LIVE_TESTS"] == "1"
     }
-
-    /// Gates the tests that use the real ip-api.com service. Off unless
-    /// `NETMONITOR_PROVIDER_TESTS=1` is set; `NETMONITOR_LIVE_TESTS=1` alone doesn't run them.
-    /// Every other test that contacts a provider uses `.liveProvider`. Never put both on one test.
-    static var allowsProviderCalls: Bool {
-        ProcessInfo.processInfo.environment["NETMONITOR_PROVIDER_TESTS"] == "1"
-    }
 }
 
 extension Trait where Self == ConditionTrait {
     /// Skips a test or suite that can contact an external internet provider (Cloudflare,
-    /// WHOIS/RDAP servers, public TLS sites and the like; for ip-api.com see
-    /// ``LiveTestGate/allowsProviderCalls``) unless
+    /// WHOIS/RDAP servers, public TLS sites and the like) unless
     /// `NETMONITOR_LIVE_TESTS=1` is set. `.tags(.integration)` alone does not skip anything. This
     /// keeps the known external calls out of the default `swift test` run and the CI coverage gate.
     /// The skip reason appears in the test output, so skipped live tests are visible.

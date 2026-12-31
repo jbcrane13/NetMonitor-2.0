@@ -53,7 +53,6 @@ enum ToolDestination: Hashable {
     case networkMonitor
     case subnetCalculator
     case worldPing
-    case geoTrace
     case sslMonitor
     case roomScanner
     case wifiHeatmap
@@ -91,8 +90,6 @@ enum ToolDestination: Hashable {
             SubnetCalculatorToolView()
         case .worldPing:
             WorldPingToolView(initialHost: target)
-        case .geoTrace:
-            GeoTraceView(initialHost: target)
         case .sslMonitor:
             SSLCertificateMonitorView()
         case .roomScanner:
@@ -396,7 +393,7 @@ enum IOSToolCategory: String, CaseIterable, Identifiable {
 }
 
 struct ToolsGridSection: View {
-    private let categorizedTools: [(category: IOSToolCategory, tools: [ToolItem])] = [
+    let categorizedTools: [(category: IOSToolCategory, tools: [ToolItem])] = [
         (.diagnostics, [
             ToolItem(name: "Ping", icon: "arrow.up.arrow.down", color: Theme.Colors.accent,
                      description: "Test host reachability", destination: .ping),
@@ -428,7 +425,6 @@ struct ToolsGridSection: View {
         ]),
         (.actions, [
             ToolItem(name: "Wake on LAN", icon: "power", color: Theme.Colors.error, description: "Wake devices remotely", destination: .wakeOnLAN),
-            ToolItem(name: "Geo Trace", icon: "map", color: .mint, description: "Visual route on map", destination: .geoTrace),
             ToolItem(name: "Web Browser", icon: "safari.fill", color: Theme.Colors.info,
                      description: "Browse network sites", destination: .webBrowser),
         ]),

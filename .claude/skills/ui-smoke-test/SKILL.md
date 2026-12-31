@@ -45,7 +45,6 @@ ssh mac-mini "cd ~/Projects/NetMonitor-2.0 && xcodebuild test \
 | `test18` | World Ping | `google.com` shows location rows with ms latency |
 | `test19` | SSL Monitor | `example.com` shows certificate validity, issuer, expiry days |
 | `test20` | Wake on LAN | Invalid MAC rejected; valid MAC accepted; send shows success/error |
-| `test21` | Geo Trace | `8.8.8.8` shows map with trace hops |
 | `test22` | Web Browser | URL input enables Open button; bookmarks section renders |
 | `test23` | Room Scanner | Setup screen shows LiDAR status, project name input, start button |
 
