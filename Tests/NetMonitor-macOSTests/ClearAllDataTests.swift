@@ -32,7 +32,7 @@ struct ClearAllDataTests {
             #expect(hosts.contains("192.0.2.1"), "the new Gateway is the router of now, not the one deleted")
             #expect(!page.session.isMonitoring)
 
-            _ = Unmanaged.passRetained(page.container) // On macOS 26 a closed page's `@Query` crashes at the next save if its store is gone.
+            HostedPageStores.keep(page.container) // On macOS 26 a closed page's `@Query` crashes at the next save if its store is gone.
             let discovery = try page.showAnotherNetwork()
             try await HostedWindow.waitUntil("the page is monitoring") {
                 page.hosted.text("networkDetail_button_monitoringToggle") == "Stop Monitoring"
