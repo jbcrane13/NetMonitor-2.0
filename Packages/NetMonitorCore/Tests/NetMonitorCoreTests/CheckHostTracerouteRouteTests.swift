@@ -168,7 +168,7 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: probe, linkStanding: Link.evidence(from: Link.wifi).standing(of:), tcpProbe: tcpReachedAtTwo, nameOf: { _ in nil },
-            resolve: { _ in "8.8.4.9" }
+            resolve: { _ in ["8.8.4.9"] }
         )
         let hops = await collect(service.trace(host: host, maxHops: maxHops, timeout: 0.2)).value
         return (hops, stub.requests)

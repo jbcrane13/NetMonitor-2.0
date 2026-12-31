@@ -49,9 +49,15 @@ public enum ServiceUtilities {
     /// - Parameter hostname: A hostname or IP address string.
     /// - Returns: The resolved IPv4 address, or `nil` if resolution fails.
     public static func resolveHostnameSync(_ hostname: String) -> String? {
+        resolveIPv4AddressesSync(hostname).first
+    }
+
+    /// Every IPv4 address of a hostname, in the resolver's order; empty when it has none.
+    /// An IPv4 address stands for itself. Must not be called on the main thread.
+    static func resolveIPv4AddressesSync(_ hostname: String) -> [String] {
         var testAddr = in_addr()
         if inet_pton(AF_INET, hostname, &testAddr) == 1 {
-            return hostname
+            return [hostname]
         }
 
         var hints = addrinfo()
@@ -59,19 +65,19 @@ public enum ServiceUtilities {
         hints.ai_socktype = SOCK_STREAM
 
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(hostname, nil, &hints, &result) == 0, let info = result else {
-            return nil
+        guard getaddrinfo(hostname, nil, &hints, &result) == 0, let first = result else {
+            return []
         }
         defer { freeaddrinfo(result) }
 
-        var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-        guard getnameinfo(info.pointee.ai_addr, socklen_t(info.pointee.ai_addrlen),
-                          &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else {
-            return nil
-        }
+        return sequence(first: first, next: { $0.pointee.ai_next }).compactMap { info in
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(info.pointee.ai_addr, socklen_t(info.pointee.ai_addrlen),
+                              &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else {
+                return nil
+            }
 
-        let length = strnlen(buffer, buffer.count)
-        let bytes = buffer.prefix(length).map { UInt8(bitPattern: $0) }
-        return String(decoding: bytes, as: UTF8.self)
+            return String(bytes: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, encoding: .utf8)
+        }
     }
 }

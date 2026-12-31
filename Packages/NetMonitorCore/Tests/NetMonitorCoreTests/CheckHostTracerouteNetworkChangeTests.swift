@@ -244,9 +244,9 @@ extension CheckHostTracerouteTests {
                 isResolving.withLock { $0 = true }
                 // Held until the network has changed (10 s at most).
                 _ = release.wait(timeout: .now() + 10)
-                return "8.8.4.9"
+                return ["8.8.4.9"]
             },
-            generation: counter, localAtStart: { { _ in heldAtStart } }
+            generation: counter, localAtStart: Self.heldAtStart(heldAtStart ? "8.8.4.9" : "none")
         )
 
         let collected = await Self.collect(service.trace(host: "printer", maxHops: 3, timeout: 0.2))
@@ -265,7 +265,7 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: Self.tcpReached, nameOf: { _ in nil },
-            resolve: { _ in "8.8.4.9" }, generation: counter, localAtStart: { { _ in false } }
+            resolve: { _ in ["8.8.4.9"] }, generation: counter, localAtStart: { { _ in false } }
         )
 
         let hops = await Self.collect(service.trace(host: "example.test", maxHops: 3, timeout: 0.2)).value
@@ -289,9 +289,10 @@ extension CheckHostTracerouteTests {
 
     /// Three readings say elsewhere (before the peek, after it, and where the remote node
     /// is chosen). The network changes after that choice and before the request is sent:
-    /// by the standing, or only by the change count (the device is back where it was).
-    @Test("a network change after the remote node is chosen and before the request is sent keeps the address here", arguments: [true, false])
-    func networkChangeBetweenTheChoiceAndTheRequest(standingChanges: Bool) async {
+    /// by the standing, only by the change count (the device is back where it was), or only
+    /// by an interface that now holds the name's other address, not counted yet.
+    @Test("a network change between choosing the remote node and asking it keeps the name here", arguments: ["standing", "count", "other address"])
+    func networkChangeBetweenTheChoiceAndTheRequest(change: String) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let readings = Mutex(0)
         let counter = JoinGeneration()
@@ -305,14 +306,18 @@ extension CheckHostTracerouteTests {
                     return count
                 }
                 guard reading > 3 else { return .elsewhere }
-                if standingChanges { return .possiblyLocal }
-                counter.advance()
+                if change == "standing" { return .possiblyLocal }
+                if change == "count" { counter.advance() }
                 return .elsewhere
             },
-            tcpProbe: Self.tcpReached, nameOf: { _ in nil }, generation: counter
+            tcpProbe: Self.tcpReached, nameOf: { _ in nil }, resolve: { _ in ["8.8.4.9", "1.1.1.1"] }, generation: counter,
+            localAtStart: {
+                let isHeld = change == "other address" && readings.withLock { $0 > 3 }
+                return { isHeld && $0 == "1.1.1.1" }
+            }
         )
 
-        let hops = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 3, timeout: 0.2)).value
+        let hops = await Self.collect(service.trace(host: "files.example", maxHops: 3, timeout: 0.2)).value
 
         #expect(readings.withLock { $0 } >= 4)
         Self.expectReachedOverTCP((hops, stub.requests), at: "8.8.4.9")
@@ -359,7 +364,7 @@ extension CheckHostTracerouteTests {
                 isResolving.withLock { $0 = true }
                 // Held until the trace has been stopped (3 s at most).
                 _ = release.wait(timeout: .now() + 3)
-                return "8.8.4.9"
+                return ["8.8.4.9"]
             }
         )
 
@@ -395,7 +400,7 @@ extension CheckHostTracerouteTests {
         let service = TracerouteService(
             checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
             probe: Self.echo, linkStanding: { _ in .elsewhere }, tcpProbe: Self.tcpReached, nameOf: { _ in nil },
-            localAtStart: { { $0 == "8.8.4.77" } }
+            localAtStart: Self.heldAtStart("8.8.4.77")
         )
 
         let hops = await Self.collect(service.trace(host: "8.8.4.77", maxHops: 3, timeout: 0.2)).value
