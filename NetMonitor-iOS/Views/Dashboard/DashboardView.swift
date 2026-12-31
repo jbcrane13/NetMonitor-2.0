@@ -117,7 +117,7 @@ struct DashboardView: View {
         }
         lastHealthRefresh = now
         healthViewModel.refresh(localInputs: HealthCheckInputs(
-            gatewayReachable: viewModel.gateway.map { $0.latency != nil },
+            gatewayReachable: viewModel.checklistGatewayReachable,
             wifiRSSI: viewModel.currentWiFi?.signalDBm,
             deviceCount: viewModel.deviceCount,
             linkSpeedMbps: viewModel.currentWiFi?.linkSpeed
@@ -293,6 +293,12 @@ struct TacticalHUDHeader: View {
                                             endPoint: .bottom
                                         )
                                     )
+                            }
+
+                            if viewModel.gateway?.isAssumed == true {
+                                Text("guessed gateway")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.Colors.textSecondary)
                             }
 
                             HStack(spacing: 6) {
@@ -483,8 +489,8 @@ struct RefinedNetworkHealthCard: View {
         }
         var parts: [String] = []
         parts.append("\(viewModel.deviceCount) devices")
-        if let latency = viewModel.gateway?.latency {
-            parts.append("Gateway \(Int(latency))ms")
+        if let gateway = viewModel.healthGatewayText {
+            parts.append(gateway)
         }
         if let signal = viewModel.currentWiFi?.signalStrength {
             parts.append("Signal \(signal)%")

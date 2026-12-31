@@ -12,6 +12,12 @@ final class NetworkHealthScoreUITests: IOSUITestCase {
         )
     }
 
+    /// #1136: the card's gateway time, here a routed gateway's.
+    func testTheHealthScoreCardShowsTheGatewaysReplyTime() {
+        requireExists(app.text(carrying: "dashboard_card_healthScore", matching: ".*Gateway 73ms.*"), timeout: 20,
+                      message: "The card should show the gateway's reply time")
+    }
+
     /// The rows behind the score. Under UI tests the pings are stand-ins, so both answer (#1026).
     /// On iOS 27 each row carries the card's identifier instead of its own.
     func testTheHealthChecksShowRouterAndInternet() {

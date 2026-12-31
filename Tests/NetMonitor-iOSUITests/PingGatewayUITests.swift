@@ -11,6 +11,13 @@ final class PingGatewaySilentUITests: IOSUITestCase {
     func testAGatewayThatDoesNotAnswerIsNotReportedAsConnected() {
         assertGatewayPingShows("192.0.2.1 • No reply")
     }
+
+    /// #1136: a routed gateway carries no mark.
+    func testTheDashboardDoesNotCallARoutedGatewayGuessed() {
+        requireExists(app.text(carrying: "dashboard_label_network", matching: "192\\.0\\.2\\.1"), timeout: 20,
+                      message: "The header should show the gateway")
+        XCTAssertFalse(app.staticTexts["guessed gateway"].exists)
+    }
 }
 
 @MainActor
@@ -21,6 +28,23 @@ final class PingGatewayGuessedUITests: IOSUITestCase {
 
     func testAGuessedGatewayIsSaidToBeGuessed() {
         assertGatewayPingShows("192.0.2.1 (guessed) • No reply")
+    }
+
+    /// #1136: the Dashboard's header says so under the address.
+    func testTheDashboardHeaderSaysTheGatewayIsGuessed() {
+        let mark = app.text(carrying: "dashboard_label_network", matching: "guessed gateway")
+        requireExists(mark, timeout: 20, message: "The header should say the gateway is guessed")
+        XCTAssertTrue(app.text(carrying: "dashboard_label_network", matching: "192\\.0\\.2\\.1").exists)
+        attachPicture(of: mark, named: "1136-header-mark")
+    }
+
+    /// #1136: the health checks say nothing about the router. All rows are set together, so the Internet row
+    /// shows the check has run.
+    func testTheHealthChecksLeaveOutAGuessedRouter() {
+        let internet = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Internet, The internet is reachable.'")).firstMatch
+        requireExists(internet, timeout: 20, message: "The health checks should have run")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Router,'")).hasNoMatches)
     }
 
     /// #918: so do the Dashboard's own gateway check in LIVE EVENTS, and its entry in Recent Activity.

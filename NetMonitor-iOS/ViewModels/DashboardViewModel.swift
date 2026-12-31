@@ -123,9 +123,9 @@ final class DashboardViewModel {
         return connectionType == .cellular ? "Cellular" : ""
     }
 
-    /// Gateway latency in milliseconds (nil if not available)
+    /// Gateway latency in milliseconds for the iPad sidebar, which has no room to say it is a guess's (#1136).
     var gatewayLatency: Double? {
-        gateway?.latency
+        gateway?.isAssumed == true ? nil : gateway?.latency
     }
 
     /// Rolling latency history from GatewayService (for jitter visualization).
@@ -431,6 +431,19 @@ final class DashboardViewModel {
 
 // An extension in this file keeps the class body within the type length limit.
 extension DashboardViewModel {
+    // MARK: - Guessed gateway (#1136)
+
+    /// Whether the router answered; nil for a guess, whose reply says nothing about the router.
+    var checklistGatewayReachable: Bool? {
+        gateway.flatMap { $0.isAssumed ? nil : $0.latency != nil }
+    }
+
+    /// The health card's gateway time, marked when the address is a guess.
+    var healthGatewayText: String? {
+        guard let gateway, let latency = gateway.latency else { return nil }
+        return "Gateway \(Int(latency))ms" + (gateway.isAssumed ? " (guessed)" : "")
+    }
+
     // MARK: - Home badge (#722)
 
     /// What the Home badge says the app is doing.

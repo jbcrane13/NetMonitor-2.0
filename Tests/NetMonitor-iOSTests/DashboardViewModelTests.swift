@@ -315,6 +315,24 @@ struct DashboardViewModelTests {
         #expect(vm.recentEvents.count == 3) // prefix(3) caps the result
     }
 
+    /// #1136: a guess's reply says nothing about the router. A routed gateway that doesn't answer still does.
+    @Test(arguments: [
+        (nil, nil, nil, nil),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), 4, true, "Gateway 4ms"),
+        (GatewayInfo(ipAddress: "192.0.2.1"), nil, false, nil),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4, isAssumed: true), nil, nil, "Gateway 4ms (guessed)"),
+        (GatewayInfo(ipAddress: "192.0.2.1", isAssumed: true), nil, nil, nil)
+    ] as [(GatewayInfo?, Double?, Bool?, String?)])
+    func aGuessedGatewayIsMarkedOrLeftOut(gateway: GatewayInfo?, sidebar: Double?, reachable: Bool?, card: String?) {
+        let service = MockGatewayService()
+        service.gateway = gateway
+        let vm = makeVM(gatewayService: service)
+
+        #expect(vm.gatewayLatency == sidebar)
+        #expect(vm.checklistGatewayReachable == reachable)
+        #expect(vm.healthGatewayText == card)
+    }
+
 }
 
 // MARK: - Event Logging Dedup Tests
