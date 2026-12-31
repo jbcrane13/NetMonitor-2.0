@@ -82,8 +82,19 @@ final class UptimeViewModel {
         // Latest latency sample
         latestLatencyMs = records.last(where: { $0.isSample })?.latencyMs
 
-        // Build timeline of transition events only
-        let transitions = records.filter { !$0.isSample }
+        // A sample after an outage shows that the network was back when "Came online" was never recorded.
+        // A ping can finish just after a drop, so ignore samples in the first minute of that outage.
+        // If the first transition is "Came online", an earlier sample can prove the network was already up.
+        var offlineSince: Date? = records.first { !$0.isSample }?.isOnline == true ? .distantPast : nil
+        let transitions = records.filter { record in
+            guard record.isSample else {
+                offlineSince = record.isOnline ? nil : record.timestamp
+                return true
+            }
+            guard let since = offlineSince, record.timestamp.timeIntervalSince(since) > 60 else { return false }
+            offlineSince = nil
+            return true
+        }
 
         // Compute total online duration using transition pairs.
         // Assume state before first record: if first transition is "came online",
@@ -103,8 +114,8 @@ final class UptimeViewModel {
 
         for record in transitions {
             if record.isOnline {
-                // Came online
-                lastOnlineStart = record.timestamp
+                // Came online, or came back to this network without a drop: the count goes on.
+                lastOnlineStart = lastOnlineStart ?? record.timestamp
             } else {
                 // Went offline — count as an outage
                 outages += 1
