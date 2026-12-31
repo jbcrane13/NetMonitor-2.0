@@ -27,7 +27,8 @@ extension CheckHostTracerouteTests {
         }
     }
 
-    @Test("a trace sends nothing; it says the route is unknown and offers to ask", arguments: ["echo", "no socket", "silence", "retry echo"], ["wifi", "site", "mesh"])
+    @Test("a trace sends nothing; it says the route is unknown and offers to ask",
+          arguments: ["echo", "no socket", "silence", "retry echo"], ["wifi", "site", "mesh"])
     func nothingBeforeTheTap(path: String, link: String) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let probe = switch path {

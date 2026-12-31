@@ -182,9 +182,12 @@ struct TracerouteToolView: View {
             } else if !report.isEmpty, report.hops.isEmpty || report.origin != nil {
                 Text(report.summary).foregroundStyle(MacTheme.Colors.labelSecondary)
             } else if !report.isEmpty {
-                let successfulHops = report.rows.filter { !$0.isTimeout }.count
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("\(successfulHops)/\(report.rows.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)
+                // Every hop counts, also the silent ones at the end that aren't listed.
+                let successfulHops = report.hops.filter { !$0.isTimeout }.count
+                if report.hops.last?.isTimeout == false {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("traceroute_image_completed")
+                }
+                Text("\(successfulHops)/\(report.hops.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)
             } else if errorMessage != nil {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text("Trace failed").foregroundStyle(MacTheme.Colors.labelSecondary)

@@ -32,6 +32,15 @@ struct TracerouteToolPageTests {
             #expect(texts.contains("* * *"))
             #expect(texts.contains("31.00 ms"))
             #expect(texts.contains("2/3 hops completed"))
+            #expect(hosted.element("traceroute_image_completed") != nil)
+
+            // Silent at the end: one line for the rows, and nothing says that the trace is complete.
+            press("traceroute_button_run", in: hosted)
+            try await HostedWindow.waitUntil("the next trace") { trace.requests.count == 2 }
+            for number in 1 ... 3 { trace.send(TracerouteHop(hopNumber: number, times: number == 1 ? [2] : [], isTimeout: number > 1)) }
+            trace.finish()
+            try await HostedWindow.waitUntil("the silent end") { Set(["No reply after hop 1", "1/3 hops completed"]).isSubset(of: hosted.texts) }
+            #expect(hosted.element("traceroute_image_completed") == nil)
         }
     }
 

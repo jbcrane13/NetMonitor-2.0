@@ -364,8 +364,10 @@ public actor TracerouteService: TracerouteServiceProtocol {
     /// How long the target took to accept or refuse one TCP connection, in milliseconds; nil when it did neither. It says that the
     /// target answers, not how far away it is.
     nonisolated private func tcpResponseTime(_ targetIP: String, timeout: TimeInterval) async -> Double? {
+        // The trace can be stopped on the way here, off the actor: then nothing is sent.
+        guard isActive else { return nil }
         // Port 443: the one most likely to be answered.
-        switch tcpProbeOverride?(targetIP) ?? tcpProbe(host: targetIP, port: 443, timeout: timeout) {
+        return switch tcpProbeOverride?(targetIP) ?? tcpProbe(host: targetIP, port: 443, timeout: timeout) {
         case .connected(let time), .refused(let time): time
         case .timeout, .error: nil
         }

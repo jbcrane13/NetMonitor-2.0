@@ -109,7 +109,8 @@ extension CheckHostTracerouteTests {
 
     /// On a device that ignores `IP_TTL`, an echo to a retry comes from a distant target too, so it is no
     /// hop 1, whatever the first probe came to. It is on none of this device's networks: the button is offered.
-    @Test("a public target that answers TTL 1 only on a retry is reachable, and goes to check-host.net after the tap", arguments: ["timeout", "error", "router"])
+    @Test("a public target that answers TTL 1 only on a retry is reachable, and goes to check-host.net after the tap",
+          arguments: ["timeout", "error", "router"])
     func retryEchoOfADistantTargetIsNoHop(firstProbe: String) async {
         let first = switch firstProbe {
         case "timeout": ICMPResponse(kind: .timeout, sourceIP: nil, rtt: 0)
