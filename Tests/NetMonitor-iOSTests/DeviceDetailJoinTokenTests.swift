@@ -8,6 +8,29 @@ import Testing
 /// #628: device detail writes rows only from a device the current scan lists, under a token still
 /// current, and probes save only under the token of the observation that placed the device.
 extension DeviceDetailViewModelTests {
+    @Test func retryingAStaleDeviceRunsDiscoveryWithoutOpeningOrSavingIt() async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let join = NetworkJoinClock.forTests
+        let network = UUID()
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [
+            Self.scanned("192.0.2.99", mac: "02:00:00:07:20:99", vendor: "Example Maker", network: network)
+        ]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.noteResume()
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+        viewModel.loadDevice(ipAddress: "192.0.2.99", networkID: network, context: context)
+
+        #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
+        _ = await viewModel.scanAgain()
+
+        #expect(discovery.scanCallCount == 1)
+        #expect(viewModel.device == nil)
+        #expect(viewModel.probeAddress == nil)
+        #expect(try context.fetch(FetchDescriptor<LocalDevice>()).isEmpty)
+    }
+
     /// #628: ports measured while the path changed may be another network's device, so they
     /// aren't saved; after the device is listed again by a current scan, they are.
     @Test func portsFoundAcrossAPathUpdateAreNotSaved() async throws {

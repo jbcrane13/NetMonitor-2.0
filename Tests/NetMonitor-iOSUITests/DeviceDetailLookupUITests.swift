@@ -1,14 +1,14 @@
 import XCTest
 
-/// #720 user flow: tapping a Devices-list entry opens that device's own details, and an entry that can't
-/// open says why. The UI-test scan (`UITEST_FAKE_DEVICES=1`) finds uitest-device-0…4 and saves
-/// them; with `UITEST_SCAN_CACHED_DEVICE=1` it also lists "uitest-cached" (192.168.1.99), a cached
-/// entry that didn't answer the scan and so has no saved row.
+/// #720: saved device details and recovery from a cache-only listing through fixture discovery.
 @MainActor
 final class DeviceDetailLookupUITests: IOSUITestCase {
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_DEVICES": "1", "UITEST_SCAN_CACHED_DEVICE": "1"]
+        ["UITEST_SCAN_CACHED_DEVICE": "detail", "UITEST_SCAN_HOLD_SECONDS": "4"]
     }
+
+    override var handlesSystemAlerts: Bool { false }
+    override var additionalLaunchArguments: [String] { Self.fixtureNetworkArguments }
 
     private func ui(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
@@ -31,10 +31,6 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         let spinner = app.activityIndicators.firstMatch
         _ = spinner.waitForExistence(timeout: 3)
         XCTAssertTrue(waitForDisappearance(spinner, timeout: 20), "The scan should finish")
-        let notNow = app.buttons["Not Now"]
-        if notNow.waitForExistence(timeout: 2) {
-            notNow.tap()
-        }
     }
 
     /// Opens the Devices list from the dashboard's device card.
@@ -49,7 +45,7 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         ui("deviceList_row_device_\(ip.replacingOccurrences(of: ".", with: "_"))")
     }
 
-    func testAListedDeviceOpensItsOwnDetailsAndACachedEntryExplainsWhyItCannot() {
+    func testSavedDetailsAndScanAgainFromCacheOnlyEntries() {
         scan()
         openDeviceList()
 
@@ -76,7 +72,7 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         app.navigationBars.buttons.firstMatch.tap()
 
         // (b) A cached entry with no saved row can't open, and the screen says why.
-        let cached = row("192.168.1.99")
+        let cached = row("192.0.2.99")
         scrollToElement(cached)
         requireExists(cached, timeout: 8, message: "The list should show the cached entry").tap()
         requireExists(ui("screen_deviceDetail"), timeout: 8, message: "Detail should open for the cached entry")
@@ -87,10 +83,27 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
         XCTAssertTrue(text(containing: "Scan again to open it").exists, "The screen should say what to do next")
         XCTAssertFalse(text(containing: "No device found at").exists, "The bare not-found text should be gone")
         XCTAssertFalse(text(containing: "network changed").exists, "Nothing changed on the network")
-        keepEvidence(named: "720-ios-2-cached-entry-explains")
+        retryScan(returningTo: cached, evidence: "720-ios-devices-scan-again")
+
+        app.tabBars.buttons["Map"].tap()
+        let mapRow = ui("networkMap_row_192.0.2.99")
+        scrollToElement(mapRow)
+        requireExists(mapRow, timeout: 8, message: "Map should list the cached device").tap()
+        requireExists(text(containing: "didn't answer the latest scan"), timeout: 8, message: "Map should explain the miss")
+        retryScan(returningTo: mapRow, evidence: "720-ios-map-scan-again")
     }
 
-    /// Keeps a whole-screen screenshot: the fixture's screen holds nothing private.
+    private func retryScan(returningTo row: XCUIElement, evidence: String) {
+        keepEvidence(named: evidence)
+        let button = app.buttons["deviceDetail_button_scanAgain"]
+        requireExists(button, timeout: 5, message: "Detail should offer Scan Again").tap()
+        let scanning = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: button)
+        XCTAssertEqual(XCTWaiter().wait(for: [scanning], timeout: 5), .completed, "Scan Again should start discovery")
+        requireExists(row, timeout: 15, message: "The refreshed list should return after the scan")
+        XCTAssertTrue(waitForDisappearance(ui("screen_deviceDetail"), timeout: 5))
+    }
+
+    /// Keeps a screenshot of the simulator app.
     private func keepEvidence(named name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

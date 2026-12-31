@@ -234,6 +234,10 @@ final class DeviceDetailViewModel {
         suggestionSource = suggester.suggestionSource(for: device)
     }
 
+    func scanAgain() async -> Bool {
+        false
+    }
+
     func saveContext() {
         try? modelContext?.save()
     }
