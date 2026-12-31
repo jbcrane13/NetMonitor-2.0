@@ -65,7 +65,8 @@ struct DashboardView: View {
                     }
                 }
                 .refreshable {
-                    await viewModel.refresh(forceIP: true)
+                    // In its own task: SwiftUI cancels this one as the view redraws, which cut the pull's probe.
+                    await Task { await viewModel.refresh(forceIP: true) }.value
                     // Not awaited: the spinner shouldn't wait for the model.
                     Task { await refreshChangeBrief() }
                 }
