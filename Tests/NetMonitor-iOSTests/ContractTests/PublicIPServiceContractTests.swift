@@ -136,15 +136,19 @@ struct PublicIPServiceContractTests {
         #expect(service.ispInfo?.publicIP == (firstAnswersFirst ? nil : "203.0.113.2"))
     }
 
-    @Test func aFailureFromBeforeAMoveIsNotShown() async {
+    /// With no later lookup the result still counts: a path update isn't always a move, and a failure clears the old address.
+    @Test(.timeLimit(.minutes(1)), arguments: [0, 2])
+    func aPathUpdateDuringALoneLookupChangesNothing(failing: Int) async throws {
         let changes = Self.counter()
-        let session = MockURLProtocol.makeSession { @Sendable _ in
-            changes.notePathUpdate()
-            throw URLError(.timedOut)
+        let service = PublicIPService(session: HoldsTheFirstRequest.session(holding: 2, failing: failing), changes: changes)
+        for number in [1, 2] {
+            let lookup = Task { await service.fetchPublicIP(forceRefresh: true) }
+            try await HoldsTheFirstRequest.wait(for: number)
+            if number == 2 { changes.notePathUpdate() }
+            HoldsTheFirstRequest.end(number)
+            await lookup.value
         }
-        let service = PublicIPService(session: session, changes: changes)
-        await service.fetchPublicIP()
-        #expect(service.lastError == nil)
+        #expect(service.ispInfo?.publicIP == (failing == 0 ? "203.0.113.2" : nil))
     }
 
     @Test func aRecentAddressIsNotReusedAfterAMove() async {
