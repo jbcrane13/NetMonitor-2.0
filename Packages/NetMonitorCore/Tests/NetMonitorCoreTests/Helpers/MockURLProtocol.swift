@@ -97,6 +97,11 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     private func dispatch(handler: (URLRequest) throws -> (HTTPURLResponse, Data)) {
         do {
             let (response, data) = try handler(request)
+            if let target = response.value(forHTTPHeaderField: "Location").flatMap(URL.init(string:)) {
+                var next = request
+                next.url = target
+                client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
