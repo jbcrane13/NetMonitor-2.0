@@ -156,4 +156,40 @@ extension CheckHostTracerouteTests {
         #expect(await checkHost.route(to: "8.8.4.9") { true }?.hops.map(\.ipAddress) == ["8.8.4.1"])
         #expect(stub.requests.count == 1 + readyAt)
     }
+
+    // MARK: A redirect from check-host.net (#1169)
+
+    /// Asks for a route. The `redirected`th request is sent on to another server, where every request gets a valid answer, too.
+    private static func route(redirected: Int, status: Int) async -> (asked: [String?], addresses: [String?]?) {
+        let asked = Mutex<[String?]>([])
+        let session = MockURLProtocol.makeSession { request in
+            let url = try #require(request.url)
+            asked.withLock { $0.append(url.host()) }
+            let isRedirected = asked.withLock { $0.count } == redirected
+            let elsewhere = ["Location": url.absoluteString.replacing("check-host.net", with: "elsewhere.example")]
+            let response = HTTPURLResponse(
+                url: url, statusCode: isRedirected ? status : 200, httpVersion: nil, headerFields: isRedirected ? elsewhere : nil
+            )
+            let answer = url.path().contains("check-result") ? Self.oneHop : #"{"request_id":"r1","nodes":{"ir1.node.check-host.net":[]}}"#
+            return try (#require(response), Data((isRedirected ? "" : answer).utf8))
+        }
+        let route = await CheckHostTraceroute(session: session, pollSpacing: .milliseconds(1)).route(to: "files.example", isRunning: { true })
+        return (asked.withLock { $0 }, route?.hops.map(\.ipAddress))
+    }
+
+    @Test("a redirect of the request that names the host ends it: no other server is asked", arguments: [301, 302, 307, 308])
+    func redirectedHostIsNotSentOn(status: Int) async {
+        let route = await Self.route(redirected: 1, status: status)
+
+        #expect(route.asked == ["check-host.net"])
+        #expect(route.addresses == nil)
+    }
+
+    @Test("a redirect of a request for the result isn't followed, and check-host.net is asked again", arguments: [301, 302, 307, 308])
+    func redirectedResultIsAskedForAgain(status: Int) async {
+        let route = await Self.route(redirected: 2, status: status)
+
+        #expect(route.asked == ["check-host.net", "check-host.net", "check-host.net"])
+        #expect(route.addresses == ["8.8.4.1"])
+    }
 }

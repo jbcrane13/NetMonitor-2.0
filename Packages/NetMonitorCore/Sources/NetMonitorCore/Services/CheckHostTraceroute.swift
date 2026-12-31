@@ -112,7 +112,7 @@ struct CheckHostTraceroute: Sendable {
         return await withTaskGroup(of: (Data, URLResponse)?.self) { group in
             group.addTask {
                 guard maySend() else { return nil }
-                return try? await session.data(for: request)
+                return try? await session.data(for: request, delegate: NoRedirects())
             }
             group.addTask {
                 try? await Task.sleep(for: limit)
