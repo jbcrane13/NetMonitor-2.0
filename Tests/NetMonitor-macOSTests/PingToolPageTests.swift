@@ -32,8 +32,37 @@ struct PingToolPageTests {
             let loss = answers ? "20 received, 0.0% packet loss" : "0 received, 100.0% packet loss"
             #expect(hosted.text("ping_text_packets") == "20 packets transmitted, \(loss)")
             #expect(hosted.text("ping_text_roundTrip") == (answers ? "round-trip min/avg/max = 5.00/5.00/5.00 ms" : nil))
+            #expect(try filledPixelsAtTheTopOfTheResults(hosted) == 0, "The chart's fill runs behind the results")
             try picture(hosted, "1176-\(answers ? "answered" : "silent")-\(isPaused ? "paused" : "at once")")
         }
+    }
+
+    /// Pixels in the result list's top 40 points that differ from their own row's background, from the
+    /// window's own drawing (#1187). The left edge is left of the text and the chart's fill; the right part
+    /// is past the text and short of a scroll bar. No colour is assumed: that differs between Macs.
+    private func filledPixelsAtTheTopOfTheResults(_ hosted: HostedWindow) throws -> Int {
+        func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
+        let view = try #require(hosted.window.contentView)
+        let area = try #require(find(view))
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let rect = area.convert(area.bounds, to: nil)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        let top = Int((view.bounds.height - rect.maxY) * scale)
+        // All three channels: on a dark background blue fill barely changes red. A missing pixel fails.
+        func channels(_ x: Int, _ y: Int) throws -> [CGFloat] {
+            let color = try #require(bitmap.colorAt(x: x, y: y))
+            return [color.redComponent, color.greenComponent, color.blueComponent]
+        }
+        let columns = Int((rect.minX + rect.width * 0.6) * scale) ..< Int((rect.maxX - 30) * scale)
+        var filled = 0
+        for y in top ..< top + Int(40 * scale) {
+            let background = try channels(Int((rect.minX + 8) * scale), y)
+            for x in columns where try zip(channels(x, y), background).contains(where: { abs($0 - $1) > 0.02 }) {
+                filled += 1
+            }
+        }
+        return filled
     }
 
     /// The window's own contents, drawn by the window: nothing else on the screen is read.
