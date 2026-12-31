@@ -225,12 +225,14 @@ struct ClearAllDataTests {
             CREATE TRIGGER refuse_target_delete BEFORE DELETE ON ZNETWORKTARGET
             BEGIN SELECT RAISE(ABORT, 'fixture refuses target delete'); END;
             """)
+            try await page.startMonitoring()
 
             try await page.clear()
 
             try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
             #expect(page.ruleStore.device(forTarget: target) == device)
-            #expect(try page.left() == Left(targets: 1, measurements: 0, devices: 1, sessions: 1, connectivity: 1))
+            #expect(!page.session.isMonitoring, "the target is still there, and stays unchecked after a failed Clear (#1180)")
+            #expect(try page.left() == Left(targets: 1, measurements: 0, devices: 1, sessions: 2, connectivity: 1))
         }
     }
 

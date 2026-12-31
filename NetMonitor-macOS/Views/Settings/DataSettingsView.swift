@@ -125,6 +125,8 @@ struct DataSettingsView: View {
         guard !status.isRunning else { return }
         // A suggestion pass must not write to the rows deleted below (#449).
         deviceDiscovery?.cancelSuggestions()
+        let wasMonitoring = monitoringSession?.isMonitoring == true
+        var cleared = false
         // No check may run or record while its target is deleted (#952).
         monitoringSession?.stopMonitoring()
         do {
@@ -145,12 +147,15 @@ struct DataSettingsView: View {
             HealthScoreHistoryStore.shared.clearAll()
             // A store that didn't open still has its targets, and the wait for "Gateway" is theirs.
             if !storeIsDegraded { try DefaultTargetsProvider.addMissing(to: modelContext, defaults: defaults, findRouter: findRouter) }
+            cleared = true
         } catch {
             Logger.data.error("Failed to clear data: \(error, privacy: .public)")
             clearFailed = true
         }
         // Also after a failure, which can leave the targets deleted: their results must not be read.
         monitoringSession?.forgetResults()
+        // The new targets are checked at once if the deleted ones were (#1180).
+        if cleared, wasMonitoring { monitoringSession?.startMonitoring() }
     }
 }
 
