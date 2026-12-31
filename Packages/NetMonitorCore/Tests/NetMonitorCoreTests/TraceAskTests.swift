@@ -37,7 +37,7 @@ extension CheckHostTracerouteTests {
         }
         let evidence = Link.evidence(from: link == "wifi" ? Link.wifi : link == "site" ? Link.siteTunnel : Link.meshTunnel)
         let service = Self.asking(stub, probe: probe, standing: evidence.standing(of:), tcp: { _ in .connected(24) })
-        let report = await Self.report(service)
+        let report = await Self.report(service, "files.example")
 
         #expect(stub.requests.isEmpty)
         #expect(report.rows.isEmpty)
@@ -51,7 +51,7 @@ extension CheckHostTracerouteTests {
     func oneRequestAfterTheTap() async {
         let stub = StubCheckHost { poll in poll < 3 ? Self.pending : Self.oneHop }
         let service = Self.asking(stub)
-        var report = await Self.report(service)
+        var report = await Self.report(service, "files.example")
         let asks = [report.startAsking(), report.startAsking()]
         #expect(asks == [true, false])
         await report.take(service.traceRemotely(host: "files.example", maxHops: 3))
@@ -114,7 +114,7 @@ extension CheckHostTracerouteTests {
         let service = Self.asking(stub, resolve: { _ in lookups.withLock { count in count += 1
             return count
         } == 1 ? ["8.8.4.9"] : [] })
-        var report = await Self.report(service)
+        var report = await Self.report(service, "files.example")
         _ = report.startAsking()
         await report.take(service.traceRemotely(host: "files.example", maxHops: 3))
         #expect(stub.requests.isEmpty)
