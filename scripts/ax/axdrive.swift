@@ -4,6 +4,8 @@ import ApplicationServices
 // Drives the running NetMonitor-macOS app through the Accessibility API, by accessibility
 // identifier, and captures only its window. Build: swiftc -O scripts/ax/axdrive.swift -o <out>. Usage:
 //   axdrive press <id> | click <id> | type <id> <text> | wait <id> <seconds> | gone <id> <seconds>
+//   axdrive pressonly <id>  (press without the mouse click that press falls back on)
+//   axdrive clickown <id>  (click, but only while the app's own window is in front at that point)
 //   axdrive capture <file.png> | ids | value <id> | menu <menu item title>
 //   axdrive menutitles <menu bar title>  (opens that menu, prints its items' titles, closes it)
 //   axdrive text <substring> <seconds> | notext <substring> <seconds>  (any element's value, title or description)
@@ -268,6 +270,21 @@ func mouseClick(_ point: CGPoint) {
     }
 }
 
+/// Whether the frontmost window at `point` is the app's, so a click there can't land in another program. Windows as
+/// big as the screen, such as the Dock's, are skipped: mac-window-preflight.swift judges those.
+func isOwnWindowInFront(at point: CGPoint) -> Bool {
+    guard let pid = app()?.processIdentifier,
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    else { return false }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let front = list.first { window in // front to back
+        guard let dictionary = window[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dictionary) else { return false }
+        return bounds.contains(point) && bounds != display
+    }
+    return front?[kCGWindowOwnerPID as String] as? Int32 == pid
+}
+
 func waitFor(_ id: String, _ seconds: Double, present: Bool) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {
@@ -359,6 +376,23 @@ case "press":
 case "click":
     guard let el = find(args[2]), let point = center(el) else { print("NOTFOUND \(args[2])")
     exit(1)
+    }
+    mouseClick(point)
+    print("clicked \(args[2]) at \(point)")
+case "pressonly":
+    guard let el = find(args[2]), AXUIElementPerformAction(el, kAXPressAction as CFString) == .success else {
+        print("NOTPRESSED \(args[2])")
+        exit(1)
+    }
+    print("pressed \(args[2])")
+case "clickown":
+    guard let el = find(args[2]), let point = center(el) else { print("NOTFOUND \(args[2])")
+        exit(1)
+    }
+    // The activation above can take a moment.
+    for _ in 0..<10 where !isOwnWindowInFront(at: point) { usleep(200_000) }
+    guard isOwnWindowInFront(at: point) else { print("COVERED \(args[2])")
+        exit(1)
     }
     mouseClick(point)
     print("clicked \(args[2]) at \(point)")

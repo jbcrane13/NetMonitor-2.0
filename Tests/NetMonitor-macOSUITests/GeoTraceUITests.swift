@@ -4,6 +4,15 @@ import XCTest
 /// route with its times. The trace stays on this Mac.
 @MainActor
 final class GeoTraceUITests: MacOSUITestCase {
+    /// Opens on Wi-Fi Heatmap: the dashboard asks for the public IP address and pings public hosts (#1153).
+    override var additionalLaunchArguments: [String] { ["--seed-heatmap-survey"] }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        requireExists(ui("sidebar_nav_tools").firstMatch, timeout: 10, message: "The sidebar should appear")
+        XCTAssertFalse(ui("contentView_nav_network").firstMatch.exists, "The dashboard should not open")
+    }
+
     func testToolsDoNotOfferGeoTrace() {
         navigateToSidebar("tools")
         // The grid is lazy and Actions comes last, so in a short window its cards don't exist until it is scrolled to.

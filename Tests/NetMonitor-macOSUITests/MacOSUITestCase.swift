@@ -16,12 +16,15 @@ import XCTest
 class MacOSUITestCase: XCTestCase {
     var app: XCUIApplication!
 
+    /// Extra launch arguments, after `--uitesting`.
+    var additionalLaunchArguments: [String] { [] }
+
     override func setUpWithError() throws {
         continueAfterFailure = false
         // Xcode's click code looks up the display before the runner has set up CoreGraphics, and then aborts (#1047).
         _ = CGMainDisplayID()
         app = XCUIApplication()
-        app.launchArguments += ["--uitesting"]
+        app.launchArguments += ["--uitesting"] + additionalLaunchArguments
         app.launchEnvironment["UITEST_MODE"] = "1"
         app.launchEnvironment["XCUITest"] = "1"
         app.launch()
