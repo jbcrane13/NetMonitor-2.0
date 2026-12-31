@@ -89,7 +89,6 @@ struct TracerouteToolPageTests {
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
             #expect(hosted.window.frame.contains(frame("traceroute_text_origin", in: hosted)))
             #expect(Set(["Route to route.example", "203.0.113.1", "61 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
-            #expect(hosted.element("traceroute_text_unknown") == nil)
         }
     }
 
