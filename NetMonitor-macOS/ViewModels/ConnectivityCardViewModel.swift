@@ -35,12 +35,12 @@ final class ConnectivityCardViewModel {
         self.anchorPing = anchorPing
     }
 
-    func load() async {
+    func load(pingInterval: Duration = .seconds(60)) async {
         async let publicIPTask: () = loadPublicIP()
         loadDNS()
         loadIPv6()
         // Started first: a slow lookup must not hold them up.
-        await pingAllAnchors()
+        await pingAllAnchors(every: pingInterval)
         await publicIPTask
     }
 
@@ -114,13 +114,13 @@ final class ConnectivityCardViewModel {
         ("Apple", "17.253.144.10"),
     ]
 
-    private func pingAllAnchors() async {
+    private func pingAllAnchors(every interval: Duration) async {
         anchorRefreshTask?.cancel()
         anchorRefreshTask = Task { [weak self] in
             guard let self else { return }
             repeat {
                 await self.runAnchorPings()
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: interval)
             } while !Task.isCancelled
         }
     }
