@@ -171,6 +171,10 @@ struct ContentView: View {
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                         }
                         .foregroundStyle(latency < 20 ? .green : latency < 80 ? .yellow : .red)
+                    } else if dashboardVM.hidesGuessedFigure {
+                        Label("—", systemImage: "bolt.fill")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

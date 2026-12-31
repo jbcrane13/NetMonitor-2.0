@@ -19,6 +19,9 @@ final class DashboardViewModel {
     private var autoRefreshStartedAt: Date?
     private let now: @MainActor () -> Date
     private var lastLoggedGatewayLatency: Double?
+    /// NO GATEWAY (#782).
+    private var gatewayWatch = GatewayWatch()
+    private let networkChanges: JoinGeneration
     private var lastLoggedWiFiSSID: String?
     /// The Auto-Refresh setting as last read (0 is Manual), kept here so the badge follows it (#722).
     private(set) var autoRefreshSetting = 0
@@ -65,7 +68,8 @@ final class DashboardViewModel {
         userDefaults: UserDefaults = .standard,
         reviewPrompt: ReviewPromptPolicy? = nil,
         deviceSummaries: SavedDeviceSummaryModel = .shared,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = Date.init,
+        networkChanges: JoinGeneration = NetworkJoinClock.countingGeneration()
     ) {
         self.networkMonitor = networkMonitor
         self.wifiService = wifiService
@@ -80,6 +84,7 @@ final class DashboardViewModel {
         self.reviewPrompt = reviewPrompt
         self.deviceSummaries = deviceSummaries
         self.now = now
+        self.networkChanges = networkChanges
         self.sessionStartTime = Date()
         readAutoRefreshSetting()
 
@@ -226,7 +231,9 @@ final class DashboardViewModel {
             )
         }
 
+        let changes = networkChanges.value
         await gatewayService.detectGateway()
+        gatewayWatch.note(gatewayService.gateway, changes: changes)
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -242,7 +249,8 @@ final class DashboardViewModel {
             }
             if shouldLog {
                 lastLoggedGatewayLatency = gw.latency
-                let latencyText = gw.latency.map { String(format: "%.0fms", $0) } ?? "timeout"
+                // A guess's reply time is not shown as the router's (#782).
+                let latencyText = gw.latency.map { gw.isAssumed ? "—" : String(format: "%.0fms", $0) } ?? "timeout"
                 activityLog.add(
                     tool: "Gateway",
                     target: gw.ipAddress,
@@ -438,10 +446,15 @@ extension DashboardViewModel {
         gateway.flatMap { $0.isAssumed ? nil : $0.latency != nil }
     }
 
-    /// The health card's gateway time, marked when the address is a guess.
+    /// The health card's gateway time; a dash when the address is a guess.
     var healthGatewayText: String? {
         guard let gateway, let latency = gateway.latency else { return nil }
-        return "Gateway \(Int(latency))ms" + (gateway.isAssumed ? " (guessed)" : "")
+        return gateway.isAssumed ? "Gateway —" : "Gateway \(Int(latency))ms"
+    }
+
+    /// A guessed gateway answered: its reply time is shown as "—" (#782).
+    var hidesGuessedFigure: Bool {
+        gateway?.isAssumed == true && gateway?.latency != nil
     }
 
     // MARK: - Home badge (#722)
@@ -452,7 +465,8 @@ extension DashboardViewModel {
             isConnected: isConnected,
             connectionType: connectionType,
             isScanning: isScanning,
-            autoRefreshInterval: autoRefreshSetting
+            autoRefreshInterval: autoRefreshSetting,
+            isGatewaySilent: gatewayWatch.isSilent(at: networkChanges.value)
         )
     }
 

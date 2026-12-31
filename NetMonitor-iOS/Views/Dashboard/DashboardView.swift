@@ -334,12 +334,12 @@ struct TacticalHUDHeader: View {
                                             endPoint: .bottom
                                         )
                                     )
-                                if let latency = viewModel.gateway?.latency {
-                                    Text("\(latency, specifier: "%.0f") ms")
+                                if viewModel.gateway?.latency != nil {
+                                    Text(viewModel.gatewayLatency.map { String(format: "%.0f ms", $0) } ?? "—")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                                         .foregroundStyle(Theme.Colors.textSecondary)
                                 }
-                            } else if let latency = viewModel.gateway?.latency {
+                            } else if let latency = viewModel.gatewayLatency {
                                 // No WiFi info — show latency as hero
                                 Text("\(latency, specifier: "%.0f") ms")
                                     .font(.system(size: 24, weight: .semibold, design: .rounded))
