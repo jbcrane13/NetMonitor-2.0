@@ -46,6 +46,9 @@ final class ConnectivityMonitor {
     /// Bumped by every path change and by `stop()`, so a pending reconnection can tell it is stale.
     private var generation = 0
     private var isStopped = false
+    /// A reconnection hasn't settled yet. If it drops again first, no line is written for that, and a sample taken
+    /// in between would look like the end of the outage.
+    private var isSettling = false
 
     // MARK: - Init
 
@@ -113,6 +116,7 @@ final class ConnectivityMonitor {
         guard !isStopped, online != isOnline else { return }
         let wasKnown = isOnline != nil
         isOnline = online
+        isSettling = online && wasKnown
         generation += 1
         let timestamp = now()
         guard online, wasKnown else {
@@ -121,7 +125,9 @@ final class ConnectivityMonitor {
         }
         let pending = generation
         schedule(Self.onlineSettleDelay) { [weak self] in
-            guard let self, !self.isStopped, self.generation == pending, self.isCurrent(self.profileID) else { return }
+            guard let self, !self.isStopped, self.generation == pending else { return }
+            self.isSettling = false
+            guard self.isCurrent(self.profileID) else { return }
             self.record(true, at: timestamp)
         }
     }
@@ -140,15 +146,20 @@ final class ConnectivityMonitor {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(sampleInterval))
             guard !Task.isCancelled else { break }
-            guard isOnline == true else { continue }
+            guard isOnline == true, !isSettling else { continue }
             await takeSample()
         }
     }
 
     private func takeSample() async {
+        let started = generation
         let latency = await ping(gatewayIP)
         currentLatencyMs = latency
+        // The path or the network changed while the ping ran: it says nothing about now.
+        guard generation == started else { return }
         writeSample(latencyMs: latency)
+        // Uptime History reads this sample as "back online", so the next drop has to be written.
+        lastRecorded = true
     }
 
     nonisolated static func gatewayLatency(_ host: String) async -> Double? {

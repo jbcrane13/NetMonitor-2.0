@@ -91,64 +91,64 @@ struct ConnectivitySampleBoundaryTests {
     }
 
     @Test func noSampleStartsWhileAReconnectionSettles() async throws {
-        let h = try Harness()
-        defer { h.close() }
-        h.monitor.pathChanged(online: false)
-        h.monitor.pathChanged(online: true)
-        h.start()
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.monitor.pathChanged(online: false)
+        harness.monitor.pathChanged(online: true)
+        harness.start()
         try await Task.sleep(for: .milliseconds(80))
-        #expect(h.ping.calls == 0)
-        h.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
-        #expect(await eventually { h.monitor.currentLatencyMs == 11 })
-        #expect(try h.rows().contains { $0.isSample && $0.latencyMs == 11 })
+        #expect(harness.ping.calls == 0)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().contains { $0.isSample && $0.latencyMs == 11 })
     }
 
     @Test func aPathDropWhilePingRunsDiscardsItsAnswer() async throws {
-        let h = try Harness()
-        defer { h.close() }
-        h.ping.hold = true
-        h.start()
-        #expect(await eventually { h.ping.calls == 1 })
-        h.monitor.pathChanged(online: false)
-        h.ping.finish(11)
-        #expect(await eventually { h.monitor.currentLatencyMs == 11 })
-        #expect(try h.rows().filter(\.isSample).isEmpty)
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.ping.hold = true
+        harness.start()
+        #expect(await eventually { harness.ping.calls == 1 })
+        harness.monitor.pathChanged(online: false)
+        harness.ping.finish(11)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().filter(\.isSample).isEmpty)
     }
 
     @Test func stoppingDuringPingDiscardsItsAnswer() async throws {
-        let h = try Harness()
-        defer { h.close() }
-        h.ping.hold = true
-        h.start()
-        #expect(await eventually { h.ping.calls == 1 })
-        h.monitor.stop()
-        h.ping.finish(11)
-        #expect(await eventually { h.monitor.currentLatencyMs == 11 })
-        #expect(try h.rows().filter(\.isSample).isEmpty)
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.ping.hold = true
+        harness.start()
+        #expect(await eventually { harness.ping.calls == 1 })
+        harness.monitor.stop()
+        harness.ping.finish(11)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().filter(\.isSample).isEmpty)
     }
 
     @Test func aSampleAfterAnUnsavedReturnLetsTheNextDropBeRecorded() async throws {
-        let h = try Harness()
-        defer { h.close() }
-        h.current.valid = false
-        h.monitor.pathChanged(online: false)
-        h.monitor.pathChanged(online: true)
-        h.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
-        h.start()
-        #expect(await eventually { h.monitor.currentLatencyMs == 11 })
-        h.monitor.pathChanged(online: false)
-        #expect(try h.rows().filter { !$0.isSample && !$0.isOnline }.count == 2)
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.current.valid = false
+        harness.monitor.pathChanged(online: false)
+        harness.monitor.pathChanged(online: true)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        harness.start()
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        harness.monitor.pathChanged(online: false)
+        #expect(try harness.rows().filter { !$0.isSample && !$0.isOnline }.count == 2)
     }
 
     @Test func anUnansweredPingWhileOnlineStillSavesASample() async throws {
-        let h = try Harness()
-        defer { h.close() }
-        h.start()
-        #expect(await eventually { h.monitor.currentLatencyMs == 11 })
-        let before = try h.rows().filter(\.isSample).count
-        h.ping.reply = nil
-        #expect(await eventually { h.monitor.currentLatencyMs == nil })
-        let samples = try h.rows().filter(\.isSample)
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.start()
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        let before = try harness.rows().filter(\.isSample).count
+        harness.ping.reply = nil
+        #expect(await eventually { harness.monitor.currentLatencyMs == nil })
+        let samples = try harness.rows().filter(\.isSample)
         #expect(samples.count > before)
         #expect(samples.last?.latencyMs == nil)
     }
