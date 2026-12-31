@@ -11,8 +11,10 @@ final class PublicIPService: PublicIPServiceProtocol {
     private let session: URLSession
     private var lastFetch: Date?
     private let cacheDuration: TimeInterval = 300
+    private let changes: JoinGeneration
 
     init() {
+        changes = NetworkJoinClock.countingGeneration()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
@@ -23,8 +25,9 @@ final class PublicIPService: PublicIPServiceProtocol {
 
     /// Initialiser for testing — injects a custom URLSession (e.g. one configured with
     /// MockURLProtocol) so the request can be intercepted in tests.
-    init(session: URLSession) {
+    init(session: URLSession, changes: JoinGeneration = NetworkJoinClock.countingGeneration()) {
         self.session = session
+        self.changes = changes
     }
 
     func fetchPublicIP(forceRefresh: Bool = false) async {
