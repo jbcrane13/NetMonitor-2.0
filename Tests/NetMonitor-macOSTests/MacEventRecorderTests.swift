@@ -52,8 +52,10 @@ private final class SamplePing {
 @Suite("Connectivity samples at path boundaries (#1207)", .serialized)
 @MainActor
 struct ConnectivitySampleBoundaryTests {
+    @MainActor
     private final class Current { var valid = true }
 
+    @MainActor
     private final class Harness {
         let id = UUID()
         let clock = ManualClock()
