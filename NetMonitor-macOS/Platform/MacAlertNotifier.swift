@@ -56,7 +56,7 @@ final class MacAlertNotifier {
     func targetChecked(_ outcome: TargetCheckOutcome) {
         let threshold = defaults.object(forKey: Self.latencyThresholdKey) as? Double ?? Self.defaultLatencyThreshold
         let isAbove = outcome.isReachable && (outcome.latency ?? 0) > threshold
-        let crossed = isAbove && !aboveThreshold.contains(outcome.targetID)
+        let crossed = isAbove && (outcome.isBack || !aboveThreshold.contains(outcome.targetID))
         if isAbove {
             aboveThreshold.insert(outcome.targetID)
         } else {

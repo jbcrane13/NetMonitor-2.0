@@ -56,8 +56,10 @@ final class MonitoringSession {
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
     /// The routers of the networks the Mac is on, for a target that is one network's router; none for any other (#1141).
     var routers: (@MainActor (NetworkTarget) -> Set<String>)?
-    /// Those routers when such a target last answered, and its last result while its failures don't count.
+    /// Those routers when such a target last answered, and all it ever answered with away from its own network.
     private var answeredWith: [UUID: Set<String>] = [:]
+    private var answeredAway: [UUID: Set<String>] = [:]
+    /// Its last result, while its failures don't count.
     private var setAside: [UUID: TargetMeasurement] = [:]
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
@@ -194,6 +196,7 @@ final class MonitoringSession {
     /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
     func forgetResults() {
         latestResults = [:]
+        setAside = [:]
         recentLatencies = [:]
     }
 
@@ -346,10 +349,15 @@ final class MonitoringSession {
             return
         }
         // At another network the home router doesn't answer because the Mac is away: no outage, unless it has answered there.
+        let now = self.routers?(target) ?? []
+        let answered = (answeredWith[target.id] ?? []).union(answeredAway[target.id] ?? [])
         if measurement.isReachable {
-            answeredWith[target.id] = routers
-        } else if let away = [self.routers?(target) ?? [], routers].first(where: { !$0.isEmpty && !$0.contains(target.host) }),
-                  away.isDisjoint(with: answeredWith[target.id] ?? []) {
+            // Of a check during a move, nobody knows at which network it was answered.
+            if routers == now {
+                answeredWith[target.id] = now
+                if !now.contains(target.host) { answeredAway[target.id, default: []].formUnion(now) }
+            }
+        } else if [now, routers].contains(where: { !$0.isEmpty && !$0.contains(target.host) && $0.isDisjoint(with: answered) }) {
             if let last = latestResults.removeValue(forKey: target.id) { setAside[target.id] = last }
             return
         }

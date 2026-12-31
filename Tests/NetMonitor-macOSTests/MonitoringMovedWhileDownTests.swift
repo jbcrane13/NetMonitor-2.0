@@ -186,22 +186,22 @@ struct GatewayTargetTests {
     private let back = ["Any back", "NAS back", "Target Recovered"]
 
     @Test func itIsNotDownAtAnotherNetwork() async throws {
-        try await withRig(.gateway) { rig in
-            try await rig.step(up: true)
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: true)
             try rig.joinAnotherNetwork(router: away)
             for _ in 1 ... 3 { // the first of these checks began at home
-                try await rig.step(up: false)
+                try await rig.answer(up: false)
                 #expect(rig.posted().isEmpty)
                 #expect(rig.session.latestResults.isEmpty, "no warning in the menu bar, and not \"Offline\" in its list")
             }
 
             rig.routers = [Rig.home]
             try rig.scanFindsTheDevice(at: Rig.home)
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
             #expect(rig.posted().isEmpty, "a check that began at the other network")
-            try await rig.step(up: true)
+            try await rig.answer(up: true)
             #expect(rig.posted().isEmpty, "nothing was down")
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
             #expect(rig.posted() == down, "a real outage at home")
         }
     }
@@ -215,89 +215,172 @@ struct GatewayTargetTests {
     }
 
     /// Leaving home, a check fails before another router is known. That outage goes on or ends at home, or the rules would
-    /// keep silent about the next one.
-    @Test func anOutageFromHomeGoesOnOrEndsAtHome() async throws {
-        try await withRig(.gateway) { rig in
-            try await rig.step(up: true)
+    /// keep silent about the next one. Stopping and starting away changes nothing.
+    @Test(arguments: [true, false]) func anOutageFromHomeGoesOnOrEndsAtHome(restarted: Bool) async throws {
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: true)
             for _ in 1 ... 2 {
                 rig.routers = []
-                try await rig.step(up: false)
+                try await rig.answer(up: false)
                 #expect(rig.posted() == down)
 
                 try rig.joinAnotherNetwork(router: away)
-                try await rig.step(up: false)
-                try await rig.step(up: false)
+                try await rig.answer(up: false)
+                if restarted {
+                    await rig.stop()
+                    try await rig.start()
+                }
+                try await rig.answer(up: false)
                 #expect(rig.posted().isEmpty)
                 #expect(rig.session.latestResults.isEmpty)
 
                 rig.routers = [Rig.home]
                 try rig.scanFindsTheDevice(at: Rig.home)
-                try await rig.step(up: false) // began at the other network
-                try await rig.step(up: false)
+                try await rig.answer(up: false) // began at the other network
+                try await rig.answer(up: false)
                 #expect(rig.posted().isEmpty, "the same outage")
-                try await rig.step(up: true)
+                try await rig.answer(up: true)
                 #expect(rig.posted() == back)
             }
         }
     }
 
+    /// Clear All Data can fail and leave the target. Its old result isn't read after that.
+    @Test func aForgottenResultDoesNotComeBack() async throws {
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: false)
+            rig.routers = [away]
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
+
+            await rig.stop()
+            rig.session.forgetResults()
+            rig.routers = [Rig.home]
+            try await rig.start()
+            try await rig.answer(up: false)
+            #expect(rig.posted() == ["Target Down"])
+        }
+    }
+
     /// The home router can be reached from the network of a second router behind it. An outage there counts, as it always has.
     @Test func whereItsAddressAnswersAFailureIsAnOutage() async throws {
-        try await withRig(.gateway) { rig in
-            try await rig.step(up: true)
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: true)
             rig.routers = [away]
-            try await rig.step(up: true)
-            try await rig.step(up: true)
-            try await rig.step(up: false)
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
             #expect(rig.posted() == down)
-            try await rig.step(up: true)
+            try await rig.answer(up: true)
             #expect(rig.posted() == back)
 
             rig.routers = ["203.0.113.1"]
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
             #expect(rig.posted().isEmpty, "it hasn't answered at this network")
+
+            rig.routers = [Rig.home]
+            try await rig.answer(up: false) // began at the other network
+            try await rig.answer(up: true)
+            rig.routers = [away]
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down, "it answered here before the last visit home")
+        }
+    }
+
+    /// A check with retries can begin at one network and end at another. Its answer proves nothing about either, and its
+    /// failure doesn't count if the address hasn't answered at one of them.
+    @Test func aCheckDuringAMoveProvesNothing() async throws {
+        try await withRig(.quickGateway, router: away) { rig in
+            try await rig.answer(up: false)
+            rig.routers = [Rig.home]
+            try await rig.answer(up: true) // began away
+            rig.routers = [away]
+            try await rig.answer(up: false)
+            try await rig.answer(up: false)
+            #expect(rig.posted().isEmpty, "it never answered there")
+
+            let behind: Set = ["203.0.113.1"]
+            rig.routers = behind
+            try await rig.answer(up: false)
+            try await rig.answer(up: true)
+            rig.routers = [away]
+            try await rig.answer(up: false)
+            rig.routers = behind
+            try await rig.answer(up: false) // began where it never answered
+            #expect(rig.posted().isEmpty)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == down)
+        }
+    }
+
+    /// A failure ends a slow spell. Where failures don't count, the first answer after them does.
+    @Test func aSlowSpellEndsWithATrip() async throws {
+        try await withRig(.quickGateway) { rig in
+            rig.rules.add(AlertRule(name: "Slow for long", trigger: .latencyAbove(milliseconds: 100), minimumDuration: 0.5))
+            try await rig.answer(up: true, latency: 600)
+            #expect(rig.posted() == ["High Latency Detected"])
+
+            try rig.joinAnotherNetwork(router: away)
+            try await rig.answer(up: false)
+            try await Task.sleep(for: .seconds(0.5))
+            rig.routers = [Rig.home]
+            try await rig.answer(up: false) // began at the other network
+            try await rig.answer(up: true, latency: 600)
+            #expect(rig.posted() == ["High Latency Detected"], "slow again, but not for long")
         }
     }
 
     /// Its answer at another network, where the home devices aren't shown, ends the outage for no device's rule. At home it does.
     @Test func aRuleThatMissedTheRecoveryAlertsAtTheNextOutage() async throws {
-        try await withRig(.gateway) { rig in
-            try await rig.step(up: true)
-            try await rig.step(up: false)
+        try await withRig(.quickGateway) { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
             #expect(rig.posted() == down)
             try rig.joinAnotherNetwork(router: away)
-            try await rig.step(up: true)
+            try await rig.answer(up: true)
             #expect(rig.posted() == ["Any back", "Target Recovered"])
             try rig.joinAnotherNetwork(router: "203.0.113.1")
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
 
             rig.routers = [Rig.home]
             try rig.scanFindsTheDevice(at: Rig.home)
-            try await rig.step(up: true)
+            try await rig.answer(up: true)
             #expect(rig.posted() == ["Any back", "NAS back"])
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
             #expect(rig.posted() == down)
         }
     }
 
     /// A router that loses power takes its own network with it. A Mac that was on two networks hasn't moved.
     @Test func aDeadRouterIsDownWhenTheMacWasOnASecondNetworkToo() async throws {
-        try await withRig(.gateway) { rig in
+        try await withRig(.quickGateway) { rig in
             rig.routers = [Rig.home, away]
-            try await rig.step(up: true)
-            try await rig.step(up: true)
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
             rig.routers = [away]
-            try await rig.step(up: false)
+            try await rig.answer(up: false)
             #expect(rig.posted() == down)
+
+            rig.routers = [Rig.home]
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            #expect(rig.posted() == back)
+            rig.routers = [away]
+            try await rig.answer(up: false)
+            #expect(rig.posted().isEmpty, "it never answered through the second network alone")
         }
     }
 
-    /// A "Gateway" that a rule linked is its device's check, and a dead router can take the Mac's route with it.
-    @Test(arguments: [true, false]) func aLinkedGatewayAndOneWithoutARouterCanBeDown(linked: Bool) async throws {
-        try await withRig(linked ? .linkedGateway : .gateway, router: linked ? away : Rig.home) { rig in
-            rig.routers = linked ? [away] : []
-            try await rig.step(up: false)
-            #expect(rig.posted() == down)
+    /// A device the user named "Gateway" and one that a rule linked are no network's router, and a dead router can take the
+    /// Mac's route with it.
+    @Test func theseCanBeDownAnywhere() async throws {
+        let cases: [(Rig.Kind, Set<String>)] = [(.namedGateway, [away]), (.linkedGateway, [away]), (.gateway, [])]
+        for (kind, routers) in cases {
+            try await withRig(kind, router: routers.first ?? Rig.home) { rig in
+                rig.routers = routers
+                try await rig.step(up: false)
+                #expect(rig.posted() == down, "\(kind)")
+            }
         }
     }
 
@@ -374,8 +457,9 @@ private final class Router {
 /// One saved device with a monitored target and rules naming it, monitoring under way.
 @MainActor
 private final class Rig {
-    /// The device's own target, the "Gateway" of the first launch, or that one linked to the device by a rule.
-    enum Kind { case nas, gateway, linkedGateway }
+    /// The device's own target, the "Gateway" of the first launch (also with short turns), that one linked to the device by
+    /// a rule, or a device the user named "Gateway".
+    enum Kind { case nas, gateway, quickGateway, linkedGateway, namedGateway }
     static let home = "192.0.2.40"
     /// The routers of the networks the Mac is on.
     var routers: Set<String>
@@ -442,15 +526,20 @@ private final class Rig {
         rules.add(AlertRule(name: "NAS back", trigger: .cameOnline, conditions: AlertRuleConditions(deviceID: device)))
         target = kind == .nas
             ? NetworkTarget(name: "NAS", host: "192.0.2.40", targetProtocol: .icmp, checkInterval: 0.05)
-            : NetworkTarget(name: "Gateway", host: Self.home, targetProtocol: .icmp, checkInterval: 30, timeout: 3)
+            : NetworkTarget(name: "Gateway", host: Self.home, targetProtocol: .icmp, checkInterval: kind == .quickGateway ? 0.05 : 30, timeout: 3)
         container.mainContext.insert(target)
         // The first launch adds "Gateway" with others. This one isn't checked.
-        container.mainContext.insert(NetworkTarget(name: "Example DNS", host: "192.0.2.53", targetProtocol: .icmp, isEnabled: false))
+        let other = NetworkTarget(name: "Example DNS", host: "192.0.2.53", targetProtocol: .icmp, isEnabled: false)
+        other.createdAt = target.createdAt - (kind == .namedGateway ? 5 : 0)
+        container.mainContext.insert(other)
         try container.mainContext.save()
-        if kind != .gateway {
+        if [.nas, .linkedGateway].contains(kind) {
             rules.link(target: target.id, to: device)
         }
         current.rig = self
+        if kind == .quickGateway { // the app knows "Gateway" by its 30 s
+            session.routers = { [weak self] _ in self?.routers ?? [] }
+        }
         session.startMonitoring()
     }
 
@@ -489,13 +578,13 @@ private final class Rig {
     }
 
     /// Answers the target's held check; returns once its next check is held.
-    func answer(up: Bool) async throws {
+    func answer(up: Bool, latency: Double = 10) async throws {
         try await waitForCheck()
-        await checks.answer(up: up)
+        await checks.answer(up: up, latency: latency)
         try await waitForCheck()
     }
 
-    /// Answers a "Gateway"'s held check; returns once the next one is held. It sleeps for 30 s, so monitoring restarts.
+    /// Answers a "Gateway"'s first check; returns once it has ended. The next one is 30 s later.
     func step(up: Bool) async throws {
         try await waitForCheck()
         let last = session.latestResults[target.id], before = asked
@@ -506,9 +595,6 @@ private final class Rig {
             try #require(ContinuousClock.now < deadline, "the check didn't end")
             try await Task.sleep(for: .milliseconds(10))
         }
-        session.stopMonitoring()
-        session.startMonitoring()
-        try await waitForCheck()
     }
 
     func askedForTheRouters() -> Set<String> {
@@ -604,7 +690,7 @@ private final class CurrentRig {
 
 /// Holds each check until the test answers it.
 private actor HeldChecks: NetMonitor_macOS.NetworkMonitorService {
-    private var waiting: CheckedContinuation<Bool, Never>?
+    private var waiting: CheckedContinuation<Double?, Never>?
     private var isClosed = false
 
     var isHolding: Bool {
@@ -612,12 +698,12 @@ private actor HeldChecks: NetMonitor_macOS.NetworkMonitorService {
     }
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
-        let up = isClosed ? true : await withCheckedContinuation { waiting = $0 }
-        return MeasurementResult(targetID: request.id, timestamp: Date(), latency: up ? 10 : nil, isReachable: up, errorMessage: nil)
+        let latency = isClosed ? 10 : await withCheckedContinuation { waiting = $0 }
+        return MeasurementResult(targetID: request.id, timestamp: Date(), latency: latency, isReachable: latency != nil, errorMessage: nil)
     }
 
-    func answer(up: Bool) {
-        waiting?.resume(returning: up)
+    func answer(up: Bool, latency: Double = 10) {
+        waiting?.resume(returning: up ? latency : nil)
         waiting = nil
     }
 

@@ -296,6 +296,10 @@ final class MacRuleAlerts {
         if result.cameUp || (result.isBack && evaluator.holdsOutage(of: subject)) {
             events.append(AlertRuleEvent(kind: .cameOnline, subject: subject))
         }
+        if result.isBack {
+            // Away, no failure ended a slow spell: the time away isn't part of it.
+            events.append(AlertRuleEvent(kind: .latency(milliseconds: 0), subject: subject))
+        }
         if let latency = result.latency {
             events.append(AlertRuleEvent(kind: .latency(milliseconds: latency), subject: subject))
         }
