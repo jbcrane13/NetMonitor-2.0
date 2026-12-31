@@ -218,6 +218,8 @@ struct PingToolView: View {
                     }
                 }
             }
+            // The area fills down to 0, under the scale's lowest value (#1187).
+            .chartPlotStyle { $0.clipped() }
             .frame(height: 150)
             .accessibilityIdentifier("ping_label_latencyChart")
         }
