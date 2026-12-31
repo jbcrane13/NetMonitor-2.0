@@ -77,4 +77,15 @@ struct PublicIPLookupServiceTests {
             #expect(network.requests == ["https://api.ipify.org"])
         }
     }
+
+    /// Starting the app is enough: no dashboard is open and no lookup is made (#1094).
+    @MainActor @Test func startingTheAppDeletesWhatAnEarlierVersionSaved() {
+        let defaults = UserDefaults.standard
+        defaults.set(Data("old".utf8), forKey: "netmonitor.isp.cache")
+        defer { defaults.removeObject(forKey: "netmonitor.isp.cache") }
+
+        _ = NetMonitorApp()
+
+        #expect(defaults.object(forKey: "netmonitor.isp.cache") == nil)
+    }
 }
