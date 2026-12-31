@@ -475,6 +475,9 @@ extension DashboardViewModel {
     }
 
     func startAutoRefresh() {
+        // A screen left during its first refresh still gets here, cancelled (#1156). Checked before
+        // the stop, so that it can't end a newer visit's loop.
+        guard !Task.isCancelled else { return }
         stopAutoRefresh()
         syncMonitoringClock()
         autoRefreshTask = Task {
