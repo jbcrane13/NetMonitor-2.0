@@ -2,6 +2,7 @@ import Foundation
 import NetMonitorCore
 import NetworkScanKit
 import SwiftData
+import SwiftUI
 import Testing
 @preconcurrency import UserNotifications
 @testable import NetMonitor_macOS
@@ -169,9 +170,185 @@ struct MonitoringMovedWhileDownTests {
             try rig.scanFindsTheDevice(at: "192.0.2.50")
             try await rig.answer(up: true)
             #expect(rig.target.host == "192.0.2.50")
+            #expect(rig.session.recentLatencies.isEmpty, "the graph was the old address's (#1183)")
             try await rig.answer(up: true)
 
             #expect(rig.posted().isEmpty)
+        }
+    }
+}
+
+/// Readings are shown only on the connection they were taken on (#1183). `answer` answers the check under way, which
+/// started before whatever the test did last.
+@Suite("Monitoring readings after a network change (#1183)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct MonitoringReadingsPerJoinTests {
+    @Test func aJoinStartsAgainAndALateAnswerIsOnlySaved() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            #expect(rig.shown == 2)
+            try rig.joinAnotherNetwork()
+            #expect(rig.shown == nil)
+            #expect(rig.session.onlineTargetCount == 0)
+            #expect(rig.session.averageLatencyString == "—")
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started on the network before")
+            #expect(try rig.container.mainContext.fetchCount(FetchDescriptor<TargetMeasurement>()) == 3)
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func anOutageStillEndsAcrossAChange(isJoin: Bool) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == ["Any down", "NAS down", "Target Down"])
+
+            if isJoin { rig.networkChanges() } else { try rig.anotherRouterIsNoticed() }
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
+        }
+    }
+
+    @Test func aTargetDownBeforeAWakeStaysDownForTheIcon() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: false)
+            _ = rig.posted()
+            rig.networkChanges()
+            #expect(rig.shown == nil)
+            #expect(rig.session.hasTargetDown)
+
+            try await rig.answer(up: false)
+            try await rig.answer(up: false)
+            #expect(rig.session.offlineTargetCount == 1)
+            #expect(rig.posted().isEmpty, "the same outage")
+
+            try await rig.answer(up: true)
+            #expect(!rig.session.hasTargetDown)
+        }
+    }
+
+    @Test func aPathReportedAgainKeepsTheGraph() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            rig.pathIsReportedAgain()
+            #expect(rig.shown == 1)
+            try await rig.answer(up: true)
+            rig.appDetectsTheNetwork()
+            try await rig.answer(up: true)
+            #expect(rig.shown == 3)
+        }
+    }
+
+    /// While the network is in question, only readings taken since are shown, in a graph of their own.
+    @Test func aHoldStartsAgainAndSoDoesItsEnd() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+
+            try rig.anotherRouterIsNoticed()
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started before the hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+
+            rig.appDetectsTheNetwork()
+            try await rig.answer(up: true)
+            #expect(rig.shown == 2, "that check started during the hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    /// The second hold can be about another router than the first, so it gets a graph of its own.
+    @Test func aSecondHoldStartsAgainWithNoCheckBetween() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true) // the next check is already under way
+            try rig.anotherRouterIsNoticed()
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1, "the first hold's")
+
+            rig.appDetectsTheNetwork()
+            #expect(rig.shown == 1)
+            try rig.anotherRouterIsNoticed()
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started in the first hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    @Test func anOpenPageIsToldOfAJoinAndOfALateAnswer() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            rig.networkChanges()
+            #expect(await rig.openPageIsTold { rig.appDetectsTheNetwork() }, "no check has finished")
+            #expect(try await rig.openPageIsTold { try await rig.answer(up: true) })
+            #expect(rig.shown == nil)
+        }
+    }
+
+    /// At launch the first check can start before the app has said where the Mac is.
+    @Test func theFirstReadingAfterLaunchIsShown() async throws {
+        try await withRig { rig in
+            let source = rig.session.joinedAt
+            rig.session.joinedAt = nil
+            try await rig.waitForCheck()
+            rig.session.joinedAt = source
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    /// The network page's Latency card and the menu bar, open through a join.
+    @Test func theCardAndTheMenuBarStartAgain() async throws {
+        try await withRig { rig in
+            HostedPageStores.keep(rig.container) // The windows close before the rig does; a late redraw still reads its rows.
+            let card = HostedWindow(), menu = HostedWindow()
+            card.window.setContentSize(NSSize(width: 580, height: 210))
+            menu.window.setContentSize(NSSize(width: 360, height: 540))
+            HostedWindow.readTextAsAccessibility(true)
+            defer {
+                card.close()
+                menu.close()
+                HostedWindow.readTextAsAccessibility(false)
+            }
+            @MainActor func show(_ inCard: String, _ inMenu: String, _ step: String) async throws {
+                try await HostedWindow.waitUntil("\(step): \(inCard), \(inMenu)") { card.texts.contains(inCard) && menu.texts.contains(inMenu) }
+                for (name, window) in [("card", card), ("menu", menu)] {
+                    let view = try #require(window.window.contentView?.superview)
+                    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    try Attachment.record(Array(#require(bitmap.representation(using: .png, properties: [:]))), named: "1183-\(step)-\(name).png")
+                }
+            }
+            card.show(GeometryReader { _ in NetworkDetailView.gatewayCard(session: rig.session, findRouter: { "192.0.2.40" }) })
+            menu.show(MenuBarPopoverView(session: rig.session, deviceDiscovery: rig.coordinator, findRouter: { "192.0.2.40" }, onClose: {}))
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            try await show("0.0ms", "NAS", "before") // The jitter, which takes two readings.
+
+            rig.networkChanges()
+            rig.appDetectsTheNetwork()
+            try await show("No gateway readings", "No readings yet", "joined")
+
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            try await show("10ms", "Collecting data…", "next") // One reading, so no graph.
+            rig.target.isEnabled = false
+            rig.networkChanges()
+            rig.appDetectsTheNetwork()
+            try await show("No gateway readings", "No targets configured", "none")
         }
     }
 }
@@ -212,8 +389,8 @@ private final class Rig {
     let rules: AlertRuleStore
     private let router = Router()
     private let identity: NetworkIdentityController
-    private let session: MonitoringSession
-    private let coordinator: DeviceDiscoveryCoordinator
+    let session: MonitoringSession
+    let coordinator: DeviceDiscoveryCoordinator
     private let alerts: MacAlertDispatcher
     private let poster = Poster()
     private let checks = HeldChecks()
@@ -221,7 +398,7 @@ private final class Rig {
     private let folder: URL
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
     private let defaults: UserDefaults
-    private let container: ModelContainer
+    let container: ModelContainer
     private let networkID: UUID?
     private let start = Date(timeIntervalSinceNow: -3600)
     private var scans = 0
@@ -250,6 +427,7 @@ private final class Rig {
         networkID = manager.localProfile?.id
         coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: manager,
+            localInterfaces: { [] }, // No interface, so no scan starts, also when a hold ends.
             scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), joinClock: join
         )
         coordinator.identity = identity
@@ -295,9 +473,33 @@ private final class Rig {
         try #require(!identity.authorizes(#require(networkID)))
     }
 
-    /// A path update or a wake.
+    /// A changed path or a wake.
     func networkChanges() {
+        join.noteResume()
+    }
+
+    /// A path update with nothing changed: another app was installed, or macOS restarted one of its services.
+    func pathIsReportedAgain() {
         join.generation.advance()
+    }
+
+    /// What the app does once a changed path has settled. The first router is there, again if it was gone.
+    func appDetectsTheNetwork() {
+        router.hint = .present(RouterKey(["aaaa"]))
+        coordinator.networkProfileManager.detectLocalNetwork()
+    }
+
+    /// How many readings the graph has, or nil when no result is shown.
+    var shown: Int? {
+        session.latestMeasurement(for: target.id) == nil ? nil : session.recentLatencies[target.id]?.count ?? 0
+    }
+
+    /// Whether a page that shows the graph is told of a change while `body` runs.
+    func openPageIsTold(_ body: () async throws -> Void) async rethrows -> Bool {
+        let told = Locked(false)
+        withObservationTracking { _ = session.recentLatencies } onChange: { told.with { $0 = true } }
+        try await body()
+        return told.with { $0 }
     }
 
     /// Answers the target's held check; returns once its next check is held.
@@ -358,6 +560,7 @@ private final class Rig {
     }
 
     func close() async {
+        #expect(!coordinator.isScanning, "these tests never scan")
         // Started before the held check is released, so it waits for the loop that holds it.
         let stopped = Task { await session.stopMonitoringAndWait() }
         await checks.releaseAll()
@@ -366,7 +569,7 @@ private final class Rig {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func waitForCheck() async throws {
+    func waitForCheck() async throws {
         let deadline = ContinuousClock.now + .seconds(20)
         while await !checks.isHolding, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

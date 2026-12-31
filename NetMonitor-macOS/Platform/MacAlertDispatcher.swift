@@ -55,6 +55,10 @@ final class MacAlertDispatcher {
         session?.joinToken = { [weak discovery] in
             discovery.map { $0.joinClock.token(for: $0.networkProfileManager.localProfile?.id) }
         }
+        session?.joinedAt = { [weak discovery] in discovery?.joinClock.joinedAt }
+        session?.identityHold = { [weak discovery] in
+            discovery?.identity?.heldNetworkIDs.isEmpty == false ? discovery?.endedHolds : nil
+        }
         rules?.activeTargets = { [weak session] in session?.activeTargetIDs() ?? [] }
         discovery?.addDeviceChangeHandler { [weak self, weak discovery] events, profileID in
             self?.devicesChanged(events, devices: discovery?.discoveredDevices ?? [], networkID: profileID)
