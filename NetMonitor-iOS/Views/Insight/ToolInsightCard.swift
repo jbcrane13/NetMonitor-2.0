@@ -122,8 +122,8 @@ struct ToolInsightCard: View {
             .font(.subheadline)
             .foregroundStyle(Theme.Colors.warning)
             .accessibilityIdentifier("\(screen)_insight_label_outdated")
-        // Nil while the score is still being recalculated.
-        if let request {
+        // Nil while the score is recalculated, or with no model to ask.
+        if let request = KeptInsight.newScoreRequest(request, availability: routed.availability) {
             Button("Explain the new score") { explain(request) }
                 .font(.subheadline)
                 .accessibilityIdentifier("\(screen)_insight_button_explainNew")
@@ -179,4 +179,7 @@ struct KeptInsight {
 
     static func shown(_ kept: KeptInsight?, current: InsightRequest?) -> InsightRequest? { kept?.request ?? current }
     static func isOutdated(_ kept: KeptInsight?, score: Int?) -> Bool { kept != nil && score != nil && kept?.score != score }
+    static func newScoreRequest(_ current: InsightRequest?, availability: InsightAvailability) -> InsightRequest? {
+        availability == .unavailable ? nil : current
+    }
 }

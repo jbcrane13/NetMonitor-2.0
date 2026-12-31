@@ -24,6 +24,13 @@ struct KeptInsightTests {
         #expect(KeptInsight.isOutdated(kept, score: 68))
     }
 
+    /// The Mac that wrote it may be gone: asking again would only clear the card.
+    @Test func theNewScoreIsOfferedOnlyWithAModelToAsk() {
+        let current = Self.result(latency: 250)
+        #expect(KeptInsight.newScoreRequest(current, availability: .unavailable) == nil)
+        #expect(KeptInsight.newScoreRequest(current, availability: .needsConsent) == current)
+    }
+
     @Test func withNothingExplainedTheCardFollowsTheCurrentResult() {
         let current = Self.result(latency: 30)
         #expect(KeptInsight.shown(nil, current: current) == current)
