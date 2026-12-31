@@ -12,14 +12,17 @@ import NetMonitorCore
 struct ConnectivityCard: View {
     let session: MonitoringSession?
     let profileManager: NetworkProfileManager?
+    private let pingInterval: Duration
 
     @State private var vm: ConnectivityCardViewModel
 
     init(session: MonitoringSession?, profileManager: NetworkProfileManager?,
          publicIPService: any PublicIPLookupServiceProtocol = UITestDashboard.publicIPService() ?? PublicIPLookupService(),
-         anchorPing: @escaping ConnectivityCardViewModel.AnchorPing = UITestDashboard.anchorPing() ?? ConnectivityCardViewModel.shellAnchorPing) {
+         anchorPing: @escaping ConnectivityCardViewModel.AnchorPing = UITestDashboard.anchorPing() ?? ConnectivityCardViewModel.shellAnchorPing,
+         pingInterval: Duration = .seconds(60)) {
         self.session = session
         self.profileManager = profileManager
+        self.pingInterval = pingInterval
         _vm = State(initialValue: ConnectivityCardViewModel(service: publicIPService, anchorPing: anchorPing))
     }
 
@@ -73,7 +76,7 @@ struct ConnectivityCard: View {
         .accessibilityLabel("Connectivity")
         .accessibilityIdentifier("dashboard_card_connectivity")
         .task {
-            await vm.load()
+            await vm.load(pingInterval: pingInterval)
         }
     }
 
