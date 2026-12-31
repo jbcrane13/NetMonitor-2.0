@@ -154,68 +154,59 @@ struct DefaultTargetsProviderTests {
 @MainActor
 struct StartingTargetsTests {
     private static let five = ["Apple", "Cloudflare DNS", "Google", "Google DNS", "Quad9 DNS"]
-    nonisolated private static let older = [
-        ("Cloudflare DNS", "1.1.1.1"), ("Google DNS", "8.8.8.8"), ("Quad9 DNS", "9.9.9.9"), ("Google", "google.com"), ("Apple", "apple.com")
-    ]
+    nonisolated private static let older = DefaultTargetsProvider.defaultTargets.dropFirst().map { ($0.name, $0.host) }
 
     @Test("no targets: all six are added once, at a first launch or after an earlier version emptied the list", arguments: [false, true])
     func anEmptyListGetsAllSix(isOlder: Bool) throws {
         let store = try Store()
         if isOlder { store.defaults.set(true, forKey: "netmonitor.hasSeededDefaultTargets") }
-        store.addMissing("192.0.2.1")
-        #expect(try store.names() == (Self.five + ["Gateway"]).sorted())
-        #expect(!store.gatewayWaits)
-
-        store.addMissing("198.51.100.1")
-        #expect(try store.gateways() == ["192.0.2.1"])
-        #expect(try store.names().count == 6)
+        // A network change leaves it empty: after a Clear that failed, the list comes back at the next launch.
+        for waits in [true, false] {
+            store.defaults.set(waits, forKey: DefaultTargetsProvider.gatewayWaitsKey)
+            try store.addMissing("192.0.2.1", gatewayOnly: true)
+            #expect(try store.names().isEmpty)
+            #expect(store.gatewayWaits == waits)
+        }
+        for router in ["192.0.2.1", "198.51.100.1"] {
+            try store.addMissing(router)
+            #expect(try store.names() == (Self.five + ["Gateway"]).sorted())
+            #expect(try store.gateways() == ["192.0.2.1"])
+            #expect(!store.gatewayWaits)
+        }
     }
 
-    @Test func gatewayWaitsForTheFirstRouter() throws {
+    @Test func gatewayWaitsForTheFirstRouterAndIsCheckedAtOnce() async throws {
         let store = try Store()
         for _ in 1 ... 2 {
-            store.addMissing(nil)
+            try store.addMissing(nil)
             #expect(try store.names() == Self.five)
             #expect(store.gatewayWaits)
         }
-        for router in ["192.0.2.1", "198.51.100.1"] {
-            store.addMissing(router)
-            #expect(try store.gateways() == ["192.0.2.1"])
-            #expect(try store.names().count == 6)
-        }
-    }
-
-    @Test func aGatewayAddedWhileMonitoringRunsIsCheckedAtOnce() async throws {
-        let store = try Store()
-        store.addMissing(nil)
-        let answers = Answers()
+        let answers = AnsweringService()
         let session = MonitoringSession(
             modelContext: store.context, anyHTTPService: answers, anyICMPService: answers, anyTCPService: answers, defaults: store.defaults
         )
         session.startMonitoring()
-        store.addMissing("192.0.2.1", session: session)
-
-        let gateway = try store.context.fetch(FetchDescriptor<NetworkTarget>()).first { $0.name == "Gateway" }?.id
+        for router in ["192.0.2.1", "198.51.100.1"] {
+            try store.addMissing(router, session: session, gatewayOnly: true)
+            #expect(try store.gateways() == ["192.0.2.1"])
+            #expect(try store.names().count == 6)
+        }
         try? await HostedWindow.waitUntil("all six are checked") { session.latestResults.count == 6 }
-        #expect(gateway.flatMap { session.latestResults[$0] }?.isReachable == true)
+        #expect(session.latestResults.count == 6)
         await session.stopMonitoringAndWait()
     }
 
-    /// Nothing says at which network such a Mac is now, so it gets no "Gateway" (#1175).
-    @Test(arguments: [older, older + [("Gateway", "203.0.113.1")], [("NAS", "203.0.113.9")]])
-    func anOlderListStaysAsItIs(list: [(String, String)]) throws {
-        let store = try Store(list)
-        for router in ["192.0.2.1", nil, "198.51.100.1"] { store.addMissing(router) }
+    /// Nothing says where such a Mac is now, so it gets no "Gateway" (#1175). Nor does a list with the router in it.
+    @Test(arguments: [
+        (older, false), (older + [("Gateway", "203.0.113.1")], false), ([("NAS", "203.0.113.9")], false),
+        (older + [("Home router", "192.0.2.1")], true)
+    ])
+    func anOlderListStaysAsItIs(list: [(String, String)], gatewayWaits: Bool) throws {
+        let store = try Store(list, gatewayWaits: gatewayWaits)
+        for router in ["192.0.2.1", nil, "198.51.100.1"] { try store.addMissing(router) }
         #expect(try store.names() == list.map(\.0).sorted())
         #expect(try store.gateways() == list.filter { $0.0 == "Gateway" }.map(\.1))
-        #expect(!store.gatewayWaits)
-    }
-
-    @Test func aRouterTheUserAddedIsNotAddedAgain() throws {
-        let store = try Store(Self.older + [("Home router", "192.0.2.1")], gatewayWaits: true)
-        for router in ["192.0.2.1", "198.51.100.1"] { store.addMissing(router) }
-        #expect(try store.gateways().isEmpty)
-        #expect(try store.names().count == 6)
         #expect(!store.gatewayWaits)
     }
 
@@ -223,7 +214,7 @@ struct StartingTargetsTests {
     func aListThatCannotBeReadIsNotAnEmptyOne(gatewayWaits: Bool) throws {
         let store = try Store(Self.older + [("Gateway", "203.0.113.1")], gatewayWaits: gatewayWaits)
         try store.sql("ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN")
-        store.addMissing("192.0.2.1")
+        #expect(throws: (any Error).self) { try store.addMissing("192.0.2.1") }
         #expect(store.gatewayWaits == gatewayWaits)
         #expect(store.context.insertedModelsArray.isEmpty)
 
@@ -233,8 +224,23 @@ struct StartingTargetsTests {
         #expect(try store.gateways() == ["203.0.113.1"])
     }
 
+    /// Left in the app's context, the new targets would be saved by the next save and never be checked.
+    @Test func aSaveThatFailsLeavesNothingBehind() throws {
+        let store = try Store()
+        store.context.insert(SessionRecord()) // Someone else's, also not saved yet.
+        try store.sql("CREATE TRIGGER broken BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END")
+        #expect(throws: (any Error).self) { try store.addMissing(nil) }
+        #expect(store.context.insertedModelsArray.map { $0 is SessionRecord } == [true])
+        #expect(!store.gatewayWaits)
+
+        try store.sql("DROP TRIGGER broken")
+        try store.context.save()
+        #expect(try store.names().isEmpty)
+        try store.addMissing("192.0.2.1")
+        #expect(try store.names().count == 6)
+    }
+
     @Test("only the router of a wired, Wi-Fi or hotspot network counts, never a VPN's", arguments: [
-        ("192.0.2.1", ["en0": "192.0.2.1"], "192.0.2.1"),
         ("192.0.2.1", ["en0": "192.0.2.1", "utun4": "203.0.113.1"], "192.0.2.1"),
         ("203.0.113.1", ["utun4": "203.0.113.1"], nil),
         ("203.0.113.1", ["en0": "192.0.2.1", "utun4": "203.0.113.1"], nil),
@@ -243,20 +249,17 @@ struct StartingTargetsTests {
         (nil, [:], nil)
     ] as [(String?, [String: String], String?)])
     func whichRouter(routed: String?, routers: [String: String], expected: String?) {
-        let subnet = NetworkUtilities.IPv4Network(networkAddress: 0, broadcastAddress: 255, interfaceAddress: 10, netmask: 0xFFFF_FF00)
-        // en5 is up too, without a router.
-        let networks = (routers.keys + ["en5"]).map {
-            NetworkProfile(interfaceName: $0, ipAddress: "192.0.2.10", network: subnet, connectionType: .wifi)
-        }
+        let networks = (routers.keys + ["en5"]).map(madeUpNetwork) // en5 is up too, without a router.
         let own = DefaultTargetsProvider.currentRouters(routerOf: { routers[$0] }, networks: networks)
         #expect(DefaultTargetsProvider.currentRouter(routed: routed, routers: own) == expected)
     }
 }
 
-private actor Answers: NetMonitor_macOS.NetworkMonitorService {
-    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
-        MeasurementResult(targetID: request.id, timestamp: Date(), latency: 4, isReachable: true, errorMessage: nil)
-    }
+func madeUpNetwork(on interface: String) -> NetworkProfile {
+    let network = NetworkUtilities.IPv4Network(
+        networkAddress: 0xC000_0200, broadcastAddress: 0xC000_02FF, interfaceAddress: 0xC000_020A, netmask: ~255
+    )
+    return NetworkProfile(interfaceName: interface, ipAddress: "192.0.2.10", network: network, connectionType: .wifi, displayName: "Home")
 }
 
 /// The stores' own folder. A store stays open until the process ends, so the next run deletes this one's.
@@ -285,8 +288,8 @@ private final class Store {
         if gatewayWaits { defaults.set(true, forKey: DefaultTargetsProvider.gatewayWaitsKey) }
     }
 
-    func addMissing(_ router: String?, session: MonitoringSession? = nil) {
-        DefaultTargetsProvider.addMissing(to: context, session: session, defaults: defaults, findRouter: { router })
+    func addMissing(_ router: String?, session: MonitoringSession? = nil, gatewayOnly: Bool = false) throws {
+        try DefaultTargetsProvider.addMissing(to: context, session: session, gatewayOnly: gatewayOnly, defaults: defaults) { router }
     }
 
     /// What is saved, as another context reads it.

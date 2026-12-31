@@ -29,30 +29,34 @@ enum DefaultTargetsProvider {
 
     /// Adds the targets the app starts with when there are none: at the first launch, and after Clear All Data. Without a
     /// router then, "Gateway" waits and is added alone once there is one. Any other list stays as it is (#1146).
+    /// `gatewayOnly` leaves an empty list to the next launch.
     @MainActor static func addMissing(
         to context: ModelContext,
         session: MonitoringSession? = nil,
+        gatewayOnly: Bool = false,
         defaults: UserDefaults = .standard,
         findRouter: () -> String? = { currentRouter() }
-    ) {
+    ) throws {
         do {
             // A store that can't be read isn't empty: this throws, and nothing is added.
             let saved = try context.fetch(FetchDescriptor<NetworkTarget>())
-            guard saved.isEmpty || defaults.bool(forKey: gatewayWaitsKey) else { return }
-            defaults.set(true, forKey: gatewayWaitsKey) // until "Gateway" is saved
+            guard saved.isEmpty ? !gatewayOnly : defaults.bool(forKey: gatewayWaitsKey) else { return }
             let router = findRouter()
-            var added: [NetworkTarget] = []
+            // In its own context: after a failed save, the app's would save them later, and nothing would check them.
+            let new = ModelContext(context.container)
             for (name, host, targetProtocol, interval) in defaultTargets where saved.isEmpty || host == "GATEWAY_IP" {
                 guard let address = host == "GATEWAY_IP" ? router : host,
                       !saved.contains(where: { $0.host == address || $0.name == name }) else { continue }
-                added.append(NetworkTarget(name: name, host: address, targetProtocol: targetProtocol, checkInterval: interval, timeout: 3.0))
+                new.insert(NetworkTarget(name: name, host: address, targetProtocol: targetProtocol, checkInterval: interval, timeout: 3.0))
             }
-            added.forEach(context.insert)
-            try context.save()
-            if router != nil { defaults.set(false, forKey: gatewayWaitsKey) }
-            added.forEach { session?.monitorAddedTarget($0) }
+            try new.save()
+            defaults.set(router == nil, forKey: gatewayWaitsKey)
+            for target in try context.fetch(FetchDescriptor<NetworkTarget>()) where !saved.contains(target) {
+                session?.monitorAddedTarget(target)
+            }
         } catch let error as NSError {
             Logger.data.error("Couldn't add the starting targets (\(error.domain, privacy: .public) \(error.code))")
+            throw error
         }
     }
 

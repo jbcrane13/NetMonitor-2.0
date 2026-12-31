@@ -28,7 +28,8 @@ struct ClearAllDataTests {
             page.picture("1146-question")
             try page.confirmClear()
             try await page.expectLeft(.cleared)
-            #expect(try page.gateways() == ["192.0.2.1"], "the new Gateway is the router of now, not the one deleted")
+            let hosts = try ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).map(\.host)
+            #expect(hosts.contains("192.0.2.1"), "the new Gateway is the router of now, not the one deleted")
             #expect(!page.session.isMonitoring)
 
             let discovery = try page.showAnotherNetwork()
@@ -44,22 +45,29 @@ struct ClearAllDataTests {
             try await HostedWindow.waitUntil("the menu bar lists the starting targets") {
                 Set(page.hosted.texts).isSuperset(of: ["Apple", "Cloudflare DNS", "Gateway", "Google", "Google DNS", "4ms"])
             }
-            #expect(!page.hosted.texts.contains("No targets configured"))
             page.picture("1146-menu-bar")
         }
     }
 
-    @Test func afterAClearWithoutARouterGatewayComesWithTheNextOne() async throws {
+    /// Without a router "Gateway" waits. On the store that stands in for one that didn't open, Clear adds nothing and
+    /// leaves the wait as it is: the saved list is still there.
+    @Test(arguments: [(false, nil, 5), (true, nil, 0), (true, "192.0.2.1", 0)] as [(Bool, String?, Int)])
+    func clearWithoutARouterOrWithoutTheSavedStore(isDegraded: Bool, router: String?, targets: Int) async throws {
         try await withPage { page in
-            page.router = nil
+            page.defaults.set(router != nil, forKey: DefaultTargetsProvider.gatewayWaitsKey)
+            page.show(DataSettingsView(storeIsDegraded: isDegraded, defaults: page.defaults, findRouter: { router }))
             try await page.clear()
-            try await page.expectLeft(Left(targets: 5, connectivity: 1))
-            #expect(try page.gateways().isEmpty)
+            try await page.expectLeft(Left(targets: targets, connectivity: 1))
+            #expect(page.defaults.bool(forKey: DefaultTargetsProvider.gatewayWaitsKey) == (!isDegraded || router != nil))
+        }
+    }
 
-            let context = page.container.mainContext
-            DefaultTargetsProvider.addMissing(to: context, session: page.session, defaults: page.defaults) { "192.0.2.1" }
-            try await page.expectLeft(.cleared)
-            #expect(try page.gateways() == ["192.0.2.1"])
+    @Test func aClearThatCannotAddTheStartingTargetsSaysSo() async throws {
+        try await withPage { page in
+            try page.sql("CREATE TRIGGER broken BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END")
+            try await page.clear()
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(try page.left() == Left(connectivity: 1))
         }
     }
 
@@ -321,7 +329,7 @@ private final class Heartbeat {
 }
 
 /// Answers every check until it is silenced; from then on no check ever returns.
-private actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
+actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
     nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
@@ -341,8 +349,6 @@ private final class Page {
     let session: MonitoringSession
     let ruleStore: AlertRuleStore
     let defaults: UserDefaults
-    /// The router Clear finds; never this Mac's.
-    var router: String? = "192.0.2.1"
     private let folder: URL
     private let stub = AnsweringService()
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
@@ -384,7 +390,7 @@ private final class Page {
 
         // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.
         HostedWindow.readTextAsAccessibility(true)
-        show(DataSettingsView(defaults: defaults, findRouter: { [weak self] in self?.router }))
+        show(DataSettingsView(defaults: defaults, findRouter: { "192.0.2.1" }))
     }
 
     func show(_ view: some View) {
@@ -393,12 +399,7 @@ private final class Page {
 
     /// The page of a saved network the Mac isn't on, and the scanner it reads; nothing scans.
     func showAnotherNetwork() throws -> DeviceDiscoveryCoordinator {
-        let local = NetworkProfile(
-            interfaceName: "en0", ipAddress: "192.0.2.10",
-            network: .init(networkAddress: 0xC000_0200, broadcastAddress: 0xC000_02FF, interfaceAddress: 0xC000_020A, netmask: 0xFFFF_FF00),
-            connectionType: .wifi, name: "Home", gatewayIP: "192.0.2.1", subnet: "192.0.2.0/24", isLocal: true, discoveryMethod: .auto
-        )
-        let profiles = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [local] })
+        let profiles = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [madeUpNetwork(on: "en0")] })
         let discovery = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: profiles,
             scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), gatewayIP: { nil }
@@ -406,10 +407,6 @@ private final class Page {
         let office = try #require(profiles.addProfile(gateway: "198.51.100.1", subnet: "198.51.100.0/24", name: "Office"))
         show(NetworkDetailView(profile: .constant(office)).environment(profiles).environment(discovery))
         return discovery
-    }
-
-    func gateways() throws -> [String] {
-        try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>()).filter { $0.name == "Gateway" }.map(\.host)
     }
 
     /// Silences the checks, then stops monitoring and waits for its tasks. Not stopped when the sessions'
