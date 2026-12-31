@@ -65,7 +65,8 @@ extension CheckHostTracerouteTests {
 
     /// Each change happens within the tap's own steps, so the tap is made directly.
     @Test("a target that was local at any moment of the tap is not sent", arguments: [
-        "standing first", "standing last", "held at start", "held at the request", "counted during the lookup", "private address", "later private address"
+        "standing first", "standing last", "held at start", "held at the request", "counted during the lookup", "counted at the request",
+        "private address", "later private address"
     ])
     func localAtTheTap(when: String) async {
         let stub = StubCheckHost { _ in Self.oneHop }
@@ -76,6 +77,7 @@ extension CheckHostTracerouteTests {
             }
             if when == "standing first", reading == 1 { return .possiblyLocal }
             if when == "standing last", reading == 2 { return .possiblyLocal }
+            if when == "counted at the request", reading == 2 { counter.advance() }
             return .elsewhere
         }, resolve: { _ in
             if when == "counted during the lookup" { counter.advance() }
