@@ -68,18 +68,17 @@ struct ConnectivityHistorySaveTests {
             try #require(process.terminationStatus == 0)
         }
 
-        func rows() throws -> [ConnectivityRecord] {
-            try ModelContext(container).fetch(FetchDescriptor<ConnectivityRecord>())
+        func rows() throws -> [ConnectivityRecord] { try ModelContext(container).fetch(FetchDescriptor<ConnectivityRecord>()) }
+
+        func writeProbe() throws {
+            let context = ModelContext(container)
+            context.insert(ConnectivityRecord(profileID: UUID(), isOnline: true, isSample: true))
+            try context.save()
         }
 
-        func change(_ online: Bool) throws {
-            let monitor = try #require(host.monitor)
-            monitor.pathChanged(online: online)
-        }
+        func change(_ online: Bool) throws { try #require(host.monitor).pathChanged(online: online) }
 
-        func sample(_ latency: Double) throws {
-            try #require(host.monitor).writeSample(latencyMs: latency)
-        }
+        func sample(_ latency: Double) throws { try #require(host.monitor).writeSample(latencyMs: latency) }
 
         func close() {
             host.stop()
@@ -95,9 +94,8 @@ struct ConnectivityHistorySaveTests {
         try fixture.change(false)
         fixture.clock.time.addTimeInterval(14 * 60)
         try fixture.change(true)
-        if fault == .readsAndWrites {
-            #expect(throws: (any Error).self) { _ = try fixture.rows() }
-        }
+        #expect(throws: (any Error).self) { try fixture.writeProbe() }
+        if fault == .readsAndWrites { #expect(throws: (any Error).self) { _ = try fixture.rows() } }
         try fixture.recover()
         try fixture.sample(37)
         let transitions = try fixture.rows().filter { !$0.isSample }
@@ -126,6 +124,8 @@ struct ConnectivityHistorySaveTests {
         fixture.clock.time.addTimeInterval(14 * 60)
         try fixture.setFault(.readsAndWrites)
         try fixture.change(true)
+        #expect(throws: (any Error).self) { try fixture.writeProbe() }
+        #expect(throws: (any Error).self) { _ = try fixture.rows() }
         try fixture.recover()
         try fixture.sample(37)
         let card = UptimeViewModel(profileID: fixture.first.id, modelContext: ModelContext(fixture.container))
@@ -141,7 +141,8 @@ struct ConnectivityHistorySaveTests {
         try fixture.sample(5)
         try fixture.setFault(.readsAndWrites)
         for number in 0..<failed { try fixture.sample(Double(11 + number)) }
-        if failed > 0 { #expect(throws: (any Error).self) { _ = try fixture.rows() } }
+        #expect(throws: (any Error).self) { try fixture.writeProbe() }
+        #expect(throws: (any Error).self) { _ = try fixture.rows() }
         try fixture.recover()
         try fixture.sample(37)
         let samples = try fixture.rows().filter(\.isSample)
@@ -155,6 +156,8 @@ struct ConnectivityHistorySaveTests {
         defer { fixture.close() }
         try fixture.setFault(.readsAndWrites)
         try fixture.change(false)
+        #expect(throws: (any Error).self) { try fixture.writeProbe() }
+        #expect(throws: (any Error).self) { _ = try fixture.rows() }
         fixture.host.run(for: nil)
         try fixture.recover()
         fixture.host.run(for: fixture.second)
