@@ -51,7 +51,9 @@ class PresenceUITestCase: IOSUITestCase {
         let met = XCTNSPredicateExpectation(predicate: predicate, object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [met], timeout: 8), .completed, "\(message): \(value(element))")
     }
+}
 
+extension IOSUITestCase {
     /// The text drawn in the element, lines joined with spaces because a text can wrap anywhere. The
     /// accessibility value holds the whole text even when the screen cuts it (#1040).
     func textDrawn(in element: XCUIElement) throws -> String {

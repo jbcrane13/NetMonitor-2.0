@@ -101,6 +101,30 @@ final class MacInventoryUITests: PresenceUITestCase {
         captureElement(shared, named: "585-06-fallback-after-the-mac-leaves")
     }
 
+    /// #1113: at the largest standard text size, where main cuts this line on every row, the Dashboard's
+    /// card shows every sighting line whole. At the default size no row this fixture shows is cut on an iPhone 17.
+    func testTheDashboardRowShowsTheWholeSightingInLargeText() throws {
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL", "-AppleLocale", "en_US"]
+        try app.launchWithFixtureDevices()
+        scan()
+        pairWithFakeMac()
+        app.tabBars.buttons["Dashboard"].tap()
+        app.tabBars.buttons["Dashboard"].tap()
+        // The rows have no identifiers of their own inside the card's link, so the card's picture is read.
+        let card = ui("dashboard_link_devices")
+        scrollToElement(card)
+        requireExists(card, timeout: 10, message: "The dashboard's devices card should exist")
+        expectValue(card, startsWith: "5 online, 6 devices", "The Mac's devices should be in the card before its picture")
+        app.swipeUp(velocity: .slow)
+        captureElement(card, named: "1113-dashboard-card")
+        let drawn = try textDrawn(in: card)
+        XCTAssertTrue(drawn.contains("192.168.1.11"), "The rows should be readable: \(drawn)")
+        // Four of the card's rows were seen by the phone: a cut, clipped or missing line leaves fewer whole ones.
+        let whole = drawn.matches(of: #/Seen by this .Phone at \d{1,2}:\d{2}\s?[AP]M/#).count
+        XCTAssertEqual(whole, 4, "Cut: \(drawn)")
+    }
+
     // MARK: - Helpers
 
     private func openSettings() {

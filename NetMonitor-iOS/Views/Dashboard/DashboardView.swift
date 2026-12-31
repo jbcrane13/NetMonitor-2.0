@@ -880,7 +880,6 @@ struct SavedDeviceRow: View {
                     Text(seen)
                         .font(.caption2)
                         .foregroundStyle(Theme.Colors.textTertiary)
-                        .lineLimit(1)
                         .accessibilityHidden(true)
                 }
             }
@@ -1153,7 +1152,6 @@ struct EventRow: View {
             Text(text)
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(Theme.Colors.textSecondary)
-                .lineLimit(1)
         }
     }
 }
