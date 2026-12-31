@@ -110,7 +110,7 @@ final class NetworkHealthScoreMacViewModel {
 
     init(
         service: NetworkHealthScoreService = NetworkHealthScoreService(),
-        pingService: any PingServiceProtocol = PingService(),
+        pingService: any PingServiceProtocol = UITestDashboard.pingService() ?? PingService(),
         vpnService: any VPNDetectionServiceProtocol = VPNDetectionService(),
         readDNSServers: @escaping @Sendable () -> HealthCheckInputs.DNSServers = { SystemDNSConfiguration.current() },
         dnsBenchmark: DNSServerBenchmark = DNSServerBenchmark(),

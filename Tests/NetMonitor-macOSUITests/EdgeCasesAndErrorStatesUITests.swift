@@ -282,13 +282,7 @@ final class EdgeCasesAndErrorStatesUITests: MacOSUITestCase {
     func testContextMenuEscapeDismissesWithoutTriggeringAction() {
         // Relaunch with the seed flag so we have a deterministic device.
         app.terminate()
-        app = XCUIApplication()
-        app.launchArguments += ["--uitesting", "--seed-test-device"]
-        app.launchEnvironment["UITEST_MODE"] = "1"
-        app.launchEnvironment["XCUITest"] = "1"
-        app.launch()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10),
-                      "Main window should appear after relaunch")
+        launchApp(["--seed-test-device"])
 
         // Navigate to Devices (identifier is `sidebar_nav_devices`).
         let devicesRow = ui("sidebar_nav_devices").firstMatch

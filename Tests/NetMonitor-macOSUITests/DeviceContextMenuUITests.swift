@@ -15,19 +15,10 @@ final class DeviceContextMenuUITests: MacOSUITestCase {
     /// The card's id is stamped onto its icon and labels on macOS 27, so match the first.
     private var card: XCUIElement { ui("devices_card_\(seededIP)").firstMatch }
 
-    /// Launches with `--seed-test-device`, which `MacOSUITestCase` has no hook for,
-    /// so this replaces the base launch instead of launching twice.
-    override func setUpWithError() throws {
-        continueAfterFailure = false
-        _ = CGMainDisplayID() // As in `MacOSUITestCase` (#1047), which this doesn't call.
-        app = XCUIApplication()
-        app.launchArguments += ["--uitesting", "--seed-test-device"]
-        app.launchEnvironment["UITEST_MODE"] = "1"
-        app.launchEnvironment["XCUITest"] = "1"
-        app.launch()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10),
-                      "App main window should appear after launch")
+    override var additionalLaunchArguments: [String] { ["--seed-test-device"] }
 
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         navigateToSidebar("devices")
 
         // Wait for the seeded card to appear — seeding runs ~1s after launch.

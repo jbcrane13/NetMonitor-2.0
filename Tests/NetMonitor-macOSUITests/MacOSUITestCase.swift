@@ -23,10 +23,15 @@ class MacOSUITestCase: XCTestCase {
         continueAfterFailure = false
         // Xcode's click code looks up the display before the runner has set up CoreGraphics, and then aborts (#1047).
         _ = CGMainDisplayID()
+        launchApp(additionalLaunchArguments)
+    }
+
+    /// Starts a new `app` with the dashboard's public-IP and ping fixtures (#1153).
+    /// Relaunching the same `app` keeps its environment.
+    func launchApp(_ arguments: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments += ["--uitesting"] + additionalLaunchArguments
-        app.launchEnvironment["UITEST_MODE"] = "1"
-        app.launchEnvironment["XCUITest"] = "1"
+        app.launchArguments += ["--uitesting"] + arguments
+        app.launchEnvironment.merge(["UITEST_MODE", "XCUITest", "UITEST_FAKE_ISP", "UITEST_FAKE_PING"].map { ($0, "1") }) { $1 }
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10),
                       "App main window should appear after launch")

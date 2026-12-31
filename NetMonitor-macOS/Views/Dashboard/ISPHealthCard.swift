@@ -28,7 +28,7 @@ struct ISPHealthCard: View {
         gatewayAddress: String = "—",
         resolvedDomain: String? = nil,
         uptime: UptimeViewModel? = nil,
-        service: any PublicIPLookupServiceProtocol = PublicIPLookupService()
+        service: any PublicIPLookupServiceProtocol = UITestDashboard.publicIPService() ?? PublicIPLookupService()
     ) {
         self.interfaceName = interfaceName
         self.gatewayAddress = gatewayAddress

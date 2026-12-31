@@ -24,6 +24,8 @@ id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.
 mkdir -p "$out"
 timeout -k 10 300 xcrun swiftc "$here/../mac-ui/mac-window-preflight.swift" -o "$out/window-check" ||
     { echo 'NOT RUN: the window check did not build'; exit 64; }
+# Give each flow the dashboard fixtures for its public IP lookup and automatic pings (#1153).
+export UITEST_FAKE_ISP=1 UITEST_FAKE_PING=1
 export NM_MAC_UI_APP="$app" NM_MAC_WINDOW_GUARD="$out/window-check" guard="$here/../mac-ui/with-unlocked-console.sh"
 
 # Closes the copies that run from this build, and no other NetMonitor. Fails if one is still there after a kill.

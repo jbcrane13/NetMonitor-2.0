@@ -25,11 +25,9 @@ final class SettingsPersistenceUITests: MacOSUITestCase {
             app.staticTexts[rawValue],
             app.outlines.staticTexts[rawValue]
         ]
-        for candidate in candidates {
-            if candidate.waitForExistence(timeout: 2) {
-                candidate.click()
-                return
-            }
+        for candidate in candidates where candidate.waitForExistence(timeout: 2) {
+            candidate.click()
+            return
         }
         XCTFail("Settings tab '\(rawValue)' could not be located")
     }
@@ -40,13 +38,7 @@ final class SettingsPersistenceUITests: MacOSUITestCase {
         app.terminate()
         // NOTE: create a fresh XCUIApplication to avoid carrying any cached
         // element hierarchy across the restart.
-        app = XCUIApplication()
-        app.launchArguments += ["--uitesting"]
-        app.launchEnvironment["UITEST_MODE"] = "1"
-        app.launchEnvironment["XCUITest"] = "1"
-        app.launch()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10),
-                      "Main window should appear after relaunch")
+        launchApp()
         navigateToSidebar("settings")
     }
 
