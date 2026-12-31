@@ -572,8 +572,9 @@ case "capture-in":
         exit(1)
     }
     CGImageDestinationAddImage(dest, cropped, nil)
+    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
     try? FileManager.default.removeItem(atPath: full)
-    guard CGImageDestinationFinalize(dest) else { print("NOWRITE \(args[3])")
+    guard isWritten else { print("NOWRITE \(args[3])")
         exit(1)
     }
     print("captured \(args[2]) to \(args[3])")
@@ -596,8 +597,9 @@ case "capture-union":
         exit(1)
     }
     CGImageDestinationAddImage(dest, cropped, nil)
+    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
     try? FileManager.default.removeItem(atPath: full)
-    guard CGImageDestinationFinalize(dest) else { print("NOWRITE \(args[2])")
+    guard isWritten else { print("NOWRITE \(args[2])")
         exit(1)
     }
     print("captured \(frames.count) elements to \(args[2])")
