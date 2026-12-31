@@ -50,9 +50,13 @@ struct PingToolPageTests {
         let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
         let top = Int((view.bounds.height - rect.maxY) * scale)
         return (top ..< top + Int(40 * scale)).reduce(0) { count, y in
-            let background = bitmap.colorAt(x: Int((rect.minX + 8) * scale), y: y)?.redComponent ?? 0
+            // All three channels: on a dark background blue fill barely changes red.
+            func channels(_ x: Int) -> [CGFloat] {
+                bitmap.colorAt(x: x, y: y).map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
+            }
+            let background = channels(Int((rect.minX + 8) * scale))
             return count + (Int((rect.minX + rect.width * 0.6) * scale) ..< Int((rect.maxX - 30) * scale)).count { x in
-                abs((bitmap.colorAt(x: x, y: y)?.redComponent ?? 0) - background) > 0.02
+                zip(channels(x), background).contains { abs($0 - $1) > 0.02 }
             }
         }
     }
