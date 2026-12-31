@@ -13,10 +13,13 @@ final class UITestFakePingService: PingServiceProtocol {
     /// Which calls of `ping`, counted from 1, go unanswered.
     private let silentPings: Set<Int>
     private let calls = OSAllocatedUnfairLock(initialState: 0)
+    /// Every call after the first answers in 250 ms (#749).
+    private let worsens: Bool
 
-    init(answers: Bool = true, silentPings: Set<Int> = []) {
+    init(answers: Bool = true, silentPings: Set<Int> = [], worsens: Bool = false) {
         self.answers = answers
         self.silentPings = silentPings
+        self.worsens = worsens
     }
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
@@ -26,10 +29,11 @@ final class UITestFakePingService: PingServiceProtocol {
             return count
         }
         let answers = answers && !silentPings.contains(call)
+        let time: Double = worsens && call > 1 ? 250 : 73
         return AsyncStream { continuation in
             for index in 0..<count {
                 continuation.yield(PingResult(
-                    sequence: index + 1, host: host, ttl: answers ? 64 : nil, time: answers ? 73 : 0, isTimeout: !answers
+                    sequence: index + 1, host: host, ttl: answers ? 64 : nil, time: answers ? time : 0, isTimeout: !answers
                 ))
             }
             continuation.finish()
@@ -47,11 +51,12 @@ final class UITestFakePingService: PingServiceProtocol {
 #endif
 
 extension UITestBootstrap {
-    /// The stand-in under `UITEST_FAKE_PING=1`. Nil otherwise, and always in release builds.
+    /// The stand-in under `UITEST_FAKE_PING=1`, or `worsens` (#749). Nil otherwise, and always in release builds.
     static var pingService: (any PingServiceProtocol)? {
         #if DEBUG
-        guard isUITesting, ProcessInfo.processInfo.environment["UITEST_FAKE_PING"] == "1" else { return nil }
-        return UITestFakePingService()
+        let mode = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"]
+        guard isUITesting, mode == "1" || mode == "worsens" else { return nil }
+        return UITestFakePingService(worsens: mode == "worsens")
         #else
         return nil
         #endif
