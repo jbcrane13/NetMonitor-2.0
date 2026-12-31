@@ -16,7 +16,7 @@ public final class NoRouteTraceroute: TracerouteServiceProtocol {
     }
 
     /// The last row's time is how often this was asked.
-    public func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace {
+    public func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
         let count = timesAsked.add(1, ordering: .relaxed).newValue
         return .route([
             TracerouteHop(hopNumber: 1, ipAddress: "198.51.100.7", times: [18.4]),

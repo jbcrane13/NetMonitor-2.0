@@ -65,7 +65,7 @@ enum UITestGeoTrace {
             }
         }
 
-        func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace {
+        func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
             await noRoute.traceRemotely(host: host, maxHops: maxHops)
         }
 

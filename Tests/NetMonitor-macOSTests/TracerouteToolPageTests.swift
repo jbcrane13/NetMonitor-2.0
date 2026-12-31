@@ -166,7 +166,7 @@ private final class FedTraceroute: TracerouteServiceProtocol {
     var wasEnded: Bool? { state.withLock { $0.wasEnded } }
 
     /// Answers when the test says so, also once it was cancelled: no answer can come later.
-    @MainActor func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace {
+    @MainActor func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
         let answer = await withCheckedContinuation { answer in
             state.withLock { ($0.asked, $0.answer) = ($0.asked + [host], answer) }
         }

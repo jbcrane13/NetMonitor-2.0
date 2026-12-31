@@ -127,7 +127,7 @@ struct CheckHostTraceroute: Sendable {
     /// "Vienna, Austria" from a node's `["at", "Austria", "Vienna", …]`. It is outside text, so one short line of it at most.
     static func place(_ node: Any) -> String? {
         guard let node = node as? [Any], node.count > 2, let country = node[1] as? String, let city = node[2] as? String else { return nil }
-        let parts = [city, country].map { $0.components(separatedBy: .controlCharacters.union(.newlines)).joined().trimmingCharacters(in: .whitespaces) }
+        let parts = [city, country].map { $0.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces) }
         let place = parts.filter { !$0.isEmpty }.joined(separator: ", ")
         return place.isEmpty ? nil : String(place.prefix(60))
     }

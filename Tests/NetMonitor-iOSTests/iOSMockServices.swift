@@ -65,7 +65,7 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
 
 /// For doubles whose tests never ask another server.
 extension TracerouteServiceProtocol {
-    func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace { .failed }
+    func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace { .failed }
 }
 
 final class MockTracerouteService: TracerouteServiceProtocol, @unchecked Sendable {

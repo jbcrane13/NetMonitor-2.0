@@ -49,7 +49,7 @@ final class HeldTracerouteService: TracerouteServiceProtocol {
     private var answers: [CheckedContinuation<RemoteTrace, Never>] = []
 
     /// Answers when the test says so, also once it was cancelled: no answer can come later.
-    func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace {
+    func traceRemotely(host: String, maxHops: Int) async -> RemoteTrace {
         asked.append(host)
         let answer = await withCheckedContinuation { answers.append($0) }
         wasEnded.append(Task.isCancelled)
