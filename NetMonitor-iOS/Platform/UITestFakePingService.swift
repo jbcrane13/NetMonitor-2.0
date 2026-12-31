@@ -17,6 +17,8 @@ final class UITestFakePingService: PingServiceProtocol {
     private let worsens: Bool
     /// Every call answers in 4.6 ms, to show how a fraction is rounded (#1217).
     private let fraction = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"] == "fraction"
+    /// The health score's third reading waits for Try Again, for up to a minute (#1200).
+    private let waits = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"] == "worsensSlowly"
 
     init(answers: Bool = true, silentPings: Set<Int> = [], worsens: Bool = false) {
         self.answers = answers
@@ -29,6 +31,12 @@ final class UITestFakePingService: PingServiceProtocol {
         let call = calls.withLock { count in
             count += 1
             return count
+        }
+        // The health score's probe is the only one that sends five.
+        if waits, count == 5, call == 3 {
+            for _ in 0 ..< 600 where UITestFakeMacInsight.explanations.withLock({ $0 }) < 2 {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
         let answers = answers && !silentPings.contains(call)
         let time: Double = fraction ? 4.6 : worsens && call > 1 ? 250 : 73
@@ -53,12 +61,12 @@ final class UITestFakePingService: PingServiceProtocol {
 #endif
 
 extension UITestBootstrap {
-    /// The stand-in under `UITEST_FAKE_PING=1`, `worsens` (#749) or `fraction` (#1217). Nil otherwise, and always in release builds.
+    /// The stand-in under `UITEST_FAKE_PING=1`, `worsens` (#749), `worsensSlowly` (#1200) or `fraction` (#1217). Nil otherwise, and always in release builds.
     static var pingService: (any PingServiceProtocol)? {
         #if DEBUG
         let mode = ProcessInfo.processInfo.environment["UITEST_FAKE_PING"]
-        guard isUITesting, mode == "1" || mode == "worsens" || mode == "fraction" else { return nil }
-        return UITestFakePingService(worsens: mode == "worsens")
+        guard isUITesting, let mode, ["1", "worsens", "worsensSlowly", "fraction"].contains(mode) else { return nil }
+        return UITestFakePingService(worsens: mode.hasPrefix("worsens"))
         #else
         return nil
         #endif
