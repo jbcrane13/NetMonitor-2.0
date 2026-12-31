@@ -23,6 +23,39 @@ private final class StubPublicIP: PublicIPLookupServiceProtocol {
     }
 }
 
+/// Counts the card's pings and sends none. Like the app's own, one that is cancelled ends with no answer.
+private final class CountedPings: Sendable {
+    private struct Counts {
+        var sent: [String: Int] = [:]
+        var underWay: [String: Int] = [:]
+        var mostAtOnce = 0
+        var isSlow = false
+    }
+
+    private let counts = Mutex(Counts())
+    /// Rounds that have reached all four addresses.
+    var rounds: Int { counts.withLock { $0.sent.count == 4 ? $0.sent.values.min() ?? 0 : 0 } }
+    var sent: Int { counts.withLock { $0.sent.values.reduce(0, +) } }
+    var underWay: Int { counts.withLock { $0.underWay.values.reduce(0, +) } }
+    /// The most pings of one address under way together: one for each loop.
+    var mostAtOnce: Int { counts.withLock { $0.mostAtOnce } }
+
+    /// Slow pings last ten minutes, so in a test they end only when they are cancelled.
+    func makeSlow(_ isSlow: Bool) { counts.withLock { $0.isSlow = isSlow } }
+
+    func ping(_ host: String) async -> Double? {
+        let isSlow = counts.withLock {
+            $0.sent[host, default: 0] += 1
+            $0.underWay[host, default: 0] += 1
+            $0.mostAtOnce = max($0.mostAtOnce, $0.underWay[host] ?? 0)
+            return $0.isSlow
+        }
+        defer { counts.withLock { $0.underWay[host, default: 0] -= 1 } }
+        try? await Task.sleep(for: isSlow ? .seconds(600) : .milliseconds(30))
+        return Task.isCancelled ? nil : 12
+    }
+}
+
 @MainActor
 struct PublicIPCardViewModelTests {
     private static let offline = URLError(.notConnectedToInternet)
@@ -100,6 +133,7 @@ struct PublicIPCardViewModelTests {
         let (gate, opener) = AsyncStream.makeStream(of: Void.self)
         let viewModel = ConnectivityCardViewModel(service: StubPublicIP(.success("203.0.113.42"), gate: gate), anchorPing: { _ in 12.5 })
         async let load: Void = viewModel.load()
+        let pings = Task { await viewModel.pingAnchors(every: .seconds(60)) }
         try await HostedWindow.waitUntil("all four anchors have answered") { viewModel.anchorLatencies.count == 4 }
         #expect(viewModel.anchorLatencies == ["Google": 12.5, "Cloudflare": 12.5, "AWS": 12.5, "Apple": 12.5])
         #expect(viewModel.publicIP == nil)
@@ -107,6 +141,22 @@ struct PublicIPCardViewModelTests {
         opener.finish()
         await load
         #expect(viewModel.publicIP == "203.0.113.42")
+        pings.cancel()
+        await pings.value
+    }
+
+    /// Leaving the page cuts the pings short. That is no "✕": nobody knows whether the address answers.
+    @Test func aPingCutShortIsNotShownAsNoAnswer() async throws {
+        let pings = CountedPings()
+        pings.makeSlow(true)
+        let viewModel = ConnectivityCardViewModel(service: StubPublicIP(.success("203.0.113.42")), anchorPing: pings.ping)
+        let page = Task { await viewModel.pingAnchors(every: .milliseconds(10)) }
+        try await HostedWindow.waitUntil("the four pings are under way") { pings.underWay == 4 }
+
+        page.cancel()
+        await page.value
+        #expect(viewModel.anchorLatencies.isEmpty)
+        #expect(pings.sent == 4)
     }
 }
 
@@ -128,6 +178,42 @@ struct PublicIPCardPageTests {
             #expect(!texts.contains("ISP"))
             #expect(!texts.contains("LOCATION"))
         }
+    }
+
+    /// The pings stop with the page (#1198), also when it goes while they are under way. A card that is freed has let
+    /// go of its stand-in, so it can't ping again.
+    @Test func theConnectivityCardPingsOnlyWhileItIsShown() async throws {
+        let pings = CountedPings()
+        pings.makeSlow(true)
+        try await withWindow { hosted in
+            weak var first = showCard(pings, in: hosted)
+            try await HostedWindow.waitUntil("the four pings are under way") { pings.underWay == 4 }
+            hosted.window.contentView = nil
+            try await HostedWindow.waitUntil("the card is freed") { first == nil }
+            #expect(pings.sent == 4)
+
+            pings.makeSlow(false)
+            weak var second = showCard(pings, in: hosted)
+            try await HostedWindow.waitUntil("the pings repeat") { pings.rounds >= 6 }
+            #expect(pings.mostAtOnce == 1, "one loop")
+            hosted.window.contentView = nil
+            try await HostedWindow.waitUntil("the second card is freed") { second == nil }
+        }
+    }
+
+    /// Shows a card and returns its stand-in, which only the card holds.
+    private func showCard(_ pings: CountedPings, in hosted: HostedWindow) -> AnyObject {
+        final class StandIn: Sendable {
+            let pings: CountedPings
+            init(_ pings: CountedPings) { self.pings = pings }
+            func ping(_ host: String) async -> Double? { await pings.ping(host) }
+        }
+        let standIn = StandIn(pings)
+        hosted.show(ConnectivityCard(
+            session: nil, profileManager: nil, publicIPService: StubPublicIP(.success("203.0.113.42")),
+            anchorPing: standIn.ping, pingInterval: .milliseconds(10)
+        ))
+        return standIn
     }
 
     /// The addresses, uptime and speeds come from this Mac, so they don't wait for the lookup.
