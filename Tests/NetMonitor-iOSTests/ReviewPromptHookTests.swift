@@ -181,22 +181,22 @@ struct ReviewPromptHookTests {
 
     @Test func aVisitedDashboardRefreshesAtTheInterval() async throws {
         let harness = Harness()
-        harness.defaults.set(10, forKey: AppSettings.Keys.autoRefreshInterval)
+        harness.defaults.set(20, forKey: AppSettings.Keys.autoRefreshInterval)
         let gateway = MockGatewayService()
         // The anchors are pinged concurrently, so the stub has to be thread-safe.
         let vm = makeDashboard(harness, clock: TestClock(), gateway: gateway, ping: ScriptedPingService())
         defer { vm.stopAutoRefresh() }
 
         vm.startAutoRefresh()
-        try await Task.sleep(for: .seconds(5)) // Half way into the loop's first 10 s.
+        try await Task.sleep(for: .seconds(10)) // Half way into the loop's first 20 s.
         #expect(gateway.detectCallCount == 0)
         let left = ContinuousClock.now
         await startFromALeftScreen(vm)
-        await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(20))
+        await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(40))
 
         #expect(gateway.detectCallCount == 1)
-        // The first loop is 5 s from its refresh; one restarted by that call would need 10 s.
-        #expect(left.duration(to: .now) < .seconds(10))
+        // The first loop is 10 s from its refresh; one restarted by that call would need 20 s.
+        #expect(left.duration(to: .now) < .seconds(20))
     }
 
     @Test func networkMapForcedScansPromptOnTheThirdScan() async {
