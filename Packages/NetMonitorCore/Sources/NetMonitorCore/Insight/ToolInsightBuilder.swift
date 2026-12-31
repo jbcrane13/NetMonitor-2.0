@@ -99,7 +99,10 @@ public enum ToolInsightBuilder {
     // MARK: - Traceroute and GeoTrace
 
     /// - Parameter places: a location per hop number, when the trace was geolocated.
-    public static func traceroute(host: String, hops: [TracerouteHop], places: [Int: String] = [:]) -> InsightRequest {
+    /// - Parameter origin: who traced, when it wasn't this device (#752).
+    public static func traceroute(
+        host: String, hops: [TracerouteHop], places: [Int: String] = [:], origin: String? = nil
+    ) -> InsightRequest {
         var facts = hops.prefix(listLimit).map { hop -> String in
             guard !hop.isTimeout, let address = hop.ipAddress ?? hop.hostname else { return "Hop \(hop.hopNumber): no reply" }
             var line = "Hop \(hop.hopNumber): \(address)"
@@ -116,7 +119,7 @@ public enum ToolInsightBuilder {
         }
 
         let replied = hops.filter { !$0.isTimeout && ($0.ipAddress ?? $0.hostname) != nil }
-        var observations: [String] = []
+        var observations = [origin].compactMap(\.self)
         if let last = hops.last, !last.isTimeout, let finalTime = last.averageTime, let address = last.ipAddress ?? last.hostname {
             // Arrival is only certain when the last hop is the host that was asked for.
             let arrived = last.ipAddress == host || last.hostname == host

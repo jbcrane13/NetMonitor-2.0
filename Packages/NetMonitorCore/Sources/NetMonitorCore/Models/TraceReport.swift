@@ -19,7 +19,7 @@ public enum RemoteTrace: Sendable {
 public struct TraceReport: Sendable {
     /// The name or address that was traced, and the one another server would be told.
     public let host: String
-    /// Every row found, for "Explain"; ``rows`` are the ones to list.
+    /// Every row found; ``rows`` are the ones to list.
     public private(set) var hops: [TracerouteHop] = []
     /// Another server is being asked.
     public private(set) var isAsking = false
@@ -63,6 +63,14 @@ public struct TraceReport: Sendable {
         case .failed: note = "check-host.net didn't return a route."
         case nil: break
         }
+    }
+
+    /// Nothing has come of the trace so far.
+    public var isEmpty: Bool { hops.isEmpty && unknown == nil }
+
+    /// What "Explain" is asked about: every row found, and whose they are.
+    public var insight: InsightRequest? {
+        hops.isEmpty ? nil : ToolInsightBuilder.traceroute(host: host, hops: hops, origin: origin)
     }
 
     /// The rows to list. Silent ones at the end of a finished trace are one line in ``texts``.

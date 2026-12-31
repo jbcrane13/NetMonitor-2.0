@@ -18,13 +18,6 @@ extension CheckHostTracerouteTests {
         )
     }
 
-    private static func report(_ service: TracerouteService, _ host: String = "files.example") async -> TraceReport {
-        var report = TraceReport(host: host)
-        for await event in await service.trace(host: host, maxHops: 3, timeout: 0.1) { report.add(event) }
-        report.end()
-        return report
-    }
-
     private static func name(_ answer: RemoteTrace) -> String {
         switch answer {
         case .route: "route"
@@ -33,7 +26,7 @@ extension CheckHostTracerouteTests {
         }
     }
 
-    @Test("SKETCH a trace sends nothing; it says the route is unknown and offers to ask", arguments: ["echo", "no socket", "silence", "retry echo"], ["wifi", "site", "mesh"])
+    @Test("a trace sends nothing; it says the route is unknown and offers to ask", arguments: ["echo", "no socket", "silence", "retry echo"], ["wifi", "site", "mesh"])
     func nothingBeforeTheTap(path: String, link: String) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let probe = switch path {
@@ -54,7 +47,7 @@ extension CheckHostTracerouteTests {
         #expect(report.summary == "Route unknown")
     }
 
-    @Test("SKETCH one request names the host, and the place comes with the route")
+    @Test("one request names the host, and the place comes with the route")
     func oneRequestAfterTheTap() async {
         let stub = StubCheckHost { poll in poll < 3 ? Self.pending : Self.oneHop }
         let service = Self.asking(stub)
@@ -71,7 +64,7 @@ extension CheckHostTracerouteTests {
     }
 
     /// Each change happens within the tap's own steps, so the tap is made directly.
-    @Test("SKETCH a target that was local at any moment of the tap is not sent", arguments: [
+    @Test("a target that was local at any moment of the tap is not sent", arguments: [
         "standing first", "standing last", "held at start", "held at the request", "counted during the lookup", "private address", "later private address"
     ])
     func localAtTheTap(when: String) async {
@@ -102,7 +95,7 @@ extension CheckHostTracerouteTests {
         #expect(stub.requests.isEmpty)
     }
 
-    @Test("SKETCH a network change after the request went out is not called 'not sent'")
+    @Test("a network change after the request went out is not called 'not sent'")
     func changeAfterTheRequest() async {
         let counter = JoinGeneration()
         let stub = StubCheckHost { _ in
@@ -114,7 +107,7 @@ extension CheckHostTracerouteTests {
         #expect(!stub.requests.isEmpty)
     }
 
-    @Test("SKETCH a name that can't be looked up at the tap sends nothing and keeps the button")
+    @Test("a name that can't be looked up at the tap sends nothing and keeps the button")
     func noAddressAtTheTap() async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let lookups = Mutex(0)
@@ -129,7 +122,7 @@ extension CheckHostTracerouteTests {
         #expect(report.texts.last == "check-host.net didn't return a route.")
     }
 
-    @Test("SKETCH silent rows at the end are one line once the trace has ended, and stay when it was stopped")
+    @Test("silent rows at the end are one line once the trace has ended, and stay when it was stopped")
     func silentEnd() {
         var report = TraceReport(host: "files.example")
         report.add(.hop(TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.1", times: [2])))
