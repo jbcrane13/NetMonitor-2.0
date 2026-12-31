@@ -267,10 +267,11 @@ extension CheckHostTracerouteTests {
         // One is answered at once, the other only after that one has ended.
         let late = firstEndsFirst ? "8.8.5.9" : "8.8.4.9"
         let gate = Gate()
-        let service = TracerouteService(probe: { target, ttl, timeout in
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let service = TracerouteService(checkHost: CheckHostTraceroute(session: stub.session()), probe: { target, ttl, timeout in
             if target == late { await gate.pass() }
             return await Self.echo(target, ttl, timeout)
-        }, linkStanding: { _ in .elsewhere })
+        }, linkStanding: { _ in .elsewhere }, tcpProbe: Self.tcpReached, nameOf: { _ in nil })
 
         let first = await Self.collect(service.trace(host: "8.8.4.9", maxHops: 2, timeout: 0.2))
         let second = await Self.collect(service.trace(host: "8.8.5.9", maxHops: 2, timeout: 0.2))
