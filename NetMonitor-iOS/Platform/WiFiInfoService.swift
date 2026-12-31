@@ -220,7 +220,7 @@ final class WiFiInfoService: NSObject, WiFiInfoServiceProtocol {
     // periphery:ignore
     private func mockWiFiInfo() -> WiFiInfo {
         WiFiInfo(
-            ssid: "Simulator WiFi",
+            ssid: UITestNetworkMove.isEnabled ? "Example Wi-Fi \(UITestNetworkMove.hasMoved ? "B" : "A")" : "Simulator WiFi",
             bssid: "00:00:00:00:00:00",
             signalStrength: nil,
             signalDBm: -45,

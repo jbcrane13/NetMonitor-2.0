@@ -225,6 +225,7 @@ struct NetmonitorApp: App {
                     startMacInventory()
 
                     if Self.isUITesting || Self.persistenceOutcome.isDegraded {
+                        networkChangeMonitor = networkChangeMonitor ?? UITestNetworkMove.monitor()
                         return
                     }
 

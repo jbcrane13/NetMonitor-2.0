@@ -165,7 +165,7 @@ final class DashboardViewModel {
 
     var discoveredDevices: [DiscoveredDevice] {
         if UITestFakeDeviceFeed.isEnabled {
-            return uiTestFakeDeviceFeed.devices
+            return UITestNetworkMove.isEnabled ? scopedDevices(from: uiTestFakeDeviceFeed.devices) : uiTestFakeDeviceFeed.devices
         }
         let currentDevices = scopedDevices(from: deviceDiscoveryService.discoveredDevices)
         if !currentDevices.isEmpty {

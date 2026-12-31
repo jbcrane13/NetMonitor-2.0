@@ -19,6 +19,7 @@ struct ContentView: View {
             publicIPService: env.publicIP,
             deviceDiscoveryService: env.deviceDiscovery,
             macConnectionService: env.macConnection,
+            networkProfileManager: UITestNetworkMove.manager ?? NetworkProfileManager(),
             reviewPrompt: RateAppService.reviewPrompt
         ))
     }
@@ -90,6 +91,11 @@ struct ContentView: View {
         }
         .tint(themeManager.accent)
         .accessibilityIdentifier("screen_main")
+        // The sidebar shows the network on every page, but the Dashboard refreshes it only while open (#1125).
+        .onReceive(NotificationCenter.default.publisher(for: .networkProfilesDidChange)) { _ in
+            dashboardVM.refreshAvailableNetworks()
+            env.wifiInfo.refreshWiFiInfo()
+        }
     }
 
     // MARK: - iPad Sidebar
@@ -142,6 +148,7 @@ struct ContentView: View {
                     Text(dashboardVM.networkName.isEmpty ? "No Network" : dashboardVM.networkName)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
+                        .accessibilityIdentifier("sidebar_label_networkName")
 
                     if dashboardVM.isConnected {
                         Text("ACTIVE")
@@ -160,6 +167,7 @@ struct ContentView: View {
                                 .font(.system(size: 9))
                             Text("\(dashboardVM.deviceCount)")
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .accessibilityIdentifier("sidebar_label_deviceCount")
                         }
                         .foregroundStyle(.secondary)
                     }
