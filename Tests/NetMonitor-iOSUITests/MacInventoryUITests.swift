@@ -115,6 +115,7 @@ final class MacInventoryUITests: PresenceUITestCase {
         let card = ui("dashboard_link_devices")
         scrollToElement(card)
         requireExists(card, timeout: 10, message: "The dashboard's devices card should exist")
+        expectValue(card, startsWith: "5 online, 6 devices", "The Mac's devices should be in the card before its picture")
         app.swipeUp(velocity: .slow)
         captureElement(card, named: "1113-dashboard-card")
         let drawn = try textDrawn(in: card)
