@@ -2,9 +2,8 @@
 # #1083 user flow (macOS AX procedure).
 # Launches a Debug build with UI-test arguments and opens Tools: Wake on LAN has a card and Geo Trace,
 # which stood beside it, has none. Then Traceroute still works: a trace to this Mac lists one hop with
-# its address and time. No outside service is asked: a host saved by an earlier run is replaced at launch, and
-# --seed-heatmap-survey opens the app on Wi-Fi Heatmap, so the dashboard, which asks for the public IP
-# address and pings public hosts, never shows. TracerouteToolPageTests covers a silent hop and Stop.
+# its address and time. A host saved by an earlier run is replaced at launch.
+# --seed-heatmap-survey opens the app on Wi-Fi Heatmap. TracerouteToolPageTests covers a silent hop and Stop.
 # Screenshots are the app window cropped to the tool cards or the Traceroute page: no network names.
 # Never touches an installed /Applications copy: it drives only the process it started.
 # Usage: scripts/ax/run.sh 1083-geo-trace-hidden.sh <isolated test build .app> <out-dir>

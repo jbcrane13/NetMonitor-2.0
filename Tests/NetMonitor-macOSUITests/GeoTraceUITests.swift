@@ -4,7 +4,7 @@ import XCTest
 /// route with its times. The trace stays on this Mac.
 @MainActor
 final class GeoTraceUITests: MacOSUITestCase {
-    /// Opens on Wi-Fi Heatmap: the dashboard asks for the public IP address and pings public hosts (#1153).
+    /// Opens on Wi-Fi Heatmap so the tools flow starts without the dashboard.
     override var additionalLaunchArguments: [String] { ["--seed-heatmap-survey", "--uitest-insight=unavailable"] }
 
     override func setUpWithError() throws {

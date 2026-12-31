@@ -2,16 +2,14 @@
 # #1086 user flow (macOS AX procedure).
 # Launches a Debug build with UI-test arguments and looks at the real dashboard: the Connectivity card
 # has its Public IP, DNS and Gateway rows and no ISP or Location row, and the Gateway card shows its own
-# figures and a WAN row. Both cards must show <address>, so use a test copy whose PublicIPLookupService answers
-# with that fixed address; a failed lookup is covered by PublicIPCardTests. A copy that isn't changed further
-# still pings the gateway and public hosts here, as every flow that opens the dashboard does (#1026).
-# The pictures hold this network's addresses: look at them, but don't publish them.
-# Never touches an installed /Applications copy: it drives only the process it started.
-# Usage: scripts/ax/run.sh 1086-public-ip-only.sh <isolated test build .app> <out-dir> <address>
+# figures and a WAN row. Both cards must show 192.0.2.42 from the AX runner's Debug fixture (#1153).
+# PublicIPCardTests covers a failed lookup. The DNS and gateway rows can still show real addresses.
+# Keep the pictures local. This flow drives only the isolated process it started.
+# Usage: scripts/ax/run.sh 1086-public-ip-only.sh <isolated test build .app> <out-dir>
 set -euo pipefail
 APP=$1
 OUT=$2
-ADDRESS=${3:?the fixed address this build answers with}
+ADDRESS=192.0.2.42
 # The cards' identifiers on the live dashboard; the ones they set themselves aren't exposed under these.
 CONNECTIVITY=networkDetail_card_connectivity
 GATEWAY=networkDetail_card_isp

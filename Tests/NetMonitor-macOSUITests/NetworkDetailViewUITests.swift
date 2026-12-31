@@ -44,6 +44,21 @@ final class NetworkDetailViewUITests: MacOSUITestCase {
                       message: "detail_network container should be visible after navigation")
     }
 
+    func testDashboardShowsThePublicIPAndPingFixtures() {
+        ensureNetworkDetailVisible()
+
+        let gateway = requireExists(ui("networkDetail_card_isp").firstMatch, message: "Gateway card")
+        let connectivity = requireExists(ui("networkDetail_card_connectivity").firstMatch, message: "Connectivity card")
+        for card in [gateway, connectivity] {
+            let address = card.staticTexts.matching(
+                NSPredicate(format: "label == %@ OR value == %@", "192.0.2.42", "192.0.2.42")
+            ).firstMatch
+            requireExists(address, message: "Fixture public IP in \(card.identifier)")
+        }
+        let reply = connectivity.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "73ms", "73ms")).firstMatch
+        requireExists(reply, message: "Fixture round-trip time in a Connectivity anchor")
+    }
+
     // MARK: - Row A: Health Gauge Card
 
     func testHealthGaugeCardIsPresent() {

@@ -16,8 +16,8 @@ struct ConnectivityCard: View {
     @State private var vm: ConnectivityCardViewModel
 
     init(session: MonitoringSession?, profileManager: NetworkProfileManager?,
-         publicIPService: any PublicIPLookupServiceProtocol = PublicIPLookupService(),
-         anchorPing: @escaping ConnectivityCardViewModel.AnchorPing = ConnectivityCardViewModel.shellAnchorPing) {
+         publicIPService: any PublicIPLookupServiceProtocol = UITestDashboard.publicIPService() ?? PublicIPLookupService(),
+         anchorPing: @escaping ConnectivityCardViewModel.AnchorPing = UITestDashboard.anchorPing() ?? ConnectivityCardViewModel.shellAnchorPing) {
         self.session = session
         self.profileManager = profileManager
         _vm = State(initialValue: ConnectivityCardViewModel(service: publicIPService, anchorPing: anchorPing))
