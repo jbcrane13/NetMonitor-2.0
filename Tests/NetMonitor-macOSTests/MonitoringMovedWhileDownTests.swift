@@ -267,6 +267,26 @@ struct MonitoringReadingsPerJoinTests {
         }
     }
 
+    /// The second hold can be about another router than the first, so it gets a graph of its own.
+    @Test func aSecondHoldStartsAgainWithNoCheckBetween() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true) // the next check is already under way
+            try rig.anotherRouterIsNoticed()
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1, "the first hold's")
+
+            rig.appDetectsTheNetwork()
+            #expect(rig.shown == 1)
+            try rig.anotherRouterIsNoticed()
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started in the first hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
     @Test func anOpenPageIsToldOfAJoinAndOfALateAnswer() async throws {
         try await withRig { rig in
             try await rig.answer(up: true)
