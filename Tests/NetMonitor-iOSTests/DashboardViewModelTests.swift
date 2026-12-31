@@ -323,8 +323,8 @@ struct DashboardViewModelTests {
         await vm.refresh()
         vm.isDashboardOnScreen = true
         #expect(vm.sidebarGatewayText == nil)
-        service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
-        #expect(vm.sidebarGatewayText == "4ms")
+        service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4.6)
+        #expect(vm.sidebarGatewayText == "5ms")
         vm.isDashboardOnScreen = false
         #expect(vm.sidebarGatewayText == "—")
         service.gateway = nil

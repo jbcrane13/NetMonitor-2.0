@@ -140,7 +140,7 @@ final class DashboardViewModel {
     var sidebarGatewayText: String? {
         guard gateway != nil else { return nil }
         guard isDashboardOnScreen else { return "—" }
-        return gatewayLatency.map { $0 < 1 ? "<1ms" : "\(Int($0))ms" } ?? "—"
+        return gatewayLatency.map { String(format: "%.0fms", $0) } ?? "—" // Rounded as the card does
     }
 
     /// Rolling latency history from GatewayService (for jitter visualization).
