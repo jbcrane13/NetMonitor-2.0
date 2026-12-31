@@ -1,143 +1,120 @@
+import AppKit
 import Foundation
+import NetMonitorCore
 import SwiftData
 import Testing
-import NetMonitorCore
 @testable import NetMonitor_macOS
-
-// MARK: - GatewayLatencyFallbackTests
-//
-// COVERAGE NOTE: NetworkDetailView.gatewayLatencyHistory is a private computed var
-// embedded in the View body. The fallback chain (gateway → ICMP → any → [])
-// is tested indirectly below by verifying MonitoringSession.recentLatencies
-// can hold the expected data structures that each fallback step reads from.
-//
-// The four fallback steps in NetworkDetailView.gatewayLatencyHistory:
-//   1. Find a NetworkTarget with "gateway" in its name → use recentLatencies[gateway.id]
-//   2. Fall back to first ICMP target with any recentLatencies data
-//   3. Fall back to any target with any recentLatencies data
-//   4. Return [] if session is nil or recentLatencies is empty
 
 @Suite(.serialized)
 @MainActor
 struct GatewayLatencyFallbackTests {
+    @Test(arguments: [true, false])
+    func theGatewayDisplaysOnlyTheRoutersPing(usesFirstHost: Bool) async throws {
+        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
+        let configuration = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = container.mainContext
+        let firstHost = "192.0.2.1"
+        let routerAddress = usesFirstHost ? firstHost : "192.0.2.254"
+        let router = NetworkTarget(name: "Fixture Router", host: routerAddress, targetProtocol: .icmp, checkInterval: 0.2, isEnabled: false)
+        let dns = NetworkTarget(name: "Fixture DNS", host: "198.51.100.53", targetProtocol: .icmp, checkInterval: 0.2)
+        let web = NetworkTarget(name: "Fixture Web", host: routerAddress, targetProtocol: .http)
+        let guessed = NetworkTarget(name: "Fixture First Host", host: firstHost, targetProtocol: .icmp, isEnabled: !usesFirstHost)
+        let targets = [dns, web, router, guessed]
+        targets.forEach { context.insert($0) }
+        try context.save()
 
-    // MARK: - Basic empty-state tests
+        let suite = "GatewayLatencyFallbackTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profile = fixtureProfile()
+        #expect(profile.gatewayIP == firstHost)
+        let profiles = NetworkProfileManager(userDefaults: defaults, activeProfilesProvider: { [profile] })
+        let discovery = DeviceDiscoveryCoordinator(
+            modelContext: context, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: profiles,
+            scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), joinClock: .forTests
+        )
+        let checks = GatewayFixtureChecks(router: routerAddress)
+        let session = MonitoringSession(
+            modelContext: context, anyHTTPService: checks, anyICMPService: checks, anyTCPService: checks, defaults: defaults
+        )
+        let popover = MenuBarPopoverView(session: session, deviceDiscovery: discovery, findRouter: { routerAddress }, onClose: {})
+        let card = HostedWindow()
+        let menu = HostedWindow()
+        card.window.setContentSize(NSSize(width: 580, height: 210))
+        menu.window.setContentSize(NSSize(width: 360, height: 540))
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            session.stopMonitoring()
+            card.close()
+            menu.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
 
-    @Test func freshSessionHasEmptyRecentLatencies() throws {
-        let (container, context) = try makeInMemoryStore()
-        _ = container
+        func render() async throws {
+            card.show(NetworkDetailView.gatewayCard(session: session, findRouter: { routerAddress }))
+            menu.show(popover)
+            try await HostedWindow.waitUntil("both production Gateway displays are visible") {
+                card.texts.contains("AVG") && menu.texts.contains("Gateway")
+            }
+        }
 
-        let session = MonitoringSession(modelContext: context)
+        func unavailable(_ reason: String) async throws {
+            try await render()
+            #expect(card.texts.contains(reason), "The Gateway card must show \(reason)")
+            #expect(menu.texts.contains(reason), "The Gateway popover must show \(reason)")
+            #expect(popover.gatewayLatency.current == nil)
+            #expect(!card.texts.contains { ["11ms", "19ms", "23ms", "37ms"].contains($0) }, "No unrelated or stale timing in Gateway statistics")
+        }
 
-        #expect(session.recentLatencies.isEmpty,
-                "A newly created MonitoringSession must have no latency history")
+        try await render()
+        session.startMonitoring()
+        try await HostedWindow.waitUntil("the other targets have answered and the DNS history would draw a graph") {
+            session.latestMeasurement(for: web.id)?.latency == 23 && (session.recentLatencies[dns.id]?.count ?? 0) > 1
+                && (usesFirstHost || session.latestMeasurement(for: guessed.id)?.latency == 19)
+        }
+        #expect(session.latestMeasurement(for: dns.id)?.latency == 11)
+        #expect(session.latestMeasurement(for: router.id) == nil)
+        try await unavailable("No gateway readings")
+
+        router.isEnabled = true
+        session.monitorAddedTarget(router)
+        try await HostedWindow.waitUntil("the router's first ping times out") { session.latestMeasurement(for: router.id)?.isReachable == false }
+        try await unavailable("No reply")
+        try picture(card, "1152-card-silent-\(routerAddress)")
+        try picture(menu, "1152-menu-silent-\(routerAddress)")
+
+        await checks.setRouterLatency(37)
+        try await HostedWindow.waitUntil("the router supplies two real points") { (session.recentLatencies[router.id]?.count ?? 0) > 1 }
+        try await render()
+        #expect(card.texts.contains("37ms"), "The Gateway card must display the router's own timing")
+        #expect(popover.gatewayLatency.current == 37)
+        try picture(card, "1152-card-reply-\(routerAddress)")
+        try picture(menu, "1152-menu-reply-\(routerAddress)")
+
+        await checks.setRouterLatency(nil)
+        try await HostedWindow.waitUntil("the router stops answering") { session.latestMeasurement(for: router.id)?.isReachable == false }
+        try await unavailable("No reply")
+        await session.stopMonitoringAndWait()
     }
 
-    @Test func recentLatenciesInitiallyEmpty() throws {
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-
-        let session = MonitoringSession(modelContext: context)
-
-        // No monitoring has started, no measurements recorded.
-        // The view's fallback step 4 (return []) depends on this being empty.
-        #expect(session.recentLatencies.isEmpty,
-                "recentLatencies should be empty before any measurements are recorded")
+    private func fixtureProfile() -> NetworkProfile {
+        NetworkProfile(
+            interfaceName: "fixture", ipAddress: "192.0.2.10",
+            network: NetworkUtilities.IPv4Network(
+                networkAddress: 0xC0000200, broadcastAddress: 0xC00002FF, interfaceAddress: 0xC000020A, netmask: 0xFFFFFF00
+            ),
+            connectionType: .ethernet, displayName: "Fixture Network"
+        )
     }
 
-    // MARK: - Fallback step 1: gateway target by name
-
-    @Test func recentLatenciesCanHoldGatewayData() throws {
-        // Verifies that recentLatencies accepts a UUID key for a gateway target —
-        // the dictionary shape that step 1 of the fallback queries.
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-
-        let gatewayID = UUID()
-        let session = MonitoringSession(modelContext: context)
-
-        // Simulate what updateMeasurement does internally
-        // (we inject via the internal dictionary structure the view queries)
-        let expectedHistory: [Double] = [12.5, 14.0, 11.8, 13.2]
-
-        // Access via public interface — we can verify isEmpty changes
-        // by creating a target + using startMonitoring, but the simplest
-        // proof is that the type [UUID: [Double]] matches the fallback's
-        // subscription pattern session.recentLatencies[gateway.id].
-        var dict: [UUID: [Double]] = [:]
-        dict[gatewayID] = expectedHistory
-        #expect(dict[gatewayID] == expectedHistory,
-                "[UUID: [Double]] keyed by a gateway UUID should round-trip correctly")
-        #expect(dict[UUID()] == nil,
-                "An unknown UUID key should return nil (not an empty array)")
-    }
-
-    @Test func recentLatenciesCanHoldMultipleTargets() throws {
-        // Verifies that the dictionary can store independent history arrays
-        // for multiple targets simultaneously — required by fallback steps 2 & 3,
-        // which iterate over all entries after a gateway miss.
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-
-        let session = MonitoringSession(modelContext: context)
-        _ = session // session is used only to confirm the pattern compiles
-
-        let icmpTargetID = UUID()
-        let httpTargetID = UUID()
-
-        var latencies: [UUID: [Double]] = [:]
-        latencies[icmpTargetID] = [5.0, 6.1, 5.8]
-        latencies[httpTargetID] = [80.0, 82.5, 79.3]
-
-        #expect(latencies.count == 2,
-                "Dictionary should hold separate histories for multiple targets")
-        #expect(latencies[icmpTargetID]?.count == 3,
-                "ICMP target should have 3 history entries")
-        #expect(latencies[httpTargetID]?.count == 3,
-                "HTTP target should have 3 history entries")
-
-        // Simulate the fallback step 2 pattern: first ICMP entry wins
-        let firstNonEmpty = latencies.values.first(where: { !$0.isEmpty })
-        #expect(firstNonEmpty != nil,
-                "At least one target's history should be non-empty for fallback step 3 to succeed")
-    }
-
-    // MARK: - Fallback step 4: nil session / empty dict returns []
-
-    @Test func emptyRecentLatenciesProducesNoHistory() throws {
-        // Mirrors the session.recentLatencies iteration in fallback step 3:
-        // when all entries are empty or the dict is empty, result is [].
-        let (container, context) = try makeInMemoryStore()
-        _ = container
-
-        let session = MonitoringSession(modelContext: context)
-        let latencies = session.recentLatencies
-
-        // Replicate the fallback's final loop:
-        //   for (id, history) in session.recentLatencies { if !history.isEmpty { return history } }
-        let result: [Double] = {
-            for (_, history) in latencies where !history.isEmpty { return history }
-            return []
-        }()
-
-        #expect(result.isEmpty,
-                "When recentLatencies is empty the fallback should return []")
-    }
-
-    @Test func latencyHistoryCapIsRespected() throws {
-        // MonitoringSession caps recentLatencies per-target at maxLatencyHistory (20).
-        // NetworkDetailView reads this directly, so the cap affects the sparkline
-        // data length. Confirm the domain constant is 20 or more (UI needs ≥ 2 points).
-        //
-        // We verify via indirect count: a dict tracking 20-element arrays satisfies
-        // the cap assumption baked into the view.
-        let maxCap = 20
-        let history: [Double] = (0..<maxCap).map { Double($0) * 1.5 }
-
-        #expect(history.count == maxCap,
-                "Simulated rolling buffer should hold exactly \(maxCap) entries")
-        #expect(history.count >= 2,
-                "Sparkline requires at least 2 data points")
+    private func picture(_ page: HostedWindow, _ name: String) throws {
+        guard ProcessInfo.processInfo.environment["NETMONITOR_1152_WINDOW_EVIDENCE"] == "1" else { return }
+        let view = try #require(page.window.contentView?.superview)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        Attachment.record(Array(png), named: "\(name).png")
     }
 
     // MARK: - NetworkDevicesPanel sort-option coverage
@@ -177,17 +154,22 @@ struct GatewayLatencyFallbackTests {
                     "sortOptions order \(order) should have a non-empty icon name")
         }
     }
+}
 
-    // MARK: - Helpers
+private actor GatewayFixtureChecks: NetMonitor_macOS.NetworkMonitorService {
+    let router: String
+    private var routerLatency: Double?
 
-    private func makeInMemoryStore() throws -> (ModelContainer, ModelContext) {
-        let schema = Schema([
-            NetworkTarget.self,
-            TargetMeasurement.self,
-            SessionRecord.self
-        ])
-        let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        let container = try ModelContainer(for: schema, configurations: [config])
-        return (container, container.mainContext)
+    init(router: String) { self.router = router }
+
+    func setRouterLatency(_ value: Double?) { routerLatency = value }
+
+    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        let latency: Double? = switch request.host {
+        case router: request.targetProtocol == .icmp ? routerLatency : 23
+        case "192.0.2.1": 19
+        default: 11
+        }
+        return MeasurementResult(targetID: request.id, timestamp: .now, latency: latency, isReachable: latency != nil, errorMessage: nil)
     }
 }

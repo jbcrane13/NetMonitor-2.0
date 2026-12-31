@@ -1,38 +1,29 @@
 import SwiftUI
 import NetMonitorCore
 
-/// Row B (right): Rolling latency waveform + stats from MonitoringSession.
+/// The newest completed ICMP check for the current gateway and that target's graph.
+@MainActor
+struct GatewayLatency {
+    let current: Double?
+    let history: [Double]
+    let emptyText: String
+
+    init(session: MonitoringSession?, address: String?) {
+        let match = session?.latestResults.filter { _, measurement in
+            address?.isEmpty == false && measurement.target?.host == address && measurement.target?.targetProtocol == .icmp
+        }.max { $0.value.timestamp < $1.value.timestamp }
+        current = match?.value.isReachable == true ? match?.value.latency : nil
+        history = current == nil ? [] : (match.flatMap { session?.recentLatencies[$0.key] } ?? [])
+        emptyText = match?.value.isReachable == false ? "No reply" : "No gateway readings"
+    }
+}
+
+/// Row B (right): Rolling gateway latency and timing stats.
 struct LatencyAnalysisCard: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let session: MonitoringSession?
-    var gatewayLatencyHistory: [Double] = []
-
-    private var waveformData: [Double] {
-        gatewayLatencyHistory
-    }
-
-    private var stats: LatencyStats {
-        let latencies = waveformData.isEmpty
-            ? (session?.latestResults.values.compactMap(\.latency) ?? [])
-            : waveformData
-        return LatencyStats(latencies: latencies)
-    }
-
-    /// Packet-loss string computed from the latest monitoring results.
-    /// A target is considered "lost" when it is not reachable (timeout / error).
-    private var packetLossString: String {
-        guard let results = session?.latestResults, !results.isEmpty else { return "—" }
-        let total = results.count
-        let lost = results.values.filter { !$0.isReachable }.count
-        let pct = Double(lost) / Double(total) * 100
-        return String(format: "%.1f%%", pct)
-    }
-
-    private var currentLatency: Double? {
-        waveformData.last
-    }
-
-    @State private var calibrationPhase: CGFloat = 0
+    let gateway: GatewayLatency
+    private var waveformData: [Double] { gateway.history }
+    private var stats: LatencyStats { LatencyStats(latencies: waveformData) }
+    private var waveformPlaceholder: String { gateway.current == nil ? gateway.emptyText : "Collecting data…" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -44,7 +35,7 @@ struct LatencyAnalysisCard: View {
                     .foregroundStyle(MacTheme.Colors.labelSecondary)
                     .tracking(1.4)
                 Spacer()
-                if let ms = currentLatency {
+                if let ms = gateway.current {
                     HStack(spacing: 4) {
                         Text(formatMs(ms) ?? "")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -53,6 +44,9 @@ struct LatencyAnalysisCard: View {
                             .fill(thresholdColor(ms: ms))
                             .frame(width: 5, height: 5)
                     }
+                } else {
+                    Text("—")
+                        .foregroundStyle(MacTheme.Colors.labelSecondary)
                 }
             }
 
@@ -60,7 +54,7 @@ struct LatencyAnalysisCard: View {
             waveformView
 
             // Gradient legend bar
-            gradientLegend
+            if !waveformData.isEmpty { gradientLegend }
 
             // Stats divider + row
             Divider().background(MacTheme.Colors.cardDivider)
@@ -69,7 +63,6 @@ struct LatencyAnalysisCard: View {
                 statCell(value: formatMs(stats.min), label: "MIN", ms: stats.min)
                 statCell(value: formatMs(stats.max), label: "MAX", ms: stats.max)
                 statCell(value: formatMs(stats.jitter), label: "JITTER", ms: stats.jitter)
-                statCell(value: packetLossString, label: "LOSS", ms: 0)
                 Spacer()
             }
         }
@@ -88,7 +81,9 @@ struct LatencyAnalysisCard: View {
             GeometryReader { g in
                 let data = waveformData
                 if data.isEmpty {
-                    calibratingView(size: g.size)
+                    Text(waveformPlaceholder)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .foregroundStyle(MacTheme.Colors.labelSecondary)
                 } else if data.count > 1 {
                     let padding: CGFloat = 4
 // swiftlint:disable:next identifier_name
@@ -166,7 +161,7 @@ struct LatencyAnalysisCard: View {
         }
         .frame(height: 60)
         // Animation removed — was causing layout loops inside parent containers
-        .accessibilityLabel("Latency waveform chart")
+        .accessibilityLabel(waveformData.isEmpty ? waveformPlaceholder : "Latency waveform chart")
     }
 
     // MARK: - Gradient Legend
@@ -239,53 +234,7 @@ struct LatencyAnalysisCard: View {
         }
     }
 
-    // MARK: - Calibrating State
-
-    private func calibratingView(size: CGSize) -> some View {
-        let baselineOpacity = 0.08 + 0.07 * (1 + sin(calibrationPhase * 3)) / 2
-        let scanX = 4 + (size.width - 8) * calibrationPhase.truncatingRemainder(dividingBy: 1.0)
-        // Adapt the pulsing baseline to the active scheme so it's visible
-        // against both the dark well and the light slate-tinted well.
-        let baselineColor: Color = colorScheme == .dark
-            ? Color.white.opacity(baselineOpacity)
-            : MacTheme.Colors.info.opacity(baselineOpacity * 2.5)
-
-        return ZStack {
-            // Pulsing baseline
-            Path { path in
-                let y = size.height / 2
-                path.move(to: CGPoint(x: 4, y: y))
-                path.addLine(to: CGPoint(x: size.width - 4, y: y))
-            }
-            .stroke(baselineColor, lineWidth: 1)
-
-            // Scanning vertical line
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [MacTheme.Colors.info.opacity(0), MacTheme.Colors.info.opacity(0.25), MacTheme.Colors.info.opacity(0)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: 2, height: size.height)
-                .position(x: scanX, y: size.height / 2)
-                .shadow(color: MacTheme.Colors.info.opacity(0.3), radius: 8)
-
-            // Label
-            Text("MEASURING\u{2026}")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(MacTheme.Colors.labelTertiary)
-                .tracking(2.0)
-        }
-        .onAppear {
-            withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
-                calibrationPhase = 1.0
-            }
-        }
-    }
-
-        // MARK: - Catmull-Rom
+    // MARK: - Catmull-Rom
 
     private func addCatmullRomPath(to path: inout Path, points: [CGPoint]) {
         guard points.count >= 2 else { return }

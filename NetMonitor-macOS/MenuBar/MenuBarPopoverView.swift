@@ -13,10 +13,12 @@ import SwiftData
 struct MenuBarPopoverView: View {
     @Bindable var session: MonitoringSession
     var deviceDiscovery: DeviceDiscoveryCoordinator
+    var findRouter: () -> String? = { DefaultTargetsProvider.currentRouter() }
     let onClose: () -> Void
     @Environment(\.presence) private var presence
 
     var body: some View {
+        let latency = gatewayLatency
         VStack(spacing: 0) {
             // Header
             header
@@ -37,12 +39,12 @@ struct MenuBarPopoverView: View {
             }
 
             // Device count + gateway latency
-            networkStats
+            networkStats(latency)
 
             Divider()
 
             // Mini latency graph
-            latencySparkline
+            latencySparkline(latency)
 
             Divider()
 
@@ -160,7 +162,7 @@ struct MenuBarPopoverView: View {
 
     // MARK: - Network Stats
 
-    private var networkStats: some View {
+    private func networkStats(_ latency: GatewayLatency) -> some View {
         HStack(spacing: 0) {
             // Device count
             networkStatItem(
@@ -177,10 +179,10 @@ struct MenuBarPopoverView: View {
 
             // Gateway latency
             networkStatItem(
-                value: gatewayLatencyString,
+                value: latency.current.map { "\(Int($0))ms" } ?? "—",
                 label: "Gateway",
                 systemImage: "bolt.fill",
-                color: gatewayLatencyColor,
+                color: gatewayLatencyColor(latency.current),
                 isLoading: false
             )
             .accessibilityIdentifier("menubar_label_gatewayLatency")
@@ -232,17 +234,16 @@ struct MenuBarPopoverView: View {
 
     // MARK: - Latency Sparkline
 
-    /// Mini latency graph for the gateway / primary target
-    private var latencySparkline: some View {
+    private func latencySparkline(_ latency: GatewayLatency) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("GATEWAY LATENCY")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.secondary)
                 .tracking(0.5)
 
-            if gatewayLatencyHistory.count > 1 {
+            if latency.history.count > 1 {
                 MiniSparklineView(
-                    data: gatewayLatencyHistory,
+                    data: latency.history,
                     lineWidth: 1.2,
                     showPulse: true,
                     height: 32,
@@ -254,7 +255,7 @@ struct MenuBarPopoverView: View {
                     .fill(Color.white.opacity(0.04))
                     .frame(height: 32)
                     .overlay(
-                        Text("Collecting data…")
+                        Text(latency.current == nil ? latency.emptyText : "Collecting data…")
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                     )
@@ -263,27 +264,6 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .accessibilityIdentifier("menubar_label_latencySparkline")
-    }
-
-    /// Gateway latency history from monitoring session
-    private var gatewayLatencyHistory: [Double] {
-        guard let gatewayIP = deviceDiscovery.networkProfile?.gatewayIP,
-              !gatewayIP.isEmpty else { return [] }
-
-        // Find the target ID that matches gateway IP
-        for (id, history) in session.recentLatencies {
-            if let measurement = session.latestResults[id],
-               measurement.target?.host == gatewayIP,
-               !history.isEmpty {
-                return history
-            }
-        }
-
-        // Fall back to any target with latency data
-        for (_, history) in session.recentLatencies where !history.isEmpty {
-            return history
-        }
-        return []
     }
 
     // MARK: - Problem Devices
@@ -543,43 +523,16 @@ struct MenuBarPopoverView: View {
         return "\(online)/\(total)"
     }
 
-    /// Gateway latency from the latest monitoring measurement for the gateway IP,
-    /// falling back to "—" when not available.
-    private var gatewayLatencyString: String {
-        guard let gatewayIP = deviceDiscovery.networkProfile?.gatewayIP,
-              !gatewayIP.isEmpty else { return "—" }
-
-        // Look for a target measurement whose host matches the gateway IP
-        if let measurement = session.latestResults.values.first(where: {
-            $0.target?.host == gatewayIP
-        }), measurement.isReachable, let latency = measurement.latency {
-            return "\(Int(latency))ms"
-        }
-
-        // Fallback: use the lowest latency online target as a proxy
-        if let best = session.latestResults.values
-            .filter({ $0.isReachable })
-// swiftlint:disable:next identifier_name
-            .compactMap({ m -> (Double, TargetMeasurement)? in
-// swiftlint:disable:next identifier_name
-                guard let l = m.latency else { return nil }
-                return (l, m)
-            })
-            .min(by: { $0.0 < $1.0 }) {
-            return "\(Int(best.0))ms"
-        }
-
-        return "—"
+    var gatewayLatency: GatewayLatency {
+        GatewayLatency(session: session, address: findRouter())
     }
 
-    private var gatewayLatencyColor: Color {
-        guard let str = Double(gatewayLatencyString.replacingOccurrences(of: "ms", with: "")) else {
-            return .secondary
-        }
-        if str < 10 {
+    private func gatewayLatencyColor(_ reading: Double?) -> Color {
+        guard let latency = reading else { return .secondary }
+        if latency < 10 {
             return .green
         }
-        if str < 50 {
+        if latency < 50 {
             return .yellow
         }
         return .red

@@ -14,8 +14,6 @@ struct NetworkDetailView: View {
     @Environment(DeviceDiscoveryCoordinator.self) private var deviceDiscovery: DeviceDiscoveryCoordinator?
     @Environment(\.modelContext)                 private var modelContext
 
-    @Query private var targets: [NetworkTarget]
-
     /// Computes uptime statistics from persisted records for display in ISPHealthCard.
     @State private var uptimeViewModel: UptimeViewModel?
     /// Shared by the health gauge and the Health Checks card so one refresh feeds both.
@@ -32,12 +30,7 @@ struct NetworkDetailView: View {
                 ChangeBriefCard(brief: brief)
             }
 
-            LatencyAnalysisCard(
-                session: session,
-                gatewayLatencyHistory: gatewayLatencyHistory
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("networkDetail_card_latency")
+            Self.gatewayCard(session: session)
 
             WiFiSignalCard()
                 .accessibilityElement(children: .contain)
@@ -59,29 +52,12 @@ struct NetworkDetailView: View {
         }
     }
 
-    private var gatewayLatencyHistory: [Double] {
-        guard let session else { return [] }
-        // Match any gateway-like target name
-        if let gateway = targets.first(where: {
-            $0.name.localizedCaseInsensitiveContains("gateway")
-        }) {
-            let history = session.recentLatencies[gateway.id] ?? []
-            if !history.isEmpty {
-                return history
-            }
-        }
-        // Fall back to first ICMP target with data
-        for target in targets where target.targetProtocol == .icmp {
-            let history = session.recentLatencies[target.id] ?? []
-            if !history.isEmpty {
-                return history
-            }
-        }
-        // Fall back to any target with latency data
-        for (_, history) in session.recentLatencies where !history.isEmpty {
-            return history
-        }
-        return []
+    static func gatewayCard(
+        session: MonitoringSession?, findRouter: () -> String? = { DefaultTargetsProvider.currentRouter() }
+    ) -> some View {
+        LatencyAnalysisCard(gateway: GatewayLatency(session: session, address: findRouter()))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("networkDetail_card_latency")
     }
 
     /// Responsive layout breakpoints:
