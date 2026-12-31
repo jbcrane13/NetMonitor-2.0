@@ -543,6 +543,7 @@
 		ACC9E2AAC225ACE46FFA7690 /* NetworkScanKit in Frameworks */ = {isa = PBXBuildFile; productRef = 8887BED82A4320C8CAFBA574 /* NetworkScanKit */; };
 		AD400A11EBFB74E1F3A61B3C /* DeviceDetailViewModel+Interfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 325EC0EBAFC98BC47F7873D6 /* DeviceDetailViewModel+Interfaces.swift */; };
 		AD485B4C0D4799C1C4760B5E /* RelaunchTimelineUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 591710E8D2CCFF9D94D709A5 /* RelaunchTimelineUITests.swift */; };
+		AD5DC47129BBC1495FAC3493 /* WiFiSignalCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 333EAC6FE932B5006B137F8D /* WiFiSignalCardTests.swift */; };
 		ADAEC21F40EB1CAF91790F00 /* TracerouteServiceErrorSurfacingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBD3320C778ECC2044DE3861 /* TracerouteServiceErrorSurfacingTests.swift */; };
 		AE0BFBDBD49196ABF777518B /* DefaultTargetsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7191F3156FFC451BBDAA904 /* DefaultTargetsProvider.swift */; };
 		AEB3064D7A031FFFDE3BFC3C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8C13FFA46B9EE752A4071CA3 /* Assets.xcassets */; };
@@ -1000,6 +1001,7 @@
 		31CA7B83F85B4502822B053A /* WakeOnLanToolUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLanToolUITests.swift; sourceTree = "<group>"; };
 		325EC0EBAFC98BC47F7873D6 /* DeviceDetailViewModel+Interfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceDetailViewModel+Interfaces.swift"; sourceTree = "<group>"; };
 		32E3D72DC25778944A2085E6 /* RateAppServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RateAppServiceTests.swift; sourceTree = "<group>"; };
+		333EAC6FE932B5006B137F8D /* WiFiSignalCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiSignalCardTests.swift; sourceTree = "<group>"; };
 		33E6F369E46AF5B3A79156B1 /* SettingsFunctionalUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsFunctionalUITests.swift; sourceTree = "<group>"; };
 		33FAEC1E8F7808AA442A59FE /* SSLCertificateMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSLCertificateMonitorView.swift; sourceTree = "<group>"; };
 		349027A9DBB3BB7762898859 /* TracerouteAskUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TracerouteAskUITests.swift; sourceTree = "<group>"; };
@@ -2854,6 +2856,7 @@
 				66EEF66329B8A2875D465BDB /* WiFiHeatmapViewModelExportTests.swift */,
 				A8B4635DD799E78E2C32767D /* WiFiHeatmapViewModelSaveLoadTests.swift */,
 				096A6527A650F8CB69177B9D /* WiFiHeatmapViewModelTests.swift */,
+				333EAC6FE932B5006B137F8D /* WiFiSignalCardTests.swift */,
 				7937C6318E83D9BD57EF3ACD /* WorldPingServiceErrorSurfacingTests.swift */,
 				FB80047F0EAF4F9DE0C0E360 /* WorldPingServiceIntegrationTests.swift */,
 				FD46316DC789FFF2DCDA4D64 /* WorldPingToolViewModelTests.swift */,
@@ -3914,6 +3917,7 @@
 				DE52B8ABF0A9D8D6390D3456 /* WiFiHeatmapViewModelExportTests.swift in Sources */,
 				9677AA628490B48410734FD8 /* WiFiHeatmapViewModelSaveLoadTests.swift in Sources */,
 				75EEA8D02BD5B269F3D92AAE /* WiFiHeatmapViewModelTests.swift in Sources */,
+				AD5DC47129BBC1495FAC3493 /* WiFiSignalCardTests.swift in Sources */,
 				FCE225274D7B93E9D455C134 /* WorldPingServiceErrorSurfacingTests.swift in Sources */,
 				597896FAD4C7E007E5C46CFD /* WorldPingServiceIntegrationTests.swift in Sources */,
 				97027DFC7C759200DAE21CE8 /* WorldPingToolViewModelTests.swift in Sources */,

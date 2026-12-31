@@ -28,8 +28,16 @@ struct WiFiSignalCard: View {
     @State private var isMonitoring = false
     @State private var monitorTask: Task<Void, Never>?
 
-    private let networkService = NetworkInfoService()
+    private let reading: @Sendable () async throws -> ConnectionInfo
+    private let interval: Duration
     private let maxHistoryCount = 60 // ~2 minutes at 2-second intervals
+
+    init(
+        interval: Duration = .seconds(2),
+        reading: @escaping @Sendable () async throws -> ConnectionInfo = { try await NetworkInfoService().getCurrentConnection() }
+    ) {
+        (self.interval, self.reading) = (interval, reading)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -182,7 +190,7 @@ struct WiFiSignalCard: View {
         await refreshSignal()
         isLoading = false
         // Auto-start monitoring so the sparkline begins populating immediately
-        if currentRSSI != nil && !isMonitoring {
+        if currentRSSI != nil && !isMonitoring && !Task.isCancelled {
             startMonitoring()
         }
     }
@@ -200,7 +208,7 @@ struct WiFiSignalCard: View {
         monitorTask = Task {
             while !Task.isCancelled {
                 await refreshSignal()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: interval)
             }
         }
     }
@@ -213,7 +221,7 @@ struct WiFiSignalCard: View {
 
     private func refreshSignal() async {
         do {
-            let info = try await networkService.getCurrentConnection()
+            let info = try await reading()
             guard info.connectionType == .wifi else {
                 // Not WiFi - clear values
                 currentRSSI = nil
