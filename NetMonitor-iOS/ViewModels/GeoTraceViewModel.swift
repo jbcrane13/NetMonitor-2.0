@@ -118,7 +118,7 @@ final class GeoTraceViewModel {
             guard !Task.isCancelled else { return }
             let stream = await tracerouteService.trace(host: trimmedHost, maxHops: 30, timeout: nil)
 
-            for await hop in stream {
+            for await case .hop(let hop) in stream {
                 guard !Task.isCancelled else { break }
                 let geoHop = GeoTraceHop(hop: hop)
                 hops.append(geoHop)

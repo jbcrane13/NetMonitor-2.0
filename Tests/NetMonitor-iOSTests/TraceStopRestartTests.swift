@@ -1,6 +1,7 @@
 import Foundation
 import NetMonitorCore
 import Synchronization
+import SwiftUI
 import Testing
 @testable import NetMonitor_iOS
 
@@ -9,15 +10,15 @@ import Testing
 @MainActor
 final class HeldTracerouteService: TracerouteServiceProtocol {
     private(set) var hosts: [String] = []
-    private(set) var streams: [AsyncStream<TracerouteHop>.Continuation] = []
+    private(set) var streams: [AsyncStream<TraceEvent>.Continuation] = []
     nonisolated let ended = Mutex<Set<Int>>([])
     var holdsFirst = false
     private var gate: CheckedContinuation<Void, Never>?
 
-    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
+    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TraceEvent> {
         let index = hosts.count
         hosts.append(host)
-        let (stream, continuation) = AsyncStream.makeStream(of: TracerouteHop.self)
+        let (stream, continuation) = AsyncStream.makeStream(of: TraceEvent.self)
         continuation.onTermination = { _ in _ = self.ended.withLock { $0.insert(index) } }
         streams.append(continuation)
         if holdsFirst, index == 0 {
@@ -42,6 +43,21 @@ final class HeldTracerouteService: TracerouteServiceProtocol {
         streams.forEach { $0.finish() }
     }
 
+    /// The hosts another server was asked about, and whether each request had been ended when its answer came.
+    private(set) var asked: [String] = []
+    private(set) var wasEnded: [Bool] = []
+    private var answers: [CheckedContinuation<RemoteTrace, Never>] = []
+
+    /// Answers when the test says so, also once it was cancelled: no answer can come later.
+    func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace {
+        asked.append(host)
+        let answer = await withCheckedContinuation { answers.append($0) }
+        wasEnded.append(Task.isCancelled)
+        return answer
+    }
+
+    func answer(_ answer: RemoteTrace) { answers.removeFirst().resume(returning: answer) }
+
     func isOver(_ index: Int) -> Bool {
         ended.withLock { $0.contains(index) }
     }
@@ -53,8 +69,8 @@ private final class NoPlaces: GeoLocationServiceProtocol {
     }
 }
 
-private func hop(_ number: Int) -> TracerouteHop {
-    TracerouteHop(hopNumber: number, ipAddress: nil, isTimeout: true)
+private func hop(_ number: Int) -> TraceEvent {
+    .hop(TracerouteHop(hopNumber: number, hostname: "router.example"))
 }
 
 /// Waits for the service to have been asked for `count` traces, and stops here if it wasn't.
@@ -103,7 +119,7 @@ struct TracerouteStopRestartTests {
         #expect(!vm.isRunning)
         #expect(vm.hops.map(\.hopNumber) == [1])
         #expect(log.entries.map(\.target) == ["second.example", "first.example"])
-        #expect(log.entries.first?.result == "1 hops")
+        #expect(log.entries.first?.result == "1 hop")
     }
 
     @Test func aStopAfterTwoHopsLogsThatTraceOnce() async throws {
@@ -164,6 +180,71 @@ struct TracerouteStopRestartTests {
         await waitUntil { !vm.isRunning }
 
         #expect(log.entries.map(\.target) == ["first.example"])
+    }
+}
+
+/// "Trace from another server", with the page on screen (#811).
+@Suite(.serialized)
+@MainActor
+struct TracerouteAskTests {
+    let service = HeldTracerouteService()
+    let log = ToolActivityLog()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 900))
+    static let route = RemoteTrace.route([TracerouteHop(hopNumber: 1, ipAddress: "203.0.113.9", times: [31])], place: "Vienna, Austria")
+
+    /// A trace as long as the hop limit that found no route, the tap, and then another host typed.
+    private func ask() async throws -> TracerouteToolViewModel {
+        let vm = TracerouteToolViewModel(tracerouteService: service, activityLog: log)
+        window.rootViewController = UIHostingController(rootView: TracerouteToolView(viewModel: vm))
+        window.isHidden = false
+        vm.host = "first.example"
+        vm.startTrace()
+        try await require(1, tracesOn: service)
+        for number in 1 ... vm.maxHops { service.streams[0].yield(hop(number)) }
+        service.streams[0].yield(.routeUnknown(responseTime: 4, canAskRemote: true))
+        service.streams[0].finish()
+        await waitUntil { !vm.isRunning }
+        #expect(vm.report.offer != nil)
+        #expect(vm.insightRequest == nil)
+        #expect(service.asked.isEmpty)
+
+        vm.askRemote()
+        vm.askRemote()
+        await waitUntil { !service.asked.isEmpty }
+        vm.host = "second.example"
+        return vm
+    }
+
+    @Test func theAnswerIsShownAsAnotherServersRoute() async throws {
+        let vm = try await ask()
+        service.answer(Self.route)
+        await waitUntil { !vm.report.isAsking }
+
+        #expect(service.asked == ["first.example"])
+        #expect(vm.report.rows.map(\.ipAddress) == ["203.0.113.9"])
+        #expect(vm.insightRequest?.observations.first == "Traced by check-host.net from Vienna, Austria, not from this device.")
+        #expect(log.entries.map(\.result) == ["1 hop from Vienna, Austria", "Route unknown"])
+    }
+
+    @Test(arguments: ["stop", "new trace", "clear", "leave"])
+    func aRequestTheUserEndedShowsNothing(ending: String) async throws {
+        let vm = try await ask()
+        switch ending {
+        case "stop": vm.stopTrace()
+        case "new trace": vm.startTrace()
+        case "clear": vm.clearResults()
+        default: window.rootViewController = UIViewController()
+        }
+        await waitUntil { !vm.report.isAsking }
+        service.answer(Self.route)
+        await waitUntil { !service.wasEnded.isEmpty }
+
+        #expect(service.wasEnded == [true])
+        #expect(vm.hops.isEmpty)
+        #expect(vm.report.host == ["new trace": "second.example", "clear": ""][ending, default: "first.example"])
+        #expect((vm.report.offer != nil) == ["stop", "leave"].contains(ending))
+        #expect(log.entries.map(\.result) == ["Route unknown"])
+        service.tearDown()
     }
 }
 

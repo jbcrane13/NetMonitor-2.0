@@ -63,16 +63,21 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
 
 // MARK: - Mock Traceroute Service
 
+/// For doubles whose tests never ask another server.
+extension TracerouteServiceProtocol {
+    func traceRemotely(host: String, maxHops: Int?) async -> RemoteTrace { .failed }
+}
+
 final class MockTracerouteService: TracerouteServiceProtocol, @unchecked Sendable {
     var mockHops: [TracerouteHop] = []
     var traceCallCount = 0
     var stopCallCount = 0
 
-    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
+    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TraceEvent> {
         traceCallCount += 1
         let hops = mockHops
         return AsyncStream { continuation in
-            for hop in hops { continuation.yield(hop) }
+            for hop in hops { continuation.yield(.hop(hop)) }
             continuation.finish()
         }
     }

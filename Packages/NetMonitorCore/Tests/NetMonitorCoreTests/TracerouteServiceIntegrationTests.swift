@@ -24,7 +24,7 @@ struct TracerouteServiceIntegrationTests {
     func traceToLoopbackProducesAtLeastOneHop() async {
         let service = TracerouteService()
         var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
             hops.append(hop)
         }
         // Loopback trace should produce at least 1 hop (may be a timeout * for restricted ICMP
@@ -36,7 +36,7 @@ struct TracerouteServiceIntegrationTests {
     func traceToLoopbackHopNumbersAreMonotonicallyIncreasing() async {
         let service = TracerouteService()
         var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 5, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: 5, timeout: 5.0) {
             hops.append(hop)
         }
         guard hops.count >= 2 else { return }
@@ -51,7 +51,7 @@ struct TracerouteServiceIntegrationTests {
         let maxHops = 3
         let service = TracerouteService()
         var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: maxHops, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: maxHops, timeout: 5.0) {
             hops.append(hop)
         }
         #expect(hops.count <= maxHops,
@@ -73,22 +73,19 @@ struct TracerouteServiceIntegrationTests {
 
     // MARK: - Unresolvable host
 
-    @Test("trace to unresolvable host yields at least one timeout hop", .tags(.integration))
-    func traceToUnresolvableHostYieldsTimeoutHop() async {
+    @Test("a host that can't be looked up is an unknown route", .tags(.integration))
+    func traceToUnresolvableHostIsUnknown() async {
         let service = TracerouteService()
-        var hops: [TracerouteHop] = []
-        for await hop in await service.trace(
+        var report = TraceReport(host: "")
+        for await event in await service.trace(
             host: "this.host.does.not.exist.invalid",
             maxHops: 2,
             timeout: 2.0
         ) {
-            hops.append(hop)
+            report.add(event)
         }
-        // Unresolvable host: TracerouteService yields a single timeout hop (isTimeout=true)
-        // when hostname resolution fails, then finishes the stream.
-        #expect(!hops.isEmpty, "Must yield at least one hop even for unresolvable hosts")
-        let hasTimeout = hops.contains { $0.isTimeout }
-        #expect(hasTimeout, "At least one hop must be a timeout for an unresolvable host")
+        #expect(report.texts == ["This device couldn't trace the route."])
+        #expect(report.offer == nil)
     }
 
     // MARK: - Stop during trace
@@ -138,7 +135,7 @@ struct TracerouteServiceIntegrationTests {
     func loopbackHopsHaveValidHopNumbers() async {
         let service = TracerouteService()
         var hops: [TracerouteHop] = []
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
             hops.append(hop)
         }
         for hop in hops {
@@ -152,7 +149,7 @@ struct TracerouteServiceIntegrationTests {
     @Test("non-timeout hops from loopback trace have non-negative RTT values", .tags(.integration))
     func loopbackNonTimeoutHopsHaveNonNegativeRTTs() async {
         let service = TracerouteService()
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
             if !hop.isTimeout {
                 for time in hop.times {
                     #expect(time >= 0.0, "RTT must be non-negative, got \(time) for hop \(hop.hopNumber)")
@@ -164,7 +161,7 @@ struct TracerouteServiceIntegrationTests {
     @Test("non-timeout hops have at least one RTT value", .tags(.integration))
     func nonTimeoutHopsHaveAtLeastOneRTT() async {
         let service = TracerouteService()
-        for await hop in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
+        for await case .hop(let hop) in await service.trace(host: "127.0.0.1", maxHops: 3, timeout: 5.0) {
             if !hop.isTimeout {
                 #expect(!hop.times.isEmpty,
                         "Non-timeout hop \(hop.hopNumber) must have at least one RTT value")

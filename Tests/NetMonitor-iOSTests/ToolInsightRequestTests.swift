@@ -79,7 +79,7 @@ struct ToolInsightRequestTests {
 
     @Test func tracerouteExplainsHopsOnlyOnceTheTraceStops() {
         let vm = TracerouteToolViewModel(tracerouteService: MockTracerouteService())
-        vm.hops = [TracerouteHop(hopNumber: 1, ipAddress: "192.168.1.1", times: [2])]
+        vm.report.add(.hop(TracerouteHop(hopNumber: 1, ipAddress: "192.168.1.1", times: [2])))
         vm.isRunning = true
         #expect(vm.insightRequest == nil)
         vm.isRunning = false

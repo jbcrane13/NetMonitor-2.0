@@ -7,16 +7,16 @@ struct TracerouteToolView: View {
     @State private var maxHops = 30
     @AppStorage("netmonitor.lastUsedTarget") private var lastUsedTarget: String = ""
     @State private var isRunning = false
-    @State private var hops: [TracerouteHop] = []
-    /// The host `hops` were traced to; `host` may have been edited since.
-    @State private var tracedHost = ""
+    /// What the last trace came to, and of which host; `host` may have been edited since.
+    @State private var report = TraceReport(host: "")
     @State private var errorMessage: String?
+    /// The trace, or the request to another server after it.
     @State private var tracerouteTask: Task<Void, Never>?
 
     private let service: any TracerouteServiceProtocol
 
     /// Tests pass their own `service`.
-    init(service: any TracerouteServiceProtocol = TracerouteService()) {
+    init(service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService()) {
         self.service = service
     }
 
@@ -35,10 +35,7 @@ struct TracerouteToolView: View {
                 host = lastUsedTarget
             }
         }
-        .onDisappear {
-            tracerouteTask?.cancel()
-            tracerouteTask = nil
-        }
+        .onDisappear { stopTraceroute() }
     }
 
     private var inputArea: some View {
@@ -58,15 +55,17 @@ struct TracerouteToolView: View {
             .disabled(isRunning)
             .accessibilityIdentifier("traceroute_picker_hops")
 
-            Button(isRunning ? "Stop" : "Trace") {
-                if isRunning {
+            // Stop ends a trace, and a request to another server.
+            let isBusy = isRunning || report.isAsking
+            Button(isBusy ? "Stop" : "Trace") {
+                if isBusy {
                     stopTraceroute()
                 } else {
                     runTraceroute()
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(host.isEmpty && !isRunning)
+            .disabled(host.isEmpty && !isBusy)
             .accessibilityIdentifier("traceroute_button_run")
         }
         .padding()
@@ -76,21 +75,25 @@ struct TracerouteToolView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if hops.isEmpty && errorMessage == nil && !isRunning {
+                    if report.isEmpty && errorMessage == nil && !isRunning {
                         Text("Enter a hostname to trace the network path")
                             .foregroundStyle(MacTheme.Colors.labelTertiary)
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.top, 40)
                     } else {
+                        if let origin = report.origin {
+                            Text(origin).accessibilityIdentifier("traceroute_text_origin")
+                        }
                         // A real container, so the list id doesn't replace each row's id (#640).
                         VStack(alignment: .leading, spacing: 4) {
-                            ForEach(hops) { hop in
+                            ForEach(report.rows) { hop in
                                 hopRow(hop).id(hop.id)
                             }
                         }
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Traceroute Hops")
                         .accessibilityIdentifier("traceroute_section_hops")
+                        note
                         if let error = errorMessage {
                             Text(error)
                                 .font(.system(.body, design: .monospaced))
@@ -102,11 +105,27 @@ struct TracerouteToolView: View {
                 .padding()
             }
             .background(MacTheme.Colors.subtleBackground)
-            .onChange(of: hops.count) { _, _ in
-                if let lastHop = hops.last {
+            .onChange(of: report.rows.count) { _, _ in
+                if let lastHop = report.rows.last {
                     proxy.scrollTo(lastHop.id, anchor: .bottom)
                 }
             }
+        }
+    }
+
+    /// What there is to say apart from the rows, and the offer to ask another server.
+    @ViewBuilder
+    private var note: some View {
+        if !report.texts.isEmpty {
+            Text(report.texts.joined(separator: "\n")).accessibilityIdentifier("traceroute_text_unknown")
+        }
+        if let offer = report.offer {
+            Button("Trace from another server") { askRemote() }
+                .padding(.top, 8)
+                .accessibilityIdentifier("traceroute_button_askRemote")
+            Text(offer)
+                .foregroundStyle(MacTheme.Colors.labelSecondary)
+                .accessibilityIdentifier("traceroute_text_offer")
         }
     }
 
@@ -148,8 +167,7 @@ struct TracerouteToolView: View {
 
     /// What the "Explain" strip explains: the finished result on screen (#448).
     private var insightRequest: InsightRequest? {
-        guard !isRunning, !hops.isEmpty else { return nil }
-        return ToolInsightBuilder.traceroute(host: tracedHost, hops: hops)
+        isRunning ? nil : report.insight
     }
 
     private var footer: some View {
@@ -157,10 +175,12 @@ struct TracerouteToolView: View {
             if isRunning {
                 ProgressView().scaleEffect(0.7)
                 Text("Tracing route to \(host)...").foregroundStyle(MacTheme.Colors.labelSecondary)
-            } else if !hops.isEmpty {
-                let successfulHops = hops.filter { !$0.isTimeout }.count
+            } else if !report.isEmpty, report.hops.isEmpty || report.origin != nil {
+                Text(report.summary).foregroundStyle(MacTheme.Colors.labelSecondary)
+            } else if !report.isEmpty {
+                let successfulHops = report.rows.filter { !$0.isTimeout }.count
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("\(successfulHops)/\(hops.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)
+                Text("\(successfulHops)/\(report.rows.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)
             } else if errorMessage != nil {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text("Trace failed").foregroundStyle(MacTheme.Colors.labelSecondary)
@@ -170,9 +190,10 @@ struct TracerouteToolView: View {
 
             Spacer()
 
-            if !hops.isEmpty && !isRunning {
+            if !report.isEmpty && !isRunning {
                 Button("Clear") {
-                    hops.removeAll()
+                    stopTraceroute()
+                    report = TraceReport(host: "")
                     errorMessage = nil
                 }
                 .accessibilityIdentifier("traceroute_button_clear")
@@ -183,26 +204,38 @@ struct TracerouteToolView: View {
 
     private func runTraceroute() {
         guard !host.isEmpty else { return }
+        stopTraceroute()
         lastUsedTarget = host
-        tracedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        report = TraceReport(host: host.trimmingCharacters(in: .whitespacesAndNewlines))
         isRunning = true
-        hops.removeAll()
         errorMessage = nil
 
         tracerouteTask = Task {
             // Stopped before it started: nothing is sent (#751).
             guard !Task.isCancelled else { return }
             let stream = await service.trace(
-                host: tracedHost,
+                host: report.host,
                 maxHops: maxHops,
                 timeout: nil
             )
-            for await hop in stream {
+            for await event in stream {
                 guard !Task.isCancelled else { break }
-                hops.append(hop)
+                report.add(event)
             }
             guard !Task.isCancelled else { return }
+            report.end()
             isRunning = false
+        }
+    }
+
+    /// The user's click on "Trace from another server": the only thing that sends the host to one (#811).
+    private func askRemote() {
+        guard !isRunning, report.startAsking() else { return }
+        tracerouteTask = Task {
+            let answer = await service.traceRemotely(host: report.host, maxHops: maxHops)
+            // Stopped: what is on screen now may be another trace.
+            guard !Task.isCancelled else { return }
+            report.take(answer)
         }
     }
 
@@ -211,6 +244,7 @@ struct TracerouteToolView: View {
         tracerouteTask = nil
         // Cancelling the task ends this trace only; `stop()` could end the next one (#751).
         isRunning = false
+        if report.isAsking { report.take(nil) }
     }
 }
 

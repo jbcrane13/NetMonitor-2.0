@@ -51,23 +51,9 @@ struct TracerouteToolViewModelTests {
         #expect(vm.canStartTrace == false)
     }
 
-    @Test func completedHopsMatchesHopsCount() {
-        let vm = TracerouteToolViewModel(tracerouteService: MockTracerouteService())
-        vm.hops = [
-            TracerouteHop(hopNumber: 1, ipAddress: "192.168.1.1"),
-            TracerouteHop(hopNumber: 2, ipAddress: "10.0.0.1")
-        ]
-        #expect(vm.completedHops == 2)
-    }
-
-    @Test func completedHopsZeroInitially() {
-        let vm = TracerouteToolViewModel(tracerouteService: MockTracerouteService())
-        #expect(vm.completedHops == 0)
-    }
-
     @Test func clearResultsResetsState() {
         let vm = TracerouteToolViewModel(tracerouteService: MockTracerouteService())
-        vm.hops = [TracerouteHop(hopNumber: 1, ipAddress: "192.168.1.1")]
+        vm.report.add(.hop(TracerouteHop(hopNumber: 1, ipAddress: "192.168.1.1")))
         vm.errorMessage = "timeout"
         vm.clearResults()
         #expect(vm.hops.isEmpty)
@@ -114,7 +100,7 @@ struct TracerouteToolViewModelErrorTests {
         vm.host = "google.com"
         vm.startTrace()
         await waitUntil { vm.isRunning == false }
-        #expect(vm.completedHops == 3)
+        #expect(vm.hops.count == 3)
         #expect(vm.hops[0].isTimeout == true)
         #expect(vm.hops[1].isTimeout == true)
         #expect(vm.hops[2].isTimeout == false)
@@ -129,7 +115,7 @@ struct TracerouteToolViewModelErrorTests {
         vm.startTrace()
         await waitUntil { vm.isRunning == false }
         // Service returned 15 hops matching the maxHops setting
-        #expect(vm.completedHops == 15)
+        #expect(vm.hops.count == 15)
         #expect(vm.isRunning == false)
     }
 
@@ -149,10 +135,7 @@ struct TracerouteToolViewModelErrorTests {
 
     @Test func clearResultsAlsoRemovesTimeoutHops() {
         let vm = TracerouteToolViewModel(tracerouteService: MockTracerouteService())
-        vm.hops = [
-            TracerouteHop(hopNumber: 1, ipAddress: nil),
-            TracerouteHop(hopNumber: 2, ipAddress: "1.2.3.4")
-        ]
+        vm.report.add(.hop(TracerouteHop(hopNumber: 1, isTimeout: true)))
         vm.errorMessage = "timeout"
         vm.clearResults()
         #expect(vm.hops.isEmpty)

@@ -12,7 +12,7 @@ private final class MockTracerouteServiceExtended: TracerouteServiceProtocol, @u
     var stopCallCount = 0
     var shouldDelayHops = false
 
-    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TracerouteHop> {
+    func trace(host: String, maxHops: Int?, timeout: TimeInterval?) async -> AsyncStream<TraceEvent> {
         traceCallCount += 1
         let hops = mockHops
         return AsyncStream { continuation in
@@ -24,7 +24,7 @@ private final class MockTracerouteServiceExtended: TracerouteServiceProtocol, @u
                     if Task.isCancelled {
                         break
                     }
-                    continuation.yield(hop)
+                    continuation.yield(.hop(hop))
                 }
                 continuation.finish()
             }
