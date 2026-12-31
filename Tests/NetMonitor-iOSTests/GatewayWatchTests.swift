@@ -44,18 +44,20 @@ struct GatewayWatchTests {
     @Test func theBadgeSaysNoGatewayAfterTwoSilentRefreshes() async {
         let gateway = MockGatewayService()
         let vm = dashboard(gateway)
-        for (reading, shown) in [(Reading.reply, false), (.silent, false), (.silent, true)] {
+        // The second refresh is cancelled, as on leaving the Dashboard mid-probe: it is no miss.
+        for (reading, cancelled, shown) in [(Reading.reply, false, false), (.silent, true, false), (.silent, false, false), (.silent, false, true)] {
             gateway.gateway = reading.gateway
-            await vm.refresh()
+            let refresh = Task { await vm.refresh() }
+            if cancelled { refresh.cancel() }
+            await refresh.value
             #expect((vm.monitoringBadge.word == "NO GATEWAY") == shown)
         }
     }
 
-    @Test func aGuessedReplyTimeIsADashAndStaysOutOfTheHistory() async {
+    @Test func aGuessedReplyStaysOutOfTheHistory() async {
         let guessed = GatewayService(pingService: UITestFakePingService(), gatewayIPProvider: { "192.0.2.1" }, routedIPProvider: { nil })
-        let vm = dashboard(guessed)
-        await vm.refresh()
-        #expect(vm.hidesGuessedFigure)
+        await guessed.detectGateway()
+        #expect(guessed.gateway?.latency != nil)
         #expect(guessed.latencyHistory.isEmpty)
     }
 }

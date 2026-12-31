@@ -233,7 +233,8 @@ final class DashboardViewModel {
 
         let changes = networkChanges.value
         await gatewayService.detectGateway()
-        gatewayWatch.note(gatewayService.gateway, changes: changes)
+        // A cancelled probe hears nothing, which says nothing about the router.
+        if !Task.isCancelled { gatewayWatch.note(gatewayService.gateway, changes: changes) }
 
         // Log gateway check — only on significant change
         if let gw = gatewayService.gateway {
@@ -450,11 +451,6 @@ extension DashboardViewModel {
     var healthGatewayText: String? {
         guard let gateway, let latency = gateway.latency else { return nil }
         return gateway.isAssumed ? "Gateway —" : "Gateway \(Int(latency))ms"
-    }
-
-    /// A guessed gateway answered: its reply time is shown as "—" (#782).
-    var hidesGuessedFigure: Bool {
-        gateway?.isAssumed == true && gateway?.latency != nil
     }
 
     // MARK: - Home badge (#722)
