@@ -88,7 +88,8 @@ struct ReviewPromptHookTests {
         func advance(minutes: Double) { date.addTimeInterval(minutes * 60) }
     }
 
-    private func makeDashboard(_ harness: Harness, clock: TestClock, gateway: MockGatewayService = MockGatewayService()) -> DashboardViewModel {
+    private func makeDashboard(_ harness: Harness, clock: TestClock, gateway: MockGatewayService = MockGatewayService(),
+                               ping: any PingServiceProtocol = MockPingService()) -> DashboardViewModel {
         DashboardViewModel(
             networkMonitor: MockNetworkMonitorService(),
             wifiService: MockWiFiInfoService(),
@@ -97,7 +98,7 @@ struct ReviewPromptHookTests {
             deviceDiscoveryService: MockDeviceDiscoveryService(),
             macConnectionService: MockMacConnectionService(),
             networkProfileManager: profileManager(harness),
-            pingService: MockPingService(),
+            pingService: ping,
             userDefaults: harness.defaults,
             reviewPrompt: harness.policy,
             now: { clock.date }
@@ -178,18 +179,24 @@ struct ReviewPromptHookTests {
         #expect(monitoringSeconds(harness) == (aNewerVisitIsOn ? 11 * 60 : 0))
     }
 
-    @Test func aVisitedDashboardRefreshesAtTheInterval() async {
+    @Test func aVisitedDashboardRefreshesAtTheInterval() async throws {
         let harness = Harness()
         harness.defaults.set(5, forKey: AppSettings.Keys.autoRefreshInterval)
         let gateway = MockGatewayService()
-        let vm = makeDashboard(harness, clock: TestClock(), gateway: gateway)
+        // The anchors are pinged concurrently, so the stub has to be thread-safe.
+        let vm = makeDashboard(harness, clock: TestClock(), gateway: gateway, ping: ScriptedPingService())
         defer { vm.stopAutoRefresh() }
 
         vm.startAutoRefresh()
-        await startFromALeftScreen(vm) // The newer visit's loop has to survive this.
-        await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(20))
+        try await Task.sleep(for: .seconds(3)) // Part way into the loop's first 5 s.
+        #expect(gateway.detectCallCount == 0)
+        let left = ContinuousClock.now
+        await startFromALeftScreen(vm)
+        await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(10))
 
         #expect(gateway.detectCallCount == 1)
+        // The first loop is 2 s from its refresh; one restarted by that call would need 5 s.
+        #expect(left.duration(to: .now) < .seconds(5))
     }
 
     @Test func networkMapForcedScansPromptOnTheThirdScan() async {
