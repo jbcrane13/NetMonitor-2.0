@@ -81,17 +81,36 @@ struct ClearAllDataTests {
         }
     }
 
-    @Test func clearStopsMonitoringAndForgetsItsResults() async throws {
+    /// The user clears in the Settings window while a network's page is open and monitoring: the starting targets are
+    /// checked without another action (#1180). A check under way at the Clear and answered later counts nowhere.
+    @Test func monitoringGoesOnAfterAClearInSettings() async throws {
         try await withPage { page in
             let session = page.session
-            try await page.startMonitoring()
+            let old = try #require(page.container.mainContext.fetch(FetchDescriptor<NetworkTarget>()).first)
+            let (oldID, oldHost) = (old.id, old.host)
+            old.checkInterval = 0.05
+            try page.container.mainContext.save()
+            HostedPageStores.keep(page.container) // As in `monitoringWorksAgainAfterClear`.
+            let network = HostedWindow()
+            defer {
+                page.stub.release()
+                network.close()
+            }
+            _ = try page.showAnotherNetwork(in: network)
+            try await HostedWindow.waitUntil("the open page is monitoring") { session.latestResults[oldID] != nil }
+            page.stub.hold(oldHost)
+            try await HostedWindow.waitUntil("a check is under way") { page.stub.isHolding }
 
             try await page.clear()
+            try await HostedWindow.waitUntil("Clear has forgotten the old results") { session.latestResults[oldID] == nil }
+            page.stub.release()
+            try await HostedWindow.waitUntil("the old check is answered") { page.stub.hasAnsweredLate }
 
-            try await page.expectLeft(.cleared)
-            #expect(!session.isMonitoring)
-            #expect(session.latestResults.isEmpty)
-            #expect(session.recentLatencies.isEmpty)
+            try await HostedWindow.waitUntil("all six starting targets are checked") { session.latestResults.count == 6 }
+            #expect(session.latestResults[oldID] == nil)
+            #expect(network.text("networkDetail_button_monitoringToggle") == "Stop Monitoring")
+            try await page.expectLeft(Left(targets: 6, measurements: 6, sessions: 1, connectivity: 1))
+            page.picture("1180-network-page", of: network)
         }
     }
 
@@ -165,15 +184,14 @@ struct ClearAllDataTests {
             }
 
             try page.confirmClear()
-            try await HostedWindow.waitUntil("Clear has stopped monitoring and forgotten its results") {
-                !page.session.isMonitoring && page.session.latestResults.isEmpty
+            // Clear removes what is kept outside the store only once its last save has worked, so it finished without an alert.
+            try await HostedWindow.waitUntil("Clear has finished and forgotten the results") {
+                page.keptOutsideTheStore.isEmpty && page.session.latestResults.isEmpty
             }
             if holdFaultThroughStop {
                 let pending = try #require(pendingOnStop)
                 #expect(try pending.get() == 1, "The failed check is still pending when Clear begins deleting")
             }
-            // Clear removes these only once its last save has worked, so it finished without an alert.
-            #expect(page.keptOutsideTheStore.isEmpty)
         }
     }
 
@@ -330,9 +348,29 @@ private final class Heartbeat {
 
 /// Answers every check until it is silenced; from then on no check ever returns.
 actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
+    private struct Hold { var host: String?, check: CheckedContinuation<Void, Never>?, isAnswered = false }
+
     nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
+    nonisolated private let held = OSAllocatedUnfairLock(initialState: Hold())
+
+    nonisolated var isHolding: Bool { held.withLock { $0.check != nil } }
+    nonisolated var hasAnsweredLate: Bool { held.withLock { $0.isAnswered } }
+
+    /// The next check of `host` is answered only after `release()`, even if it is cancelled meanwhile.
+    nonisolated func hold(_ host: String) { held.withLock { $0.host = host } }
+
+    nonisolated func release() {
+        held.withLock {
+            $0.check?.resume()
+            ($0.host, $0.check) = (nil, nil)
+        }
+    }
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
+        if held.withLock({ $0.host == request.host }) {
+            await withCheckedContinuation { check in held.withLock { $0.check = check } }
+            held.withLock { $0.isAnswered = true }
+        }
         if silenced.withLock({ $0 }) {
             try await Task.sleep(for: .seconds(86_400))
         }
@@ -350,7 +388,7 @@ private final class Page {
     let ruleStore: AlertRuleStore
     let defaults: UserDefaults
     private let folder: URL
-    private let stub = AnsweringService()
+    let stub = AnsweringService()
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
 
     init(in folder: URL, measurements: Int, unattached: Int) throws {
@@ -393,19 +431,19 @@ private final class Page {
         show(DataSettingsView(defaults: defaults, findRouter: { "192.0.2.1" }))
     }
 
-    func show(_ view: some View) {
-        hosted.show(view.environment(session).environment(ruleStore).modelContainer(container).defaultAppStorage(defaults))
+    func show(_ view: some View, in window: HostedWindow? = nil) {
+        (window ?? hosted).show(view.environment(session).environment(ruleStore).modelContainer(container).defaultAppStorage(defaults))
     }
 
     /// The page of a saved network the Mac isn't on, and the scanner it reads; nothing scans.
-    func showAnotherNetwork() throws -> DeviceDiscoveryCoordinator {
+    func showAnotherNetwork(in window: HostedWindow? = nil) throws -> DeviceDiscoveryCoordinator {
         let profiles = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [madeUpNetwork(on: "en0")] })
         let discovery = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: profiles,
             scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), gatewayIP: { nil }
         )
         let office = try #require(profiles.addProfile(gateway: "198.51.100.1", subnet: "198.51.100.0/24", name: "Office"))
-        show(NetworkDetailView(profile: .constant(office)).environment(profiles).environment(discovery))
+        show(NetworkDetailView(profile: .constant(office)).environment(profiles).environment(discovery), in: window)
         return discovery
     }
 
@@ -488,8 +526,8 @@ private final class Page {
     }
 
     /// This window, or the dialog over it, as a PNG in the test's temporary directory.
-    func picture(_ name: String) {
-        guard let frame = (hosted.window.attachedSheet ?? hosted.window).contentView?.superview,
+    func picture(_ name: String, of page: HostedWindow? = nil) {
+        guard let frame = (page?.window ?? hosted.window.attachedSheet ?? hosted.window).contentView?.superview,
               let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
         else { return }
         frame.cacheDisplay(in: frame.bounds, to: bitmap)
