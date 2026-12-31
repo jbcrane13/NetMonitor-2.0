@@ -80,6 +80,25 @@ enum DefaultTargetsProvider {
         UserDefaults.standard.set(true, forKey: userDefaultsKey)
     }
 
+    /// Whether `target` is the "Gateway" added at first launch. Nothing marks it, so by all the app gave it, and by the
+    /// other targets added in the same moment: the user adds a device named "Gateway" by itself.
+    static func isStartingGateway(_ target: NetworkTarget) -> Bool {
+        guard target.name == "Gateway", target.targetProtocol == .icmp, target.port == nil,
+              target.checkInterval == 30, target.timeout == 3 else { return false }
+        let (from, to) = (target.createdAt - 1, target.createdAt + 1)
+        let together = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.createdAt > from && $0.createdAt < to })
+        return ((try? target.modelContext?.fetchCount(together)) ?? 0) > 1
+    }
+
+    /// The routers of the wired (VLAN and bond too), Wi-Fi and hotspot networks the Mac is on. A VPN's doesn't count.
+    static func currentRouters(
+        routerOf: (String) -> String? = NetworkUtilities.detectRouter(ofInterface:),
+        networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
+    ) -> Set<String> {
+        let own = networks.map(\.interfaceName).filter { ["en", "bridge", "vlan", "bond"].contains(where: $0.hasPrefix) }
+        return Set(own.compactMap(routerOf))
+    }
+
     /// Detect the default gateway IP address using netstat
     /// - Returns: Gateway IP address or nil if detection fails
     static func detectGatewayIP(runner: any CommandRunning = ShellCommandRunner()) async -> String? {

@@ -11,6 +11,8 @@ final class MacAlertDispatcher {
     private let defaults: UserDefaults
     private let notifier: MacAlertNotifier
     private var rules: MacRuleAlerts?
+    private let store: AlertRuleStore
+    private let currentRouters: @MainActor () -> Set<String>
     /// The coordinator whose devices and network ID each alert carries.
     private weak var discovery: DeviceDiscoveryCoordinator?
     /// Targets whose last check failed, with where the Mac was when it started. A target that follows its device to
@@ -25,9 +27,12 @@ final class MacAlertDispatcher {
         store: AlertRuleStore,
         defaults: UserDefaults = .standard,
         insightService: (any InsightServiceProtocol)? = nil,
-        currentDevices: (@MainActor () -> (devices: [LocalDevice], networkID: UUID?))? = nil
+        currentDevices: (@MainActor () -> (devices: [LocalDevice], networkID: UUID?))? = nil,
+        currentRouters: @escaping @MainActor () -> Set<String> = { DefaultTargetsProvider.currentRouters() }
     ) {
         self.defaults = defaults
+        self.store = store
+        self.currentRouters = currentRouters
         notifier = MacAlertNotifier(service: service, defaults: defaults)
         rules = MacRuleAlerts(
             store: store, service: service, defaults: defaults,
@@ -52,6 +57,7 @@ final class MacAlertDispatcher {
         session?.onTargetResult = { [weak self] result in self?.targetChecked(result) }
         session?.onMonitoringStopped = { [weak self] in self?.monitoringStopped() }
         session?.movedHost = { [weak self] targetID, host in self?.rules?.movedHost(forTarget: targetID, checkedAt: host) }
+        session?.routers = { [weak self] in self?.routers(for: $0) ?? [] }
         session?.joinToken = { [weak discovery] in
             discovery.map { $0.joinClock.token(for: $0.networkProfileManager.localProfile?.id) }
         }
@@ -59,6 +65,11 @@ final class MacAlertDispatcher {
         discovery?.addDeviceChangeHandler { [weak self, weak discovery] events, profileID in
             self?.devicesChanged(events, devices: discovery?.discoveredDevices ?? [], networkID: profileID)
         }
+    }
+
+    /// The Mac's routers now, for the starting "Gateway" only (#1141). One that a rule linked follows its device.
+    private func routers(for target: NetworkTarget) -> Set<String> {
+        DefaultTargetsProvider.isStartingGateway(target) && store.device(forTarget: target.id) == nil ? currentRouters() : []
     }
 
     func targetWentDown(name: String, host: String, targetID: UUID? = nil) {

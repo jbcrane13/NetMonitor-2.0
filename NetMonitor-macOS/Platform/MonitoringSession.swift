@@ -30,6 +30,8 @@ struct TargetCheckOutcome: Equatable {
     var cameUp: Bool
     /// Where the Mac was when the check started (#628).
     var token: JoinToken?
+    /// The first answer after failures that didn't count, away from the target's network (#1141).
+    var isBack = false
 }
 
 // MARK: - MonitoringSession
@@ -52,6 +54,11 @@ final class MonitoringSession {
     /// Asked before a check is recorded: the address the target's device has moved to, when the
     /// checked one is no longer its. That check is dropped and the target moved there (#450).
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
+    /// The routers of the networks the Mac is on, for a target that is one network's router; none for any other (#1141).
+    var routers: (@MainActor (NetworkTarget) -> Set<String>)?
+    /// Those routers when such a target last answered, and its last result while its failures don't count.
+    private var answeredWith: [UUID: Set<String>] = [:]
+    private var setAside: [UUID: TargetMeasurement] = [:]
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
@@ -284,12 +291,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
-            let token = joinToken?()
+            let token = joinToken?(), routers = routers?(target) ?? []
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target, token: token)
+            updateMeasurement(measurement, for: target, token: token, routers: routers)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -331,14 +338,23 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?) {
+    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?, routers: Set<String>) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
             moveTarget(target.id, to: host)
             return
         }
-        let previous = latestResults[target.id]
+        // At another network the home router doesn't answer because the Mac is away: no outage, unless it has answered there.
+        if measurement.isReachable {
+            answeredWith[target.id] = routers
+        } else if let away = [self.routers?(target) ?? [], routers].first(where: { !$0.isEmpty && !$0.contains(target.host) }),
+                  away.isDisjoint(with: answeredWith[target.id] ?? []) {
+            if let last = latestResults.removeValue(forKey: target.id) { setAside[target.id] = last }
+            return
+        }
+        let isBack = measurement.isReachable && setAside[target.id] != nil
+        let previous = latestResults[target.id] ?? setAside.removeValue(forKey: target.id)
         let wasDown = previous.map { !$0.isReachable } ?? false
         latestResults[target.id] = measurement
         if !measurement.isReachable, !wasDown {
@@ -352,7 +368,8 @@ final class MonitoringSession {
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
-            token: token
+            token: token,
+            isBack: isBack
         ))
 
         // Maintain rolling latency history for live sparklines

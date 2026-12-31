@@ -366,6 +366,11 @@ public struct AlertRuleEvaluator: Sendable {
         releaseHeldRecoveries()
     }
 
+    /// Whether an offline rule alerted for the subject's device and hasn't seen it come back.
+    public func holdsOutage(of subject: AlertRuleSubject) -> Bool {
+        alertedOutages.values.contains { !$0.isDisjoint(with: subject.identities) }
+    }
+
     /// Monitoring stopped: forgets the monitoring targets' duration timers, since time when
     /// nothing was checked doesn't count toward a duration, and lets scans time outages again.
     public mutating func endMonitoredTargetEpisodes() {

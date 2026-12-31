@@ -292,7 +292,8 @@ final class MacRuleAlerts {
             // Times rules that wait for an outage to last (#450).
             events.append(AlertRuleEvent(kind: .stillOffline, subject: subject))
         }
-        if result.cameUp {
+        // Away, a recovery can have come without the device: its rules would stay silent at the next outage (#1141).
+        if result.cameUp || (result.isBack && evaluator.holdsOutage(of: subject)) {
             events.append(AlertRuleEvent(kind: .cameOnline, subject: subject))
         }
         if let latency = result.latency {
