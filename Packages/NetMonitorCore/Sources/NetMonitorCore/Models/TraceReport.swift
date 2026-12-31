@@ -1,0 +1,103 @@
+import Foundation
+
+/// What a trace tells its reader: each hop as it is found and, last, that this device couldn't trace the route.
+public enum TraceEvent: Sendable {
+    case hop(TracerouteHop)
+    /// `responseTime` is in milliseconds, when the target answered at all. `canAskRemote`: another server may be told of it.
+    case routeUnknown(responseTime: Double?, canAskRemote: Bool)
+}
+
+/// What came of asking another server for a route.
+public enum RemoteTrace: Sendable {
+    case route([TracerouteHop], place: String?)
+    /// The request never went out: the target may be on one of this device's own networks.
+    case notSent
+    case failed
+}
+
+/// What a Traceroute page shows of one trace. Both apps draw it, so the rules and the words exist once (#811, #750, #752).
+public struct TraceReport: Sendable {
+    /// The name or address that was traced, and the one another server would be told.
+    public let host: String
+    /// Every row found, for "Explain"; ``rows`` are the ones to list.
+    public private(set) var hops: [TracerouteHop] = []
+    /// Another server is being asked.
+    public private(set) var isAsking = false
+    private var unknown: (responseTime: Double?, canAskRemote: Bool)?
+    private var note: String?
+    /// The server's place, once the rows are its own.
+    private var remote: (Bool, place: String?) = (false, nil)
+    private var hasEnded = false
+
+    public init(host: String) {
+        self.host = host
+    }
+
+    public mutating func add(_ event: TraceEvent) {
+        switch event {
+        case .hop(let hop): hops.append(hop)
+        case .routeUnknown(let responseTime, let canAskRemote):
+            hops = []
+            unknown = (responseTime, canAskRemote)
+        }
+    }
+
+    /// The trace ended by itself. One that was stopped keeps its rows as they are.
+    public mutating func end() {
+        hasEnded = true
+    }
+
+    /// - Returns: whether to ask: not twice, and only when it was offered.
+    public mutating func startAsking() -> Bool {
+        guard offer != nil else { return false }
+        (isAsking, note) = (true, nil)
+        return true
+    }
+
+    /// `nil` when the request was stopped: the offer comes back.
+    public mutating func take(_ answer: RemoteTrace?) {
+        isAsking = false
+        switch answer {
+        case .route(let route, let place): (hops, unknown, remote) = (route, nil, (true, place))
+        case .notSent: (unknown, note) = ((unknown?.responseTime, false), "Nothing was sent. This address may be on your own network.")
+        case .failed: note = "check-host.net didn't return a route."
+        case nil: break
+        }
+    }
+
+    /// The rows to list. Silent ones at the end of a finished trace are one line in ``texts``.
+    public var rows: [TracerouteHop] {
+        hasEnded ? hops.dropLast(silentAtEnd) : hops
+    }
+
+    private var silentAtEnd: Int {
+        hops.reversed().prefix(while: \.isTimeout).count
+    }
+
+    /// Above the rows, when they are another server's.
+    public var origin: String? {
+        remote.0 ? "Traced by check-host.net from \(remote.place ?? "one of its servers"), not from this device." : nil
+    }
+
+    /// What there is to say apart from the rows, in order.
+    public var texts: [String] {
+        if isAsking { return ["Asking check-host.net. This can take up to a minute."] }
+        guard let unknown else {
+            return hasEnded && silentAtEnd > 0 ? ["No reply after hop \(rows.last?.hopNumber ?? 0)"] : []
+        }
+        let reachable = unknown.responseTime.map { "\(host) is reachable. It answered in \(String(format: "%.0f", $0)) ms." }
+        return ["This device couldn't trace the route.", reachable, note].compactMap { $0 }
+    }
+
+    /// Beside the button "Trace from another server"; nil when there is no button.
+    public var offer: String? {
+        unknown?.canAskRemote == true && !isAsking ? "check-host.net will receive the name or address you typed: \(host)" : nil
+    }
+
+    /// For the footer and the activity log.
+    public var summary: String {
+        guard unknown == nil else { return "Route unknown" }
+        let count = "\(rows.count) \(rows.count == 1 ? "hop" : "hops")"
+        return remote.0 ? "\(count) from \(remote.place ?? "check-host.net")" : count
+    }
+}
