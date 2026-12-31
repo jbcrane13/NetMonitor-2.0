@@ -16,11 +16,13 @@ final class PublicIPService: PublicIPServiceProtocol {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
+        // A stored answer may be another network's address.
+        config.urlCache = nil
         self.session = URLSession(configuration: config)
     }
 
     /// Initialiser for testing — injects a custom URLSession (e.g. one configured with
-    /// MockURLProtocol) so the two-step ipify + ipapi.co fetch can be intercepted in tests.
+    /// MockURLProtocol) so the request can be intercepted in tests.
     init(session: URLSession) {
         self.session = session
     }
@@ -39,50 +41,31 @@ final class PublicIPService: PublicIPServiceProtocol {
         defer { isLoading = false }
 
         do {
-            ispInfo = try await fetchFromIPAPI()
+            ispInfo = try await ISPInfo(publicIP: fetchAddress())
             lastFetch = Date()
         } catch {
+            // Leaving the screen ends the lookup; that says nothing about the address.
+            guard !Task.isCancelled else { return }
+            ispInfo = nil
             lastError = error.localizedDescription
         }
     }
 
-    private func fetchFromIPAPI() async throws -> ISPInfo {
-        // Step 1: Get guaranteed IPv4 address from ipify (IPv4-only service)
-        guard let ipv4URL = URL(string: "https://api.ipify.org") else {
+    /// Asks api.ipify.org, which has only an IPv4 address, and no other service: the provider's
+    /// name and the location aren't known (#1086).
+    private func fetchAddress() async throws -> String {
+        guard let url = URL(string: "https://api.ipify.org") else {
             throw PublicIPError.invalidResponse
         }
-        let (ipData, ipResponse) = try await session.data(from: ipv4URL)
-        guard let ipHTTP = ipResponse as? HTTPURLResponse, ipHTTP.statusCode == 200,
-              let ipv4 = String(data: ipData, encoding: .utf8)?
-                  .trimmingCharacters(in: .whitespacesAndNewlines),
-              !ipv4.isEmpty else {
+        let (data, response) = try await session.data(from: url, delegate: NoRedirects())
+        // A network's sign-in page can answer too, so only an IPv4 address counts.
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let address = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              ServiceUtilities.isIPv4Address(address)
+        else {
             throw PublicIPError.invalidResponse
         }
-
-        // Step 2: Look up ISP details for that IPv4 address
-        guard let url = URL(string: "https://ipapi.co/\(ipv4)/json/") else {
-            throw PublicIPError.invalidResponse
-        }
-        let (data, response) = try await session.data(from: url)
-
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
-            throw PublicIPError.invalidResponse
-        }
-
-        let result = try JSONDecoder().decode(IPAPIResponse.self, from: data)
-
-        return ISPInfo(
-            publicIP: ipv4,
-            ispName: result.org,
-            asn: result.asn,
-            organization: result.org,
-            city: result.city,
-            region: result.region,
-            country: result.country_name,
-            countryCode: result.country_code,
-            timezone: result.timezone
-        )
+        return address
     }
 }
 
@@ -105,15 +88,4 @@ enum PublicIPError: LocalizedError {
         case .decodingError: .invalidResponse
         }
     }
-}
-
-private struct IPAPIResponse: Decodable {
-    let ip: String
-    let city: String?
-    let region: String?
-    let country_name: String?
-    let country_code: String?
-    let org: String?
-    let asn: String?
-    let timezone: String?
 }

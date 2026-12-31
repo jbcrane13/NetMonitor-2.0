@@ -1,107 +1,37 @@
 import XCTest
 
+/// Geo Trace isn't offered while it has no location provider (#1083), and Traceroute still lists the
+/// route with its times. `UITEST_GEOTRACE=1` gives a three-hop trace, so no trace is sent.
 @MainActor
 final class GeoTraceUITests: IOSUITestCase {
+    /// Without these the dashboard would scan this network and look up its public address.
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_GEOTRACE": "1", "UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_ISP": "1"] }
 
-    func testGeoTraceScreenOpensFromToolsGrid() {
-        openGeoTrace()
-        requireExists(
-            app.byID("screen_geoTrace"),
-            timeout: 8,
-            message: "Geo Trace screen should open from tools grid"
-        )
-    }
-
-    func testGeoTraceHasInputAndTraceButton() {
-        openGeoTrace()
-
-        requireExists(
-            app.textFields["geoTrace_input_host"],
-            message: "Host input field should be visible"
-        )
-
-        requireExists(
-            app.buttons["geoTrace_button_trace"],
-            message: "Trace button should be visible"
-        )
-    }
-
-    func testGeoTraceMapIsVisible() {
-        openGeoTrace()
-
-        requireExists(
-            app.descendants(matching: .any)["geoTrace_label_map"],
-            timeout: 8,
-            message: "Map view should be visible"
-        )
-    }
-
-    func testGeoTraceButtonDisabledWithEmptyHost() {
-        openGeoTrace()
-
-        // Trace button should be disabled when host is empty
-        let traceButton = app.buttons["geoTrace_button_trace"]
-        requireExists(traceButton, message: "Trace button should exist")
-        XCTAssertFalse(traceButton.isEnabled, "Trace button should be disabled with empty host")
-    }
-
-    func testGeoTraceButtonEnabledAfterHostEntry() {
-        openGeoTrace()
-
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
-
-        let traceButton = app.buttons["geoTrace_button_trace"]
-        XCTAssertTrue(traceButton.isEnabled, "Trace button should be enabled with a host")
-    }
-
-    func testGeoTraceTriggersTraceAndShowsOutcome() {
-        openGeoTrace()
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
-        app.buttons["geoTrace_button_trace"].tap()
-
-        // The trace button turns into Stop while the trace runs, and located hops appear on the map.
-        let stopButton = app.buttons.matching(
-            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
-        ).firstMatch
-        let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
-        ).firstMatch
-        XCTAssertTrue(
-            waitForEither([stopButton, hopAnnotation], timeout: 15),
-            "Tapping Trace should start the trace (Stop) or put a located hop on the map"
-        )
-    }
-
-    func testGeoTraceClearRemovesResults() {
-        openGeoTrace()
-        clearAndTypeText("1.1.1.1", into: app.textFields["geoTrace_input_host"])
-        app.buttons["geoTrace_button_trace"].tap()
-
-        // A full trace can take minutes (30 hops, 3 probes each), and Clear shows only once it has
-        // stopped with hops, so wait for a located hop and then stop the trace.
-        let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
-        ).firstMatch
-        requireExists(hopAnnotation, timeout: 45, message: "A located hop should appear on the map")
-        let stopButton = app.buttons.matching(
-            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
-        ).firstMatch
-        if stopButton.exists {
-            stopButton.tap()
+    func testToolsDoNotOfferGeoTrace() {
+        // Its card stood between these two. The grid is lazy, so each is brought on screen first.
+        for neighbour in ["tools_card_wake_on_lan", "tools_card_web_browser"] {
+            revealToolCard(neighbour)
+            XCTAssertFalse(toolCard("tools_card_geo_trace").exists, "Geo Trace should have no card near \(neighbour)")
+            XCTAssertFalse(app.staticTexts["Geo Trace"].exists, "Nothing should be called Geo Trace near \(neighbour)")
         }
-
-        // The results' Clear button, not the host field's clear button (both match "clear").
-        let clearButton = app.buttons["geoTrace_button_clear"]
-        requireExists(clearButton, timeout: 10, message: "Clear button should appear once the trace has stopped with hops").tap()
-
-        // Clear empties the hop list, so its own button and the map's hop annotations go away.
-        XCTAssertTrue(waitForDisappearance(clearButton, timeout: 5), "Clear button should go once the hops are cleared")
-        XCTAssertFalse(hopAnnotation.exists, "Hop annotations should be removed after clear")
+        captureScreenshot(named: "Tools_Actions_WithoutGeoTrace")
     }
 
-    // MARK: - Helpers
+    func testTracerouteListsHopsAndTimes() {
+        openTool(card: "tools_card_traceroute", screen: "screen_tracerouteTool")
+        clearAndTypeText("route.invalid", into: app.textFields["tracerouteTool_input_host"])
+        app.buttons["tracerouteTool_button_run"].tap()
+        requireExists(app.buttons["tracerouteTool_button_clear"], timeout: 10, message: "The trace should finish")
 
-    private func openGeoTrace() {
-        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
+        let expected = [
+            ("tracerouteTool_row_1", #"192\.0\.2\.1"#), ("tracerouteTool_row_1", #"2\.1 ms"#),
+            ("tracerouteTool_row_2", #"198\.51\.100\.7"#), ("tracerouteTool_row_2", #"18\.4 ms"#),
+            ("tracerouteTool_row_3", #"203\.0\.113\.9"#), ("tracerouteTool_row_3", #"31\.0 ms"#)
+        ]
+        for (row, text) in expected {
+            XCTAssertTrue(app.text(carrying: row, matching: text).exists, "\(row) should show \(text)")
+        }
+        XCTAssertFalse(app.maps.firstMatch.exists, "Traceroute has no map")
+        captureScreenshot(named: "Traceroute_HopsAndTimes")
     }
 }

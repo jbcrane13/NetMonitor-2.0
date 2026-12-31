@@ -192,14 +192,9 @@ final class DashboardFunctionalUITests: IOSUITestCase {
         let header = ui("dashboard_label_connectionStatus")
         requireExists(header, timeout: 10, message: "Connection status header should be visible")
 
-        let headerLabel = header.label
-        let hasValidStatus = headerLabel.localizedCaseInsensitiveContains("monitoring")
-            || headerLabel.localizedCaseInsensitiveContains("offline")
-            || headerLabel.localizedCaseInsensitiveContains("online")
-            || headerLabel.localizedCaseInsensitiveContains("connecting")
-
-        XCTAssertTrue(hasValidStatus,
-                      "Connection status header should show a valid status (monitoring/offline/online), got: '\(headerLabel)'")
+        // The badge's label is its word (#722), whether or not the word is drawn.
+        XCTAssertTrue(Self.monitoringBadgeWords.contains(header.label),
+                      "Connection status header should show one of \(Self.monitoringBadgeWords), got: '\(header.label)'")
 
         captureScreenshot(named: "Dashboard_ConnectionStatus")
     }
@@ -235,24 +230,26 @@ final class DashboardFunctionalUITests: IOSUITestCase {
     }
 }
 
-/// The WAN card under the fixture ISP (`UITEST_FAKE_ISP=1`: "Example Test ISP", 203.0.113.7), so it
+/// The WAN card under the fixture address (`UITEST_FAKE_ISP=1`: 203.0.113.7), so it
 /// shows known values rather than the machine's real public address.
 @MainActor
 final class DashboardWANCardUITests: IOSUITestCase {
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_ISP": "1"] }
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_FAKE_ISP": "1", "UITEST_FAKE_DEVICES": "1"] }
 
-    func testWANCardShowsFixtureISPAndPublicIPAndADNSValue() {
+    func testWANCardShowsTheFixturePublicIPAndADNSValueAndNoProvider() {
         requireExists(app.byID("dashboard_card_wan"), timeout: 10, message: "WAN card should be visible on dashboard")
         // The card's texts carry its id.
         requireExists(
-            app.text(carrying: "dashboard_card_wan", matching: "^Example Test ISP$"),
+            app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$"),
             timeout: 10,
-            message: "WAN card should show the fixture ISP"
+            message: "WAN card should show the fixture public IP"
         )
-        XCTAssertTrue(app.text(carrying: "dashboard_card_wan", matching: "^203\\.0\\.113\\.7$").exists, "WAN card should show the fixture public IP")
 
         // DNS comes from the system resolver (no fixture): "Auto" with no servers, else up to two addresses.
         let texts = app.texts(carrying: "dashboard_card_wan").allElementsBoundByIndex.map(\.label)
+        // The provider's name isn't looked up (#1086).
+        XCTAssertFalse(texts.contains("ISP"), "WAN card should have no ISP row")
+        XCTAssertFalse(texts.contains("Detecting…"), "Nothing should wait for an answer that never comes")
         let dns = texts.firstIndex(of: "DNS").flatMap { $0 + 1 < texts.count ? texts[$0 + 1] : nil } ?? ""
         let address = "^[0-9A-Fa-f:.]*[0-9][0-9A-Fa-f:.]*$"
         let servers = dns.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }

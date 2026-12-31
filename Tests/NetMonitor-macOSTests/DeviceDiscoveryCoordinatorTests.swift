@@ -539,20 +539,6 @@ private func waitUntil(timeout: Duration = .seconds(10), _ condition: () async -
     }
 }
 
-/// A `MACVendorLookupService` whose online lookup is intercepted by `MockURLProtocol`
-/// and always answers "Not Found" — deterministic, and never reaches macvendors.com,
-/// for tests that need `VendorLookupPhase` to run (rather than being omitted from the
-/// fixture pipeline entirely) without depending on the network.
-private func makeOfflineVendorService() -> MACVendorLookupService {
-    MACVendorLookupService(session: MockURLProtocol.makeSession { request in
-        guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
-            throw URLError(.badURL)
-        }
-        return (response, Data("Not Found".utf8))
-    })
-}
-
 @Suite(.serialized)
 @MainActor
 struct DeviceDiscoveryEnrichmentTests {
@@ -588,7 +574,7 @@ struct DeviceDiscoveryEnrichmentTests {
 
         let resolverCalls = CallRecorder()
         let pingerCalls = CallRecorder()
-        let vendorService = makeOfflineVendorService()
+        let vendorService = MACVendorLookupService()
         let noAmbientDefaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let noAmbientProfileManager = NetworkProfileManager(
             userDefaults: noAmbientDefaults,
@@ -660,7 +646,7 @@ struct DeviceDiscoveryEnrichmentTests {
         let (container, context) = try makeInMemoryStore()
         _ = container
 
-        let vendorService = makeOfflineVendorService()
+        let vendorService = MACVendorLookupService()
         let seedDevices = FixtureUpsertBox(devices: [
             DiscoveredDevice(
                 ipAddress: "192.0.2.10",
@@ -714,8 +700,7 @@ struct DeviceDiscoveryEnrichmentTests {
     // composition `pipelineFactory`'s production default uses — with deterministic non-nil
     // dependencies substituted for the ones that would otherwise shell out or hit the network
     // (`nameResolver`, `portChecker`, `pingRunner` are closures; `macVendorService` is the real
-    // `MACVendorLookupService` given a MAC whose OUI resolves from its local table, so the
-    // online macvendors.com path is never reached).
+    // `MACVendorLookupService` given a MAC whose OUI resolves from its own table).
 
     @Test func standardEnrichmentStepWritesAllFourFieldsAndRespectsLatencyRank() async throws {
         let (container, context) = try makeInMemoryStore()
@@ -740,7 +725,7 @@ struct DeviceDiscoveryEnrichmentTests {
             ),
         ])
 
-        let vendorService = makeOfflineVendorService()
+        let vendorService = MACVendorLookupService()
         let pingerCalls = CallRecorder()
         let noAmbientDefaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let noAmbientProfileManager = NetworkProfileManager(

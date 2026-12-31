@@ -32,7 +32,7 @@ public struct UniFiInventoryPhase: ScanPhase, Sendable {
             self.vendorForMAC = vendorForMAC
         } else {
             let lookup = MACVendorLookupService()
-            // The offline table only: an online lookup per client would stall the scan.
+            // The app's own tables, as for every maker lookup (#992).
             self.vendorForMAC = { await lookup.lookup(macAddress: $0) }
         }
     }

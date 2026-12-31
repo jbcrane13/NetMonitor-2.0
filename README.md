@@ -37,7 +37,7 @@ Modern networks are complex. You need visibility into what's happening — who's
 
 | Feature | Description |
 |---------|-------------|
-| **Real-time overview** | Connection status, gateway info, public IP, ISP details, latency |
+| **Real-time overview** | Connection status, gateway info, public IP, latency |
 | **Network health score** | Composite metric from latency, packet loss, device responsiveness |
 | **Device discovery** | Multi-phase scan (ARP + Bonjour + TCP + SSDP + ICMP) finds every device |
 | **Device details** | MAC address, vendor lookup, open ports, hostname, Bonjour services |
@@ -50,7 +50,6 @@ Modern networks are complex. You need visibility into what's happening — who's
 |------|:-----:|:---:|-------------|
 | **Ping** | ✅ | ✅ | Continuous ICMP with live stats, jitter, packet loss graphing |
 | **Traceroute** | ✅ | ✅ | Hop-by-hop path analysis with latency per hop |
-| **GeoTrace** | ✅ | ✅ | Visual traceroute on MapKit world map |
 | **DNS Lookup** | ✅ | ✅ | Query A, AAAA, MX, CNAME, TXT, NS, SOA, PTR records |
 | **Port Scanner** | ✅ | ✅ | TCP connect scan with presets (Common, Web, Database, All) |
 | **WHOIS** | ✅ | ✅ | Domain and IP registration lookups |

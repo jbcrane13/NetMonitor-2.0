@@ -390,53 +390,6 @@ final class ToolsGoldenPathUITests: IOSUITestCase {
         )
     }
 
-    // MARK: - 12. Geo Trace
-
-    func testGeoTraceGoldenPath() {
-        openTool(card: "tools_card_geo_trace", screen: "screen_geoTrace")
-
-        requireExists(
-            ui("geoTrace_label_map"),
-            message: "Geo Trace: map view should be visible"
-        )
-        let traceButton = requireExists(
-            app.buttons["geoTrace_button_trace"],
-            message: "Geo Trace: trace button should exist"
-        )
-        XCTAssertFalse(traceButton.isEnabled, "Geo Trace: trace should be disabled without a host")
-
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_input_host"])
-        XCTAssertTrue(traceButton.isEnabled, "Geo Trace: trace should be enabled after entering a host")
-
-        traceButton.tap()
-        let stopButton = app.buttons.matching(
-            NSPredicate(format: "identifier == 'geoTrace_button_trace' AND label == 'Stop'")
-        ).firstMatch
-        let hopAnnotation = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'geoTrace_label_annotation'")
-        ).firstMatch
-        let anyOutcome = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] 'hop' OR label CONTAINS[c] 'unreachable' OR label CONTAINS[c] 'timeout'")
-        ).firstMatch
-
-        let deadline = Date().addingTimeInterval(15)
-        var found = false
-        while Date() < deadline {
-            if stopButton.exists || hopAnnotation.exists || anyOutcome.exists {
-                found = true
-                break
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        }
-        XCTAssertTrue(found, "Geo Trace: should produce a visible outcome after tapping Trace")
-
-        // FUNCTIONAL: verify trace is running or has produced results
-        XCTAssertTrue(
-            stopButton.exists || hopAnnotation.exists || anyOutcome.exists,
-            "Geo Trace: should be actively tracing or have produced hop/timeout results"
-        )
-    }
-
     // MARK: - 13. SSL Certificate Monitor
 
     func testSSLMonitorGoldenPath() {

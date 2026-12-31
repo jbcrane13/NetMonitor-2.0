@@ -13,7 +13,12 @@ struct TracerouteToolView: View {
     @State private var errorMessage: String?
     @State private var tracerouteTask: Task<Void, Never>?
 
-    private let service = TracerouteService()
+    private let service: any TracerouteServiceProtocol
+
+    /// Tests pass their own `service`.
+    init(service: any TracerouteServiceProtocol = TracerouteService()) {
+        self.service = service
+    }
 
     var body: some View {
         ToolSheetContainer(
@@ -187,7 +192,8 @@ struct TracerouteToolView: View {
         tracerouteTask = Task {
             let stream = await service.trace(
                 host: host.trimmingCharacters(in: .whitespacesAndNewlines),
-                maxHops: maxHops
+                maxHops: maxHops,
+                timeout: nil
             )
             for await hop in stream {
                 guard !Task.isCancelled else { break }

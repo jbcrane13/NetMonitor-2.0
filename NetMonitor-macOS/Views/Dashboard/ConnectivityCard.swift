@@ -16,10 +16,11 @@ struct ConnectivityCard: View {
     @State private var vm: ConnectivityCardViewModel
 
     init(session: MonitoringSession?, profileManager: NetworkProfileManager?,
-         ispService: any ISPLookupServiceProtocol = ISPLookupService()) {
+         publicIPService: any PublicIPLookupServiceProtocol = PublicIPLookupService(),
+         anchorPing: @escaping ConnectivityCardViewModel.AnchorPing = ConnectivityCardViewModel.shellAnchorPing) {
         self.session = session
         self.profileManager = profileManager
-        _vm = State(initialValue: ConnectivityCardViewModel(service: ispService))
+        _vm = State(initialValue: ConnectivityCardViewModel(service: publicIPService, anchorPing: anchorPing))
     }
 
     /// The local network's gateway. The card shows the Mac's own connection, and the last
@@ -46,16 +47,14 @@ struct ConnectivityCard: View {
                 alignment: .leading,
                 spacing: 4
             ) {
-                connRow(key: "ISP", value: vm.ispInfo?.isp ?? "—")
                 connRow(key: "DNS", value: vm.dnsServers)
-                connRow(key: "Public IP", value: vm.ispInfo?.publicIP ?? "—",
+                connRow(key: "Public IP", value: vm.publicIP ?? "—",
                         mono: true, color: MacTheme.Colors.info)
                 connRow(key: "IPv6", value: vm.hasIPv6 ? "Enabled" : "Disabled",
                         color: vm.hasIPv6 ? MacTheme.Colors.success : MacTheme.Colors.textSecondary)
                 connRow(key: "Gateway",
                         value: Self.gatewayText(profileManager),
                         mono: true)
-                connRow(key: "Location", value: locationString)
             }
 
             if let loadError = vm.loadError {
@@ -138,14 +137,5 @@ struct ConnectivityCard: View {
         .overlay(Capsule().stroke(MacTheme.Colors.info.opacity(0.25), lineWidth: 0.5))
         .clipShape(Capsule())
         .accessibilityIdentifier("connectivity_label_ping\(name.lowercased())")
-    }
-
-    // MARK: Helpers
-
-    private var locationString: String {
-        if let city = vm.ispInfo?.city, let country = vm.ispInfo?.country {
-            return "\(city), \(country)"
-        }
-        return vm.ispInfo?.country ?? "—"
     }
 }

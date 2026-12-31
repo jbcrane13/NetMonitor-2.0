@@ -99,15 +99,6 @@ final class MacOSToolSmokeTests: MacOSUITestCase {
         captureScreenshot(named: "10_WorldPing_google.com")
     }
 
-    func test11_GeoTrace() {
-        openTool(cardID: "tools_card_geo_trace", sheetElement: "geoTrace_textfield_host")
-        clearAndTypeText("8.8.8.8", into: app.textFields["geoTrace_textfield_host"])
-        run("geoTrace_button_trace")
-        expectResult([app.buttons["geoTrace_button_clear"]], timeout: 60, "Geo trace should produce hops")
-        RunLoop.current.run(until: Date().addingTimeInterval(15))
-        captureScreenshot(named: "11_GeoTrace_8.8.8.8")
-    }
-
     func test12_SSLMonitor() {
         openTool(cardID: "tools_card_ssl_monitor", sheetElement: "sslMonitor_textfield_domain")
         clearAndTypeText("apple.com", into: app.textFields["sslMonitor_textfield_domain"])
