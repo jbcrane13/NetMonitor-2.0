@@ -28,6 +28,135 @@ private final class ManualClock {
     }
 }
 
+// MARK: - Samples at connectivity boundaries (#1207)
+
+@MainActor
+private final class SamplePing {
+    var calls = 0
+    var reply: Double? = 11
+    var hold = false
+    private var waiting: CheckedContinuation<Double?, Never>?
+
+    func run() async -> Double? {
+        calls += 1
+        if hold { return await withCheckedContinuation { waiting = $0 } }
+        return reply
+    }
+
+    func finish(_ value: Double?) {
+        waiting?.resume(returning: value)
+        waiting = nil
+    }
+}
+
+@Suite("Connectivity samples at path boundaries (#1207)", .serialized)
+@MainActor
+struct ConnectivitySampleBoundaryTests {
+    @MainActor
+    private final class Current { var valid = true }
+
+    @MainActor
+    private final class Harness {
+        let id = UUID()
+        let clock = ManualClock()
+        let ping = SamplePing()
+        let current = Current()
+        let container: ModelContainer
+        let monitor: ConnectivityMonitor
+        var task: Task<Void, Never>?
+
+        init() throws {
+            let config = ModelConfiguration(UUID().uuidString, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+            container = try ModelContainer(for: ConnectivityRecord.self, configurations: config)
+            let history = ConnectivityHistory(container: container)
+            let profileID = id, testClock = clock, testPing = ping, testCurrent = current
+            monitor = ConnectivityMonitor(
+                profileID: profileID, gatewayIP: "192.0.2.1", history: history, sampleInterval: 0.02,
+                pathEvents: { AsyncStream { _ in } }, now: { testClock.now },
+                schedule: { delay, action in testClock.schedule(after: delay, action) },
+                isCurrent: { _ in testCurrent.valid }, ping: { _ in await testPing.run() }
+            )
+        }
+
+        func start() { task = Task { await monitor.start() } }
+        func close() {
+            monitor.stop()
+            task?.cancel()
+            ping.finish(nil)
+        }
+
+        func rows() throws -> [ConnectivityRecord] {
+            try ModelContext(container).fetch(FetchDescriptor<ConnectivityRecord>(sortBy: [SortDescriptor(\.timestamp)]))
+        }
+    }
+
+    @Test func noSampleStartsWhileAReconnectionSettles() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.monitor.pathChanged(online: false)
+        harness.monitor.pathChanged(online: true)
+        harness.start()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(harness.ping.calls == 0)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().contains { $0.isSample && $0.latencyMs == 11 })
+    }
+
+    @Test func aPathDropWhilePingRunsDiscardsItsAnswer() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.ping.hold = true
+        harness.start()
+        #expect(await eventually { harness.ping.calls == 1 })
+        harness.monitor.pathChanged(online: false)
+        harness.ping.finish(11)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().filter(\.isSample).isEmpty)
+    }
+
+    @Test func stoppingDuringPingDiscardsItsAnswer() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.ping.hold = true
+        harness.start()
+        #expect(await eventually { harness.ping.calls == 1 })
+        harness.monitor.stop()
+        harness.ping.finish(11)
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        #expect(try harness.rows().filter(\.isSample).isEmpty)
+    }
+
+    @Test func afterAnUnsavedReturnSamplesWaitForThisNetworkAndLetTheNextDropBeRecorded() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.current.valid = false
+        harness.monitor.pathChanged(online: false)
+        harness.monitor.pathChanged(online: true)
+        harness.clock.advance(by: ConnectivityMonitor.onlineSettleDelay)
+        harness.start()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(harness.ping.calls == 0)
+        harness.current.valid = true
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        harness.monitor.pathChanged(online: false)
+        #expect(try harness.rows().filter { !$0.isSample && !$0.isOnline }.count == 2)
+    }
+
+    @Test func anUnansweredPingWhileOnlineStillSavesASample() async throws {
+        let harness = try Harness()
+        defer { harness.close() }
+        harness.start()
+        #expect(await eventually { harness.monitor.currentLatencyMs == 11 })
+        let before = try harness.rows().filter(\.isSample).count
+        harness.ping.reply = nil
+        #expect(await eventually { harness.monitor.currentLatencyMs == nil })
+        let samples = try harness.rows().filter(\.isSample)
+        #expect(samples.count > before)
+        #expect(samples.last?.latencyMs == nil)
+    }
+}
+
 @MainActor
 private func makeRecorder() -> (MacEventRecorder, NetworkEventService, ManualClock) {
     let events = NetworkEventService()

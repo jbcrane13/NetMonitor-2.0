@@ -40,11 +40,15 @@ final class ConnectivityMonitor {
     private let now: () -> Date
     private let schedule: MacEventRecorder.Scheduler
     private let isCurrent: @MainActor (UUID) -> Bool
+    private let ping: @Sendable (_ host: String) async -> Double?
     /// The last state written; a transition is written only when it differs.
     private var lastRecorded: Bool?
     /// Bumped by every path change and by `stop()`, so a pending reconnection can tell it is stale.
     private var generation = 0
     private var isStopped = false
+    /// A reconnection hasn't settled yet. If it drops again first, no line is written for that, and a sample taken
+    /// in between would look like the end of the outage.
+    private var isSettling = false
 
     // MARK: - Init
 
@@ -62,7 +66,8 @@ final class ConnectivityMonitor {
         pathEvents: @escaping @Sendable () -> AsyncStream<Bool> = LocalNetworkChangeMonitor.systemPathEvents,
         now: @escaping () -> Date = Date.init,
         schedule: @escaping MacEventRecorder.Scheduler = MacEventRecorder.sleepThenRun,
-        isCurrent: @escaping @MainActor (UUID) -> Bool = { _ in true }
+        isCurrent: @escaping @MainActor (UUID) -> Bool = { _ in true },
+        ping: @escaping @Sendable (_ host: String) async -> Double? = ConnectivityMonitor.gatewayLatency
     ) {
         self.profileID = profileID
         self.gatewayIP = gatewayIP
@@ -74,6 +79,7 @@ final class ConnectivityMonitor {
         self.now = now
         self.schedule = schedule
         self.isCurrent = isCurrent
+        self.ping = ping
     }
 
     // MARK: - Lifecycle
@@ -110,6 +116,7 @@ final class ConnectivityMonitor {
         guard !isStopped, online != isOnline else { return }
         let wasKnown = isOnline != nil
         isOnline = online
+        isSettling = online && wasKnown
         generation += 1
         let timestamp = now()
         guard online, wasKnown else {
@@ -118,7 +125,9 @@ final class ConnectivityMonitor {
         }
         let pending = generation
         schedule(Self.onlineSettleDelay) { [weak self] in
-            guard let self, !self.isStopped, self.generation == pending, self.isCurrent(self.profileID) else { return }
+            guard let self, !self.isStopped, self.generation == pending else { return }
+            self.isSettling = false
+            guard self.isCurrent(self.profileID) else { return }
             self.record(true, at: timestamp)
         }
     }
@@ -137,25 +146,35 @@ final class ConnectivityMonitor {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(sampleInterval))
             guard !Task.isCancelled else { break }
-            guard isOnline == true else { continue }
+            guard isOnline == true, !isSettling else { continue }
+            // A return that wasn't saved may have been to another network: ask again before sampling.
+            guard lastRecorded == true || isCurrent(profileID) else { continue }
             await takeSample()
         }
     }
 
     private func takeSample() async {
+        let started = generation
+        let latency = await ping(gatewayIP)
+        currentLatencyMs = latency
+        // The path or the network changed while the ping ran: it says nothing about now.
+        guard generation == started else { return }
+        writeSample(latencyMs: latency)
+        // Uptime History reads this sample as "back online", so the next drop has to be written.
+        lastRecorded = true
+    }
+
+    nonisolated static func gatewayLatency(_ host: String) async -> Double? {
         // ShellPingService is an actor; we create a local instance per sample
         // to avoid holding a reference that could conflict with other callers.
         let pingService = ShellPingService()
-        let latency: Double?
         do {
-            let result = try await pingService.ping(host: gatewayIP, count: 3, timeout: 5)
-            latency = result.isReachable ? result.avgLatency : nil
+            let result = try await pingService.ping(host: host, count: 3, timeout: 5)
+            return result.isReachable ? result.avgLatency : nil
         } catch {
             Logger.monitoring.warning("Gateway ping failed during sample: \(error, privacy: .public)")
-            latency = nil
+            return nil
         }
-        currentLatencyMs = latency
-        writeSample(latencyMs: latency)
     }
 
     // MARK: - Persistence
