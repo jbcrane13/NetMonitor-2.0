@@ -25,6 +25,15 @@ struct UITestFakePingServiceTests {
         #expect(statistics?.packetLoss == 0)
     }
 
+    /// #749: the health score's second refresh has to come out lower.
+    @Test func theWorseningStandInSlowsAfterItsFirstPing() async {
+        let service = UITestFakePingService(worsens: true)
+        for time in [73.0, 250, 250] {
+            let replies = await results(service, host: "192.0.2.3", count: 2)
+            #expect(replies.map(\.time) == [time, time])
+        }
+    }
+
     @Test func theSilentStandInNeverAnswers() async {
         let replies = await results(UITestFakePingService(answers: false), host: "192.0.2.1", count: 3)
         #expect(replies.count == 3)

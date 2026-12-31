@@ -627,6 +627,7 @@
 		CD3296C39EEED39B4AEF5FE1 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2318C9AFCEE31C60D3E14516 /* EmptyStateView.swift */; };
 		CD36262B1BB91DD66C465383 /* DeviceExportBytesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58723531A7D2A822F1239EB0 /* DeviceExportBytesTests.swift */; };
 		CD640A910ED328636DA0E7C4 /* ReadableFontSizeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62D5F38BA4C617E501C2DCB6 /* ReadableFontSizeTests.swift */; };
+		CD9BD4B9F321C83F2BE9D3A3 /* HealthExplanationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84FF658AF51D458811DB251 /* HealthExplanationUITests.swift */; };
 		CEFD08671D1E06FEBD714AD1 /* HeatmapSurveyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EE6DAA8D618B3A85832866F /* HeatmapSurveyView.swift */; };
 		CF016A8EC34ED18DB58764ED /* ScanChangeAlertView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 524CA21C98FB92D1F06ED1B2 /* ScanChangeAlertView.swift */; };
 		CF7CC6BBB6653CE18D58A538 /* WiFiHeatmapService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B9B1154CB10BB8FF63318E7 /* WiFiHeatmapService.swift */; };
@@ -1507,6 +1508,7 @@
 		D7A77B858DA3EAB8AF92F698 /* NetworkInfoServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkInfoServiceTests.swift; sourceTree = "<group>"; };
 		D7F06AB6F397AA5105E2A13A /* SecurityReadoutMacViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityReadoutMacViewModel.swift; sourceTree = "<group>"; };
 		D80D32905A7557CF4F166B3A /* ModemLightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModemLightsView.swift; sourceTree = "<group>"; };
+		D84FF658AF51D458811DB251 /* HealthExplanationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthExplanationUITests.swift; sourceTree = "<group>"; };
 		D86ABC9EF39F6BE17B8A063D /* DeviceDetailLookupUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDetailLookupUITests.swift; sourceTree = "<group>"; };
 		D8A6E7FD29C99FBEC41B588C /* PDFReportGeneratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReportGeneratorTests.swift; sourceTree = "<group>"; };
 		D8A96B0E284B42F52E052863 /* MonitoringBadgeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitoringBadgeUITests.swift; sourceTree = "<group>"; };
@@ -2517,6 +2519,7 @@
 				2926D7C25A7E15A889609FFE /* FunctionalSmokeTests.swift */,
 				4F942F3EB24C228A07F303EA /* GeoFenceSettingsUITests.swift */,
 				5464A172BCA9FDBB6E85362B /* GeoTraceUITests.swift */,
+				D84FF658AF51D458811DB251 /* HealthExplanationUITests.swift */,
 				09116719AC7CC3BD933BA4C0 /* HealthHistoryUITests.swift */,
 				4A2D167A2EA92A50A33E9F63 /* HeatmapAdvisorUITests.swift */,
 				152C60E77B4F26FE190B6091 /* InteractionFlowUITests.swift */,
@@ -3934,6 +3937,7 @@
 				649AF90BFF963A05B7E1CE05 /* FunctionalSmokeTests.swift in Sources */,
 				B59FE87FA927961BCB358956 /* GeoFenceSettingsUITests.swift in Sources */,
 				AB3113830C51BB6EE21638C4 /* GeoTraceUITests.swift in Sources */,
+				CD9BD4B9F321C83F2BE9D3A3 /* HealthExplanationUITests.swift in Sources */,
 				2EED533CA41086ACC8930243 /* HealthHistoryUITests.swift in Sources */,
 				4E5F4F8615423E7D9F12B88D /* HeatmapAdvisorUITests.swift in Sources */,
 				750C6FE43BA30D66435B75DC /* IOSUITestCase.swift in Sources */,
