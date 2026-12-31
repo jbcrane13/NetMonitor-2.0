@@ -32,13 +32,15 @@ struct PingToolPageTests {
             let loss = answers ? "20 received, 0.0% packet loss" : "0 received, 100.0% packet loss"
             #expect(hosted.text("ping_text_packets") == "20 packets transmitted, \(loss)")
             #expect(hosted.text("ping_text_roundTrip") == (answers ? "round-trip min/avg/max = 5.00/5.00/5.00 ms" : nil))
-            #expect(try tintedPixelsAtTheTopOfTheResults(hosted) == 0, "The chart's fill runs behind the results")
+            #expect(try filledPixelsAtTheTopOfTheResults(hosted) == 0, "The chart's fill runs behind the results")
             try picture(hosted, "1176-\(answers ? "answered" : "silent")-\(isPaused ? "paused" : "at once")")
         }
     }
 
-    /// Blue-tinted pixels in the result list's top 40 points, from the window's own drawing (#1187).
-    private func tintedPixelsAtTheTopOfTheResults(_ hosted: HostedWindow) throws -> Int {
+    /// Pixels in the result list's top 40 points that differ from their own row's background, from the
+    /// window's own drawing (#1187). The left edge is left of the text and the chart's fill; the right part
+    /// is past the text and short of a scroll bar. No colour is assumed: that differs between Macs.
+    private func filledPixelsAtTheTopOfTheResults(_ hosted: HostedWindow) throws -> Int {
         func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
         let view = try #require(hosted.window.contentView)
         let area = try #require(find(view))
@@ -48,9 +50,9 @@ struct PingToolPageTests {
         let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
         let top = Int((view.bounds.height - rect.maxY) * scale)
         return (top ..< top + Int(40 * scale)).reduce(0) { count, y in
-            count + (Int(rect.minX * scale) ..< Int(rect.maxX * scale)).count { x in
-                guard let color = bitmap.colorAt(x: x, y: y) else { return false }
-                return color.blueComponent - color.redComponent > 0.03
+            let background = bitmap.colorAt(x: Int((rect.minX + 8) * scale), y: y)?.redComponent ?? 0
+            return count + (Int((rect.minX + rect.width * 0.6) * scale) ..< Int((rect.maxX - 30) * scale)).count { x in
+                abs((bitmap.colorAt(x: x, y: y)?.redComponent ?? 0) - background) > 0.02
             }
         }
     }
