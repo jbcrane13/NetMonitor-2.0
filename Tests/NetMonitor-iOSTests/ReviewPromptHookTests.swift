@@ -88,11 +88,11 @@ struct ReviewPromptHookTests {
         func advance(minutes: Double) { date.addTimeInterval(minutes * 60) }
     }
 
-    private func makeDashboard(_ harness: Harness, clock: TestClock) -> DashboardViewModel {
+    private func makeDashboard(_ harness: Harness, clock: TestClock, gateway: MockGatewayService = MockGatewayService()) -> DashboardViewModel {
         DashboardViewModel(
             networkMonitor: MockNetworkMonitorService(),
             wifiService: MockWiFiInfoService(),
-            gatewayService: MockGatewayService(),
+            gatewayService: gateway,
             publicIPService: MockPublicIPService(),
             deviceDiscoveryService: MockDeviceDiscoveryService(),
             macConnectionService: MockMacConnectionService(),
@@ -156,6 +156,35 @@ struct ReviewPromptHookTests {
 
         #expect(monitoringSeconds(harness) == 9 * 60)
         #expect(harness.prompts == 0)
+    }
+
+    /// A screen left during its first refresh still calls, cancelled (#1156): that starts no loop and stops no newer one.
+    @Test(arguments: [false, true]) func aLeftDashboardsStartDoesNothing(aNewerVisitIsOn: Bool) async {
+        let harness = Harness()
+        let clock = TestClock()
+        let vm = makeDashboard(harness, clock: clock)
+        if aNewerVisitIsOn { vm.startAutoRefresh() }
+
+        let left = Task { vm.startAutoRefresh() }
+        left.cancel()
+        await left.value
+        clock.advance(minutes: 11)
+        vm.stopAutoRefresh()
+
+        #expect(monitoringSeconds(harness) == (aNewerVisitIsOn ? 11 * 60 : 0))
+    }
+
+    @Test func aVisitedDashboardRefreshesAtTheInterval() async {
+        let harness = Harness()
+        harness.defaults.set(5, forKey: AppSettings.Keys.autoRefreshInterval)
+        let gateway = MockGatewayService()
+        let vm = makeDashboard(harness, clock: TestClock(), gateway: gateway)
+        defer { vm.stopAutoRefresh() }
+
+        vm.startAutoRefresh()
+        await waitUntil({ gateway.detectCallCount == 1 }, timeout: .seconds(20))
+
+        #expect(gateway.detectCallCount == 1)
     }
 
     @Test func networkMapForcedScansPromptOnTheThirdScan() async {
