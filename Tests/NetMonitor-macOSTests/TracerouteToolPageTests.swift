@@ -66,14 +66,13 @@ struct TracerouteToolPageTests {
         try await HostedWindow.waitUntil("the trace starts") { trace.requests.count == 1 }
         trace.send(.routeUnknown(responseTime: 4, canAskRemote: true))
         trace.finish()
-        try await HostedWindow.waitUntil("the offer") { hosted.element("traceroute_button_askRemote") != nil }
+        try await HostedWindow.waitUntil("offer") { hosted.texts.contains("Route unknown") && hosted.element("traceroute_button_askRemote") != nil }
         #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\nroute.example is reachable. It answered in 4 ms.")
         let offer = "check-host.net will receive the name or address you typed: route.example"
         #expect(hosted.text("traceroute_text_offer") == offer)
         #expect(hosted.text("traceroute_button_askRemote") == "Trace from another server. \(offer)")
         // On screen, y grows upwards.
         #expect(frame("traceroute_text_offer", in: hosted).minY > frame("traceroute_button_askRemote", in: hosted).maxY)
-        #expect(hosted.texts.contains("Route unknown"))
         #expect(trace.asked.isEmpty)
         press("traceroute_button_askRemote", in: hosted)
         try await HostedWindow.waitUntil("the request") { !trace.asked.isEmpty }
