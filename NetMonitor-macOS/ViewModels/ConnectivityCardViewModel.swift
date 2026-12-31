@@ -137,7 +137,7 @@ final class ConnectivityCardViewModel {
                     await (anchor.name, anchorPing(anchor.host))
                 }
             }
-            for await (name, latency) in group {
+            for await (name, latency) in group where !Task.isCancelled {
                 anchorLatencies[name] = .some(latency)
             }
         }
