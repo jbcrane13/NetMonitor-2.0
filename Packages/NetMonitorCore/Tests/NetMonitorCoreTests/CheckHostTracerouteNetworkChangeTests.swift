@@ -184,9 +184,9 @@ extension CheckHostTracerouteTests {
         #expect(second.hops.map(\.ipAddress) == ["8.8.3.1", "8.8.5.9"])
     }
 
-    /// No ICMP socket, so one TCP probe asks. It blocks; the trace is stopped while it is out.
-    @Test("a trace stopped during its TCP probe sends no more probes and shows no hop")
-    func stopDuringTheFirstTCPProbe() async {
+    /// No ICMP socket, so a TCP probe asks. It blocks; the trace is stopped while it is out.
+    @Test("a trace stopped during its TCP probe sends no more probes and shows no hop", arguments: [true, false])
+    func stopDuringTheFirstTCPProbe(isAnswered: Bool) async {
         let stub = StubCheckHost { _ in Self.oneHop }
         let release = DispatchSemaphore(value: 0)
         let probes = Mutex(0)
@@ -194,7 +194,7 @@ extension CheckHostTracerouteTests {
             probes.withLock { $0 += 1 }
             // Held until the trace has been stopped (10 s at most).
             _ = release.wait(timeout: .now() + 10)
-            return .connected(3)
+            return isAnswered ? .connected(3) : .timeout
         })
 
         let collected = await Self.collect(service.trace(host: "192.168.1.40", maxHops: 3, timeout: 0.2))

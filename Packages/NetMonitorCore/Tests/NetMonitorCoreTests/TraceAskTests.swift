@@ -38,7 +38,9 @@ extension CheckHostTracerouteTests {
         default: Self.lostThenEcho()
         }
         let evidence = Link.evidence(from: link == "wifi" ? Link.wifi : link == "site" ? Link.siteTunnel : Link.meshTunnel)
-        let service = Self.asking(stub, probe: probe, standing: evidence.standing(of:), tcp: { _ in .connected(24) })
+        // Without a socket, the target misses the first two TCP connections.
+        let tcp = Mutex<[TCPProbeResult]>([.connected(24), .timeout, .timeout])
+        let service = Self.asking(stub, probe: probe, standing: evidence.standing(of:), tcp: { _ in tcp.withLock { $0.popLast() ?? .error } })
         let report = await Self.report(service, "files.example")
 
         #expect(stub.requests.isEmpty)
@@ -71,8 +73,10 @@ extension CheckHostTracerouteTests {
     @Test("one request names the host, and the place comes with the route")
     func oneRequestAfterTheTap() async {
         let stub = StubCheckHost { poll in poll < 3 ? Self.pending : Self.oneHop }
-        let service = Self.asking(stub)
+        let counter = JoinGeneration()
+        let service = Self.asking(stub, generation: counter)
         var report = await Self.report(service, "files.example")
+        counter.advance() // A network change since the trace doesn't stop the tap: it checks the network the device is on now.
         let asks = [report.startAsking(), report.startAsking()]
         #expect(asks == [true, false])
         await report.take(service.traceRemotely(host: "files.example", maxHops: 3))

@@ -9,7 +9,7 @@ import Synchronization
 /// decrements TTL to zero, it returns an ICMP Time Exceeded message revealing
 /// its IP address. When the destination is reached, it returns an Echo Reply.
 ///
-/// Without an ICMP socket, one TCP connection says whether the target answers.
+/// Without an ICMP socket, a TCP connection says whether the target answers.
 public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - Configuration
@@ -361,16 +361,19 @@ public actor TracerouteService: TracerouteServiceProtocol {
 
     // MARK: - No ICMP socket
 
-    /// How long the target took to accept or refuse one TCP connection, in milliseconds; nil when it did neither. It says that the
+    /// How long the target took to accept or refuse a TCP connection, in milliseconds; nil when it did neither. It says that the
     /// target answers, not how far away it is.
     nonisolated private func tcpResponseTime(_ targetIP: String, timeout: TimeInterval) async -> Double? {
-        // The trace can be stopped on the way here, off the actor: then nothing is sent.
-        guard isActive else { return nil }
-        // Port 443: the one most likely to be answered.
-        return switch tcpProbeOverride?(targetIP) ?? tcpProbe(host: targetIP, port: 443, timeout: timeout) {
-        case .connected(let time), .refused(let time): time
-        case .timeout, .error: nil
+        // As many tries as at a hop: a device can miss the first. The trace can be stopped before each, also on the way here,
+        // off the actor: then nothing more is sent.
+        for _ in 0..<probesPerHop where isActive {
+            // Port 443: the one most likely to be answered.
+            switch tcpProbeOverride?(targetIP) ?? tcpProbe(host: targetIP, port: 443, timeout: timeout) {
+            case .connected(let time), .refused(let time): return time
+            case .timeout, .error: continue
+            }
         }
+        return nil
     }
 
     // MARK: - TCP Probe
