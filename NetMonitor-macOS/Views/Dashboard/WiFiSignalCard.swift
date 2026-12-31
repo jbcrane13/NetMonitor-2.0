@@ -189,7 +189,7 @@ struct WiFiSignalCard: View {
         isLoading = true
         await refreshSignal()
         isLoading = false
-        // Auto-start monitoring so the sparkline begins populating immediately, unless the page went meanwhile (#1209)
+        // Auto-start monitoring so the sparkline begins populating immediately
         if currentRSSI != nil && !isMonitoring && !Task.isCancelled {
             startMonitoring()
         }
