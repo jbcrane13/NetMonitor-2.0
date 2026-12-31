@@ -18,17 +18,30 @@ final class GeoTraceUITests: IOSUITestCase {
 
     func testTracerouteListsHopsTimesAndASilentHop() {
         openTool(card: "tools_card_traceroute", screen: "screen_tracerouteTool")
-        clearAndTypeText("silent.invalid", into: app.textFields["tracerouteTool_input_host"])
-        app.buttons["tracerouteTool_button_run"].tap()
+        // Return starts the trace and closes the keyboard, which could cover the last hop.
+        clearAndTypeText("silent.invalid\n", into: app.textFields["tracerouteTool_input_host"])
         requireExists(app.buttons["tracerouteTool_button_clear"], timeout: 10, message: "The trace should finish")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "The keyboard should close")
 
         let expected = [
             ("tracerouteTool_row_1", #"192\.0\.2\.1"#), ("tracerouteTool_row_1", #"2\.1 ms"#),
             ("tracerouteTool_row_2", #"\*"#),
             ("tracerouteTool_row_3", #"203\.0\.113\.9"#), ("tracerouteTool_row_3", #"31\.0 ms"#)
         ]
+        revealWhole(
+            app.text(carrying: "tracerouteTool_row_3", matching: #"31\.0 ms"#), named: "The last hop",
+            in: app.scrollViews.firstMatch, marker: app.buttons.matching(identifier: "tracerouteTool_button_run")
+        )
+        let top = app.navigationBars.firstMatch.frame.maxY
+        let tabBar = app.tabBars.firstMatch // An iPad has a sidebar instead.
+        let bottom = tabBar.exists ? tabBar.frame.minY : app.frame.maxY
         for (row, text) in expected {
-            XCTAssertTrue(app.text(carrying: row, matching: text).exists, "\(row) should show \(text)")
+            let label = app.text(carrying: row, matching: text)
+            XCTAssertTrue(label.exists, "\(row) should show \(text)")
+            XCTAssertTrue(
+                label.frame.minY >= top && label.frame.maxY <= bottom && label.isHittable,
+                "\(text) in \(row) should be on screen, at \(label.frame)"
+            )
         }
         XCTAssertFalse(app.maps.firstMatch.exists, "Traceroute has no map")
         captureScreenshot(named: "Traceroute_HopsTimesAndSilentHop")
