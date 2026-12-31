@@ -124,6 +124,18 @@ final class HostedWindow {
         element(identifier).flatMap { (read("accessibilityValue", of: $0) ?? read("accessibilityLabel", of: $0)) as? String }
     }
 
+    /// Where the element with this accessibility identifier is on the screen.
+    func frame(_ identifier: String) -> NSRect {
+        element(identifier)?.value(forKey: "accessibilityFrame") as? NSRect ?? .zero
+    }
+
+    /// Whether it is in the scroll area. Being in the window isn't enough: a hidden line can lie behind the footer (#811).
+    func isInView(_ identifier: String) -> Bool {
+        func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
+        guard element(identifier) != nil, let area = window.contentView.flatMap(find) else { return false }
+        return window.convertToScreen(area.convert(area.bounds, to: nil)).contains(frame(identifier))
+    }
+
     private func read(_ name: String, of object: NSObject) -> Any? {
         let selector = NSSelectorFromString(name)
         return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil

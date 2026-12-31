@@ -43,10 +43,10 @@ struct TracerouteToolPageTests {
             // The last one on its own, as a trace finds it: the page scrolls once per frame, so a burst can end short of the last row.
             try await HostedWindow.waitUntil("the other rows") { hosted.element("traceroute_row_63") != nil }
             trace.send(TracerouteHop(hopNumber: 64, isTimeout: true))
-            try await HostedWindow.waitUntil("the page has scrolled to the last row") { isInView("traceroute_row_64", in: hosted) }
+            try await HostedWindow.waitUntil("the page has scrolled to the last row") { hosted.isInView("traceroute_row_64") }
             trace.finish()
             try await HostedWindow.waitUntil("the silent end") { hosted.texts.contains("12/64 hops completed") }
-            try await HostedWindow.waitUntil("the line is in view") { isInView("traceroute_text_unknown", in: hosted) }
+            try await HostedWindow.waitUntil("the line is in view") { hosted.isInView("traceroute_text_unknown") }
             #expect(hosted.text("traceroute_text_unknown") == "No reply after hop 12")
             #expect(hosted.element("traceroute_image_completed") == nil)
         }
@@ -86,7 +86,7 @@ struct TracerouteToolPageTests {
                 try await HostedWindow.waitUntil("the other rows") { hosted.element("traceroute_row_29") != nil }
                 trace.send(TracerouteHop(hopNumber: 30, ipAddress: "192.0.2.30", times: [5]))
                 if isPaused {
-                    try await HostedWindow.waitUntil("the page has scrolled to the last hop") { isInView("traceroute_row_30", in: hosted) }
+                    try await HostedWindow.waitUntil("the page has scrolled to the last hop") { hosted.isInView("traceroute_row_30") }
                 }
                 trace.send(.ended(end))
                 trace.finish()
@@ -98,7 +98,7 @@ struct TracerouteToolPageTests {
                         && (hosted.element("traceroute_text_unknown") == nil) == isTarget
                 }
                 try await HostedWindow.waitUntil("the last line is in view") {
-                    isInView(isTarget ? "traceroute_row_30" : "traceroute_text_unknown", in: hosted)
+                    hosted.isInView(isTarget ? "traceroute_row_30" : "traceroute_text_unknown")
                 }
                 #expect(hosted.text("traceroute_text_unknown") == (isTarget ? nil : "Stopped at Max Hops (30) before the target answered."))
                 #expect((hosted.element("traceroute_image_completed") != nil) == isTarget)
@@ -129,7 +129,7 @@ struct TracerouteToolPageTests {
         #expect(hosted.text("traceroute_text_offer") == offer)
         #expect(hosted.text("traceroute_button_askRemote") == "Trace from another server. \(offer)")
         // On screen, y grows upwards.
-        #expect(frame("traceroute_text_offer", in: hosted).minY > frame("traceroute_button_askRemote", in: hosted).maxY)
+        #expect(hosted.frame("traceroute_text_offer").minY > hosted.frame("traceroute_button_askRemote").maxY)
         #expect(trace.asked.isEmpty)
         press("traceroute_button_askRemote", in: hosted)
         try await HostedWindow.waitUntil("the request") { !trace.asked.isEmpty }
@@ -144,7 +144,7 @@ struct TracerouteToolPageTests {
 
             #expect(trace.asked == ["route.example"])
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
-            #expect(isInView("traceroute_text_origin", in: hosted))
+            #expect(hosted.isInView("traceroute_text_origin"))
             #expect(Set(["Route to route.example", "203.0.113.1", "61 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
         }
     }
@@ -160,7 +160,7 @@ struct TracerouteToolPageTests {
             try picture(hosted, "1170-another server")
             #expect(hosted.text("traceroute_text_unknown") == "Hops after 30 aren't shown (Max Hops).")
             try await HostedWindow.waitUntil("who traced it, and that it was cut") {
-                isInView("traceroute_text_origin", in: hosted) && isInView("traceroute_text_unknown", in: hosted)
+                hosted.isInView("traceroute_text_origin") && hosted.isInView("traceroute_text_unknown")
             }
         }
     }
@@ -203,17 +203,6 @@ struct TracerouteToolPageTests {
 
     private func press(_ identifier: String, in hosted: HostedWindow) {
         _ = hosted.element(identifier)?.perform(NSSelectorFromString("accessibilityPerformPress"))
-    }
-
-    private func frame(_ identifier: String, in hosted: HostedWindow) -> NSRect {
-        hosted.element(identifier)?.value(forKey: "accessibilityFrame") as? NSRect ?? .zero
-    }
-
-    /// Whether it is in the scroll area. Being in the window isn't enough: a hidden line can lie behind the footer (#811).
-    private func isInView(_ identifier: String, in hosted: HostedWindow) -> Bool {
-        func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
-        guard hosted.element(identifier) != nil, let area = hosted.window.contentView.flatMap(find) else { return false }
-        return hosted.window.convertToScreen(area.convert(area.bounds, to: nil)).contains(frame(identifier, in: hosted))
     }
 
     /// The page with `route.example` filled in, as the last target used.
