@@ -133,10 +133,10 @@ final class DashboardViewModel {
         gateway?.isAssumed == true ? nil : gateway?.latency
     }
 
-    /// The iPad sidebar's gateway time (#1179). Only the Dashboard refreshes it, so elsewhere it may be another network's.
-    func sidebarGatewayText(onDashboard: Bool) -> String? {
-        guard onDashboard else { return "—" }
+    /// The iPad sidebar's gateway time (#1179). "—" unless the Dashboard is refreshing it: it may be another network's.
+    var sidebarGatewayText: String? {
         guard gateway != nil else { return nil }
+        guard autoRefreshTask != nil else { return "—" }
         return gatewayLatency.map { $0 < 1 ? "<1ms" : "\(Int($0))ms" } ?? "—"
     }
 

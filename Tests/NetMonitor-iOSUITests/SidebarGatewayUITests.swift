@@ -6,6 +6,7 @@ final class SidebarGatewayUITests: IOSUITestCase {
     override func setUp() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The sidebar is the iPad's")
         XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         try await super.setUp()
     }
 
@@ -15,12 +16,14 @@ final class SidebarGatewayUITests: IOSUITestCase {
 
     func testTheSidebarShowsTheGatewayTimeOnlyOnTheDashboard() {
         sidebarShows("73ms", "The Dashboard's gateway time")
-        attachPicture(of: app, named: "1179-dashboard")
+        attachPicture(of: app.collectionViews.firstMatch, named: "1179-dashboard")
         requireExists(app.byID("contentView_tab_tools").firstMatch, message: "Tools in the sidebar").tap()
         sidebarShows("—", "No time where nothing refreshes it")
-        attachPicture(of: app, named: "1179-tools")
+        attachPicture(of: app.collectionViews.firstMatch, named: "1179-tools")
         requireExists(app.byID("contentView_tab_dashboard").firstMatch, message: "Dashboard in the sidebar").tap()
         sidebarShows("73ms", "The time again")
+        requireExists(app.byID("dashboard_button_settings"), message: "Settings").tap()
+        sidebarShows("—", "Nothing refreshes it under Settings")
     }
 
     func testAGuessedGatewayHasNoTimeInTheSidebar() {
@@ -28,6 +31,6 @@ final class SidebarGatewayUITests: IOSUITestCase {
         app.launchEnvironment["UITEST_GATEWAY"] = "guessed-answers"
         app.launch()
         sidebarShows("—", "A guess's reply time is not the router's")
-        attachPicture(of: app, named: "1179-guessed")
+        attachPicture(of: app.collectionViews.firstMatch, named: "1179-guessed")
     }
 }

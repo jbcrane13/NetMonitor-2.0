@@ -315,14 +315,18 @@ struct DashboardViewModelTests {
         #expect(vm.recentEvents.count == 3) // prefix(3) caps the result
     }
 
-    @Test func theSidebarShowsAGatewayTimeOnlyWhereTheDashboardRefreshesIt() {
+    @Test func theSidebarShowsAGatewayTimeOnlyWhileTheDashboardRefreshesIt() async {
         let service = MockGatewayService()
-        service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
         let vm = makeVM(gatewayService: service)
-        #expect(vm.sidebarGatewayText(onDashboard: true) == "4ms")
-        #expect(vm.sidebarGatewayText(onDashboard: false) == "—")
-        service.gateway = GatewayInfo(ipAddress: "192.0.2.1")
-        #expect(vm.sidebarGatewayText(onDashboard: true) == "—")
+        await vm.refresh()
+        vm.startAutoRefresh()
+        #expect(vm.sidebarGatewayText == nil)
+        service.gateway = GatewayInfo(ipAddress: "192.0.2.1", latency: 4)
+        #expect(vm.sidebarGatewayText == "4ms")
+        vm.stopAutoRefresh()
+        #expect(vm.sidebarGatewayText == "—")
+        service.gateway = nil
+        #expect(vm.sidebarGatewayText == nil)
     }
 
     /// #1136: a guess's reply says nothing about the router. A routed gateway that doesn't answer still does.

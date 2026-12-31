@@ -164,9 +164,8 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     }
 
-                    let onDashboard = (selectedSidebarTab ?? .dashboard) == .dashboard
-                    if let time = dashboardVM.sidebarGatewayText(onDashboard: onDashboard) {
-                        let latency = onDashboard ? dashboardVM.gatewayLatency : nil
+                    if let time = dashboardVM.sidebarGatewayText {
+                        let latency = time == "—" ? nil : dashboardVM.gatewayLatency
                         HStack(spacing: 3) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 9))
