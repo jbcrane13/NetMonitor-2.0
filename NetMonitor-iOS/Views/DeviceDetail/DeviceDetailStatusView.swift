@@ -52,3 +52,45 @@ struct DeviceDetailStatusView: View {
         }
     }
 }
+
+/// Device detail with no saved row. A device from an earlier scan still opens (#720): the page says who
+/// the list said it is and offers a new scan. It saves nothing, so a stale list still never writes a
+/// row (#628). Anything else is "Device Not Found".
+struct DeviceDetailUnavailableView: View {
+    let viewModel: DeviceDetailViewModel
+    let enteredAddress: String
+    let listed: ListedIdentity?
+    @Environment(\.dismiss) private var dismiss
+    @State private var scanRequested = false
+
+    var body: some View {
+        ContentUnavailableView {
+            if let listed, viewModel.canScanAgain {
+                Label(listed.name, systemImage: "clock.arrow.circlepath")
+                    .accessibilityIdentifier("deviceDetail_label_listedName")
+            } else {
+                Label("Device Not Found", systemImage: "questionmark.circle")
+                    .accessibilityIdentifier("deviceDetail_label_notFound")
+            }
+        } description: {
+            if let listed, viewModel.canScanAgain {
+                Text([enteredAddress, listed.maker].compactMap(\.self).joined(separator: " · "))
+                    .accessibilityIdentifier("deviceDetail_label_listedDetails")
+            }
+            Text(viewModel.error ?? "No device found at \(enteredAddress)")
+        } actions: {
+            if viewModel.canScanAgain {
+                Button(viewModel.isDiscoveryScanning ? "Scanning…" : "Scan Again") {
+                    scanRequested = true
+                }
+                .disabled(scanRequested || viewModel.isDiscoveryScanning)
+                .accessibilityIdentifier("deviceDetail_button_scanAgain")
+            }
+        }
+        .task(id: scanRequested) {
+            guard scanRequested else { return }
+            defer { scanRequested = false }
+            if await viewModel.scanAgain(), !Task.isCancelled { dismiss() }
+        }
+    }
+}

@@ -136,15 +136,19 @@ extension CheckHostTracerouteTests {
     }
 
     /// Three silent hops, then one that answers: under a limit of three the remote route has no answer to show.
-    @Test("a remote route whose first answer is past the hop limit is no route")
-    func firstAnswerPastTheLimitIsNoRoute() async {
+    @Test("a remote route whose first answer is past the hop limit has only silent hops, and says that it was cut")
+    func firstAnswerPastTheLimitIsCut() async {
         let trace = await Self.trace(
             "8.8.4.9", probe: Self.noSocket, evidence: Link.evidence(from: Link.wifi), maxHops: 3,
             remote: #"{"ir1.node.check-host.net":[[[{}],[{}],[{}],[{"host":"8.8.4.4","query_times":["1.5"]}]]]}"#
         )
 
         #expect(!trace.requests.isEmpty)
-        #expect(trace.answer.hops == nil)
+        guard case .route(let hops, _, .hopLimit(3)) = trace.answer else {
+            Issue.record("not cut at the limit")
+            return
+        }
+        #expect(hops.count == 3 && hops.allSatisfy(\.isTimeout))
     }
 
     /// Nothing waits behind the request any more, so what comes is shown, however late and however short.

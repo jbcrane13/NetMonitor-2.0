@@ -23,6 +23,7 @@ struct TracerouteToolPageTests {
             try await HostedWindow.waitUntil("the third hop is listed while the trace runs") { hosted.texts.contains("203.0.113.9") }
             #expect(hosted.element("traceroute_button_clear") == nil)
 
+            trace.send(.ended(.target))
             trace.finish()
             try await HostedWindow.waitUntil("the trace finishes") { hosted.element("traceroute_button_clear") != nil }
 
@@ -64,17 +65,66 @@ struct TracerouteToolPageTests {
             try await HostedWindow.waitUntil("the page is ready again") { hosted.element("traceroute_button_clear") != nil }
             #expect(hosted.texts.contains("192.0.2.1"))
             #expect(hosted.texts.contains("1/1 hops completed"))
+            // The hop that answered isn't known to be the target.
+            #expect(hosted.element("traceroute_image_completed") == nil)
         }
     }
 
+    /// What comes when a long trace ends, the Explain strip and the line about Max Hops, must not hide its last line (#1170, #1172).
+    @Test(arguments: [true, false], [TraceEnd.target, .hopLimit(30)])
+    func theEndOfALongTraceIsInView(hasStrip: Bool, end: TraceEnd) async throws {
+        try await withPage(hasStrip ? FixedAnswerInsightService(answer: "") : UnavailableInsightService()) { hosted, trace in
+            hosted.window.setContentSize(NSSize(width: 1000, height: 548))
+            let isTarget = end == .target
+            // The end comes once the page has scrolled to the last hop, and then right behind it, as the app sends it.
+            for isPaused in [true, false] {
+                press("traceroute_button_run", in: hosted)
+                try await HostedWindow.waitUntil("the trace starts") {
+                    trace.requests.count == (isPaused ? 1 : 2) && hosted.element("traceroute_button_clear") == nil
+                }
+                for number in 1 ... 29 { trace.send(TracerouteHop(hopNumber: number, ipAddress: "192.0.2.\(number)", times: [5])) }
+                try await HostedWindow.waitUntil("the other rows") { hosted.element("traceroute_row_29") != nil }
+                trace.send(TracerouteHop(hopNumber: 30, ipAddress: "192.0.2.30", times: [5]))
+                if isPaused {
+                    try await HostedWindow.waitUntil("the page has scrolled to the last hop") { isInView("traceroute_row_30", in: hosted) }
+                }
+                trace.send(.ended(end))
+                trace.finish()
+
+                // The last hop was in view before the end: only what comes with the end says that it is over.
+                try await HostedWindow.waitUntil("the end, with all that comes with it") {
+                    hosted.element("traceroute_button_clear") != nil
+                        && (hosted.element("traceroute_insight_card") != nil) == hasStrip
+                        && (hosted.element("traceroute_text_unknown") == nil) == isTarget
+                }
+                try await HostedWindow.waitUntil("the last line is in view") {
+                    isInView(isTarget ? "traceroute_row_30" : "traceroute_text_unknown", in: hosted)
+                }
+                #expect(hosted.text("traceroute_text_unknown") == (isTarget ? nil : "Stopped at Max Hops (30) before the target answered."))
+                #expect((hosted.element("traceroute_image_completed") != nil) == isTarget)
+                try picture(hosted, "1170-\(isTarget ? "target" : "limit")-\(hasStrip ? "strip" : "plain")-\(isPaused ? "paused" : "at once")")
+            }
+        }
+    }
+
+    /// The window's own contents, drawn by the window: nothing else on the screen is read.
+    private func picture(_ hosted: HostedWindow, _ name: String) throws {
+        let view = try #require(hosted.window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try Attachment.record(Array(#require(bitmap.representation(using: .png, properties: [:]))), named: "\(name).png")
+    }
+
     /// A trace that found no route, then the click on "Trace from another server" (#811).
-    private func ask(_ hosted: HostedWindow, _ trace: FedTraceroute) async throws {
+    private func ask(_ hosted: HostedWindow, _ trace: FedTraceroute, isSilent: Bool = false) async throws {
         press("traceroute_button_run", in: hosted)
         try await HostedWindow.waitUntil("the trace starts") { trace.requests.count == 1 }
-        trace.send(.routeUnknown(responseTime: 4, canAskRemote: true))
+        if isSilent { trace.send(.ended(.hopLimit(30))) }
+        trace.send(.routeUnknown(responseTime: isSilent ? nil : 4, canAskRemote: true))
         trace.finish()
         try await HostedWindow.waitUntil("offer") { hosted.texts.contains("Route unknown") && hosted.element("traceroute_button_askRemote") != nil }
-        #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\nroute.example is reachable. It answered in 4 ms.")
+        let reason = isSilent ? "Stopped at Max Hops (30) before the target answered." : "route.example is reachable. It answered in 4 ms."
+        #expect(hosted.text("traceroute_text_unknown") == "This device couldn't trace the route.\n\(reason)")
         let offer = "check-host.net will receive the name or address you typed: route.example"
         #expect(hosted.text("traceroute_text_offer") == offer)
         #expect(hosted.text("traceroute_button_askRemote") == "Trace from another server. \(offer)")
@@ -96,6 +146,22 @@ struct TracerouteToolPageTests {
             #expect(hosted.text("traceroute_text_origin") == "Traced by check-host.net from Vienna, Austria, not from this device.")
             #expect(isInView("traceroute_text_origin", in: hosted))
             #expect(Set(["Route to route.example", "203.0.113.1", "61 hops from Vienna, Austria"]).isSubset(of: hosted.texts))
+        }
+    }
+
+    /// Its rows don't fit, and the Explain strip takes room, too (#1172).
+    @Test func anotherServersCutRouteSaysSoInView() async throws {
+        try await withPage(FixedAnswerInsightService(answer: "")) { hosted, trace in
+            hosted.window.setContentSize(NSSize(width: 1000, height: 548))
+            try await ask(hosted, trace, isSilent: true)
+            let route = (1 ... 30).map { TracerouteHop(hopNumber: $0, ipAddress: "203.0.113.\($0)", times: [31]) }
+            trace.answer(.route(route, place: "Vienna, Austria", end: .hopLimit(30)))
+            try await HostedWindow.waitUntil("the strip") { hosted.element("traceroute_insight_card") != nil }
+            try picture(hosted, "1170-another server")
+            #expect(hosted.text("traceroute_text_unknown") == "Hops after 30 aren't shown (Max Hops).")
+            try await HostedWindow.waitUntil("who traced it, and that it was cut") {
+                isInView("traceroute_text_origin", in: hosted) && isInView("traceroute_text_unknown", in: hosted)
+            }
         }
     }
 
@@ -151,7 +217,9 @@ struct TracerouteToolPageTests {
     }
 
     /// The page with `route.example` filled in, as the last target used.
-    private func withPage(_ body: (HostedWindow, FedTraceroute) async throws -> Void) async throws {
+    private func withPage(
+        _ insight: any InsightServiceProtocol = InsightService.shared, _ body: (HostedWindow, FedTraceroute) async throws -> Void
+    ) async throws {
         let suite = "TracerouteToolPageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set("route.example", forKey: "netmonitor.lastUsedTarget")
@@ -163,7 +231,9 @@ struct TracerouteToolPageTests {
             HostedWindow.readTextAsAccessibility(false)
             defaults.removePersistentDomain(forName: suite)
         }
-        hosted.show(TracerouteToolView(service: trace).defaultAppStorage(defaults))
+        var page = TracerouteToolView(service: trace)
+        page.insightService = insight
+        hosted.show(page.defaultAppStorage(defaults))
         // Trace stays disabled until the target has been filled in.
         try await HostedWindow.waitUntil("Trace is enabled") {
             hosted.element("traceroute_button_run")?.value(forKey: "accessibilityEnabled") as? Bool == true

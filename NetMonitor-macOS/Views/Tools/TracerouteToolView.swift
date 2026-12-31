@@ -14,6 +14,8 @@ struct TracerouteToolView: View {
     @State private var tracerouteTask: Task<Void, Never>?
 
     private let service: any TracerouteServiceProtocol
+    /// A test sets its own.
+    var insightService: any InsightServiceProtocol = InsightService.shared
 
     /// Tests pass their own `service`.
     init(service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService()) {
@@ -29,7 +31,7 @@ struct TracerouteToolView: View {
             outputArea: { outputArea },
             footerContent: { footer }
         )
-        .explaining(insightRequest, screen: "traceroute")
+        .explaining(insightRequest, screen: "traceroute", by: insightService)
         .onAppear {
             if host.isEmpty && !lastUsedTarget.isEmpty {
                 host = lastUsedTarget
@@ -86,6 +88,7 @@ struct TracerouteToolView: View {
                             // Not `host`: the field may have been edited since.
                             Text("Route to \(report.host)").font(.headline)
                             Text(origin).accessibilityIdentifier("traceroute_text_origin")
+                            note // Its rows come all at once, and may not fit: below them, nobody would see that some were left out.
                         }
                         // A real container, so the list id doesn't replace each row's id (#640).
                         VStack(alignment: .leading, spacing: 4) {
@@ -96,7 +99,7 @@ struct TracerouteToolView: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Traceroute Hops")
                         .accessibilityIdentifier("traceroute_section_hops")
-                        note
+                        if report.origin == nil { note }
                         if let error = errorMessage {
                             Text(error)
                                 .font(.system(.body, design: .monospaced))
@@ -108,7 +111,8 @@ struct TracerouteToolView: View {
                 .padding()
             }
             .background(MacTheme.Colors.subtleBackground)
-            .onChange(of: report.rows.count) { _, _ in
+            // Also at the end: the "Explain" strip and a line below the last hop take room then (#1172).
+            .onChange(of: [report.rows.count, isRunning ? 1 : 0]) { _, _ in
                 // Another server's rows come all at once: who traced them stays in view above.
                 if report.origin == nil, let lastHop = report.rows.last {
                     proxy.scrollTo(lastHop.id, anchor: report.texts.isEmpty ? .bottom : .center) // The line below it fits, too.
@@ -185,7 +189,7 @@ struct TracerouteToolView: View {
             } else if !report.isEmpty {
                 // Every hop counts, also the silent ones at the end that aren't listed.
                 let successfulHops = report.hops.filter { !$0.isTimeout }.count
-                if report.hops.last?.isTimeout == false {
+                if report.targetID != nil {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("traceroute_image_completed")
                 }
                 Text("\(successfulHops)/\(report.hops.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)

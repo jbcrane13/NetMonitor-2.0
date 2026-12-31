@@ -155,7 +155,9 @@ extension CheckHostTracerouteTests {
         let second = await Self.collect(service.trace(host: "8.8.5.9", maxHops: 3, timeout: 0.2)).value
         gate.open()
 
-        #expect(await first.value.hops.map(\.ipAddress) == ["8.8.3.1"])
+        let stopped = await first.value
+        #expect(stopped.hops.map(\.ipAddress) == ["8.8.3.1"])
+        #expect(stopped.targetID == nil && stopped.texts.isEmpty, "a stopped trace has no end (#1170)")
         #expect(second.hops.map(\.ipAddress) == ["8.8.3.1", "8.8.5.9"])
         #expect(stub.requests.isEmpty)
     }

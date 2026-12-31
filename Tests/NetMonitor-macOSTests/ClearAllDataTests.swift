@@ -19,6 +19,58 @@ struct ClearAllDataTests {
         }
     }
 
+    /// The user clears, opens a network's page and then the menu bar: the starting targets are monitored again (#1146).
+    /// The network is one the Mac isn't on: that page has the same button and start, and reads only the store.
+    @Test func monitoringWorksAgainAfterClear() async throws {
+        try await withPage { page in
+            try await page.askToClear()
+            #expect(page.hosted.dialogTexts.contains { $0.contains("The targets the app starts with are added again.") })
+            page.picture("1146-question")
+            try page.confirmClear()
+            try await page.expectLeft(.cleared)
+            let hosts = try ModelContext(page.container).fetch(FetchDescriptor<NetworkTarget>()).map(\.host)
+            #expect(hosts.contains("192.0.2.1"), "the new Gateway is the router of now, not the one deleted")
+            #expect(!page.session.isMonitoring)
+
+            HostedPageStores.keep(page.container) // On macOS 26 a closed page's `@Query` crashes at the next save if its store is gone.
+            let discovery = try page.showAnotherNetwork()
+            try await HostedWindow.waitUntil("the page is monitoring") {
+                page.hosted.text("networkDetail_button_monitoringToggle") == "Stop Monitoring"
+            }
+            try await HostedWindow.waitUntil("all six are checked") { page.session.latestResults.count == 6 }
+            page.picture("1146-network-page")
+
+            page.show(MenuBarPopoverView(session: page.session, deviceDiscovery: discovery, onClose: {}))
+            page.hosted.window.setContentSize(NSSize(width: 320, height: 520))
+            try await HostedWindow.waitUntil("the menu bar lists its first five targets, each with its time") {
+                Set(page.hosted.texts).isSuperset(of: ["Apple", "Cloudflare DNS", "Gateway", "Google", "Google DNS", "4ms"])
+            }
+            page.picture("1146-menu-bar")
+        }
+    }
+
+    /// Without a router "Gateway" waits. On the store that stands in for one that didn't open, Clear adds nothing and
+    /// leaves the wait as it is: the saved list is still there.
+    @Test(arguments: [(false, nil, 5), (true, nil, 0), (true, "192.0.2.1", 0)] as [(Bool, String?, Int)])
+    func clearWithoutARouterOrWithoutTheSavedStore(isDegraded: Bool, router: String?, targets: Int) async throws {
+        try await withPage { page in
+            page.defaults.set(router != nil, forKey: DefaultTargetsProvider.gatewayWaitsKey)
+            page.show(DataSettingsView(storeIsDegraded: isDegraded, defaults: page.defaults, findRouter: { router }))
+            try await page.clear()
+            try await page.expectLeft(Left(targets: targets, connectivity: 1))
+            #expect(page.defaults.bool(forKey: DefaultTargetsProvider.gatewayWaitsKey) == (!isDegraded || router != nil))
+        }
+    }
+
+    @Test func aClearThatCannotAddTheStartingTargetsSaysSo() async throws {
+        try await withPage { page in
+            try page.sql("CREATE TRIGGER broken BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END")
+            try await page.clear()
+            try await HostedWindow.waitUntil("the alert is up") { page.hosted.dialogTexts.contains("Couldn't Clear All Data") }
+            #expect(try page.left() == Left(connectivity: 1))
+        }
+    }
+
     /// One measurement with its target and one with none; the connectivity history stays.
     @Test func clearEmptiesAStoreWithMeasurements() async throws {
         try await withPage(measurements: 1, unattached: 1) { page in
@@ -53,7 +105,7 @@ struct ClearAllDataTests {
             // Fault the target names before checking the count, as an export would.
             let targetNames = readings.map { $0.target?.name }
             #expect(targetNames.isEmpty)
-            #expect(try reader.fetchCount(FetchDescriptor<NetworkTarget>()) == 0)
+            #expect(try reader.fetchCount(FetchDescriptor<NetworkTarget>()) == 6)
             return launch.store
         }) { page in
             let context = page.container.mainContext
@@ -243,8 +295,8 @@ private func withPage(
 private struct Left: Equatable, CustomStringConvertible {
     var targets = 0, measurements = 0, devices = 0, sessions = 0, connectivity = 0
 
-    /// Everything gone but the connectivity history, which Clear keeps.
-    static let cleared = Left(connectivity: 1)
+    /// Everything gone but the connectivity history, which Clear keeps; the starting targets are back (#1146).
+    static let cleared = Left(targets: 6, connectivity: 1)
 
     var description: String {
         "targets \(targets), measurements \(measurements), devices \(devices), sessions \(sessions), connectivity \(connectivity)"
@@ -277,7 +329,7 @@ private final class Heartbeat {
 }
 
 /// Answers every check until it is silenced; from then on no check ever returns.
-private actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
+actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
     nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
 
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
@@ -296,6 +348,7 @@ private final class Page {
     /// Monitoring over the context the page deletes from, as in the app.
     let session: MonitoringSession
     let ruleStore: AlertRuleStore
+    let defaults: UserDefaults
     private let folder: URL
     private let stub = AnsweringService()
     private let suite = "ClearAllDataTests-\(UUID().uuidString)"
@@ -325,7 +378,7 @@ private final class Page {
         seed.insert(ConnectivityRecord(profileID: UUID(), isOnline: true))
         try seed.save()
 
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults(suiteName: suite))
         session = MonitoringSession(
             modelContext: container.mainContext, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults
         )
@@ -337,8 +390,23 @@ private final class Page {
 
         // SwiftUI answers an assistive client's press only once one has asked, as in the other page tests.
         HostedWindow.readTextAsAccessibility(true)
-        let view = DataSettingsView(defaults: defaults).environment(session).environment(ruleStore)
-        hosted.show(view.modelContainer(container).defaultAppStorage(defaults))
+        show(DataSettingsView(defaults: defaults, findRouter: { "192.0.2.1" }))
+    }
+
+    func show(_ view: some View) {
+        hosted.show(view.environment(session).environment(ruleStore).modelContainer(container).defaultAppStorage(defaults))
+    }
+
+    /// The page of a saved network the Mac isn't on, and the scanner it reads; nothing scans.
+    func showAnotherNetwork() throws -> DeviceDiscoveryCoordinator {
+        let profiles = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [madeUpNetwork(on: "en0")] })
+        let discovery = DeviceDiscoveryCoordinator(
+            modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: profiles,
+            scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), gatewayIP: { nil }
+        )
+        let office = try #require(profiles.addProfile(gateway: "198.51.100.1", subnet: "198.51.100.0/24", name: "Office"))
+        show(NetworkDetailView(profile: .constant(office)).environment(profiles).environment(discovery))
+        return discovery
     }
 
     /// Silences the checks, then stops monitoring and waits for its tasks. Not stopped when the sessions'
@@ -419,9 +487,9 @@ private final class Page {
         try #require(process.terminationStatus == 0)
     }
 
-    /// The dialog over this window, as a PNG in the test's temporary directory.
+    /// This window, or the dialog over it, as a PNG in the test's temporary directory.
     func picture(_ name: String) {
-        guard let frame = hosted.window.attachedSheet?.contentView?.superview,
+        guard let frame = (hosted.window.attachedSheet ?? hosted.window).contentView?.superview,
               let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
         else { return }
         frame.cacheDisplay(in: frame.bounds, to: bitmap)

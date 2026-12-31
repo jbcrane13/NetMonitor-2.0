@@ -45,7 +45,7 @@ final class GatewayService: GatewayServiceProtocol {
 
         let latency = await measureLatency(to: gatewayIP)
 
-        if let latency {
+        if let latency, !isAssumed {
             latencyHistory.insert(latency, at: 0)
             if latencyHistory.count > Self.maxHistory {
                 latencyHistory = Array(latencyHistory.prefix(Self.maxHistory))
@@ -82,7 +82,8 @@ final class GatewayService: GatewayServiceProtocol {
 extension GatewayService {
     /// The gateway UI tests get, at an address nobody has (TEST-NET). Under `UITEST_FAKE_PING=1` it
     /// answers; under `UITEST_GATEWAY=silent|guessed` it never does, and is routed or guessed. Under `moves` it
-    /// answers, at an address that follows the network-change counter (#1115).
+    /// answers, at an address that follows the network-change counter (#1115). Under `drops` it answers, misses
+    /// twice and answers again; under `guessed-answers` it is guessed and answers (#782).
     static var uiTestFixture: GatewayService? {
         #if DEBUG
         let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"]
@@ -90,8 +91,8 @@ extension GatewayService {
         let changes = kind == "moves" ? NetworkJoinClock.shared.generation : JoinGeneration()
         let address: @Sendable () -> String = { "192.0.2.\(1 + changes.value)" }
         return GatewayService(
-            pingService: UITestFakePingService(answers: kind == nil || kind == "moves"),
-            gatewayIPProvider: address, routedIPProvider: { kind == "guessed" ? nil : address() }
+            pingService: UITestFakePingService(answers: kind != "silent" && kind != "guessed", silentPings: kind == "drops" ? [2, 3] : []),
+            gatewayIPProvider: address, routedIPProvider: { kind?.hasPrefix("guessed") == true ? nil : address() }
         )
         #else
         return nil

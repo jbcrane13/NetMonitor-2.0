@@ -54,8 +54,7 @@ struct SavedDeviceList {
         var destination: AppDestination? {
             switch self {
             case .saved(let device): .savedDevice(id: device.id)
-            case .found(let device):
-                .deviceDetail(ipAddress: device.ipAddress, networkID: device.networkProfileID, macAddress: device.macAddress)
+            case .found(let device): .listed(device)
             case .mac: nil
             }
         }

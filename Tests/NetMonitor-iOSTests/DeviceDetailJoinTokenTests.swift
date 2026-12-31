@@ -8,6 +8,41 @@ import Testing
 /// #628: device detail writes rows only from a device the current scan lists, under a token still
 /// current, and probes save only under the token of the observation that placed the device.
 extension DeviceDetailViewModelTests {
+    @Test(arguments: [true, false])
+    func retryingAStaleDeviceDismissesOnlyAfterANewScan(stopped: Bool) async throws {
+        let (container, context) = try makeInMemoryStore()
+        defer { withExtendedLifetime(container) {} }
+        let join = NetworkJoinClock.forTests
+        let network = UUID()
+        let discovery = MockDeviceDiscoveryService()
+        discovery.discoveredDevices = [
+            Self.scanned("192.0.2.99", mac: "02:00:00:07:20:99", vendor: "Example Maker", network: network)
+        ]
+        discovery.discoveredDevicesToken = join.token(for: network)
+        join.noteResume()
+        let previousScan = Date(timeIntervalSinceReferenceDate: 100)
+        discovery.lastScanDate = previousScan
+        discovery.duringProfileScan = { [weak discovery] in
+            if stopped {
+                discovery?.isScanning = true
+                discovery?.stopScan()
+            } else {
+                discovery?.lastScanDate = previousScan.addingTimeInterval(1)
+            }
+        }
+        let viewModel = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
+        viewModel.loadDevice(ipAddress: "192.0.2.99", networkID: network, context: context)
+
+        #expect(viewModel.error == DeviceDetailViewModel.interruptedScanMessage)
+        let shouldDismiss = await viewModel.scanAgain()
+
+        #expect(shouldDismiss == !stopped)
+        #expect(discovery.scanCallCount == 1)
+        #expect(viewModel.device == nil)
+        #expect(viewModel.probeAddress == nil)
+        #expect(try context.fetch(FetchDescriptor<LocalDevice>()).isEmpty)
+    }
+
     /// #628: ports measured while the path changed may be another network's device, so they
     /// aren't saved; after the device is listed again by a current scan, they are.
     @Test func portsFoundAcrossAPathUpdateAreNotSaved() async throws {
@@ -250,7 +285,7 @@ extension DeviceDetailViewModelTests {
         #expect(join.isCurrent(discovery.discoveredDevicesToken))
         #expect(viewModel.device == nil)
         // The literal pins the wording the user reads.
-        #expect(viewModel.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+        #expect(viewModel.error == "From an earlier scan: this device hasn't answered a new one yet. Scan again for its details.")
     }
 
     /// A row saved before rows had a network (the Devices list shows it: `SavedDeviceList` keeps
@@ -367,7 +402,7 @@ extension DeviceDetailViewModelTests {
         let other = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
         other.loadDevice(ipAddress: "192.168.1.58", networkID: network, macAddress: "AA:BB:CC:00:00:58", context: context)
         #expect(other.device == nil)
-        #expect(other.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+        #expect(other.error == "From an earlier scan: this device hasn't answered a new one yet. Scan again for its details.")
     }
 
     /// Control: a found entry (no saved row) under a stale list keeps the scan-again message.

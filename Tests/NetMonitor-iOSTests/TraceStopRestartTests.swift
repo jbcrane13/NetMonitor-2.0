@@ -226,27 +226,28 @@ struct TracerouteAskTests {
         #expect(log.entries.map(\.result) == ["1 hop from Vienna, Austria", "Route unknown"])
     }
 
-    /// A green badge says that the route ends at that hop. The times are slow, so nothing else on the page is green.
-    @Test(arguments: [true, false])
-    func onlyAnAnsweredEndIsGreen(isAnswered: Bool) async throws {
+    /// A green badge says that the target itself answered. The times are slow, so nothing else on the page is green.
+    @Test(arguments: ["target", "router", "silent"])
+    func onlyTheTargetIsGreen(end: String) async throws {
         window.windowScene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         defer { window.isHidden = true }
         let vm = try await ask()
-        let end = TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.10", times: isAnswered ? [400] : [], isTimeout: !isAnswered)
-        service.answer(.route([TracerouteHop(hopNumber: 1, ipAddress: "203.0.113.9", times: [400]), end], place: nil))
+        let last = TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.10", times: end == "silent" ? [] : [400], isTimeout: end == "silent")
+        let route = [TracerouteHop(hopNumber: 1, ipAddress: "203.0.113.9", times: [400]), last]
+        service.answer(.route(route, place: nil, end: end == "target" ? .target : .hopLimit(2)))
         await waitUntil { !vm.report.isAsking }
 
         let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
-        try Attachment.record(Array(#require(picture.pngData())), named: "811-end-\(isAnswered ? "answered" : "silent").png")
+        try Attachment.record(Array(#require(picture.pngData())), named: "1170-end-\(end).png")
         let context = try #require(CGContext(data: nil, width: 400, height: 900, bitsPerComponent: 8, bytesPerRow: 1600,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         try context.draw(#require(picture.cgImage), in: CGRect(x: 0, y: 0, width: 400, height: 900))
         let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         let colors = (0 ..< 360_000).map { (red: Int(bytes[$0 * 4]), green: Int(bytes[$0 * 4 + 1]), blue: Int(bytes[$0 * 4 + 2])) }
         #expect(colors.contains { $0.red > $0.green + 60 && $0.red > $0.blue + 60 }, "The rows should be on screen, with their times in red")
-        #expect(colors.contains { $0.green > $0.blue + 15 && $0.green > $0.red + 30 } == isAnswered)
+        #expect(colors.contains { $0.green > $0.blue + 15 && $0.green > $0.red + 30 } == (end == "target"))
     }
 
     @Test(arguments: ["stop", "new trace", "clear", "leave"])
