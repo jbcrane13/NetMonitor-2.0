@@ -40,9 +40,12 @@ final class MonitoringSession {
 
     private(set) var isMonitoring: Bool = false
     private(set) var startTime: Date?
-    private(set) var latestResults: [UUID: TargetMeasurement] = [:]
-    /// Rolling buffer of the last N latency readings per target (for live sparklines).
-    private(set) var recentLatencies: [UUID: [Double]] = [:]
+    /// Each target's latest result, while the Mac is where the check started (#1183).
+    var latestResults: [UUID: TargetMeasurement] { shownReadings.mapValues(\.latest) }
+    /// Rolling buffer of the last N latency readings per target (for live sparklines), taken where the Mac is now (#1183).
+    var recentLatencies: [UUID: [Double]] { shownReadings.mapValues(\.latencies).filter { !$0.value.isEmpty } }
+    /// Whether a target's last check failed, wherever it ran: the menu bar icon keeps showing it until the next check.
+    var hasTargetDown: Bool { !downTargets.isEmpty }
     private static let maxLatencyHistory = 20
     private(set) var errorMessage: String?
     /// Called when a target goes from up (or unchecked) to down, after any retries (#403).
@@ -54,9 +57,26 @@ final class MonitoringSession {
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
+    /// Whether which saved network the Mac is on is in question (#628).
+    var networkIsHeld: (@MainActor () -> Bool)?
     /// Called when monitoring stops, so alert rules don't count the unchecked time (#450).
     var onMonitoringStopped: (@MainActor () -> Void)?
 
+    /// Where a check started: the join and network, and whether that network was in question.
+    private struct Place: Equatable {
+        let token: JoinToken?
+        let isHeld: Bool
+    }
+
+    private struct Readings {
+        let place: Place
+        var latest: TargetMeasurement
+        var latencies: [Double]
+    }
+
+    private var readings: [UUID: Readings] = [:]
+    /// Targets whose last check failed, for alerts. Unlike the readings, it outlives a network change.
+    private var downTargets: Set<UUID> = []
     private var monitoringTasks: [UUID: Task<Void, Never>] = [:]
     private var currentSessionRecord: SessionRecord?
     private var pruneTimer: Task<Void, Never>?
@@ -186,8 +206,8 @@ final class MonitoringSession {
 
     /// Drops the latest results, for when their targets are deleted: `stopMonitoring()` keeps them.
     func forgetResults() {
-        latestResults = [:]
-        recentLatencies = [:]
+        readings = [:]
+        downTargets = []
     }
 
     /// Stops monitoring and waits for all background tasks to finish.
@@ -213,7 +233,8 @@ final class MonitoringSession {
         let descriptor = FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == targetID })
         guard let target = try? modelContext.fetch(descriptor).first, target.host != host else { return }
         target.host = host
-        latestResults[targetID] = nil
+        readings[targetID] = nil
+        downTargets.remove(targetID)
         do {
             try modelContext.save()
         } catch {
@@ -258,6 +279,17 @@ final class MonitoringSession {
 
     // MARK: - Private
 
+    private var place: Place { Place(token: joinToken?(), isHeld: networkIsHeld?() ?? false) }
+
+    /// The readings taken where the Mac is now. While its network is in question, only those taken since.
+    /// A check that started before `joinToken` was set, at launch, counts until the next one.
+    private var shownReadings: [UUID: Readings] {
+        let now = place
+        return readings.filter { _, taken in
+            taken.place.token == nil || (taken.place.token == now.token && (taken.place.isHeld || !now.isHeld))
+        }
+    }
+
     private func startMonitoringTarget(_ target: NetworkTarget) {
         monitoringTasks[target.id]?.cancel()
         let task = Task<Void, Never> { [weak self] in
@@ -284,12 +316,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
-            let token = joinToken?()
+            let place = place
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target, token: token)
+            updateMeasurement(measurement, for: target, at: place)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -331,16 +363,19 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?) {
+    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, at place: Place) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
             moveTarget(target.id, to: host)
             return
         }
-        let previous = latestResults[target.id]
-        let wasDown = previous.map { !$0.isReachable } ?? false
-        latestResults[target.id] = measurement
+        let wasDown = downTargets.contains(target.id)
+        if measurement.isReachable {
+            downTargets.remove(target.id)
+        } else {
+            downTargets.insert(target.id)
+        }
         if !measurement.isReachable, !wasDown {
             onTargetDown?(target.name, target.host, target.id)
         }
@@ -352,18 +387,15 @@ final class MonitoringSession {
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
-            token: token
+            token: place.token
         ))
 
-        // Maintain rolling latency history for live sparklines
-        if let latency = measurement.latency {
-            var history = recentLatencies[target.id] ?? []
-            history.append(latency)
-            if history.count > Self.maxLatencyHistory {
-                history.removeFirst()
-            }
-            recentLatencies[target.id] = history
-        }
+        // A new graph for each place. An answer from an earlier one is kept but not shown, and replacing the
+        // old readings with it tells an open page to redraw.
+        let history = readings[target.id].flatMap { $0.place == place ? $0.latencies : nil } ?? []
+        readings[target.id] = Readings(
+            place: place, latest: measurement, latencies: (history + [measurement.latency].compactMap(\.self)).suffix(Self.maxLatencyHistory)
+        )
 
         do {
             // After a failed read, changing a saved row ends the app instead of throwing. Read the row first, here and on stop (#949).

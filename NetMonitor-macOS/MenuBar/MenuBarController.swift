@@ -70,7 +70,7 @@ final class MenuBarController: NSObject {
                 let profile = self.deviceDiscovery.networkProfileManager.localProfile
                 let connectionType = profile?.connectionType ?? .none
                 let isOnline = profile != nil
-                let hasIssues = self.monitoringSession.latestResults.values.contains { !$0.isReachable }
+                let hasIssues = self.monitoringSession.hasTargetDown
                 self.updateIcon(
                     connectionType: connectionType,
                     isOnline: isOnline,

@@ -169,9 +169,113 @@ struct MonitoringMovedWhileDownTests {
             try rig.scanFindsTheDevice(at: "192.0.2.50")
             try await rig.answer(up: true)
             #expect(rig.target.host == "192.0.2.50")
+            #expect(rig.session.recentLatencies.isEmpty, "the graph was the old address's (#1183)")
             try await rig.answer(up: true)
 
             #expect(rig.posted().isEmpty)
+        }
+    }
+}
+
+/// Readings are shown only on the connection they were taken on (#1183). `answer` answers the check under way, which
+/// started before whatever the test did last.
+@Suite("Monitoring readings after a network change (#1183)", .serialized, .timeLimit(.minutes(2)))
+@MainActor
+struct MonitoringReadingsPerJoinTests {
+    @Test func aJoinStartsAgainAndALateAnswerIsOnlySaved() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+            #expect(rig.shown == 2)
+
+            try rig.joinAnotherNetwork()
+            #expect(rig.shown == nil)
+            #expect(rig.session.onlineTargetCount == 0)
+            #expect(rig.session.averageLatencyString == "—")
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started on the network before")
+            #expect(try rig.container.mainContext.fetchCount(FetchDescriptor<TargetMeasurement>()) == 3)
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func anOutageStillEndsAcrossAChange(isJoin: Bool) async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: false)
+            #expect(rig.posted() == ["Any down", "NAS down", "Target Down"])
+
+            try isJoin ? rig.networkChanges() : rig.anotherRouterIsNoticed()
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
+        }
+    }
+
+    @Test func aTargetDownBeforeAWakeStaysDownForTheIcon() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: false)
+            _ = rig.posted()
+
+            rig.networkChanges()
+            #expect(rig.shown == nil)
+            #expect(rig.session.hasTargetDown)
+
+            try await rig.answer(up: false)
+            try await rig.answer(up: false)
+            #expect(rig.session.offlineTargetCount == 1)
+            #expect(rig.posted().isEmpty, "the same outage")
+
+            try await rig.answer(up: true)
+            #expect(!rig.session.hasTargetDown)
+        }
+    }
+
+    /// While the network is in question, only readings taken since are shown, in a graph of their own.
+    @Test func aHoldStartsAgainAndSoDoesItsEnd() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            try await rig.answer(up: true)
+
+            try rig.anotherRouterIsNoticed()
+            #expect(rig.shown == nil)
+            try await rig.answer(up: true)
+            #expect(rig.shown == nil, "that check started before the hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+
+            rig.appDetectsTheNetwork()
+            try await rig.answer(up: true)
+            #expect(rig.shown == 2, "that check started during the hold")
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
+        }
+    }
+
+    @Test func anOpenPageIsToldOfAJoinAndOfALateAnswer() async throws {
+        try await withRig { rig in
+            try await rig.answer(up: true)
+            rig.networkChanges()
+            #expect(await rig.openPageIsTold { rig.appDetectsTheNetwork() }, "no check has finished")
+            #expect(try await rig.openPageIsTold { try await rig.answer(up: true) })
+            #expect(rig.shown == nil)
+        }
+    }
+
+    /// At launch the first check can start before the app has said where the Mac is.
+    @Test func theFirstReadingAfterLaunchIsShown() async throws {
+        try await withRig { rig in
+            let source = rig.session.joinToken
+            rig.session.joinToken = nil
+            try await rig.waitForCheck()
+            rig.session.joinToken = source
+
+            try await rig.answer(up: true)
+            #expect(rig.shown == 1)
         }
     }
 }
@@ -212,7 +316,7 @@ private final class Rig {
     let rules: AlertRuleStore
     private let router = Router()
     private let identity: NetworkIdentityController
-    private let session: MonitoringSession
+    let session: MonitoringSession
     private let coordinator: DeviceDiscoveryCoordinator
     private let alerts: MacAlertDispatcher
     private let poster = Poster()
@@ -221,7 +325,7 @@ private final class Rig {
     private let folder: URL
     private let suite = "MonitoringMovedWhileDownTests.\(UUID().uuidString)"
     private let defaults: UserDefaults
-    private let container: ModelContainer
+    let container: ModelContainer
     private let networkID: UUID?
     private let start = Date(timeIntervalSinceNow: -3600)
     private var scans = 0
@@ -300,6 +404,25 @@ private final class Rig {
         join.generation.advance()
     }
 
+    /// What the app does once a changed path has settled. The first router is there, again if it was gone.
+    func appDetectsTheNetwork() {
+        router.hint = .present(RouterKey(["aaaa"]))
+        coordinator.networkProfileManager.detectLocalNetwork()
+    }
+
+    /// How many readings the graph has, or nil when no result is shown.
+    var shown: Int? {
+        session.latestMeasurement(for: target.id) == nil ? nil : session.recentLatencies[target.id]?.count ?? 0
+    }
+
+    /// Whether a page that shows the graph is told of a change while `body` runs.
+    func openPageIsTold(_ body: () async throws -> Void) async rethrows -> Bool {
+        let told = Locked(false)
+        withObservationTracking { _ = session.recentLatencies } onChange: { told.with { $0 = true } }
+        try await body()
+        return told.with { $0 }
+    }
+
     /// Answers the target's held check; returns once its next check is held.
     func answer(up: Bool) async throws {
         try await waitForCheck()
@@ -366,7 +489,7 @@ private final class Rig {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func waitForCheck() async throws {
+    func waitForCheck() async throws {
         let deadline = ContinuousClock.now + .seconds(20)
         while await !checks.isHolding, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
