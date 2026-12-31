@@ -32,6 +32,7 @@ struct ClearAllDataTests {
             #expect(hosts.contains("192.0.2.1"), "the new Gateway is the router of now, not the one deleted")
             #expect(!page.session.isMonitoring)
 
+            _ = Unmanaged.passRetained(page.container) // On macOS 26 a closed page's `@Query` crashes at the next save if its store is gone.
             let discovery = try page.showAnotherNetwork()
             try await HostedWindow.waitUntil("the page is monitoring") {
                 page.hosted.text("networkDetail_button_monitoringToggle") == "Stop Monitoring"
@@ -39,10 +40,9 @@ struct ClearAllDataTests {
             try await HostedWindow.waitUntil("all six are checked") { page.session.latestResults.count == 6 }
             page.picture("1146-network-page")
 
-            // The menu bar lists the first five by name, each with its time.
             page.show(MenuBarPopoverView(session: page.session, deviceDiscovery: discovery, onClose: {}))
             page.hosted.window.setContentSize(NSSize(width: 320, height: 520))
-            try await HostedWindow.waitUntil("the menu bar lists the starting targets") {
+            try await HostedWindow.waitUntil("the menu bar lists its first five targets, each with its time") {
                 Set(page.hosted.texts).isSuperset(of: ["Apple", "Cloudflare DNS", "Gateway", "Google", "Google DNS", "4ms"])
             }
             page.picture("1146-menu-bar")
