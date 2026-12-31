@@ -35,11 +35,10 @@ struct DeviceEditStoreReadTests {
         try await HostedWindow.waitUntil("the alert closes") { page.window.attachedSheet == nil }
 
         Self.press("deviceDetail_button_addToTargets", on: page)
-        try await HostedWindow.waitUntil("the next Add succeeds") {
-            page.dialogTexts.contains { $0.contains("Successfully added") }
-        }
+        try await HostedWindow.waitUntil("the second Add answers") { page.window.attachedSheet != nil }
+        try page.picture("1184-target-add-second")
+        #expect(page.dialogTexts.contains { $0.contains("Successfully added") }, "second Add: \(page.dialogTexts)")
         #expect(try store.savedTargets().map(\.host) == [device.ipAddress])
-        try page.picture("1184-target-add-recovered")
     }
 
     @Test func doneOnTheMacPageSaysTheChangeWasNotSaved() async throws {
