@@ -305,7 +305,8 @@ struct MonitoringReadingsPerJoinTests {
             card.show(GeometryReader { _ in NetworkDetailView.gatewayCard(session: rig.session, findRouter: { "192.0.2.40" }) })
             menu.show(MenuBarPopoverView(session: rig.session, deviceDiscovery: rig.coordinator, findRouter: { "192.0.2.40" }, onClose: {}))
             try await rig.answer(up: true)
-            try await show("10ms", "NAS", "before")
+            try await rig.answer(up: true)
+            try await show("0.0ms", "NAS", "before") // The jitter, which takes two readings.
 
             rig.networkChanges()
             rig.appDetectsTheNetwork()
@@ -313,8 +314,7 @@ struct MonitoringReadingsPerJoinTests {
 
             try await rig.answer(up: true)
             try await rig.answer(up: true)
-            try await show("10ms", "NAS", "next")
-
+            try await show("10ms", "Collecting data…", "next") // One reading, so no graph.
             rig.target.isEnabled = false
             rig.networkChanges()
             rig.appDetectsTheNetwork()
