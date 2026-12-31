@@ -285,7 +285,7 @@ extension DeviceDetailViewModelTests {
         #expect(join.isCurrent(discovery.discoveredDevicesToken))
         #expect(viewModel.device == nil)
         // The literal pins the wording the user reads.
-        #expect(viewModel.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+        #expect(viewModel.error == "From an earlier scan: this device hasn't answered a new one yet. Scan again for its details.")
     }
 
     /// A row saved before rows had a network (the Devices list shows it: `SavedDeviceList` keeps
@@ -402,7 +402,7 @@ extension DeviceDetailViewModelTests {
         let other = makeViewModel(deviceDiscoveryService: discovery, joinClock: join)
         other.loadDevice(ipAddress: "192.168.1.58", networkID: network, macAddress: "AA:BB:CC:00:00:58", context: context)
         #expect(other.device == nil)
-        #expect(other.error == "This device didn't answer the latest scan and has no saved details yet. Scan again to open it.")
+        #expect(other.error == "From an earlier scan: this device hasn't answered a new one yet. Scan again for its details.")
     }
 
     /// Control: a found entry (no saved row) under a stale list keeps the scan-again message.

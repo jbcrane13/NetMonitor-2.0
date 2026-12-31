@@ -15,6 +15,8 @@ struct DeviceDetailView: View {
     }
 
     let entry: Entry
+    /// Who the list said the entry is, for a page with no saved row (#720).
+    private var listed: ListedIdentity?
     @State private var viewModel = DeviceDetailViewModel(dispatcher: DeviceEventDispatcher.shared)
     @State private var showsLabelCapture = false
     /// The member "Remove this interface" asked about, while its confirmation is up (#594).
@@ -24,8 +26,9 @@ struct DeviceDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(DevicePresenceModel.self) private var presenceModel: DevicePresenceModel?
 
-    init(ipAddress: String, networkID: UUID? = nil, macAddress: String? = nil) {
+    init(ipAddress: String, networkID: UUID? = nil, macAddress: String? = nil, listed: ListedIdentity? = nil) {
         entry = .scanned(ipAddress: ipAddress, networkID: networkID, macAddress: macAddress)
+        self.listed = listed
     }
 
     /// Opens the saved row with this `LocalDevice.id` (#584).
@@ -77,7 +80,7 @@ struct DeviceDetailView: View {
                     .tint(Theme.Colors.accent)
                     .accessibilityIdentifier("deviceDetail_label_loading")
             } else {
-                DeviceDetailUnavailableView(viewModel: viewModel, enteredAddress: enteredAddress)
+                DeviceDetailUnavailableView(viewModel: viewModel, enteredAddress: enteredAddress, listed: listed)
             }
         }
         .themedBackground()

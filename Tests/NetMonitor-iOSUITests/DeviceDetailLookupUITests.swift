@@ -71,26 +71,30 @@ final class DeviceDetailLookupUITests: IOSUITestCase {
 
         app.navigationBars.buttons.firstMatch.tap()
 
-        // (b) A cached entry with no saved row can't open, and the screen says why.
+        // (b) A cached entry with no saved row opens too: its page shows what the list knows.
         let cached = row("192.0.2.99")
         scrollToElement(cached)
         requireExists(cached, timeout: 8, message: "The list should show the cached entry").tap()
-        requireExists(ui("screen_deviceDetail"), timeout: 8, message: "Detail should open for the cached entry")
-        requireExists(
-            text(containing: "didn't answer the latest scan and has no saved details yet"), timeout: 8,
-            message: "The screen should explain why the entry can't open"
-        )
-        XCTAssertTrue(text(containing: "Scan again to open it").exists, "The screen should say what to do next")
-        XCTAssertFalse(text(containing: "No device found at").exists, "The bare not-found text should be gone")
-        XCTAssertFalse(text(containing: "network changed").exists, "Nothing changed on the network")
+        checkListedPage()
         retryScan(returningTo: cached, evidence: "720-ios-devices-scan-again")
 
         app.tabBars.buttons["Map"].tap()
         let mapRow = ui("networkMap_row_192.0.2.99")
         scrollToElement(mapRow)
         requireExists(mapRow, timeout: 8, message: "Map should list the cached device").tap()
-        requireExists(text(containing: "didn't answer the latest scan"), timeout: 8, message: "Map should explain the miss")
+        checkListedPage()
         retryScan(returningTo: mapRow, evidence: "720-ios-map-scan-again")
+    }
+
+    /// The page of a listed device with no saved details: its name, address and maker, and that they are old.
+    private func checkListedPage() {
+        requireExists(ui("screen_deviceDetail"), timeout: 8, message: "Detail should open for the cached entry")
+        let name = requireExists(ui("deviceDetail_label_listedName"), timeout: 8, message: "The page should be the listed device's")
+        XCTAssertEqual(name.label, "uitest-cached", "The page should show the name the list showed")
+        XCTAssertEqual(ui("deviceDetail_label_listedDetails").label, "192.0.2.99 · Example Maker")
+        XCTAssertTrue(text(containing: "From an earlier scan: this device hasn't answered").exists, "The page should say the details are old")
+        XCTAssertFalse(ui("deviceDetail_label_notFound").exists, "A listed device must open")
+        XCTAssertFalse(text(containing: "network changed").exists, "Nothing changed on the network")
     }
 
     private func retryScan(returningTo row: XCUIElement, evidence: String) {

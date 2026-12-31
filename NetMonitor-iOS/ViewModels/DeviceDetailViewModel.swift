@@ -747,9 +747,9 @@ extension DeviceDetailViewModel {
     }
 
     /// Shown when the tapped device has no saved row and the scan that listed it is no longer current (#628).
-    static let interruptedScanMessage = "The network changed since the scan that found this device. Scan again to open it."
-    /// Shown when the tapped device has no saved row and didn't answer the latest scan (#720).
-    static let notInLatestScanMessage = "This device didn't answer the latest scan and has no saved details yet. Scan again to open it."
+    static let interruptedScanMessage = "From an earlier scan: the network changed since then. Scan again for this device's details."
+    /// Shown when the tapped device has no saved row and is cached, or no scan has run since launch (#720).
+    static let notInLatestScanMessage = "From an earlier scan: this device hasn't answered a new one yet. Scan again for its details."
 
     /// The row a probe started on, to save its result (#628): only while the probe's token is
     /// current, checked in the block that writes; fetched by ID from the context, else from the
