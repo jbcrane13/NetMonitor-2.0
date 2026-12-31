@@ -100,11 +100,19 @@ struct ClearAllDataTests {
             try await HostedWindow.waitUntil("the open page is monitoring") { session.latestResults[oldID] != nil }
             page.stub.hold(oldHost)
             try await HostedWindow.waitUntil("a check is under way") { page.stub.isHolding }
+            let tasks = Mirror(reflecting: session).children.first { $0.label == "_monitoringTasks" }?.value as? [UUID: Task<Void, Never>]
+            let oldCheck = try #require(tasks?[oldID])
+            var lateResults = 0
+            session.onTargetResult = { lateResults += $0.targetID == oldID ? 1 : 0 }
 
             try await page.clear()
             try await HostedWindow.waitUntil("Clear has forgotten the old results") { session.latestResults[oldID] == nil }
             page.stub.release()
-            try await HostedWindow.waitUntil("the old check is answered") { page.stub.hasAnsweredLate }
+            await oldCheck.value // It has dealt with its answer, while the new checks run.
+            #expect(session.isMonitoring)
+            #expect(lateResults == 0, "the deleted target gets no result")
+            let ofNoTarget = FetchDescriptor<TargetMeasurement>(predicate: #Predicate { $0.target == nil })
+            #expect(try ModelContext(page.container).fetchCount(ofNoTarget) == 0, "no reading is left of the deleted target")
 
             try await HostedWindow.waitUntil("all six starting targets are checked") { session.latestResults.count == 6 }
             #expect(session.latestResults[oldID] == nil)
@@ -350,13 +358,12 @@ private final class Heartbeat {
 
 /// Answers every check until it is silenced; from then on no check ever returns.
 actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
-    private struct Hold { var host: String?, check: CheckedContinuation<Void, Never>?, isAnswered = false }
+    private struct Hold { var host: String?, check: CheckedContinuation<Void, Never>? }
 
     nonisolated let silenced = OSAllocatedUnfairLock(initialState: false)
     nonisolated private let held = OSAllocatedUnfairLock(initialState: Hold())
 
     nonisolated var isHolding: Bool { held.withLock { $0.check != nil } }
-    nonisolated var hasAnsweredLate: Bool { held.withLock { $0.isAnswered } }
 
     /// The next check of `host` is answered only after `release()`, even if it is cancelled meanwhile.
     nonisolated func hold(_ host: String) { held.withLock { $0.host = host } }
@@ -371,7 +378,6 @@ actor AnsweringService: NetMonitor_macOS.NetworkMonitorService {
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
         if held.withLock({ $0.host == request.host }) {
             await withCheckedContinuation { check in held.withLock { $0.check = check } }
-            held.withLock { $0.isAnswered = true }
         }
         if silenced.withLock({ $0 }) {
             try await Task.sleep(for: .seconds(86_400))
