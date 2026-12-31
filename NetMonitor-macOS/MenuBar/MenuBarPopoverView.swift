@@ -25,8 +25,8 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
-            // Connection status + quick stats
-            connectionStatus
+            // Connection status + quick stats. Nothing announces a lost network, so the label looks again (#1225).
+            SwiftUI.TimelineView(.periodic(from: .now, by: 3)) { _ in connectionStatus }
 
             Divider()
 
@@ -115,7 +115,7 @@ struct MenuBarPopoverView: View {
 
     private var connectionStatus: some View {
         HStack(spacing: 12) {
-            let profile = deviceDiscovery.networkProfile
+            let profile = deviceDiscovery.connectedNetwork == nil ? nil : deviceDiscovery.networkProfile
             let connectionType = profile?.connectionType ?? .none
             let isOnline = profile != nil
 

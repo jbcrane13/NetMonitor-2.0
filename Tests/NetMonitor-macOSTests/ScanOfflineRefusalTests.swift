@@ -24,6 +24,7 @@ private struct StrayAnswerPhase: ScanPhase, Sendable {
 @MainActor
 private final class Interfaces {
     var up: [NetworkUtilities.InterfaceIPv4] = []
+    var isDetected = true
     /// How often the coordinator has read them.
     var reads = 0
     /// Keeps the test's store alive: the coordinator holds only its context.
@@ -42,7 +43,9 @@ struct ScanOfflineRefusalTests {
             networkAddress: 0x0A14_0000, broadcastAddress: 0x0A14_00FF, interfaceAddress: 0x0A14_0005, netmask: 0xFFFF_FF00
         )
         let home = NetworkProfile(interfaceName: interface, ipAddress: "10.20.0.5", network: network, connectionType: .ethernet)
-        let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [home] })
+        let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [interfaces] in
+            MainActor.assumeIsolated { interfaces.isDetected ? [home] : [] }
+        })
         let schema = Schema([LocalDevice.self, NetworkTarget.self, TargetMeasurement.self, SessionRecord.self])
         let config = ModelConfiguration(UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [config])
@@ -64,7 +67,7 @@ struct ScanOfflineRefusalTests {
             dispatcher: DeviceEventDispatcher(),
             joinClock: .forTests
         )
-        let saved = try #require(manager.profiles.first { $0.discoveryMethod == .auto })
+        let saved = manager.profiles.first { $0.discoveryMethod == .auto } ?? home
         return (coordinator, manager, saved)
     }
 
@@ -270,11 +273,32 @@ struct ScanOfflineRefusalTests {
 
     private let lan = (name: "en1", address: "10.20.0.5"), vpn = (name: "utun4", address: "192.0.2.77")
 
+    @Test(arguments: [
+        ("en1", ["en1", "utun4"], true), ("en1", ["en5"], true), ("utun4", ["utun4"], true), ("en1", ["utun4"], false), ("en1", [], false)
+    ])
+    func theMacIsOnItsNetworkWhenAScanCouldRun(network: String, up: [String], isConnected: Bool) throws {
+        let (coordinator, _, home) = try make(on: network)
+        interfaces.up = up.map { ($0, "10.20.0.5") }
+        #expect(coordinator.connectedNetwork?.id == (isConnected ? home.id : nil))
+        interfaces.isDetected = false // The address can still be there when the link isn't running.
+        #expect(coordinator.connectedNetwork == nil)
+    }
+
+    /// A Mac that never had a network isn't on the one added by hand, also while that one is shown.
+    @Test func aNetworkAddedByHandIsNotTheMacsOwn() throws {
+        interfaces.isDetected = false
+        let (coordinator, manager, _) = try make()
+        defer { coordinator.stopScan() }
+        let office = try #require(manager.addProfile(gateway: "10.30.0.1", subnet: "10.30.0.0/24", name: "Office"))
+        #expect(coordinator.rescan(.user(office)))
+        #expect(coordinator.networkProfile?.id == office.id)
+        #expect(coordinator.connectedNetwork == nil)
+    }
+
     private func makeSession() throws -> MonitoringSession {
         try MonitoringSession(modelContext: #require(interfaces.store).mainContext, defaults: InMemoryDefaults())
     }
 
-    /// Runs `body` with the popover open, on the network and with a VPN on top.
     private func withPopover(_ body: @MainActor (HostedWindow) async throws -> Void) async throws {
         let (coordinator, _, _) = try make()
         interfaces.up = [lan, vpn]
@@ -299,7 +323,6 @@ struct ScanOfflineRefusalTests {
             #expect(hosted.texts.contains("No Connection"))
             #expect(!hosted.texts.contains { $0 == "Online" || $0.hasPrefix("Gateway: ") })
             hosted.savePicture("1225-popover-offline")
-
             interfaces.up = [("en5", "10.20.0.6")]
             try await HostedWindow.waitUntil("it says Online again, on another interface") { hosted.texts.contains("Online") }
             #expect(hosted.texts.contains("Gateway: 10.20.0.1"))
@@ -311,7 +334,7 @@ struct ScanOfflineRefusalTests {
         try await withPopover { hosted in
             hosted.window.orderOut(nil)
             interfaces.up = [vpn]
-            hosted.window.orderBack(nil)
+            hosted.window.orderBack(nil) // The same window: a new popover would say nothing about reopening.
             try await HostedWindow.waitUntil("it says Offline") { hosted.texts.contains("Offline") }
         }
     }
@@ -328,7 +351,6 @@ struct ScanOfflineRefusalTests {
             let picture = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.tiffRepresentation
             return button.contentTintColor == tint && picture != nil && button.image?.tiffRepresentation == picture
         }
-
         try await HostedWindow.waitUntil("the icon is green") { shows(ConnectionType.ethernet.iconName, .systemGreen) }
         interfaces.up = [vpn]
         try await HostedWindow.waitUntil("the icon is red and crossed out") { shows("wifi.slash", .systemRed) }

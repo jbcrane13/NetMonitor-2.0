@@ -67,7 +67,7 @@ final class MenuBarController: NSObject {
                 guard let self else { return }
                 // The icon shows the Mac's own connection: the local network, not the last
                 // scanned one, which can be a manual network (#441).
-                let profile = self.deviceDiscovery.networkProfileManager.localProfile
+                let profile = self.deviceDiscovery.connectedNetwork
                 let connectionType = profile?.connectionType ?? .none
                 let isOnline = profile != nil
                 let hasIssues = self.monitoringSession.hasTargetDown
