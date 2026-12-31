@@ -213,7 +213,9 @@ struct TracerouteToolPageTests {
             HostedWindow.readTextAsAccessibility(false)
             defaults.removePersistentDomain(forName: suite)
         }
-        hosted.show(TracerouteToolView(service: trace, insightService: insight).defaultAppStorage(defaults))
+        var page = TracerouteToolView(service: trace)
+        page.insightService = insight
+        hosted.show(page.defaultAppStorage(defaults))
         // Trace stays disabled until the target has been filled in.
         try await HostedWindow.waitUntil("Trace is enabled") {
             hosted.element("traceroute_button_run")?.value(forKey: "accessibilityEnabled") as? Bool == true

@@ -21,7 +21,7 @@ public final class NoRouteTraceroute: TracerouteServiceProtocol {
         return .route([
             TracerouteHop(hopNumber: 1, ipAddress: "198.51.100.7", times: [18.4]),
             TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.9", hostname: host, times: [Double(count)])
-        ], place: "Vienna, Austria")
+        ], place: "Vienna, Austria", end: .target)
     }
 
     public func stop() async {}

@@ -9,13 +9,8 @@ public enum TraceEvent: Sendable {
     case ended(TraceEnd)
 }
 
-/// Where a route ends.
-public enum TraceEnd: Sendable, Equatable {
-    /// At the target: its last hop is the target's own answer.
-    case target
-    /// At this many hops, before the target answered.
-    case hopLimit(Int)
-}
+/// Where a route ends: at the target's own answer, its last hop, or at this many hops, before the target answered.
+public enum TraceEnd: Sendable, Equatable { case target, hopLimit(Int) }
 
 /// What came of asking another server for a route.
 public enum RemoteTrace: Sendable {
@@ -41,6 +36,7 @@ public struct TraceReport: Sendable {
     /// The server's place, once the rows are its own.
     private var remote: (Bool, place: String?) = (false, nil)
     private var hasEnded = false
+    private var ending: TraceEnd?
 
     public init(host: String) {
         self.host = host
@@ -52,7 +48,7 @@ public struct TraceReport: Sendable {
         case .routeUnknown(let responseTime, let canAskRemote):
             hops = []
             unknown = (responseTime, canAskRemote)
-        case .ended: break
+        case .ended(let how): ending = how
         }
     }
 
@@ -72,7 +68,9 @@ public struct TraceReport: Sendable {
     public mutating func take(_ answer: RemoteTrace?) {
         isAsking = false
         switch answer {
-        case .route(let route, let place, _): (hops, unknown, remote) = (route, nil, (true, place))
+        case .route(let route, _, .hopLimit(let limit)?) where route.allSatisfy(\.isTimeout):
+            note = "check-host.net got no reply up to hop \(limit). Raise Max Hops to see its route."
+        case .route(let route, let place, let end): (hops, unknown, remote, ending) = (route, nil, (true, place), end)
         case .notSent: (unknown, note) = ((unknown?.responseTime, false), "Nothing was sent. This address may be on your own network.")
         case .noAddress: note = "Nothing was sent. The name couldn't be looked up."
         case .failed: note = "check-host.net didn't return a route."
@@ -84,7 +82,7 @@ public struct TraceReport: Sendable {
     public var isEmpty: Bool { hops.isEmpty && unknown == nil }
 
     /// The hop at which the target itself answered: the only one to mark as reached.
-    public var targetID: UUID? { nil }
+    public var targetID: UUID? { ending == .target ? hops.last?.id : nil }
 
     /// What "Explain" is asked about: every row found, and whose they are.
     public var insight: InsightRequest? {
@@ -109,7 +107,10 @@ public struct TraceReport: Sendable {
     public var texts: [String] {
         if isAsking { return ["Asking check-host.net. This can take up to a minute."] }
         guard let unknown else {
-            return hasEnded && silentAtEnd > 0 ? ["No reply after hop \(rows.last?.hopNumber ?? 0)"] : []
+            let silence = hasEnded && silentAtEnd > 0 ? ["No reply after hop \(rows.last?.hopNumber ?? 0)"] : []
+            guard case .hopLimit(let limit)? = ending else { return silence }
+            return silence + [remote.0 ? "Hops after \(limit) aren't shown (Max Hops)."
+                : "Stopped at Max Hops (\(limit)) before the target answered."]
         }
         let reachable = unknown.responseTime.map { "\(host) is reachable. It answered in \(String(format: "%.0f", $0)) ms." }
         return ["This device couldn't trace the route.", reachable, note].compactMap { $0 }

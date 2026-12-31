@@ -14,15 +14,12 @@ struct TracerouteToolView: View {
     @State private var tracerouteTask: Task<Void, Never>?
 
     private let service: any TracerouteServiceProtocol
-    private let insightService: any InsightServiceProtocol
+    /// A test sets its own.
+    var insightService: any InsightServiceProtocol = InsightService.shared
 
-    /// Tests pass their own services.
-    init(
-        service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService(),
-        insightService: any InsightServiceProtocol = InsightService.shared
-    ) {
+    /// Tests pass their own `service`.
+    init(service: any TracerouteServiceProtocol = UITestTraceroute.service ?? TracerouteService()) {
         self.service = service
-        self.insightService = insightService
     }
 
     var body: some View {
@@ -113,7 +110,8 @@ struct TracerouteToolView: View {
                 .padding()
             }
             .background(MacTheme.Colors.subtleBackground)
-            .onChange(of: report.rows.count) { _, _ in
+            // Also at the end: the "Explain" strip and a line below the last hop take room then (#1172).
+            .onChange(of: [report.rows.count, isRunning ? 1 : 0]) { _, _ in
                 // Another server's rows come all at once: who traced them stays in view above.
                 if report.origin == nil, let lastHop = report.rows.last {
                     proxy.scrollTo(lastHop.id, anchor: report.texts.isEmpty ? .bottom : .center) // The line below it fits, too.
@@ -190,7 +188,7 @@ struct TracerouteToolView: View {
             } else if !report.isEmpty {
                 // Every hop counts, also the silent ones at the end that aren't listed.
                 let successfulHops = report.hops.filter { !$0.isTimeout }.count
-                if report.hops.last?.isTimeout == false {
+                if report.targetID != nil {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityIdentifier("traceroute_image_completed")
                 }
                 Text("\(successfulHops)/\(report.hops.count) hops completed").foregroundStyle(MacTheme.Colors.labelSecondary)

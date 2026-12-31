@@ -57,16 +57,14 @@ enum UITestGeoTrace {
                     hops[1] = TracerouteHop(hopNumber: 2, isTimeout: true)
                 }
                 // Routers up to Max Hops (#1170).
-                let limit = maxHops ?? 30
-                if host.hasPrefix("limit") {
-                    hops = (1 ... limit).map { TracerouteHop(hopNumber: $0, ipAddress: "192.0.2.\($0)", times: [400]) }
-                }
+                let limit = host.hasPrefix("limit") ? maxHops : nil
+                hops = limit.map { (1 ... $0).map { TracerouteHop(hopNumber: $0, ipAddress: "192.0.2.\($0)", times: [400]) } } ?? hops
                 for hop in host.hasPrefix("hold") ? [TracerouteHop(hopNumber: 1, ipAddress: "192.0.2.66")] : hops {
                     continuation.yield(.hop(hop))
                 }
                 // A "hold" host stays running until it is stopped, so a UI test can stop it (#751).
                 if host.hasPrefix("hold") { return }
-                continuation.yield(.ended(host.hasPrefix("limit") ? .hopLimit(limit) : .target))
+                continuation.yield(.ended(limit.map(TraceEnd.hopLimit) ?? .target))
                 continuation.finish()
             }
         }
