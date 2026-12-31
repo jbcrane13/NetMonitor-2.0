@@ -195,7 +195,7 @@ struct GatewayTargetTests {
             #expect(rig.posted().isEmpty)
             #expect(rig.target.host == away)
             #expect(await rig.checkedHost == away)
-            #expect(!rig.restarted, "checked there at once")
+            #expect(rig.restarted, "checked there at its next turn")
             #expect(rig.graph.isEmpty)
         }
     }
@@ -244,6 +244,26 @@ struct GatewayTargetTests {
             try await rig.step(up: true)
             try await rig.step(up: false)
             #expect(rig.posted().isEmpty, "the home router is still down: the same outage")
+            try await rig.step(up: true)
+            #expect(rig.posted() == ["Any back", "NAS back", "Target Recovered"])
+            try await rig.step(up: false)
+            #expect(rig.posted() == down)
+        }
+    }
+
+    /// The app shows the home devices for a few seconds more. A check in that time would take the new router for the home
+    /// device at its address, and leave that device's rule silent at home.
+    @Test func aRouterAtAHomeDevicesAddressIsNotThatDevice() async throws {
+        try await withRig(.gateway) { rig in
+            rig.router = "192.0.2.1"
+            try await rig.step(up: true)
+            rig.networkChanges()
+            rig.router = Rig.home
+            try await rig.step(up: true)
+            #expect(rig.restarted, "checked at its next turn: the new network's devices load first")
+            try rig.showAnotherNetwork()
+            try await rig.step(up: false)
+            #expect(rig.posted() == ["Any down", "Target Down"])
         }
     }
 
@@ -304,6 +324,9 @@ struct GatewayTargetTests {
         #expect(router("192.0.2.254", ["utun4": "192.0.2.254"]) == nil, "a VPN's with an address of the Wi-Fi network")
         #expect(router("192.0.2.254", ["en7": "192.0.2.254"]) == nil, "outside that interface's own network")
         #expect(router(nil, routes) == nil)
+        for name in ["bridge0", "vlan0", "bond0"] {
+            #expect(DefaultTargetsProvider.currentRouter(routed: away, routerOf: { _ in away }, networks: [network(name, "198.51.100.10")]) == away)
+        }
     }
 }
 
@@ -452,8 +475,8 @@ private final class Rig {
         try await waitForCheck()
     }
 
-    /// Answers the held check; returns once the next one is held. A "Gateway" that was checked, or that moved without
-    /// a check, sleeps for 30 s, so monitoring restarts; any other that moved is checked again by itself.
+    /// Answers the held check; returns once the next one is held. A "Gateway" sleeps for 30 s, also when it moved, so
+    /// monitoring restarts; any other that moved is checked again by itself.
     func step(up: Bool, restarts: Bool = true) async throws {
         try await waitForCheck()
         let last = session.latestResults[target.id], host = target.host

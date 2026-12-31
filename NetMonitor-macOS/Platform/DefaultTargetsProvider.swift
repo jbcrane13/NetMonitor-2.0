@@ -85,12 +85,12 @@ enum DefaultTargetsProvider {
         target.name == "Gateway" && target.targetProtocol == .icmp && target.port == nil && target.checkInterval == 30 && target.timeout == 3
     }
 
-    /// The router of a wired, Wi-Fi or hotspot network this Mac is on. Its own route must name it: a VPN's address can be in that network.
+    /// The router of a wired (VLAN and bond too), Wi-Fi or hotspot network this Mac is on. Its own route must name it: a VPN's address can be in that network.
     static func currentRouter(
         routed: String? = NetworkUtilities.detectRoutedGateway(), routerOf: (String) -> String? = NetworkUtilities.detectRouter(ofInterface:),
         networks: [NetworkProfile] = NetworkProfileManager.detectActiveProfiles()
     ) -> String? {
-        let own = networks.filter { NetworkUtilities.hasLocalNetwork([($0.interfaceName, $0.ipAddress)]) }
+        let own = networks.filter { ["en", "bridge", "vlan", "bond"].contains(where: $0.interfaceName.hasPrefix) }
         return routed.flatMap { ip in own.contains { $0.network.contains(ipAddress: ip) && routerOf($0.interfaceName) == ip } ? ip : nil }
     }
 
