@@ -188,7 +188,6 @@ struct MonitoringReadingsPerJoinTests {
             try await rig.answer(up: true)
             try await rig.answer(up: true)
             #expect(rig.shown == 2)
-
             try rig.joinAnotherNetwork()
             #expect(rig.shown == nil)
             #expect(rig.session.onlineTargetCount == 0)
@@ -221,7 +220,6 @@ struct MonitoringReadingsPerJoinTests {
         try await withRig { rig in
             try await rig.answer(up: false)
             _ = rig.posted()
-
             rig.networkChanges()
             #expect(rig.shown == nil)
             #expect(rig.session.hasTargetDown)
@@ -397,6 +395,7 @@ private final class Rig {
         networkID = manager.localProfile?.id
         coordinator = DeviceDiscoveryCoordinator(
             modelContext: container.mainContext, bonjourScanner: BonjourDiscoveryService(), networkProfileManager: manager,
+            localInterfaces: { [] }, // No interface, so no scan starts, also when a hold ends.
             scanHistory: .forTesting(), dispatcher: DeviceEventDispatcher(), joinClock: join
         )
         coordinator.identity = identity
@@ -524,6 +523,7 @@ private final class Rig {
     }
 
     func close() async {
+        #expect(!coordinator.isScanning, "these tests never scan")
         // Started before the held check is released, so it waits for the loop that holds it.
         let stopped = Task { await session.stopMonitoringAndWait() }
         await checks.releaseAll()
