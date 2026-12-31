@@ -1,0 +1,167 @@
+import AppKit
+import Foundation
+import NetMonitorCore
+import SwiftData
+import SwiftUI
+import Testing
+@testable import NetMonitor_macOS
+
+@Suite("Connectivity history after failed saves (#1184)", .serialized)
+@MainActor
+struct ConnectivityHistorySaveTests {
+    enum Fault: CaseIterable { case writes, readsAndWrites }
+    private final class Clock { var time = Date().addingTimeInterval(-10 * 86400) }
+    @MainActor private final class Fixture {
+        let folder: URL
+        let url: URL
+        let container: ModelContainer
+        let host: AppConnectivityMonitor
+        let first = madeUpNetwork(on: "en0")
+        let second = madeUpNetwork(on: "en7")
+        let clock = Clock()
+        private var fault: Fault?
+        init() throws {
+            folder = FileManager.default.temporaryDirectory.appending(path: "nm-1184-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            url = folder.appending(path: "history.store")
+            let outcome = try MacPersistence.makeOutcome(storeURL: url, inMemory: false)
+            try #require(!outcome.isDegraded)
+            container = outcome.store
+            container.mainContext.autosaveEnabled = false
+            let testClock = clock
+            host = AppConnectivityMonitor(
+                modelContext: container.mainContext,
+                pathEvents: { AsyncStream { _ in } },
+                now: { testClock.time },
+                schedule: { _, action in action() }
+            )
+            HostedPageStores.keep(container)
+            host.run(for: first)
+        }
+
+        func setFault(_ next: Fault) throws {
+            fault = next
+            switch next {
+            case .writes:
+                try sql("CREATE TRIGGER failed_write BEFORE INSERT ON ZCONNECTIVITYRECORD BEGIN SELECT 1 FROM missing; END")
+            case .readsAndWrites:
+                try sql("ALTER TABLE ZCONNECTIVITYRECORD RENAME TO ZCONNECTIVITYRECORD_OFFLINE")
+            }
+        }
+
+        func recover() throws {
+            switch fault {
+            case .writes: try sql("DROP TRIGGER failed_write")
+            case .readsAndWrites:
+                try sql("ALTER TABLE ZCONNECTIVITYRECORD_OFFLINE RENAME TO ZCONNECTIVITYRECORD")
+            case nil: break
+            }
+            fault = nil
+        }
+
+        func sql(_ command: String) throws {
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/sqlite3")
+            process.arguments = [url.path, command]
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+        }
+
+        func rows() throws -> [ConnectivityRecord] {
+            try ModelContext(container).fetch(FetchDescriptor<ConnectivityRecord>())
+        }
+
+        func change(_ online: Bool) throws {
+            let monitor = try #require(host.monitor)
+            monitor.pathChanged(online: online)
+        }
+
+        func sample(_ latency: Double) throws {
+            try #require(host.monitor).writeSample(latencyMs: latency)
+        }
+
+        func close() {
+            host.stop()
+            try? recover()
+        }
+    }
+
+    @Test(arguments: Fault.allCases)
+    func anOutageSurvivesFailedSavesAndAppearsOnceOnThePage(fault: Fault) async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try fixture.setFault(fault)
+        try fixture.change(false)
+        fixture.clock.time.addTimeInterval(14 * 60)
+        try fixture.change(true)
+        if fault == .readsAndWrites {
+            #expect(throws: (any Error).self) { _ = try fixture.rows() }
+        }
+        try fixture.recover()
+        try fixture.sample(37)
+        let transitions = try fixture.rows().filter { !$0.isSample }
+        #expect(transitions.count == 2)
+        #expect(Set(transitions.map(\.id)).count == 2)
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = HostedWindow()
+        defer { page.close() }
+        page.show(UptimeHistoryView(profileID: fixture.first.id).modelContainer(fixture.container))
+        try await HostedWindow.waitUntil("one outage in Uptime History") { page.texts.contains("1 outage") }
+        #expect(page.texts.filter { $0 == "Went offline" }.count == 1)
+        let view = try #require(page.window.contentView?.superview)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = try #require(bitmap.representation(using: .png, properties: [:]))
+        let path = fixture.folder.appending(path: "uptime-window.png")
+        try image.write(to: path)
+        print("PICTURE \(path.path)")
+    }
+
+    @Test func aFailedCameOnlineStillPreservesUptime() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try fixture.change(false)
+        fixture.clock.time.addTimeInterval(14 * 60)
+        try fixture.setFault(.readsAndWrites)
+        try fixture.change(true)
+        try fixture.recover()
+        try fixture.sample(37)
+        let card = UptimeViewModel(profileID: fixture.first.id, modelContext: ModelContext(fixture.container))
+        card.load()
+        #expect((card.uptimePct ?? 0) > 99)
+        #expect(try fixture.rows().filter { !$0.isSample }.count == 2)
+    }
+
+    @Test(arguments: [0, 1, 3])
+    func failedSamplesAreDroppedAndGoodSamplesAppearOnce(failed: Int) throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try fixture.sample(5)
+        try fixture.setFault(.readsAndWrites)
+        for number in 0..<failed { try fixture.sample(Double(11 + number)) }
+        if failed > 0 { #expect(throws: (any Error).self) { _ = try fixture.rows() } }
+        try fixture.recover()
+        try fixture.sample(37)
+        let samples = try fixture.rows().filter(\.isSample)
+        #expect(samples.count == 2)
+        #expect(Set(samples.map(\.id)).count == 2)
+        #expect(Set(samples.compactMap(\.latencyMs)) == [5, 37])
+    }
+
+    @Test func failedOfflineTransitionStaysWithItsNetworkAcrossAChange() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try fixture.setFault(.readsAndWrites)
+        try fixture.change(false)
+        fixture.host.run(for: nil)
+        try fixture.recover()
+        fixture.host.run(for: fixture.second)
+        try fixture.change(true)
+        let rows = try fixture.rows().filter { !$0.isSample }
+        #expect(rows.count == 2)
+        #expect(rows.filter { $0.profileID == fixture.first.id && !$0.isOnline }.count == 1)
+        #expect(rows.filter { $0.profileID == fixture.second.id && $0.isOnline }.count == 1)
+    }
+}

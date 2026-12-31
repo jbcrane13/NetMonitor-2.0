@@ -35,7 +35,7 @@ final class ConnectivityMonitor {
 
     // MARK: - Private
 
-    private let modelContext: ModelContext
+    private let history: ConnectivityHistory
     private let pathEvents: @Sendable () -> AsyncStream<Bool>
     private let now: () -> Date
     private let schedule: MacEventRecorder.Scheduler
@@ -56,7 +56,7 @@ final class ConnectivityMonitor {
     init(
         profileID: UUID,
         gatewayIP: String,
-        modelContext: ModelContext,
+        history: ConnectivityHistory,
         sampleInterval: TimeInterval = 300,
         initialState: Bool? = true,
         pathEvents: @escaping @Sendable () -> AsyncStream<Bool> = LocalNetworkChangeMonitor.systemPathEvents,
@@ -66,7 +66,7 @@ final class ConnectivityMonitor {
     ) {
         self.profileID = profileID
         self.gatewayIP = gatewayIP
-        self.modelContext = modelContext
+        self.history = history
         self.sampleInterval = sampleInterval
         self.isOnline = initialState
         self.lastRecorded = initialState
@@ -161,41 +161,57 @@ final class ConnectivityMonitor {
     // MARK: - Persistence
 
     private func writeTransition(isOnline: Bool, at timestamp: Date) {
-        let record = ConnectivityRecord(
-            profileID: profileID,
-            timestamp: timestamp,
-            isOnline: isOnline,
-            isSample: false
-        )
-        modelContext.insert(record)
-        do {
-            try modelContext.save()
-        } catch {
-            Logger.monitoring.error("Failed to save connectivity transition: \(error, privacy: .public)")
-        }
+        history.addTransition(profileID: profileID, isOnline: isOnline, at: timestamp)
     }
 
-    private func writeSample(latencyMs: Double?) {
-        let record = ConnectivityRecord(
+    func writeSample(latencyMs: Double?) {
+        history.save(sample: ConnectivityRecord(
             profileID: profileID,
             isOnline: true,
             latencyMs: latencyMs,
             isSample: true
-        )
-        modelContext.insert(record)
-        do {
-            try modelContext.save()
-        } catch {
-            Logger.monitoring.error("Failed to save connectivity sample: \(error, privacy: .public)")
-        }
+        ))
+    }
+}
 
-        // Prune records older than 90 days to keep storage bounded.
-        pruneOldRecords()
+// MARK: - Saved history
+
+/// Writes Uptime History, each time in a context of its own: the app's would write the rows of a failed save again, once
+/// more for each save that failed (#1184). A sample that can't be saved is lost. A transition waits for the next write,
+/// also after a network change, because uptime is counted from one transition to the next.
+@MainActor
+final class ConnectivityHistory {
+    private let container: ModelContainer
+    private var unsaved: [(profileID: UUID, isOnline: Bool, timestamp: Date)] = []
+
+    init(container: ModelContainer) {
+        self.container = container
     }
 
-    private func pruneOldRecords() {
+    func addTransition(profileID: UUID, isOnline: Bool, at timestamp: Date) {
+        unsaved.append((profileID, isOnline, timestamp))
+        save()
+    }
+
+    func save(sample: ConnectivityRecord? = nil) {
+        let context = ModelContext(container)
+        for (profileID, isOnline, timestamp) in unsaved {
+            context.insert(ConnectivityRecord(profileID: profileID, timestamp: timestamp, isOnline: isOnline, isSample: false))
+        }
+        if let sample { context.insert(sample) }
+        do {
+            try context.save()
+            unsaved = []
+        } catch {
+            Logger.monitoring.error("Failed to save connectivity history: \(error, privacy: .public)")
+            return // The prune's save would write these rows, and the next write again.
+        }
+        // Prune records older than 90 days to keep storage bounded.
+        if let sample { pruneOldRecords(of: sample.profileID, in: context) }
+    }
+
+    private func pruneOldRecords(of id: UUID, in modelContext: ModelContext) {
         let cutoff = Date().addingTimeInterval(-90 * 86400)
-        let id = profileID
         let descriptor = FetchDescriptor<ConnectivityRecord>(
             predicate: #Predicate { $0.profileID == id && $0.timestamp < cutoff }
         )
@@ -236,9 +252,10 @@ final class AppConnectivityMonitor {
         isCurrent: @escaping @MainActor (UUID) -> Bool = { _ in true },
         onTransition: ConnectivityMonitor.TransitionHandler? = nil
     ) {
+        let history = ConnectivityHistory(container: modelContext.container)
         makeMonitor = { profile, initialState in
             let monitor = ConnectivityMonitor(
-                profileID: profile.id, gatewayIP: profile.gatewayIP, modelContext: modelContext,
+                profileID: profile.id, gatewayIP: profile.gatewayIP, history: history,
                 initialState: initialState, pathEvents: pathEvents, now: now, schedule: schedule, isCurrent: isCurrent
             )
             monitor.onTransition = onTransition
