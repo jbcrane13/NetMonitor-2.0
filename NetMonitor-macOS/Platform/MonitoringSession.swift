@@ -456,9 +456,22 @@ final class MonitoringSession {
 /// Saves a target the user added and, while monitoring runs, starts checking it at once (#563).
 @MainActor
 enum TargetAdder {
+    /// Don't use `target` afterwards: it belongs to a context that is done.
     static func add(_ target: NetworkTarget, to context: ModelContext, session: MonitoringSession?) throws {
-        context.insert(target)
-        try context.save()
-        session?.monitorAddedTarget(target)
+        let id = target.id
+        // In its own context, without autosave: after a failed save, the app's would save the target later, more than once
+        // (#1184).
+        let new = ModelContext(context.container)
+        new.autosaveEnabled = false
+        new.insert(target)
+        try new.save()
+        // Monitoring needs the app context's copy, because it saves the readings there. The target is saved by now, so a
+        // failed read isn't a failed Add: the next start of monitoring checks it.
+        do {
+            let saved = try context.fetch(FetchDescriptor<NetworkTarget>(predicate: #Predicate { $0.id == id })).first
+            if let saved { session?.monitorAddedTarget(saved) }
+        } catch let error as NSError {
+            Logger.monitoring.error("Couldn't read an added target (\(error.domain, privacy: .public) \(error.code))")
+        }
     }
 }
