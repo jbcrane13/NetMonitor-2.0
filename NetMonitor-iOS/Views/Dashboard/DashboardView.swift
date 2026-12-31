@@ -18,8 +18,9 @@ struct DashboardView: View {
     // periphery:ignore
     @State private var isAddNetworkSheetPresented = false
 
-    init(env: AppEnvironment) {
-        _viewModel = State(initialValue: DashboardViewModel(
+    /// The iPad passes the sidebar's view model, so that both show the same readings (#1179).
+    init(env: AppEnvironment, viewModel: DashboardViewModel? = nil) {
+        _viewModel = State(initialValue: viewModel ?? DashboardViewModel(
             networkMonitor: env.networkMonitor,
             wifiService: env.wifiInfo,
             publicIPService: env.publicIP,
@@ -105,7 +106,9 @@ struct DashboardView: View {
                         await refreshChangeBrief()
                     }
                 }
+                .onAppear { viewModel.isDashboardOnScreen = true }
                 .onDisappear {
+                    viewModel.isDashboardOnScreen = false
                     pullTask?.cancel()
                     viewModel.stopAutoRefresh()
                 }

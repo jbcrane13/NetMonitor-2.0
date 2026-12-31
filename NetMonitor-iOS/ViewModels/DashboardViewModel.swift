@@ -133,6 +133,16 @@ final class DashboardViewModel {
         gateway?.isAssumed == true ? nil : gateway?.latency
     }
 
+    /// False on other tabs, and while Settings or the device list covers the Dashboard.
+    var isDashboardOnScreen = false
+
+    /// The iPad sidebar's gateway time (#1179). "—" off the Dashboard: it may be another network's.
+    var sidebarGatewayText: String? {
+        guard gateway != nil else { return nil }
+        guard isDashboardOnScreen else { return "—" }
+        return gatewayLatency.map { String(format: "%.0fms", $0) } ?? "—" // Rounded as the card does
+    }
+
     /// Rolling latency history from GatewayService (for jitter visualization).
     var latencyHistory: [Double] {
         gatewayService.latencyHistory

@@ -18,7 +18,8 @@ struct ContentView: View {
             wifiService: env.wifiInfo,
             publicIPService: env.publicIP,
             deviceDiscoveryService: env.deviceDiscovery,
-            macConnectionService: env.macConnection
+            macConnectionService: env.macConnection,
+            reviewPrompt: RateAppService.reviewPrompt
         ))
     }
 
@@ -163,14 +164,16 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     }
 
-                    if let latency = dashboardVM.gatewayLatency {
+                    if let time = dashboardVM.sidebarGatewayText {
+                        let latency = time == "—" ? nil : dashboardVM.gatewayLatency
                         HStack(spacing: 3) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 9))
-                            Text(latency < 1 ? "<1ms" : "\(Int(latency))ms")
+                            Text(time)
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .accessibilityIdentifier("sidebar_label_gatewayLatency")
                         }
-                        .foregroundStyle(latency < 20 ? .green : latency < 80 ? .yellow : .red)
+                        .foregroundStyle(latency.map { $0 < 20 ? Color.green : $0 < 80 ? .yellow : .red } ?? .secondary)
                     }
                 }
             }
@@ -216,7 +219,7 @@ struct ContentView: View {
     @ViewBuilder
     private var detailView: some View {
         switch selectedSidebarTab ?? .dashboard {
-        case .dashboard: DashboardView(env: env)
+        case .dashboard: DashboardView(env: env, viewModel: dashboardVM)
         case .map: NetworkMapView(env: env)
         case .tools: ToolsView(env: env)
         case .timeline: TimelineView(env: env)
