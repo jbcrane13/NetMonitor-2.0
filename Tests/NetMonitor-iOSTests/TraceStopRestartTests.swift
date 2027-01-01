@@ -56,7 +56,11 @@ final class HeldTracerouteService: TracerouteServiceProtocol {
         return answer
     }
 
-    func answer(_ answer: RemoteTrace) { answers.removeFirst().resume(returning: answer) }
+    func answer(_ answer: RemoteTrace) {
+        // `removeFirst` on an empty list crashes the test app and ends the whole run (#1267).
+        guard !answers.isEmpty else { return Issue.record("Nothing was asked, so there is nothing to answer") }
+        answers.removeFirst().resume(returning: answer)
+    }
 
     func isOver(_ index: Int) -> Bool {
         ended.withLock { $0.contains(index) }
@@ -76,7 +80,7 @@ private func hop(_ number: Int) -> TraceEvent {
 /// Waits for the service to have been asked for `count` traces, and stops here if it wasn't.
 @MainActor
 private func require(_ count: Int, tracesOn service: HeldTracerouteService) async throws {
-    await waitUntil { service.streams.count >= count }
+    await waitUntil({ service.streams.count >= count }, timeout: stallTolerance)
     try #require(service.streams.count >= count)
 }
 
@@ -203,14 +207,16 @@ struct TracerouteAskTests {
         for number in 1 ... vm.maxHops { service.streams[0].yield(hop(number)) }
         service.streams[0].yield(.routeUnknown(responseTime: 4, canAskRemote: true))
         service.streams[0].finish()
-        await waitUntil { !vm.isRunning }
-        #expect(vm.report.offer != nil)
+        // A slow runner needs more than the default 2 s, and nothing below means anything without these (#1267).
+        await waitUntil({ !vm.isRunning }, timeout: stallTolerance)
+        try #require(vm.report.offer != nil)
         #expect(vm.insightRequest == nil)
         #expect(service.asked.isEmpty)
 
         vm.askRemote()
         vm.askRemote()
-        await waitUntil { !service.asked.isEmpty }
+        await waitUntil({ !service.asked.isEmpty }, timeout: stallTolerance)
+        try #require(!service.asked.isEmpty)
         vm.host = "second.example"
         return vm
     }
@@ -218,7 +224,7 @@ struct TracerouteAskTests {
     @Test func theAnswerIsShownAsAnotherServersRoute() async throws {
         let vm = try await ask()
         service.answer(Self.route)
-        await waitUntil { !vm.report.isAsking }
+        await waitUntil({ !vm.report.isAsking }, timeout: stallTolerance)
 
         #expect(service.asked == ["first.example"])
         #expect(vm.report.rows.map(\.ipAddress) == ["203.0.113.9"])
@@ -235,7 +241,7 @@ struct TracerouteAskTests {
         let last = TracerouteHop(hopNumber: 2, ipAddress: "203.0.113.10", times: end == "silent" ? [] : [400], isTimeout: end == "silent")
         let route = [TracerouteHop(hopNumber: 1, ipAddress: "203.0.113.9", times: [400]), last]
         service.answer(.route(route, place: nil, end: end == "target" ? .target : .hopLimit(2)))
-        await waitUntil { !vm.report.isAsking }
+        await waitUntil({ !vm.report.isAsking }, timeout: stallTolerance)
 
         let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
@@ -259,9 +265,9 @@ struct TracerouteAskTests {
         case "clear": vm.clearResults()
         default: window.rootViewController = UIViewController()
         }
-        await waitUntil { !vm.report.isAsking }
+        await waitUntil({ !vm.report.isAsking }, timeout: stallTolerance)
         service.answer(Self.route)
-        await waitUntil { !service.wasEnded.isEmpty }
+        await waitUntil({ !service.wasEnded.isEmpty }, timeout: stallTolerance)
 
         #expect(service.wasEnded == [true])
         #expect(vm.hops.isEmpty)
