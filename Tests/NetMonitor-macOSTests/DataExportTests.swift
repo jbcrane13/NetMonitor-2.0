@@ -545,7 +545,7 @@ private final class Page {
     init(_ store: Store, _ view: (DataExportStatus) -> some View) {
         Self.readAsAssistiveClient(true)
         let defaults = UserDefaults(suiteName: suite) ?? .standard
-        hosted.show(view(status).modelContainer(store.container).defaultAppStorage(defaults))
+        hosted.showReleasingContentOnClose(view(status).modelContainer(store.container).defaultAppStorage(defaults))
     }
 
     func close() async {
