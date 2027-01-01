@@ -457,6 +457,36 @@ struct HeatmapPDFExportPageTests {
     }
 }
 
+/// The page's canvas with a dark plan (#1270).
+@MainActor
+struct HeatmapDarkPlanCanvasTests {
+    @Test func theColourFadesAwayFromAPoint() throws {
+        let canvas = HeatmapCanvasNS(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        canvas.floorPlanImageData = NSImage(size: NSSize(width: 400, height: 300), flipped: false) {
+            NSColor(white: 0.1, alpha: 1).setFill()
+            $0.fill()
+            return true
+        }.tiffRepresentation
+        canvas.heatmapCGImage = HeatmapRenderer(configuration: .init(opacity: 0.7))
+            .render(points: [MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.5, rssi: -58)], visualization: .signalStrength)
+        // In sRGB: this Mac's own display colours can hide the fault, so `cacheDisplay` won't do.
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = try #require(CGContext(
+            data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        canvas.draw(canvas.bounds)
+        let picture = try NSBitmapImageRep(cgImage: #require(bitmap.makeImage()))
+        var (beside, halfFaded) = ([0, 0, 0, 0], [0, 0, 0, 0])
+        picture.getPixel(&beside, atX: 432, y: 324)
+        picture.getPixel(&halfFaded, atX: 400, y: 367)
+        #expect(beside[1] > 100 && halfFaded[1] < beside[1] - 20, "beside the point \(beside), half faded \(halfFaded)")
+    }
+}
+
 private extension HeatmapCanvasNS {
     func event(_ type: NSEvent.EventType, at spot: CGPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(

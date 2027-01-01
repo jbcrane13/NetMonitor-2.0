@@ -549,11 +549,23 @@ struct HeatmapPlanShapeTests {
         #expect(beside[0] < 140, "no dot beside it: \(beside)")
     }
 
+    /// On a light plan, the usual kind, strong is green, weak is blue, and the plan shows between them (#1270).
+    @Test func theSharedPictureOfALightPlanHasTheMapsColours() async throws {
+        let points = [(0.25, -50), (0.75, -85)].map { MeasurementPoint(floorPlanX: $0, floorPlanY: 0.5, rssi: $1) }
+        let image = try #require(try await opened(CGSize(width: 400, height: 300), white: 242 / 255, points: points).exportImage()?.cgImage)
+        // Beside the points, clear of their dots, and halfway between them.
+        let colors = try [0.275, 0.775, 0.5].map { try pixel(of: image, x: CGFloat(image.width) * $0, y: CGFloat(image.height) / 2) }
+        let (strong, weak, gap) = (colors[0], colors[1], colors[2])
+        #expect(strong[1] > 220 && strong[0] < 190 && strong[2] < 110, "green: \(strong)")
+        #expect(weak[2] > 220 && weak[0] < 110 && weak[1] < 110, "blue: \(weak)")
+        #expect(gap[0 ..< 3].allSatisfy { abs(Int($0) - 242) <= 3 }, "the plan: \(gap)")
+    }
+
     /// The survey on this plan, opened from its file, with its map drawn.
-    private func opened(_ plan: CGSize) async throws -> HeatmapSurveyViewModel {
+    private func opened(_ plan: CGSize, white: CGFloat = 0, points: [MeasurementPoint]? = nil) async throws -> HeatmapSurveyViewModel {
         let files = throwawayHeatmapFiles()
         let file = throwawayHeatmapFolder().appendingPathComponent("Example.netmonsurvey")
-        try files.save(project: survey(on: plan), to: file)
+        try files.save(project: survey(on: plan, white: white, points: points), to: file)
         let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
         try vm.loadProject(from: file)
         await vm.renderTask?.value
@@ -561,15 +573,18 @@ struct HeatmapPlanShapeTests {
         return vm
     }
 
-    private func survey(on plan: CGSize) throws -> SurveyProject {
-        let image = UIGraphicsImageRenderer(size: plan).pngData { $0.fill(CGRect(origin: .zero, size: plan)) }
+    private func survey(on plan: CGSize, white: CGFloat, points: [MeasurementPoint]?) throws -> SurveyProject {
+        let image = UIGraphicsImageRenderer(size: plan).pngData {
+            UIColor(white: white, alpha: 1).setFill()
+            $0.fill(CGRect(origin: .zero, size: plan))
+        }
         let spots = [0.1, 0.3, 0.5, 0.7, 0.9]
         return SurveyProject(
             name: "Example",
             floorPlan: FloorPlan(
                 imageData: image, widthMeters: 10, heightMeters: 10, pixelWidth: Int(plan.width), pixelHeight: Int(plan.height)
             ),
-            measurementPoints: spots.flatMap { y in
+            measurementPoints: points ?? spots.flatMap { y in
                 spots.map { MeasurementPoint(floorPlanX: $0, floorPlanY: y, rssi: $0 == 0.9 && y == 0.1 ? -85 : -40) }
             }
         )

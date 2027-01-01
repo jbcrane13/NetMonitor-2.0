@@ -459,3 +459,28 @@ struct HeatmapVisualizationExtractionTests {
         #expect(HeatmapVisualization.noiseFloor.extractValue(from: point) == -90)
     }
 }
+
+// MARK: - Pixel colours (#1270)
+
+struct HeatmapRendererPixelTests {
+    /// Every pixel is its colour times its own alpha. Otherwise a screen adds the rest to what is behind it.
+    @Test(arguments: HeatmapColorScheme.allCases, [0.3, 0.7])
+    func aPixelCarriesNoMoreColourThanItsAlpha(scheme: HeatmapColorScheme, opacity: Double) throws {
+        let renderer = HeatmapRenderer(configuration: .init(gridWidth: 40, gridHeight: 40, opacity: opacity))
+        let points = [(0.3, 0.3, -45), (0.6, 0.5, -70)].map { MeasurementPoint(floorPlanX: $0, floorPlanY: $1, rssi: $2) }
+        let image = renderer.render(points: points, visualization: .signalStrength, colorScheme: scheme)
+        let bytes = try [UInt8](#require(image?.dataProvider?.data as Data?))
+        let values = renderer.interpolateGrid(points: points, visualization: .signalStrength).flatMap(\.self)
+        var wrong = 0
+        var alphas = Set<Int>()
+        for (cell, value) in values.enumerated() {
+            let full = renderer.colorForValue(value, visualization: .signalStrength, colorScheme: scheme)
+            let pixel = bytes[(cell * 4) ..< (cell * 4 + 4)].map { Int($0) }
+            alphas.insert(pixel[3])
+            // Less than one step off, rounded either way.
+            wrong += zip(pixel, [full.r, full.g, full.b]).filter { abs($0 * 255 - Int($1) * pixel[3]) >= 255 }.count
+        }
+        #expect(wrong == 0)
+        #expect(alphas.isSuperset(of: [0, Int(opacity * 255)]) && alphas.count > 2, "clear cells, full ones and the ring")
+    }
+}

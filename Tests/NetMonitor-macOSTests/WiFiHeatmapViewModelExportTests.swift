@@ -57,6 +57,17 @@ struct WiFiHeatmapViewModelExportTests {
         }
     }
 
+    @Test("exportPNG saves the map's own colours (#1270)")
+    func exportPNGSavesTheMapsColours() throws {
+        let vm = try makeCalibratedVM(), renderer = HeatmapRenderer(configuration: .init(opacity: 0.7))
+        vm.heatmapCGImage = renderer.render(points: [MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.5, rssi: -58)], visualization: .signalStrength)
+        let saved = try #require(vm.exportPNG(canvasSize: .zero).flatMap(NSBitmapImageRep.init(data:)))
+        var pixel = [0, 0, 0, 0]
+        saved.getPixel(&pixel, atX: saved.pixelsWide / 2, y: saved.pixelsHigh / 2)
+        let color = renderer.colorForValue(-58, visualization: .signalStrength, colorScheme: .thermal)
+        #expect(zip(pixel, [color.r, color.g, color.b]).allSatisfy { abs($0 - Int($1)) <= 2 }, "\(pixel), not \(color)")
+    }
+
     // MARK: - exportPDF tests
 
     @Test("exportPDF returns nil when no survey project")
