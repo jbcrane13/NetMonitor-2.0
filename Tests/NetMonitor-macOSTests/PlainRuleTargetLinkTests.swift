@@ -511,7 +511,7 @@ struct PlainRuleTargetLinkTests {
 extension PlainRuleSaveFailurePageTests {
     enum Existing: String, CaseIterable {
         case addedWhileDraftOpen, pingAndWeb, oldPhoneRow
-        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, seenTogether, otherNetwork, separatedLate, unreadable
+        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayOff, tvSeenLast, seenTogether, otherNetwork, separatedLate, unreadable
     }
 
     @MainActor private struct Rig {
@@ -540,9 +540,9 @@ extension PlainRuleSaveFailurePageTests {
             return second
         }
 
-        @MainActor func movedHost(_ target: UUID, at host: String) -> String? {
+        @MainActor func movedHost(_ id: UUID, at ip: String) -> String? {
             let service = NotificationService(poster: ReviewPoster(), defaults: defaults)
-            return MacRuleAlerts(store: store, service: service, defaults: defaults) { ([nas] + others, nil) }.movedHost(forTarget: target, checkedAt: host)
+            return MacRuleAlerts(store: store, service: service, defaults: defaults) { ([nas] + others, nil) }.movedHost(forTarget: id, checkedAt: ip)
         }
 
         @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil, at host: String? = nil) throws {
@@ -583,7 +583,7 @@ extension PlainRuleSaveFailurePageTests {
             try rig.add("Z linked", linkedTo: rig.nas.id)
         case .linkedElsewhere: try rig.add("Theirs", linkedTo: UUID())
         case .gateway: try rig.add("Gateway")
-        case .gatewayTurnedOff: try rig.add("Gateway", on: false)
+        case .gatewayOff: try rig.add("Gateway", on: false)
         case .oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork, .unreadable: try rig.add("B ping")
         }
         try await rig.draft()
@@ -596,7 +596,7 @@ extension PlainRuleSaveFailurePageTests {
 
         let linked = try rig.targets().filter { [rig.nas.id, second?.id].contains(rig.store.device(forTarget: $0.id)) }.map(\.name)
         let expected: [Existing: [String]] = [
-            .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayTurnedOff: ["Gateway"],
+            .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayOff: ["Gateway"],
             .gateway: [], .tvSeenLast: [], .seenTogether: [], .otherNetwork: [], .separatedLate: ["NAS"], .unreadable: []
         ]
         #expect(linked == expected[existing] ?? ["B ping"])
