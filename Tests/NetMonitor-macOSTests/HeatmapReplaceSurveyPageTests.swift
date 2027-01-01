@@ -407,7 +407,7 @@ struct HeatmapUnreadNoisePageTests {
         let spots = [20, 50, 80].map { CGPoint(x: canvas.bounds.midX + $0, y: canvas.bounds.midY + 20) }
 
         for (spot, noise) in [(spots[0], 0), (spots[2], -90)] {
-            wifi.currentWiFi = WiFiInfo(ssid: "TestNet", signalDBm: -55, noiseLevel: noise)
+            wifi.currentWiFi = WiFiInfo(ssid: "TestNet", signalDBm: -55, noiseLevel: noise, linkSpeed: noise == 0 ? nil : 866)
             let count = canvas.measurementPoints.count
             try canvas.mouseDown(with: canvas.event(.leftMouseDown, at: spot))
             try await HostedWindow.waitUntil("the point") { canvas.measurementPoints.count == count + 1 && !canvas.isMeasuring }
@@ -416,7 +416,7 @@ struct HeatmapUnreadNoisePageTests {
         // Saved before the fix, halfway between the two.
         page.model.state.recordMeasurement(MeasurementPoint(
             floorPlanX: clicked.map(\.floorPlanX).reduce(0, +) / 2, floorPlanY: clicked.map(\.floorPlanY).reduce(0, +) / 2,
-            rssi: -55, noiseFloor: 0, snr: -55
+            rssi: -55, noiseFloor: 0, snr: -55, linkSpeed: 0
         ))
         try await HostedWindow.waitUntil("the old point") { canvas.measurementPoints.count == 28 }
 
@@ -426,6 +426,8 @@ struct HeatmapUnreadNoisePageTests {
             #expect(canvas.drawnText.contains("-55 dBm"), "\(name)")
             #expect(canvas.drawnText.contains("SNR: 35 dB") == (name == "read"), "\(name)")
             #expect(canvas.drawnText.contains("SNR") == (name == "read"), "\(name)")
+            #expect(canvas.drawnText.contains("Link: 866 Mbps") == (name == "read"), "\(name)")
+            #expect(canvas.drawnText.contains("Link:") == (name == "read"), "\(name)")
         }
     }
 }
