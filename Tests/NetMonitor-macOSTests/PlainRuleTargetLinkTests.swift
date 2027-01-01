@@ -507,3 +507,125 @@ struct PlainRuleTargetLinkTests {
         #expect(model.notes.contains { $0.contains("checks it every 30 seconds") }, "\(model.notes)")
     }
 }
+
+/// #1242: Confirm also links a target that was already on, if it is the device's.
+extension PlainRuleSaveFailurePageTests {
+    enum Existing: String, CaseIterable {
+        case addedWhileDraftOpen, pingAndWeb, oldPhoneRow // These three fail without the fix.
+        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, otherNetwork, unreadable
+    }
+
+    private struct Rig {
+        let url = FileManager.default.temporaryDirectory.appending(path: "nm-1242-\(UUID().uuidString).store")
+        let defaults: UserDefaults
+        let container: ModelContainer
+        let store: AlertRuleStore
+        let model = PlainRuleMacViewModel(parser: FixedRuleIntentParser.uiTest, timing: RuleTiming(targetCheckInterval: 30))
+        let nas = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "NAS", deviceType: .storage)
+        var context: ModelContext { container.mainContext }
+
+        @MainActor init() throws {
+            defaults = try #require(UserDefaults(suiteName: url.lastPathComponent))
+            container = try MacPersistence.makeOutcome(storeURL: url, inMemory: false).store
+            HostedPageStores.keep(container)
+            store = AlertRuleStore(defaults: defaults)
+            context.insert(nas)
+        }
+
+        @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil) throws {
+            let target = NetworkTarget(name: name, host: nas.ipAddress, targetProtocol: kind)
+            target.isEnabled = on
+            context.insert(target)
+            try context.save()
+            if let linkedTo { store.link(target: target.id, to: linkedTo) }
+        }
+
+        @MainActor func draft() async throws {
+            try context.save()
+            model.text = "Tell me if the NAS is down for more than five minutes"
+            let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
+            await model.submit(devices: [nas], targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
+        }
+
+        @MainActor func confirm() { model.confirm(store: store, context: context, session: nil) }
+
+        @MainActor func targets() throws -> [NetworkTarget] { try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>()) }
+    }
+
+    @Test(arguments: Existing.allCases)
+    func confirmLinksOnlyTheDevicesOwnTarget(_ existing: Existing) async throws {
+        let rig = try Rig()
+        let other = LocalDevice(ipAddress: rig.nas.ipAddress, macAddress: "02:00:00:00:00:99", hostname: "other", deviceType: .phone)
+        other.lastSeen = rig.nas.lastSeen.addingTimeInterval(existing == .tvSeenLast ? 60 : -60)
+        if existing == .otherNetwork { other.networkProfileID = UUID() }
+        if [.oldPhoneRow, .tvSeenLast, .otherNetwork].contains(existing) { rig.context.insert(other) }
+        switch existing {
+        case .addedWhileDraftOpen, .gatewayAddedLate: break
+        case .pingAndWeb:
+            try rig.add("A web check", .https)
+            try rig.add("B ping")
+        case .linkedAlready:
+            try rig.add("A ping")
+            try rig.add("Z linked", linkedTo: rig.nas.id)
+        case .linkedElsewhere: try rig.add("Theirs", linkedTo: UUID())
+        case .gateway: try rig.add("Gateway")
+        case .gatewayTurnedOff: try rig.add("Gateway", on: false)
+        case .oldPhoneRow, .tvSeenLast, .otherNetwork, .unreadable: try rig.add("B ping")
+        }
+        try await rig.draft()
+        if [.addedWhileDraftOpen, .gatewayAddedLate].contains(existing) { try rig.add(existing == .gatewayAddedLate ? "Gateway" : "B ping") }
+        if existing == .unreadable { try sql("ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN", at: rig.url) }
+        rig.confirm()
+        if existing == .unreadable { try sql("ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET", at: rig.url) }
+
+        let linked = try rig.targets().filter { rig.store.device(forTarget: $0.id) == rig.nas.id }.map(\.name)
+        let expected: [Existing: [String]] = [
+            .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayTurnedOff: ["Gateway"],
+            .gateway: [], .tvSeenLast: [], .otherNetwork: []
+        ]
+        #expect(linked == expected[existing] ?? ["B ping"])
+        if existing == .addedWhileDraftOpen { #expect(try rig.targets().count == 1) }
+        #expect(rig.store.rules.count == 1)
+    }
+
+    @Test(arguments: ["CREATE TRIGGER off BEFORE UPDATE ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END",
+                      "ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN"])
+    func aTurnedOffTargetStaysOffUntilItCanBeSaved(_ fault: String) async throws {
+        let rig = try Rig()
+        try rig.add("B ping", on: false)
+        try await rig.draft()
+        try sql(fault, at: rig.url)
+        rig.confirm()
+        #expect(rig.model.saveFailed && rig.store.rules.isEmpty)
+        try sql(fault.hasPrefix("CREATE") ? "DROP TRIGGER off" : "ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET", at: rig.url)
+        try rig.context.save() // What autosave would write after a Cancel.
+        #expect(try rig.targets().map(\.isEnabled) == [false])
+        rig.confirm()
+        #expect(try rig.targets().map { $0.isEnabled && rig.store.device(forTarget: $0.id) == rig.nas.id } == [true])
+    }
+
+    @Test(.timeLimit(.minutes(2))) func aTargetAddedBeforeTheRuleFollowsTheDevice() async throws {
+        let rig = try Rig()
+        try rig.add("NAS")
+        let targets = try rig.targets()
+        let page = HostedWindow()
+        page.window.setContentSize(NSSize(width: 650, height: 460))
+        HostedWindow.readTextAsAccessibility(true)
+        defer { page.close() }
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        page.show(Form {
+            PlainRuleSection(viewModel: rig.model, networkID: nil, targets: targets, isScanning: false, isMonitoring: true) { rig.confirm() }
+        }.modelContainer(rig.container).environment(rig.store))
+        rig.model.text = "Tell me if the NAS is down for more than five minutes"
+        try await press("rules_button_parse", on: page)
+        try await press("rules_button_confirm", on: page)
+        try await HostedWindow.waitUntil("The draft closed") { rig.model.draft == nil }
+
+        rig.nas.ipAddress = "192.0.2.41"
+        let alerts = MacRuleAlerts(
+            store: rig.store, service: NotificationService(poster: ReviewPoster(), defaults: rig.defaults), defaults: rig.defaults,
+            currentDevices: { ([rig.nas], nil) }, presence: { PresenceSnapshot(lastScans: [:], now: Date()) }
+        )
+        #expect(try alerts.movedHost(forTarget: #require(targets.first).id, checkedAt: "192.0.2.40") == "192.0.2.41")
+    }
+}

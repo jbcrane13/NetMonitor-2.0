@@ -146,13 +146,31 @@ final class PlainRuleMacViewModel {
         var rule = draft.rule
         rule.name = rule.name.trimmingCharacters(in: .whitespaces)
         guard !rule.name.isEmpty else { return }
-        if addsTarget, draft.offersTarget, let device = draft.device {
+        // As saved now: since the draft was made, another page may have added a target for the device.
+        let saved = try? context.fetch(FetchDescriptor<NetworkTarget>())
+        targets = saved ?? targets
+        targetLinks = Dictionary(uniqueKeysWithValues: targets.compactMap { target in store.device(forTarget: target.id).map { (target.id, $0) } })
+        let checking = draft.device.map { device in targets.filter { $0.isEnabled && checks($0, device) } } ?? []
+        let isLinked = checking.contains { targetLinks[$0.id] != nil }
+        if usesTarget, !isLinked, let device = draft.device, let target = targetToLink(checking, for: device, in: context) {
+            store.link(target: target.id, to: device.id)
+        } else if addsTarget, draft.offersTarget, !isLinked, let device = draft.device {
+            // A change to a row that can't be read deletes it once the store works again.
+            guard saved != nil else {
+                saveFailed = true
+                return
+            }
             let targetID: UUID
             do {
                 if let existing = disabledTarget(for: device), existing.modelContext != nil {
                     targetID = existing.id
                     existing.isEnabled = true
-                    try context.save()
+                    do {
+                        try context.save()
+                    } catch {
+                        existing.isEnabled = false
+                        throw error
+                    }
                     session?.monitorAddedTarget(existing)
                 } else {
                     let target = NetworkTarget(
@@ -178,6 +196,18 @@ final class PlainRuleMacViewModel {
             session.startMonitoring()
         }
         cancel()
+    }
+
+    /// The target that follows the device from now on: a ping first. Not "Gateway" (#1141), and not one at an address where
+    /// another device was seen last, or that a device of another network has.
+    private func targetToLink(_ checking: [NetworkTarget], for device: RuleDevice, in context: ModelContext) -> NetworkTarget? {
+        let own = checking.filter { $0.name != "Gateway" }.sorted { $0.name < $1.name }
+        return (own.filter { $0.targetProtocol == .icmp } + own.filter { $0.targetProtocol != .icmp }).first { target in
+            let host = target.host
+            let rows = (try? context.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.ipAddress == host }))) ?? []
+            guard let last = rows.max(by: { $0.lastSeen < $1.lastSeen }), device.memberIDs.contains(last.id) else { return false }
+            return rows.allSatisfy { $0.networkProfileID == last.networkProfileID }
+        }
     }
 
     func cancel() {
