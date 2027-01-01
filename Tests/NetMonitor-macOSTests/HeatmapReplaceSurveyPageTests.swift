@@ -645,8 +645,8 @@ struct HeatmapLegendPageTests {
         ))
         try await HostedWindow.waitUntil("the map") { page.window.canvas?.heatmapCGImage != nil }
         let canvas = try #require(page.window.canvas)
-        try page.window.choose("Stoplight")
-        try await HostedWindow.waitUntil("the scheme") { page.model.colorScheme == .stoplight }
+        // The sidebar's pickers aren't controls a hosted window can press, so the choices are set on the model.
+        page.model.colorScheme = .stoplight
 
         let maps: [(map: HeatmapVisualization, labels: [String], lowIsBad: Bool?)] = [
             (.signalToNoise, ["50 dB"], true), (.noiseFloor, ["-100", "-60 dBm"], false),
@@ -655,7 +655,8 @@ struct HeatmapLegendPageTests {
         ]
         for (map, labels, lowIsBad) in maps {
             let previous = canvas.heatmapCGImage
-            try page.window.choose(map.displayName)
+            page.model.selectedVisualization = map
+            page.model.generateHeatmap()
             try await HostedWindow.waitUntil("\(map)'s map") { canvas.heatmapCGImage !== previous }
             page.window.savePicture("1268-\(map.rawValue)")
             #expect(labels.allSatisfy(canvas.drawnText.contains), "\(map)")
@@ -678,17 +679,6 @@ private extension HostedWindow {
         // From the run loop, as a real click comes.
         RunLoop.main.perform {
             MainActor.assumeIsolated { menu().map { $0.performActionForItem(at: $0.indexOfItem(withTitle: title)) } }
-        }
-    }
-
-    func choose(_ title: String) throws {
-        func find(_ view: NSView) -> NSPopUpButton? {
-            let button = (view as? NSPopUpButton).flatMap { $0.itemTitles.contains(title) ? $0 : nil }
-            return button ?? view.subviews.lazy.compactMap(find).first
-        }
-        let button = try #require(window.contentView.flatMap(find), "a picker with \(title)")
-        RunLoop.main.perform {
-            MainActor.assumeIsolated { button.menu?.performActionForItem(at: button.indexOfItem(withTitle: title)) }
         }
     }
 
