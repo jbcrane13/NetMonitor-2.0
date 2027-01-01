@@ -411,9 +411,6 @@ struct HeatmapPDFExportPageTests {
 
         try page.window.chooseInToolbar("Export PDF")
         try await HostedWindow.waitUntil("the file") { FileManager.default.fileExists(atPath: saved.path) }
-        let copy = FileManager.default.temporaryDirectory.appending(path: "1257-report.pdf")
-        try Data(contentsOf: saved).write(to: copy)
-        print("PICTURE \(copy.path)")
         let text = try #require(PDFDocument(url: saved)?.string)
         #expect(text.contains("UITest Weak Corner — WiFi Heatmap Report"))
         #expect(text.contains("Max RSSI: -52 dBm"))

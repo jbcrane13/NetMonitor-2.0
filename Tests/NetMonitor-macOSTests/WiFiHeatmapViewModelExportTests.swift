@@ -119,12 +119,14 @@ struct WiFiHeatmapViewModelExportTests {
     @Test func aLongNetworkNameInThePDFIsCutToItsColumn() throws {
         let pages = try pdfText(of: [
             MeasurementPoint(rssi: -45, snr: 40, ssid: "Test-Network-Name-Of-32-Letters!", channel: 36),
+            MeasurementPoint(rssi: -50, snr: 40, ssid: "…Test-Network-Starts-With-Dots", channel: 44),
             MeasurementPoint(rssi: -50, snr: 40, ssid: "Test-Network-Fits", channel: 40)
         ])
         let table = try #require(pages.last)
         #expect(table.contains("Test-Network-Name"))
         #expect(table.contains("… 36"))
         #expect(!table.contains("Letters"))
+        #expect(table.contains("…Test-Network") && table.contains("… 44"))
         #expect(table.contains("Test-Network-Fits 40"))
     }
 

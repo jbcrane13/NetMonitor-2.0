@@ -187,7 +187,7 @@ extension WiFiHeatmapViewModel {
                 // A long network name is cut to its column.
                 var network = point.ssid ?? "—"
                 while (network as NSString).size(withAttributes: cellAttrs).width > columns[3].1 - 4 {
-                    network = network.trimmingCharacters(in: ["…"]).dropLast() + "…"
+                    network = network.dropLast(network.hasSuffix("…") ? 2 : 1) + "…"
                 }
                 let rowData: [String] = [
                     "\(i + 1)",
