@@ -172,6 +172,10 @@ public struct MeasurementPoint: Sendable, Codable, Identifiable, Equatable {
     public var rssiUnavailable: Bool?
     /// The measured signal, nil for a point without a reading. Surveys saved before `rssiUnavailable` have only the -100.
     public var measuredRSSI: Int? { rssiUnavailable != true && rssi > HeatmapAdvisorBuilder.noReadingRSSI ? rssi : nil }
+    /// The measured noise, nil when none was read: 0 is never one (#1254).
+    public var measuredNoiseFloor: Int? { noiseFloor.flatMap { $0 < 0 ? $0 : nil } }
+    /// The saved SNR, nil when its signal or noise wasn't read.
+    public var measuredSNR: Int? { measuredRSSI == nil || (noiseFloor ?? -1) >= 0 ? nil : snr }
 
     public init(
         id: UUID = UUID(),
@@ -264,9 +268,9 @@ public enum HeatmapVisualization: String, Sendable, Codable, CaseIterable {
         case .signalStrength:
             return point.measuredRSSI.map(Double.init)
         case .signalToNoise:
-            return point.snr.map(Double.init)
+            return point.measuredSNR.map(Double.init)
         case .noiseFloor:
-            return point.noiseFloor.map(Double.init)
+            return point.measuredNoiseFloor.map(Double.init)
         case .downloadSpeed:
             return point.downloadSpeed
         case .uploadSpeed:
