@@ -58,7 +58,10 @@ final class HeldTracerouteService: TracerouteServiceProtocol {
 
     func answer(_ answer: RemoteTrace) {
         // `removeFirst` on an empty list crashes the test app and ends the whole run (#1267).
-        guard !answers.isEmpty else { return Issue.record("Nothing was asked, so there is nothing to answer") }
+        guard !answers.isEmpty else {
+            Issue.record("Nothing was asked, so there is nothing to answer")
+            return
+        }
         answers.removeFirst().resume(returning: answer)
     }
 
