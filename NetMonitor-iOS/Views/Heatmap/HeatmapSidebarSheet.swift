@@ -24,20 +24,10 @@ struct HeatmapSidebarSheet: View {
                 .onTapGesture { isExpanded.toggle() }
                 .accessibilityIdentifier("heatmapSidebar_handle_toggle")
 
-            VStack(spacing: 12) {
-                // The finished survey's advice (#455); hidden while surveying.
-                HeatmapAdvisorView(phase: viewModel.advisor.phase, source: viewModel.advisor.source)
-
-                // Survey start/stop + mode toggle
-                surveyControlsRow
-
-                if isExpanded {
-                    expandedControls
-                }
+            ViewThatFits(in: .vertical) {
+                controls
+                ScrollView { controls } // Too tall for the screen: nothing may end up past its edges (#1282).
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .padding(.top, 8)
         }
         .glassCard(cornerRadius: 20, padding: 0)
         .padding(.horizontal)
@@ -45,6 +35,37 @@ struct HeatmapSidebarSheet: View {
         // Without `.contain` the sheet's identifier replaces each control's own.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("heatmap_sheet_sidebar")
+        // Here, not on Clear: turning the phone can swap `controls`, and the question's answer would be lost.
+        .alert(
+            "Clear all \(viewModel.measurementPoints.count) points?",
+            isPresented: Binding(
+                get: { clearingSurvey == viewModel.surveyNumber },
+                set: { if !$0 { clearingSurvey = nil } }
+            ),
+            presenting: clearingSurvey
+        ) { survey in
+            Button("Clear", role: .destructive) { viewModel.clearMeasurements(surveyNumber: survey) }
+                .accessibilityIdentifier("heatmap_button_confirmClear")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("heatmap_button_cancelClear")
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            // The finished survey's advice (#455); hidden while surveying.
+            HeatmapAdvisorView(phase: viewModel.advisor.phase, source: viewModel.advisor.source)
+
+            // Survey start/stop + mode toggle
+            surveyControlsRow
+
+            if isExpanded {
+                expandedControls
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .padding(.top, 8)
     }
 
     // MARK: - Survey Controls Row
@@ -342,19 +363,6 @@ struct HeatmapSidebarSheet: View {
             }
             .disabled(viewModel.measurementPoints.isEmpty)
             .accessibilityIdentifier("heatmap_button_clear")
-            .alert(
-                "Clear all \(viewModel.measurementPoints.count) points?",
-                isPresented: Binding(
-                    get: { clearingSurvey == viewModel.surveyNumber },
-                    set: { if !$0 { clearingSurvey = nil } }
-                ),
-                presenting: clearingSurvey
-            ) { survey in
-                Button("Clear", role: .destructive) { viewModel.clearMeasurements(surveyNumber: survey) }
-                    .accessibilityIdentifier("heatmap_button_confirmClear")
-                Button("Cancel", role: .cancel) {}
-                    .accessibilityIdentifier("heatmap_button_cancelClear")
-            }
 
             // Share
             Button {

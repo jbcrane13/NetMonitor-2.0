@@ -189,6 +189,36 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         captureScreenshot(named: "Heatmap_SidebarSheet")
     }
 
+    /// Short advice, iPhone on its side: the open sheet stays between the bars, and after a scroll Clear asks (#1282). Long advice isn't tried.
+    func testTheOpenSheetFitsAnIPhoneOnItsSide() {
+        openSeededHeatmapSurvey()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        for _ in 0 ..< 20 where app.frame.width < app.frame.height { RunLoop.current.run(until: .now + 0.25) } // A tap mid-turn misses.
+        ui("heatmap_button_expandSidebar").tap()
+        let sheet = ui("heatmap_sheet_sidebar"), clear = requireExists(ui("heatmap_button_clear"), message: "The sheet should be open")
+        var frame = CGRect.null
+        for _ in 0 ..< 20 where frame != sheet.frame { // Until two reads match: the sheet opens with an animation.
+            frame = sheet.frame
+            RunLoop.current.run(until: .now + 0.25)
+        }
+        keepWholeScreen(named: "Heatmap_OnItsSide_SheetOpen")
+        XCTAssertGreaterThan(frame.minY, app.navigationBars.firstMatch.frame.maxY - 4, "The sheet starts below the title bar")
+        XCTAssertLessThan(frame.maxY, app.tabBars.firstMatch.frame.minY + 4, "The sheet ends above the tab bar")
+        sheet.swipeUp()
+        clear.tap()
+        requireExists(app.alerts.buttons["Cancel"].firstMatch, message: "Clear should ask first")
+        keepWholeScreen(named: "Heatmap_OnItsSide_ClearAsks")
+    }
+
+    /// `captureScreenshot` cuts off the picture of an iPhone on its side.
+    private func keepWholeScreen(named name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     func testSurveyToggleExists() throws {
         navigateToHeatmap()
         let toggle = ui("heatmap_button_surveyToggle")
@@ -332,6 +362,22 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         _ = expandedSidebarClearButton()
         XCTAssertTrue(app.staticTexts["0 pts"].waitForExistence(timeout: 5), "The reopened survey should still be empty")
         captureScreenshot(named: "Heatmap_ReopenedAfterClear")
+    }
+
+    func testClearsQuestionStillAnswersAfterATurn() {
+        openSeededHeatmapSurvey()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let clear = expandedSidebarClearButton(), question = app.alerts.firstMatch
+        for (turn, answer, points) in [(UIDeviceOrientation.landscapeLeft, "cancelClear", "25 pts"), (.portrait, "confirmClear", "0 pts")] {
+            clear.tap()
+            requireExists(question, message: "Clear should ask first")
+            XCUIDevice.shared.orientation = turn
+            for _ in 0 ..< 20 where (app.frame.width > app.frame.height) != turn.isLandscape { RunLoop.current.run(until: .now + 0.25) }
+            requireExists(question, message: "The question should still be open after the turn")
+            app.alerts.buttons["heatmap_button_\(answer)"].firstMatch.tap()
+            XCTAssertTrue(question.waitForNonExistence(timeout: 5), "\(answer) should close the question")
+            XCTAssertTrue(app.staticTexts[points].waitForExistence(timeout: 5), "\(answer) should leave \(points)")
+        }
     }
 
     private func expandedSidebarClearButton() -> XCUIElement {
