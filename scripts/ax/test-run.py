@@ -143,7 +143,7 @@ let args = CommandLine.arguments
 let wid: CGWindowID = 1
 let union = CGRect(x: args[3] == "invalid" ? 20 : 1, y: 1, width: 2, height: 2)
 let frames = [union]
-let bounds = ["Width": CGFloat(4)]
+let bounds: [String: CGFloat] = ["Width": 4]
 func context(_ size: Int) -> CGContext {
     CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 4 * size,
               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -166,10 +166,10 @@ func screencapture(_ options: [String], to path: String, onFailure: () -> Void =
     return png(path)
 }
 """ + signature + helper.split("\ncheckSingleInstance()", 1)[0] + "\n" + body + r"""
-let image = png(args[2])
+let published = png(args[2])
 let pixel = context(1)
-pixel.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-print("crop \(image.width)x\(image.height) red=\(pixel.data!.load(as: UInt8.self))")
+pixel.draw(published, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+print("crop \(published.width)x\(published.height) red=\(pixel.data!.load(as: UInt8.self))")
 """)
         driver, scratch = self.root / "crop-driver", self.root / "crop-scratch"
         subprocess.run(["/usr/bin/swiftc", swift, "-o", driver], check=True, timeout=45)
@@ -189,7 +189,7 @@ print("crop \(image.width)x\(image.height) red=\(pixel.data!.load(as: UInt8.self
                 result = subprocess.run([driver, "capture-union", output, mode],
                                         env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, int(mode != "valid"), result.stdout + result.stderr)
-                self.assertEqual(list(self.root.glob("*.window.png")), [], mode)
+                self.assertEqual(list(self.root.glob(f"{output.name}*")), [output], mode)
                 self.assertEqual(list(scratch.iterdir()), [], mode)
                 if mode == "valid":
                     self.assertIn("crop 2x2 red=255", result.stdout)
