@@ -149,3 +149,25 @@ func switchBackgroundRefresh(on: Bool) -> Any? {
     UserDefaults.standard.set(on, forKey: AppSettings.Keys.backgroundRefreshEnabled)
     return original
 }
+
+/// #1148: the widget gets a reply time, and the high latency alert a router, only for a router the phone read.
+@MainActor
+struct BackgroundRouterTimeTests {
+    @Test(arguments: [
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 4), "4 ms"),
+        (GatewayInfo(ipAddress: "192.0.2.1"), nil),
+        (GatewayInfo(ipAddress: "192.0.2.1", latency: 240, isAssumed: true), nil),
+        (nil, nil)
+    ] as [(GatewayInfo?, String?)])
+    func onlyARoutersTimeIsSaved(gateway: GatewayInfo?, saved: String?) throws {
+        let suite = "BackgroundRouterTimeTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("9 ms", forKey: AppSettings.Keys.widgetGatewayLatency)
+
+        let router = BackgroundTaskService(registerTask: { _, _, _ in false }).saveRouterTime(gateway, to: defaults)
+
+        #expect(defaults.string(forKey: AppSettings.Keys.widgetGatewayLatency) == saved)
+        #expect(router == (gateway?.isAssumed == true ? nil : gateway))
+    }
+}

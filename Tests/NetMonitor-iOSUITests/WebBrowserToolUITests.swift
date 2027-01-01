@@ -2,6 +2,7 @@ import XCTest
 
 @MainActor
 final class WebBrowserToolUITests: IOSUITestCase {
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_GATEWAY": "silent"] }
 
     /// Opens the tool here, not in the async `setUp()`: an assertion failure recorded there stalls the
     /// run until the xcodebuild timeout (the class sat 45 minutes in triage), while here it fails at once.
@@ -195,5 +196,39 @@ final class WebBrowserToolUITests: IOSUITestCase {
 
     private func ui(_ identifier: String) -> XCUIElement {
         app.byID(identifier)
+    }
+}
+
+/// #1148: Router Admin says when its address is a guess, and when there is none. Nothing is sent: a tap
+/// only happens with no address.
+@MainActor
+final class RouterAdminUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+
+    private func assertRouterAdminSays(_ expected: String, with gateway: String) throws {
+        app.terminate()
+        app.launchEnvironment["UITEST_GATEWAY"] = gateway
+        try app.launchWithFixtureDevices()
+        openTool(card: "tools_card_web_browser", screen: "screen_webBrowser")
+        let row = app.buttons["webBrowser_bookmark_router_admin"]
+        requireExists(row, message: "Router Admin should stay listed")
+        XCTAssertTrue(row.isEnabled, "Router Admin should stay tappable")
+        XCTAssertTrue(row.label.hasSuffix(expected), "Router Admin should show \(expected)")
+        attachPicture(of: row, named: "1148-router-admin-\(gateway)")
+    }
+
+    func testARoutersAddressHasNoMark() throws {
+        try assertRouterAdminSays("http://192.0.2.1", with: "silent")
+    }
+
+    func testAGuessedAddressIsSaidToBeGuessed() throws {
+        try assertRouterAdminSays("http://192.0.2.1 (guessed)", with: "guessed")
+    }
+
+    func testWithNoAddressTheRowSaysSoAndOpensNothing() throws {
+        try assertRouterAdminSays("No router found", with: "none")
+        app.buttons["webBrowser_bookmark_router_admin"].tap()
+        XCTAssertFalse(app.buttons["Done"].waitForExistence(timeout: 3), "No page should open")
+        XCTAssertFalse(app.buttons["webBrowser_button_open"].isEnabled, "The address field should stay empty")
     }
 }

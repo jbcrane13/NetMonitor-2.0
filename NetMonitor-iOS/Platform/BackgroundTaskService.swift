@@ -380,6 +380,13 @@ final class BackgroundTaskService {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    func saveRouterTime(_ gateway: GatewayInfo?, to defaults: UserDefaults) -> GatewayInfo? {
+        if let gateway {
+            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
+        }
+        return gateway
+    }
+
     func scheduleNetworkScanTask() {
         guard (UserDefaults.standard.object(forKey: "scheduledScan_enabled") as? Bool) == true else {
             Self.logger.info("Scheduled network scan disabled, cancelling task")
