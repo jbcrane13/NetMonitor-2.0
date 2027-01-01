@@ -11,7 +11,7 @@ public enum CompanionTLS {
     static let exporterLabel = "EXPORTER-netmonitor-companion"
     static let exporterContext = Array("netmonitor companion v2".utf8)
 
-    private static let verifyQueue = DispatchQueue(label: "com.netmonitor.companion.tls-verify")
+    static let verifyQueue = DispatchQueue(label: "com.netmonitor.companion.tls-verify")
 
     /// TCP + TLS parameters for either end. `acceptsPeer` gets the peer's pin and is called on
     /// every handshake, so it must read live state. Nil when the identity can't be loaded.
