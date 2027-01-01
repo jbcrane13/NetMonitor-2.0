@@ -508,11 +508,10 @@ struct PlainRuleTargetLinkTests {
     }
 }
 
-/// #1242: Confirm also links a target that was already on, if it is the device's.
 extension PlainRuleSaveFailurePageTests {
     enum Existing: String, CaseIterable {
-        case addedWhileDraftOpen, pingAndWeb, oldPhoneRow // These three fail without the fix.
-        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, seenTogether, otherNetwork, unreadable
+        case addedWhileDraftOpen, pingAndWeb, oldPhoneRow
+        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, seenTogether, otherNetwork, separatedLate, unreadable
     }
 
     @MainActor private struct Rig {
@@ -522,45 +521,60 @@ extension PlainRuleSaveFailurePageTests {
         let store: AlertRuleStore
         let model = PlainRuleMacViewModel(parser: FixedRuleIntentParser.uiTest, timing: RuleTiming(targetCheckInterval: 30))
         let nas = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "NAS", deviceType: .storage)
-        var context: ModelContext { container.mainContext }
+        var others: [LocalDevice] = []
 
         @MainActor init() throws {
             defaults = try #require(UserDefaults(suiteName: url.lastPathComponent))
             container = try MacPersistence.makeOutcome(storeURL: url, inMemory: false).store
             HostedPageStores.keep(container)
             store = AlertRuleStore(defaults: defaults)
-            context.insert(nas)
+            container.mainContext.insert(nas)
         }
 
-        @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil) throws {
-            let target = NetworkTarget(name: name, host: nas.ipAddress, targetProtocol: kind)
+        @MainActor mutating func group() throws -> LocalDevice {
+            let second = LocalDevice(ipAddress: "192.0.2.41", macAddress: "02:00:00:00:00:41", hostname: "NAS", deviceType: .storage)
+            container.mainContext.insert(second)
+            try container.mainContext.save()
+            _ = try DeviceGroupWriter(container: container).groupForUser([nas.id, second.id], primary: nas.id)
+            others = [second]
+            return second
+        }
+
+        @MainActor func movedHost(_ target: UUID, at host: String) -> String? {
+            let service = NotificationService(poster: ReviewPoster(), defaults: defaults)
+            return MacRuleAlerts(store: store, service: service, defaults: defaults) { ([nas] + others, nil) }.movedHost(forTarget: target, checkedAt: host)
+        }
+
+        @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil, at host: String? = nil) throws {
+            let target = NetworkTarget(name: name, host: host ?? nas.ipAddress, targetProtocol: kind)
             target.isEnabled = on
-            context.insert(target)
-            try context.save()
+            container.mainContext.insert(target)
+            try container.mainContext.save()
             if let linkedTo { store.link(target: target.id, to: linkedTo) }
         }
 
         @MainActor func draft() async throws {
-            try context.save()
+            try container.mainContext.save()
             model.text = "Tell me if the NAS is down for more than five minutes"
-            let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
-            await model.submit(devices: [nas], targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
+            let targets = try container.mainContext.fetch(FetchDescriptor<NetworkTarget>())
+            await model.submit(devices: [nas] + others, targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
         }
 
-        @MainActor func confirm() { model.confirm(store: store, context: context, session: nil) }
+        @MainActor func confirm() { model.confirm(store: store, context: container.mainContext, session: nil) }
 
         @MainActor func targets() throws -> [NetworkTarget] { try ModelContext(container).fetch(FetchDescriptor<NetworkTarget>()) }
     }
 
     @Test(arguments: Existing.allCases)
     func confirmLinksOnlyTheDevicesOwnTarget(_ existing: Existing) async throws {
-        let rig = try Rig()
+        var rig = try Rig()
+        let second = existing == .separatedLate ? try rig.group() : nil
         let other = LocalDevice(ipAddress: rig.nas.ipAddress, macAddress: "02:00:00:00:00:99", hostname: "other", deviceType: .phone)
         other.lastSeen = rig.nas.lastSeen.addingTimeInterval(existing == .tvSeenLast ? 60 : existing == .seenTogether ? 0 : -60)
         if existing == .otherNetwork { other.networkProfileID = UUID() }
-        if [.oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork].contains(existing) { rig.context.insert(other) }
+        if [.oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork].contains(existing) { rig.container.mainContext.insert(other) }
         switch existing {
-        case .addedWhileDraftOpen, .gatewayAddedLate: break
+        case .addedWhileDraftOpen, .gatewayAddedLate, .separatedLate: break
         case .pingAndWeb:
             try rig.add("A web check", .https)
             try rig.add("B ping")
@@ -573,15 +587,17 @@ extension PlainRuleSaveFailurePageTests {
         case .oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork, .unreadable: try rig.add("B ping")
         }
         try await rig.draft()
-        if [.addedWhileDraftOpen, .gatewayAddedLate].contains(existing) { try rig.add(existing == .gatewayAddedLate ? "Gateway" : "B ping") }
+        let late = existing == .gatewayAddedLate ? "Gateway" : "B ping"
+        if [.addedWhileDraftOpen, .gatewayAddedLate, .separatedLate].contains(existing) { try rig.add(late, at: second?.ipAddress) }
+        if let second { _ = try DeviceGroupWriter(container: rig.container).ungroupForUser(second.id) } // Draft still open.
         if existing == .unreadable { try sql("ALTER TABLE ZNETWORKTARGET RENAME TO ZHIDDEN", at: rig.url) }
         rig.confirm()
         if existing == .unreadable { try sql("ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET", at: rig.url) }
 
-        let linked = try rig.targets().filter { rig.store.device(forTarget: $0.id) == rig.nas.id }.map(\.name)
+        let linked = try rig.targets().filter { [rig.nas.id, second?.id].contains(rig.store.device(forTarget: $0.id)) }.map(\.name)
         let expected: [Existing: [String]] = [
             .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayTurnedOff: ["Gateway"],
-            .gateway: [], .tvSeenLast: [], .seenTogether: [], .otherNetwork: []
+            .gateway: [], .tvSeenLast: [], .seenTogether: [], .otherNetwork: [], .separatedLate: ["NAS"], .unreadable: []
         ]
         #expect(linked == expected[existing] ?? ["B ping"])
         if existing == .addedWhileDraftOpen { #expect(try rig.targets().count == 1) }
@@ -598,7 +614,7 @@ extension PlainRuleSaveFailurePageTests {
         rig.confirm()
         #expect(rig.model.saveFailed && rig.store.rules.isEmpty)
         try sql(fault.hasPrefix("CREATE") ? "DROP TRIGGER off" : "ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET", at: rig.url)
-        try rig.context.save() // What autosave would write after a Cancel.
+        try rig.container.mainContext.save() // What autosave would write after a Cancel.
         #expect(try rig.targets().map(\.isEnabled) == [false])
         rig.confirm()
         #expect(try rig.targets().map { $0.isEnabled && rig.store.device(forTarget: $0.id) == rig.nas.id } == [true])
@@ -622,10 +638,17 @@ extension PlainRuleSaveFailurePageTests {
         try await HostedWindow.waitUntil("The draft closed") { rig.model.draft == nil }
 
         rig.nas.ipAddress = "192.0.2.41"
-        let alerts = MacRuleAlerts(
-            store: rig.store, service: NotificationService(poster: ReviewPoster(), defaults: rig.defaults), defaults: rig.defaults,
-            currentDevices: { ([rig.nas], nil) }, presence: { PresenceSnapshot(lastScans: [:], now: Date()) }
-        )
-        #expect(try alerts.movedHost(forTarget: #require(targets.first).id, checkedAt: "192.0.2.40") == "192.0.2.41")
+        #expect(try rig.movedHost(#require(targets.first).id, at: "192.0.2.40") == "192.0.2.41")
+    }
+
+    @Test func aTargetStaysWithItsInterfaceWhenItIsSeparatedLater() async throws {
+        var rig = try Rig()
+        let second = try rig.group()
+        try rig.add("Second port", at: second.ipAddress)
+        try await rig.draft()
+        rig.confirm()
+        let id = try #require(rig.targets().first { rig.store.device(forTarget: $0.id) == second.id }).id // Linked to its interface.
+        _ = try DeviceGroupWriter(container: rig.container).ungroupForUser(second.id) // "Not the same device"
+        #expect(rig.movedHost(id, at: second.ipAddress) == nil)
     }
 }
