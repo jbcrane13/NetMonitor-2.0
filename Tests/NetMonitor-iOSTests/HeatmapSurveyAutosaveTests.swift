@@ -471,7 +471,7 @@ struct HeatmapOpenUnmeasuredSurveyTests {
         try files.save(project: project(rssi: []), to: unmeasured)
         let neverHadAMap = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
         try neverHadAMap.loadProject(from: unmeasured)
-        let planOnly = try #require(neverHadAMap.exportImage(canvasSize: size)?.pngData())
+        let planOnly = try #require(neverHadAMap.exportImage()?.pngData())
 
         let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
         try vm.loadProject(from: measured)
@@ -481,7 +481,7 @@ struct HeatmapOpenUnmeasuredSurveyTests {
 
         #expect(vm.heatmapImage == nil)
         #expect(!vm.isHeatmapGenerated)
-        #expect(vm.exportImage(canvasSize: size)?.pngData() == planOnly)
+        #expect(vm.exportImage()?.pngData() == planOnly)
     }
 
     private let size = CGSize(width: 100, height: 100)
@@ -509,13 +509,7 @@ struct HeatmapPlanShapeTests {
     /// 24 strong points and a weak one near the top right corner, as the canvas shows them with 20 points of room around it.
     @Test(arguments: [CGSize(width: 400, height: 300), CGSize(width: 300, height: 400), CGSize(width: 300, height: 300)])
     func theMapCoversThePlanAndTheWeakColourIsAtTheWeakPoint(plan: CGSize) async throws {
-        let files = throwawayHeatmapFiles()
-        let file = throwawayHeatmapFolder().appendingPathComponent("Example.netmonsurvey")
-        try files.save(project: survey(on: plan), to: file)
-        let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
-        try vm.loadProject(from: file)
-        await vm.renderTask?.value
-        try #require(vm.heatmapImage != nil)
+        let vm = try await opened(plan)
 
         let canvas = HeatmapCanvasView(viewModel: vm).frame(width: plan.width, height: plan.height).padding(20)
         let picture = try #require(ImageRenderer(content: canvas).cgImage)
@@ -528,6 +522,43 @@ struct HeatmapPlanShapeTests {
         #expect(strong[0] > strong[2], "no blue at a strong point: \(strong)")
         #expect(try pixel(of: picture, x: 20 + plan.width / 2, y: 10)[3] == 0, "nothing above the plan")
         #expect(try pixel(of: picture, x: 10, y: 20 + plan.height / 2)[3] == 0, "nothing beside the plan")
+    }
+
+    /// The picture Share sends, through the call it makes: the plan in its own proportions (#1264).
+    @Test(arguments: zip(
+        [CGSize(width: 400, height: 300), CGSize(width: 300, height: 400), CGSize(width: 300, height: 300)],
+        [CGSize(width: 1024, height: 768), CGSize(width: 768, height: 1024), CGSize(width: 1024, height: 1024)]
+    ))
+    func theSharedPictureHasThePlansShapeWithTheWeakPointInItsPlace(plan: CGSize, shared: CGSize) async throws {
+        let picture = try #require(try await opened(plan).exportImage())
+        #expect(picture.size == shared)
+
+        // Beside the point, clear of its dot.
+        let image = try #require(picture.cgImage)
+        let (width, height) = (CGFloat(image.width), CGFloat(image.height))
+        let weak = try pixel(of: image, x: width * 0.87, y: height * 0.13)
+        #expect(weak[2] > weak[0], "blue for weak, at the weak point: \(weak)")
+        let strong = try pixel(of: image, x: width * 0.13, y: height * 0.87)
+        #expect(strong[0] > strong[2], "no blue at a strong point: \(strong)")
+
+        // Its dot has a white middle. Measured in the plan's proportions, not in whatever size came out.
+        let (x, y) = (shared.width * 0.9 * picture.scale, shared.height * 0.1 * picture.scale)
+        let middle = try pixel(of: image, x: x, y: y)
+        #expect(middle[0 ..< 3].allSatisfy { $0 > 140 }, "the dot, at the weak point: \(middle)")
+        let beside = try pixel(of: image, x: x - 14 * picture.scale, y: y)
+        #expect(beside[0] < 140, "no dot beside it: \(beside)")
+    }
+
+    /// The survey on this plan, opened from its file, with its map drawn.
+    private func opened(_ plan: CGSize) async throws -> HeatmapSurveyViewModel {
+        let files = throwawayHeatmapFiles()
+        let file = throwawayHeatmapFolder().appendingPathComponent("Example.netmonsurvey")
+        try files.save(project: survey(on: plan), to: file)
+        let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
+        try vm.loadProject(from: file)
+        await vm.renderTask?.value
+        try #require(vm.heatmapImage != nil)
+        return vm
     }
 
     private func survey(on plan: CGSize) throws -> SurveyProject {
