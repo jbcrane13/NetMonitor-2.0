@@ -30,6 +30,8 @@ struct TargetCheckOutcome: Equatable {
     var cameUp: Bool
     /// Where the Mac was when the check started (#628).
     var token: JoinToken?
+    /// The first answer after failures that didn't count, away from the target's network (#1141).
+    var isBack = false
 }
 
 // MARK: - MonitoringSession
@@ -55,6 +57,15 @@ final class MonitoringSession {
     /// Asked before a check is recorded: the address the target's device has moved to, when the
     /// checked one is no longer its. That check is dropped and the target moved there (#450).
     var movedHost: (@MainActor (_ targetID: UUID, _ host: String) -> String?)?
+    /// The routers of the networks the Mac is on, for a target that is one network's router; none for any other (#1141).
+    var routers: (@MainActor (NetworkTarget) -> Set<String>)?
+    /// Called for a failure that doesn't count: the target says nothing about its device until it counts again.
+    var onFailureSetAside: (@MainActor (UUID) -> Void)?
+    /// Those routers when such a target last answered and as later checks began at home, and all it ever answered with away.
+    private var answeredWith: [UUID: Set<String>] = [:]
+    private var answeredAway: [UUID: Set<String>] = [:]
+    /// While its failures don't count: whether it was down before.
+    private var setAside: [UUID: Bool] = [:]
     /// Where the Mac is now, read as each check starts (#628).
     var joinToken: (@MainActor () -> JoinToken?)?
     /// When the Mac joined that network: a changed path or a wake. A path reported again isn't a join (#1183).
@@ -211,6 +222,7 @@ final class MonitoringSession {
     func forgetResults() {
         readings = [:]
         downTargets = []
+        setAside = setAside.mapValues { _ in false }
     }
 
     /// Stops monitoring and waits for all background tasks to finish.
@@ -320,12 +332,12 @@ final class MonitoringSession {
                 timeout: target.timeout
             )
 
-            let token = joinToken?(), place = place
+            let token = joinToken?(), place = place, routers = routers?(target) ?? []
             let measurement = await checkWithRetry(service: service, request: req)
             // A check cut short by stopping monitoring isn't a failure: drop it, so it is
             // neither recorded nor alerted as down (#403).
             guard !Task.isCancelled, isMonitoring else { return }
-            updateMeasurement(measurement, for: target, token: token, at: place)
+            updateMeasurement(measurement, for: target, token: token, at: place, routers: routers)
 
             try? await Task.sleep(for: .seconds(target.checkInterval))
         }
@@ -367,14 +379,34 @@ final class MonitoringSession {
     }
 
     @MainActor
-    private func updateMeasurement(_ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?, at place: Place) {
+    private func updateMeasurement(
+        _ measurement: TargetMeasurement, for target: NetworkTarget, token: JoinToken?, at place: Place, routers: Set<String>
+    ) {
         // A check of an address the target's device has left may be of another device: it is
         // neither recorded nor alerted, and the target follows its device.
         if let host = movedHost?(target.id, target.host) {
             moveTarget(target.id, to: host)
             return
         }
-        let wasDown = downTargets.contains(target.id)
+        // At another network the home router doesn't answer because the Mac is away: no outage, unless it has answered there.
+        // Seen when the check began, it was this network's: if it goes now, that is an outage.
+        let now = self.routers?(target) ?? []
+        if routers.contains(target.host) { answeredWith[target.id, default: []].formUnion(routers) }
+        let answered = (answeredWith[target.id] ?? []).union(answeredAway[target.id] ?? [])
+        if measurement.isReachable {
+            // Of a check during a move, nobody knows at which network it was answered.
+            if routers == now {
+                answeredWith[target.id] = now
+                if !now.contains(target.host) { answeredAway[target.id, default: []].formUnion(now) }
+            }
+        } else if [now, routers].contains(where: { !$0.isEmpty && !$0.contains(target.host) && $0.isDisjoint(with: answered) }) {
+            setAside[target.id] = downTargets.remove(target.id) != nil || setAside[target.id] == true
+            readings[target.id] = nil
+            onFailureSetAside?(target.id)
+            return
+        }
+        let before = measurement.isReachable ? setAside.removeValue(forKey: target.id) : setAside[target.id]
+        let wasDown = downTargets.contains(target.id) || before == true
         if measurement.isReachable {
             downTargets.remove(target.id)
         } else {
@@ -391,7 +423,8 @@ final class MonitoringSession {
             latency: measurement.latency,
             wentDown: !measurement.isReachable && !wasDown,
             cameUp: measurement.isReachable && wasDown,
-            token: token
+            token: token,
+            isBack: measurement.isReachable && before != nil
         ))
 
         // A new graph for each place. An answer from an earlier one is kept but not shown, and replacing the

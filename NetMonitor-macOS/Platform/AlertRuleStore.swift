@@ -292,8 +292,13 @@ final class MacRuleAlerts {
             // Times rules that wait for an outage to last (#450).
             events.append(AlertRuleEvent(kind: .stillOffline, subject: subject))
         }
-        if result.cameUp {
+        // Away, a recovery can have come without the device: its rules would stay silent at the next outage (#1141).
+        if result.cameUp || (result.isBack && evaluator.holdsOutage(of: subject)) {
             events.append(AlertRuleEvent(kind: .cameOnline, subject: subject))
+        }
+        if result.isBack {
+            // Away, no failure ended a slow spell, for whichever device or network: the time away isn't part of it.
+            evaluator.retainTargets((activeTargets?() ?? []).subtracting([result.targetID]))
         }
         if let latency = result.latency {
             events.append(AlertRuleEvent(kind: .latency(milliseconds: latency), subject: subject))
@@ -316,6 +321,11 @@ final class MacRuleAlerts {
         )
         subject.setDevice(device, row: row)
         return subject
+    }
+
+    /// A failure that doesn't count (#1141): until the target counts again, scans report its device.
+    func failureSetAside(_ targetID: UUID) {
+        evaluator.releaseDevice(of: targetID)
     }
 
     /// Monitoring stopped: targets go unchecked from here, so their duration timers start over
