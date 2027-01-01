@@ -8,7 +8,7 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct DevicePageTargetLinkTests {
-    enum RuleMatch: CaseIterable { case device, interface, none, unrelated, typed, failedSave }
+    enum RuleMatch: CaseIterable { case device, interface, mainRow, none, unrelated, typed, failedSave }
 
     @Test(arguments: RuleMatch.allCases)
     func addToTargetsFromTheDevicePage(_ match: RuleMatch) async throws {
@@ -18,11 +18,13 @@ struct DevicePageTargetLinkTests {
         let container = try MacPersistence.makeOutcome(storeURL: url, inMemory: match != .failedSave).store
         HostedPageStores.keep(container)
         let context = container.mainContext
+        // Two interfaces, `other` seen last: the rule names it, or the main row, which is the one "Describe a rule" saves.
+        let grouped = match == .interface || match == .mainRow
         let device = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "Studio NAS")
-        let other = LocalDevice(ipAddress: match == .interface ? "192.0.2.42" : device.ipAddress, macAddress: "02:00:00:00:00:42")
+        let other = LocalDevice(ipAddress: grouped ? "192.0.2.42" : device.ipAddress, macAddress: "02:00:00:00:00:42")
         device.lastSeen = Date.now.addingTimeInterval(-60)
         other.lastSeen = device.lastSeen.addingTimeInterval(30)
-        let group = match == .interface ? UUID() : nil
+        let group = grouped ? UUID() : nil
         for row in [device, other] {
             row.deviceGroupID = group
             row.groupPrimaryID = group.map { _ in device.id }
@@ -50,8 +52,8 @@ struct DevicePageTargetLinkTests {
         let response = match == .failedSave ? "Failed to add target" : "Successfully added"
         try await HostedWindow.waitUntil("The device page answers Add to Targets") { page.dialogTexts.contains { $0.contains(response) } }
         let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
-        let expectedLink = match == .device || match == .interface ? namedID : nil
-        if match == .interface { #expect(targets.first?.host == other.ipAddress) }
+        let expectedLink = grouped ? other.id : match == .device ? device.id : nil
+        if grouped { #expect(targets.first?.host == other.ipAddress) }
         #expect(targets.map { rules.device(forTarget: $0.id) } == (match == .failedSave ? [] : [expectedLink]))
         if match == .failedSave { #expect(defaults.dictionary(forKey: AlertRuleStore.targetDevicesKey) == nil) }
         guard match == .device, let target = targets.first else { return }
