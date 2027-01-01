@@ -155,9 +155,11 @@ public struct HeatmapRenderer: Sendable {
                 }
 
                 let offset = (row * gridW + col) * 4
-                pixelData[offset] = color.r
-                pixelData[offset + 1] = color.g
-                pixelData[offset + 2] = color.b
+                // `premultipliedLast` means the colours are already multiplied by the alpha (#1270).
+                let alpha = Int(color.a)
+                pixelData[offset] = UInt8((Int(color.r) * alpha + 127) / 255)
+                pixelData[offset + 1] = UInt8((Int(color.g) * alpha + 127) / 255)
+                pixelData[offset + 2] = UInt8((Int(color.b) * alpha + 127) / 255)
                 pixelData[offset + 3] = color.a
             }
         }
