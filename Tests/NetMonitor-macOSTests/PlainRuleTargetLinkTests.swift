@@ -521,7 +521,6 @@ extension PlainRuleSaveFailurePageTests {
         let store: AlertRuleStore
         let model = PlainRuleMacViewModel(parser: FixedRuleIntentParser.uiTest, timing: RuleTiming(targetCheckInterval: 30))
         let nas = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "NAS", deviceType: .storage)
-        var others: [LocalDevice] = []
 
         @MainActor init() throws {
             defaults = try #require(UserDefaults(suiteName: url.lastPathComponent))
@@ -536,13 +535,14 @@ extension PlainRuleSaveFailurePageTests {
             container.mainContext.insert(second)
             try container.mainContext.save()
             _ = try DeviceGroupWriter(container: container).groupForUser([nas.id, second.id], primary: nas.id)
-            others = [second]
             return second
         }
 
+        @MainActor func rows() -> [LocalDevice] { (try? container.mainContext.fetch(FetchDescriptor<LocalDevice>())) ?? [] } // Also refreshes.
+
         @MainActor func movedHost(_ id: UUID, at ip: String) -> String? {
             let service = NotificationService(poster: ReviewPoster(), defaults: defaults)
-            return MacRuleAlerts(store: store, service: service, defaults: defaults) { ([nas] + others, nil) }.movedHost(forTarget: id, checkedAt: ip)
+            return MacRuleAlerts(store: store, service: service, defaults: defaults) { (rows(), nil) }.movedHost(forTarget: id, checkedAt: ip)
         }
 
         @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil, at host: String? = nil) throws {
@@ -557,7 +557,7 @@ extension PlainRuleSaveFailurePageTests {
             try container.mainContext.save()
             model.text = "Tell me if the NAS is down for more than five minutes"
             let targets = try container.mainContext.fetch(FetchDescriptor<NetworkTarget>())
-            await model.submit(devices: [nas] + others, targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
+            await model.submit(devices: rows(), targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
         }
 
         @MainActor func confirm() { model.confirm(store: store, context: container.mainContext, session: nil) }
@@ -594,7 +594,7 @@ extension PlainRuleSaveFailurePageTests {
         rig.confirm()
         if existing == .unreadable { try sql("ALTER TABLE ZHIDDEN RENAME TO ZNETWORKTARGET", at: rig.url) }
 
-        let linked = try rig.targets().filter { [rig.nas.id, second?.id].contains(rig.store.device(forTarget: $0.id)) }.map(\.name)
+        let linked = try rig.targets().filter { [rig.nas.id, second?.id ?? rig.nas.id].contains(rig.store.device(forTarget: $0.id)) }.map(\.name)
         let expected: [Existing: [String]] = [
             .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayOff: ["Gateway"],
             .gateway: [], .tvSeenLast: [], .seenTogether: [], .otherNetwork: [], .separatedLate: ["NAS"], .unreadable: []
