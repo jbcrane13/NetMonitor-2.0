@@ -184,11 +184,16 @@ extension WiFiHeatmapViewModel {
                 }
 
                 colX = margin
+                // A long network name is cut to its column.
+                var network = point.ssid ?? "—"
+                while (network as NSString).size(withAttributes: cellAttrs).width > columns[3].1 - 4 {
+                    network = network.trimmingCharacters(in: ["…"]).dropLast() + "…"
+                }
                 let rowData: [String] = [
                     "\(i + 1)",
                     point.measuredRSSI.map { "\($0)" } ?? "—",
                     point.snr.map { "\($0)" } ?? "—",
-                    point.ssid ?? "—",
+                    network,
                     point.channel.map { "\($0)" } ?? "—",
                     point.band?.rawValue ?? "—",
                     point.downloadSpeed.map { String(format: "%.1f", $0) } ?? "—",
