@@ -45,6 +45,11 @@ extension WiFiHeatmapViewModel {
             return nil
         }
 
+        // NSString draws into AppKit's current context, so the PDF has to be it (#1257).
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: pdfContext, flipped: false)
+
         // === Page 1: Heatmap ===
         pdfContext.beginPDFPage(nil)
 
