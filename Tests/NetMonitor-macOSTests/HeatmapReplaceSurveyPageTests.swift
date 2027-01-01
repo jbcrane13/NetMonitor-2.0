@@ -498,6 +498,14 @@ private extension HeatmapCanvasNS {
     /// The text the canvas draws itself: the legend, and what a hover shows.
     var drawnText: String { PDFDocument(data: dataWithPDF(inside: bounds))?.string ?? "" }
 
+    func isRed(at spot: CGPoint) throws -> Bool {
+        let bitmap = try #require(bitmapImageRepForCachingDisplay(in: bounds))
+        cacheDisplay(in: bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let pixel = bitmap.colorAt(x: Int(spot.x * scale), y: Int((bounds.height - spot.y) * scale))?.usingColorSpace(.deviceRGB)
+        return try #require(pixel).redComponent > #require(pixel).greenComponent
+    }
+
     /// Whether the 2 pt ring around a point, 10 pt from its middle, has no colour of its own.
     func ringIsGrey(at spot: CGPoint) throws -> Bool {
         let bitmap = try #require(bitmapImageRepForCachingDisplay(in: bounds))
@@ -625,6 +633,41 @@ private struct HostedHeatmap {
     }
 }
 
+/// The legend under the map says the chosen map's range, in its colours (#1268).
+@Suite("Heatmap legend, on the page (#1268)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapLegendPageTests {
+    @Test func theLegendHasTheChosenMapsRangeAndColours() async throws {
+        let page = try HostedHeatmap()
+        defer { page.close() }
+        page.model.state.recordMeasurement(MeasurementPoint(
+            floorPlanX: 0.5, floorPlanY: 0.5, rssi: -55, noiseFloor: -90, snr: 35, band: .band5GHz, downloadSpeed: 400, latency: 20
+        ))
+        try await HostedWindow.waitUntil("the map") { page.window.canvas?.heatmapCGImage != nil }
+        let canvas = try #require(page.window.canvas)
+        try page.window.choose("Stoplight")
+        try await HostedWindow.waitUntil("the scheme") { page.model.colorScheme == .stoplight }
+
+        let maps: [(map: HeatmapVisualization, labels: [String], lowIsBad: Bool?)] = [
+            (.signalToNoise, ["50 dB"], true), (.noiseFloor, ["-100", "-60 dBm"], false),
+            (.downloadSpeed, ["500 Mbps"], true), (.latency, ["200 ms"], false), (.frequencyBand, ["2.4 GHz", "6 GHz"], nil),
+            (.signalStrength, ["-85", "-25 dBm"], true)
+        ]
+        for (map, labels, lowIsBad) in maps {
+            let previous = canvas.heatmapCGImage
+            try page.window.choose(map.displayName)
+            try await HostedWindow.waitUntil("\(map)'s map") { canvas.heatmapCGImage !== previous }
+            page.window.savePicture("1268-\(map.rawValue)")
+            #expect(labels.allSatisfy(canvas.drawnText.contains), "\(map)")
+            #expect(canvas.drawnText.contains("dBm") == (map.unit == "dBm"), "\(map)")
+            if let lowIsBad {
+                #expect(try canvas.isRed(at: CGPoint(x: canvas.bounds.midX - 97, y: 20)) == lowIsBad, "\(map) low end")
+                #expect(try canvas.isRed(at: CGPoint(x: canvas.bounds.midX + 97, y: 20)) != lowIsBad, "\(map) high end")
+            }
+        }
+    }
+}
+
 private extension HostedWindow {
     /// Chooses an item of a toolbar menu, as the toolbar's » menu offers it in a narrow window.
     func chooseInToolbar(_ title: String) throws {
@@ -635,6 +678,17 @@ private extension HostedWindow {
         // From the run loop, as a real click comes.
         RunLoop.main.perform {
             MainActor.assumeIsolated { menu().map { $0.performActionForItem(at: $0.indexOfItem(withTitle: title)) } }
+        }
+    }
+
+    func choose(_ title: String) throws {
+        func find(_ view: NSView) -> NSPopUpButton? {
+            let button = (view as? NSPopUpButton).flatMap { $0.itemTitles.contains(title) ? $0 : nil }
+            return button ?? view.subviews.lazy.compactMap(find).first
+        }
+        let button = try #require(window.contentView.flatMap(find), "a picker with \(title)")
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { button.menu?.performActionForItem(at: button.indexOfItem(withTitle: title)) }
         }
     }
 
