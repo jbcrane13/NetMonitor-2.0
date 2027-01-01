@@ -80,10 +80,10 @@ final class HealthExplanationUITests: IOSUITestCase {
         XCTAssertFalse(element("label_text").exists, "The text should be gone")
     }
 
-    func testAFailedExplanationStaysThroughAHealthRefresh() {
+    func testAFailedExplanationStaysThroughAHealthRefresh() throws {
         app.terminate()
         app.launchEnvironment["UITEST_MAC_INSIGHT"] = "disconnect"
-        app.launch()
+        try app.launchWithFixtureDevices()
         tapExplain()
         let failed = app.staticTexts["This result couldn't be explained."]
         requireExists(failed, timeout: 20, message: "The Mac drops mid-request")
@@ -96,11 +96,11 @@ final class HealthExplanationUITests: IOSUITestCase {
     }
 
     /// #1190: Try Again while the score, already changed, is recalculated again.
-    func testTryAgainDuringARecalculationSaysItDescribesTheEarlierScore() {
+    func testTryAgainDuringARecalculationSaysItDescribesTheEarlierScore() throws {
         app.terminate()
         app.launchEnvironment["UITEST_FAKE_PING"] = "worsensSlowly"
         app.launchEnvironment["UITEST_MAC_INSIGHT"] = "failsOnce"
-        app.launch()
+        try app.launchWithFixtureDevices()
         tapExplain()
         requireExists(app.staticTexts["This result couldn't be explained."], timeout: 20, message: "The first one fails")
         pullForTheNewScoreAfterAMinute()
