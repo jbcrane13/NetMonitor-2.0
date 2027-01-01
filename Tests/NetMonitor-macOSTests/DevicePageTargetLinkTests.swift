@@ -33,17 +33,18 @@ struct DevicePageTargetLinkTests {
         let rule = AlertRule(name: "Studio NAS offline", isEnabled: match != .interface, trigger: .wentOffline, conditions: conditions)
         if match != .none { rules.add(rule) }
         let page = HostedWindow()
+        HostedWindow.readTextAsAccessibility(true)
         defer { page.close() }
+        defer { HostedWindow.readTextAsAccessibility(false) }
         page.show(DeviceDetailView(device: device).environment(rules).modelContainer(container))
-        let button = "deviceDetail_button_addToTargets"
-        try await HostedWindow.waitUntil("Add to Targets is shown") { page.element(button) != nil }
+        try await HostedWindow.waitUntil("Add to Targets is shown") { page.element("deviceDetail_button_addToTargets") != nil }
         if match == .failedSave {
             let sql = "CREATE TRIGGER fail_add BEFORE INSERT ON ZNETWORKTARGET BEGIN SELECT 1 FROM missing; END"
             let sqlite = try Process.run(URL(filePath: "/usr/bin/sqlite3"), arguments: [url.path, sql])
             sqlite.waitUntilExit()
             try #require(sqlite.terminationStatus == 0)
         }
-        _ = page.element(button)?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        _ = page.element("deviceDetail_button_addToTargets")?.perform(NSSelectorFromString("accessibilityPerformPress"))
         let response = match == .failedSave ? "Failed to add target" : "Successfully added"
         try await HostedWindow.waitUntil("The device page answers Add to Targets") { page.dialogTexts.contains { $0.contains(response) } }
         let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
@@ -59,8 +60,7 @@ struct DevicePageTargetLinkTests {
         print("PICTURE \(picture.path)")
         device.ipAddress = "192.0.2.41"
         let poster = GroupEventPoster()
-        let service = NotificationService(poster: poster, defaults: defaults)
-        let dispatcher = MacAlertDispatcher(service: service, store: rules, defaults: defaults) { ([device], nil) }
+        let dispatcher = MacAlertDispatcher(service: .init(poster: poster, defaults: defaults), store: rules, defaults: defaults) { ([device], nil) }
         let stub = DownCheck()
         let session = MonitoringSession(modelContext: context, anyHTTPService: stub, anyICMPService: stub, anyTCPService: stub, defaults: defaults)
         dispatcher.attach(to: session, discovery: nil)
