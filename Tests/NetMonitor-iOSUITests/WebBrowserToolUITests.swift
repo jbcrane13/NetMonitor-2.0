@@ -205,16 +205,18 @@ final class WebBrowserToolUITests: IOSUITestCase {
 final class RouterAdminUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
-    private func assertRouterAdminSays(_ expected: String, with gateway: String) throws {
+    @discardableResult
+    private func assertRouterAdminSays(_ expected: String, with gateway: String) throws -> XCUIElement {
         app.terminate()
         app.launchEnvironment["UITEST_GATEWAY"] = gateway
         try app.launchWithFixtureDevices()
         openTool(card: "tools_card_web_browser", screen: "screen_webBrowser")
-        let row = app.buttons["webBrowser_bookmark_router_admin"]
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Router Admin")).firstMatch
         requireExists(row, message: "Router Admin should stay listed")
         XCTAssertTrue(row.isEnabled, "Router Admin should stay tappable")
         XCTAssertTrue(row.label.hasSuffix(expected), "Router Admin should show \(expected)")
         attachPicture(of: row, named: "1148-router-admin-\(gateway)")
+        return row
     }
 
     func testARoutersAddressHasNoMark() throws {
@@ -226,8 +228,7 @@ final class RouterAdminUITests: IOSUITestCase {
     }
 
     func testWithNoAddressTheRowSaysSoAndOpensNothing() throws {
-        try assertRouterAdminSays("No router found", with: "none")
-        app.buttons["webBrowser_bookmark_router_admin"].tap()
+        try assertRouterAdminSays("No router found", with: "none").tap()
         XCTAssertFalse(app.buttons["Done"].waitForExistence(timeout: 3), "No page should open")
         XCTAssertFalse(app.buttons["webBrowser_button_open"].isEnabled, "The address field should stay empty")
     }
