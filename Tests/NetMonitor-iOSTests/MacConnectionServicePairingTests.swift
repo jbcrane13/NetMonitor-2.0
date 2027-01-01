@@ -6,7 +6,7 @@ import Testing
 @testable import NetMonitorCore
 
 /// What a link that never left `.connecting` was waiting for (#1043): whether the queue every
-/// certificate check shares still answers. Prints all stacks, so a blocked check shows its call.
+/// certificate check shares still answers.
 private func connectingHangReport() async -> String {
     let answered = OSAllocatedUnfairLock(initialState: false)
     CompanionTLS.verifyQueue.async { answered.withLock { $0 = true } }
@@ -14,33 +14,8 @@ private func connectingHangReport() async -> String {
     while !answered.withLock({ $0 }), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(10))
     }
-    // Read before the stacks: taking them lasts a second or more.
-    let answers = answered.withLock { $0 }
-    let stacks = await ownStacks()
-    print("#1043 stacks:\n\(stacks)")
-    return answers ? "the certificate-check queue answers; the handshake stopped elsewhere"
+    return answered.withLock { $0 } ? "the certificate-check queue answers; the handshake stopped elsewhere"
         : "the certificate-check queue is BLOCKED"
-}
-
-/// This process's stacks from the Mac's `sample`, which the simulator can start; else why not.
-private func ownStacks() async -> String {
-    let file = NSTemporaryDirectory() + "stacks-\(UUID().uuidString).txt"
-    // Every type named: CI's Xcode 26.6 reads the untyped line as an array of pointers.
-    let words: [String] = ["/usr/bin/sample", "\(getpid())", "1", "-file", file]
-    let copies: [UnsafeMutablePointer<CChar>?] = words.map { (word: String) -> UnsafeMutablePointer<CChar>? in strdup(word) }
-    var arguments: [UnsafeMutablePointer<CChar>?] = copies + [nil]
-    defer { arguments.forEach { free($0) } }
-    var environment: [UnsafeMutablePointer<CChar>?] = [nil]
-    var child: pid_t = 0
-    let error = posix_spawn(&child, "/usr/bin/sample", nil, nil, &arguments, &environment)
-    guard error == 0 else { return "sample didn't start: \(error)" }
-    var status: Int32 = 0
-    let deadline = ContinuousClock.now + .seconds(20)
-    while waitpid(child, &status, WNOHANG) == 0 {
-        if ContinuousClock.now > deadline { kill(child, SIGKILL) }
-        try? await Task.sleep(for: .milliseconds(50))
-    }
-    return (try? String(contentsOfFile: file, encoding: .utf8)) ?? "sample left no file, status \(status)"
 }
 
 /// Waits for what a handshake leads to; on a timeout, says what the link was waiting for (#1043).
