@@ -220,7 +220,8 @@ final class WiFiHeatmapViewModel {
         signalPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.currentSignal = self.heatmapService.currentSignal()
+                let signal = self.heatmapService.currentSignal()
+                self.currentSignal = signal?.rssi == 0 ? nil : signal // 0: no network joined (#1236).
                 try? await Task.sleep(for: .seconds(1))
             }
         }

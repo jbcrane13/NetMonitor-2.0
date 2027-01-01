@@ -98,7 +98,8 @@ public actor WiFiMeasurementEngine: HeatmapServiceProtocol {
     // and await them directly, avoiding actor-boundary sending issues.
 
     nonisolated private func fetchWiFiOnMain() async -> WiFiInfo? {
-        await wifiService.fetchCurrentWiFi()
+        let wifi = await wifiService.fetchCurrentWiFi()
+        return wifi?.signalDBm == 0 ? nil : wifi // 0: Wi-Fi is on but hasn't joined a network (#1236).
     }
 
     nonisolated private func runSpeedTestOnMain() async throws -> SpeedTestData {
