@@ -52,10 +52,10 @@ struct HeatmapSurveyViewModelInitTests {
         #expect(vm.showImportSheet == false)
     }
 
-    @Test("initial currentRSSI is -100")
-    func initialCurrentRSSIIsDefault() {
+    @Test("initial currentRSSI is nil")
+    func initialCurrentRSSIIsNil() {
         let vm = makeHeatmapVM()
-        #expect(vm.currentRSSI == -100)
+        #expect(vm.currentRSSI == nil)
     }
 
     @Test("initial currentSSID is nil")

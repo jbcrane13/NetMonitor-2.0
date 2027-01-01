@@ -1,5 +1,6 @@
 import AppKit
 import NetMonitorCore
+import PDFKit
 import SwiftUI
 import Testing
 @testable import NetMonitor_macOS
@@ -350,6 +351,67 @@ struct HeatmapReplaceSurveyPageTests {
         signal.rssi = -55
         try await HostedWindow.waitUntil("the card shows the signal") { page.window.texts.contains("-55") }
         try await HostedWindow.waitUntil("and its quality") { page.window.texts.contains("dBm · Good") }
+    }
+}
+
+/// A point measured without a signal, on the real page (#1249).
+@Suite("Heatmap point without a reading, on the page (#1249)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapUnreadPointPageTests {
+    @Test func aPointWithoutAReadingIsGreyAndSaysSoDuringAndAfterTheSurvey() async throws {
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = try HostedHeatmap(), wifi = MockHeldWiFi()
+        defer { page.close() }
+        wifi.holdsReadings = false
+        wifi.currentWiFi = nil
+        page.model.setupEngine(wifiService: wifi)
+        page.model.startSurvey()
+        try await HostedWindow.waitUntil("the survey runs") { page.window.canvas?.isSurveying == true }
+
+        let canvas = try #require(page.window.canvas)
+        let spot = CGPoint(x: canvas.bounds.midX + 20, y: canvas.bounds.midY + 20)
+        try canvas.mouseDown(with: canvas.event(.leftMouseDown, at: spot))
+        try await HostedWindow.waitUntil("the point") { canvas.measurementPoints.count == 26 && !canvas.isMeasuring }
+        #expect(canvas.measurementPoints.last?.rssiUnavailable == true)
+        #expect(try canvas.ringIsGrey(at: spot), "during the survey")
+        try canvas.mouseMoved(with: canvas.event(.mouseMoved, at: spot))
+        page.window.savePicture("1249-survey")
+        #expect(canvas.drawnText.contains("No signal reading"))
+        #expect(!canvas.drawnText.contains("-100"))
+
+        try canvas.mouseExited(with: canvas.event(.mouseMoved, at: spot))
+        page.model.stopSurvey()
+        try await HostedWindow.waitUntil("the finished map") { !canvas.isSurveying && canvas.heatmapCGImage != nil }
+        #expect(try canvas.ringIsGrey(at: spot), "on the finished map")
+        page.model.sidebarMode = .analyze
+        try await HostedWindow.waitUntil("Statistics, with the point counted") { page.window.texts.contains("26") }
+        page.window.savePicture("1249-finished")
+        try await HostedWindow.waitUntil("the average of the other 25") { page.window.texts.contains("-57.1 dBm") }
+        try await HostedWindow.waitUntil("the weakest reading") { page.window.texts.contains("-84 dBm") }
+    }
+}
+
+private extension HeatmapCanvasNS {
+    func event(_ type: NSEvent.EventType, at spot: CGPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: convert(spot, to: nil), modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+    }
+
+    /// The text the canvas draws itself: the legend, and what a hover shows.
+    var drawnText: String { PDFDocument(data: dataWithPDF(inside: bounds))?.string ?? "" }
+
+    /// Whether the 2 pt ring around a point, 10 pt from its middle, has no colour of its own.
+    func ringIsGrey(at spot: CGPoint) throws -> Bool {
+        let bitmap = try #require(bitmapImageRepForCachingDisplay(in: bounds))
+        cacheDisplay(in: bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let pixel = bitmap.colorAt(x: Int((spot.x + 10) * scale), y: Int((bounds.height - spot.y) * scale))
+        let color = try #require(pixel?.usingColorSpace(.deviceRGB))
+        let parts = [color.redComponent, color.greenComponent, color.blueComponent]
+        return (parts.max() ?? 1) - (parts.min() ?? 0) < 0.08
     }
 }
 

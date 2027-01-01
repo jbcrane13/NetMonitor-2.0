@@ -315,6 +315,20 @@ struct HeatmapRendererImageTests {
         #expect(image != nil)
         #expect(image?.bitsPerPixel == 32)
     }
+
+    /// A point without a signal reading has nothing to draw, and doesn't pull a measured spot to weak (#1249).
+    @Test(arguments: [true, nil])
+    func aPointWithoutAReadingIsNotOnTheSignalMap(marked: Bool?) throws {
+        let renderer = HeatmapRenderer(configuration: .init(gridWidth: 10, gridHeight: 10))
+        func map(_ points: [MeasurementPoint]) throws -> Data {
+            try #require(renderer.render(points: points, visualization: .signalStrength)?.dataProvider?.data as Data?)
+        }
+        let read = MeasurementPoint(floorPlanX: 0.2, floorPlanY: 0.2, rssi: -50)
+        let unread = MeasurementPoint(floorPlanX: 0.8, floorPlanY: 0.8, rssi: -100, rssiUnavailable: marked)
+        #expect(try map([unread]) == map([]), "a map of nothing but unread points is as empty as one of no points")
+        #expect(try map([read, unread]) == map([read]))
+        #expect(try map([read]) != map([]))
+    }
 }
 
 // MARK: - Configuration Tests

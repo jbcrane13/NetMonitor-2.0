@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PDFKit
 import Testing
 @testable import NetMonitor_macOS
 import NetMonitorCore
@@ -91,6 +92,16 @@ struct WiFiHeatmapViewModelExportTests {
         if let withPoints = data, let withoutPoints = dataWithoutPoints {
             #expect(withPoints.count > withoutPoints.count)
         }
+    }
+
+    @Test func thePDFTableHasADashForAPointWithoutAReading() throws {
+        let vm = try makeCalibratedVM(withPoints: [
+            MeasurementPoint(floorPlanX: 0.3, floorPlanY: 0.4, rssi: -45, ssid: "TestNet"),
+            MeasurementPoint(floorPlanX: 0.7, floorPlanY: 0.6, ssid: "TestNet", rssiUnavailable: true),
+        ])
+        let text = try #require(vm.exportPDF().flatMap(PDFDocument.init(data:))?.string)
+        #expect(text.contains("-45"))
+        #expect(!text.contains("-100"))
     }
 
     @Test("exportPDF returns nil when floor plan image data is invalid")
