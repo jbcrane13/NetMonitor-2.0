@@ -14,6 +14,8 @@ struct HeatmapCanvasRepresentable: NSViewRepresentable {
     let isMeasuring: Bool
     let pendingMeasurementLocation: CGPoint?
     let heatmapCGImage: CGImage?
+    let visualization: HeatmapVisualization
+    let colorScheme: HeatmapColorScheme
     let overlayOpacity: Double
     let coverageThreshold: Double?
     let onTap: (CGPoint) -> Void
@@ -43,6 +45,8 @@ struct HeatmapCanvasRepresentable: NSViewRepresentable {
             nsView.stopPulseAnimation()
         }
         nsView.heatmapCGImage = heatmapCGImage
+        nsView.visualization = visualization
+        nsView.colorScheme = colorScheme
         nsView.overlayOpacity = overlayOpacity
         nsView.coverageThreshold = coverageThreshold
         nsView.onHover = onHover
@@ -73,6 +77,8 @@ class HeatmapCanvasNS: NSView {
     var isMeasuring: Bool = false
     var pendingMeasurementLocation: CGPoint?
     var heatmapCGImage: CGImage?
+    var visualization: HeatmapVisualization = .signalStrength
+    var colorScheme: HeatmapColorScheme = .thermal
     var overlayOpacity: Double = 0.7
     var coverageThreshold: Double?
     var onTap: ((CGPoint) -> Void)?
@@ -401,24 +407,32 @@ class HeatmapCanvasNS: NSView {
         let legendY: CGFloat = 12
 
         // Background pill
-        let bgRect = CGRect(x: legendX - 40, y: legendY - 4, width: legendW + 80, height: legendH + 16)
+        let bgRect = CGRect(x: legendX - 56, y: legendY - 4, width: legendW + 112, height: legendH + 16)
         context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
         let bgPath = CGPath(roundedRect: bgRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
         context.addPath(bgPath)
         context.fillPath()
 
+        let labelAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.lightGray]
+        let color = { [visualization, colorScheme] (value: Double) -> CGColor in
+            let map = HeatmapRenderer().colorForValue(value, visualization: visualization, colorScheme: colorScheme)
+            return CGColor(red: CGFloat(map.r) / 255, green: CGFloat(map.g) / 255, blue: CGFloat(map.b) / 255, alpha: 1)
+        }
+        if visualization == .frequencyBand {
+            for (index, name) in ["2.4 GHz", "5 GHz", "6 GHz"].enumerated() {
+                let x = legendX + CGFloat(index) * 70
+                context.setFillColor(color(Double(index + 1)))
+                context.fill(CGRect(x: x, y: legendY, width: 12, height: legendH))
+                (name as NSString).draw(at: CGPoint(x: x + 16, y: legendY), withAttributes: labelAttrs)
+            }
+            return
+        }
+
         // Gradient bar
+        let range = visualization.valueRange
         let gradientRect = CGRect(x: legendX, y: legendY, width: legendW, height: legendH)
-        let colors = [
-            NSColor.systemBlue.cgColor,
-            NSColor.systemCyan.cgColor,
-            NSColor.systemGreen.cgColor,
-            NSColor.systemYellow.cgColor,
-            NSColor.systemRed.cgColor
-        ] as CFArray
-        let locations: [CGFloat] = [0, 0.25, 0.5, 0.75, 1.0]
-        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                     colors: colors, locations: locations) {
+        let colors = (0 ... 20).map { color(range.lowerBound + (range.upperBound - range.lowerBound) * Double($0) / 20) } as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: nil) {
             context.saveGState()
             context.clip(to: gradientRect)
             context.drawLinearGradient(gradient,
@@ -429,13 +443,9 @@ class HeatmapCanvasNS: NSView {
         }
 
         // Labels
-        let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9),
-            .foregroundColor: NSColor.lightGray
-        ]
-        let leftLabel = "-90" as NSString
-        let rightLabel = "-30 dBm" as NSString
-        leftLabel.draw(at: CGPoint(x: legendX - 30, y: legendY), withAttributes: labelAttrs)
+        let leftLabel = "\(Int(range.lowerBound))" as NSString
+        let rightLabel = "\(Int(range.upperBound)) \(visualization.unit)" as NSString
+        leftLabel.draw(at: CGPoint(x: legendX - 4 - leftLabel.size(withAttributes: labelAttrs).width, y: legendY), withAttributes: labelAttrs)
         rightLabel.draw(at: CGPoint(x: legendX + legendW + 4, y: legendY), withAttributes: labelAttrs)
     }
 
