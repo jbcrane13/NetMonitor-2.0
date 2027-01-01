@@ -508,7 +508,7 @@ class HeatmapCanvasNS: NSView {
         if let ch = point.channel, let band = point.band {
             lines.append("Ch \(ch) · \(band.rawValue)")
         }
-        if let speed = point.linkSpeed {
+        if let speed = point.linkSpeed, speed > 0 { // 0: saved before #1263.
             lines.append("Link: \(speed) Mbps")
         }
         if let dl = point.downloadSpeed {

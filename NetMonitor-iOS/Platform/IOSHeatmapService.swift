@@ -159,7 +159,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
         } else {
             nil
         }
-        let linkSpeed: Int? = wifi?.linkSpeed.map { Int($0) }
+        let linkSpeed: Int? = wifi?.linkSpeed.flatMap { $0 >= 1 ? Int($0) : nil } // 0: no TX Rate (#1263).
         let frequency = parseFrequency(wifi?.frequency)
 
         return MeasurementPoint(
