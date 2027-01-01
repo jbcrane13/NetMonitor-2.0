@@ -250,6 +250,26 @@ struct HeatmapSurveyStateFilteringTests {
         s.selectedAPFilter = "A"
         #expect(s.averageRSSI == -50)  // (-40 + -60) / 2
     }
+
+    /// A point without a signal reading holds a placeholder of -100, unmarked in surveys from before #455 (#1249).
+    @Test(arguments: [true, nil])
+    func aPointWithoutAReadingIsNotInTheStatistics(marked: Bool?) {
+        let s = HeatmapSurveyState()
+        let unread = MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.5, rssi: -100, rssiUnavailable: marked)
+        s.setMeasurements([unread])
+        #expect(s.averageRSSI == nil && s.minRSSI == nil && s.maxRSSI == nil)
+        s.setMeasurements([makePoint(rssi: -50), makePoint(rssi: -60), unread])
+        #expect(s.averageRSSI == -55 && s.minRSSI == -60 && s.maxRSSI == -50)
+        #expect(s.filteredPoints.count == 3)
+    }
+
+    @Test func aVeryWeakReadingAndAnOldZeroStayInTheStatistics() {
+        let s = HeatmapSurveyState()
+        s.setMeasurements([makePoint(rssi: -50), makePoint(rssi: -99)])
+        #expect(s.averageRSSI == -74.5 && s.minRSSI == -99)
+        s.setMeasurements([makePoint(rssi: -50), makePoint(rssi: 0)])
+        #expect(s.averageRSSI == -25 && s.maxRSSI == 0)
+    }
 }
 
 // MARK: - Project Lifecycle

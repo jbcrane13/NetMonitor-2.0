@@ -170,6 +170,8 @@ public struct MeasurementPoint: Sendable, Codable, Identifiable, Equatable {
     /// True when no signal strength was read and `rssi` is only a placeholder; nil for a measured
     /// reading, including every point saved before this field existed (#455).
     public var rssiUnavailable: Bool?
+    /// The measured signal, nil for a point without a reading. Surveys saved before `rssiUnavailable` have only the -100.
+    public var measuredRSSI: Int? { rssiUnavailable != true && rssi > HeatmapAdvisorBuilder.noReadingRSSI ? rssi : nil }
 
     public init(
         id: UUID = UUID(),
@@ -260,7 +262,7 @@ public enum HeatmapVisualization: String, Sendable, Codable, CaseIterable {
     public func extractValue(from point: MeasurementPoint) -> Double? {
         switch self {
         case .signalStrength:
-            return Double(point.rssi)
+            return point.measuredRSSI.map(Double.init)
         case .signalToNoise:
             return point.snr.map(Double.init)
         case .noiseFloor:

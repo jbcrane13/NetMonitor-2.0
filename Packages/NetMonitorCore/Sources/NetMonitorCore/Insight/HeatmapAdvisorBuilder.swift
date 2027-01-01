@@ -93,7 +93,7 @@ public enum HeatmapAdvisorBuilder {
             return .sparse(hint: "Load a floor plan and survey at least \(minimumPoints) different spots with a Wi-Fi signal reading to get advice.")
         }
         // Flagged at capture since #455; surveys saved before carry only the -100 placeholder.
-        let readings = points.filter { $0.rssiUnavailable != true && $0.rssi > noReadingRSSI }
+        let readings = points.filter { $0.measuredRSSI != nil }
         // Continuous capture can record one spot many times; a spot counts once.
         let spots = Set(readings.map { [Int(($0.floorPlanX * 100).rounded()), Int(($0.floorPlanY * 100).rounded())] }).count
         guard spots >= minimumPoints else {

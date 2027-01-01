@@ -266,14 +266,16 @@ class HeatmapCanvasNS: NSView {
 
             let isHovered = point.id == hoveredPointID
 
-            if isSurveying || heatmapCGImage == nil {
+            // A point without a reading keeps its grey ring on the finished map too.
+            if isSurveying || heatmapCGImage == nil || point.measuredRSSI == nil {
                 // Halo mode: colored ring based on RSSI
+                let ring = point.measuredRSSI.map { RSSIQuality(rssi: $0).nsColor } ?? .systemGray
                 let haloRadius: CGFloat = isHovered ? 14 : 10
                 let haloRect = CGRect(x: x - haloRadius, y: y - haloRadius,
                                       width: haloRadius * 2, height: haloRadius * 2)
-                context.setFillColor(RSSIQuality(rssi: point.rssi).nsColor.withAlphaComponent(0.3).cgColor)
+                context.setFillColor(ring.withAlphaComponent(0.3).cgColor)
                 context.fillEllipse(in: haloRect)
-                context.setStrokeColor(RSSIQuality(rssi: point.rssi).nsColor.cgColor)
+                context.setStrokeColor(ring.cgColor)
                 context.setLineWidth(2)
                 context.strokeEllipse(in: haloRect)
             }
@@ -450,7 +452,7 @@ class HeatmapCanvasNS: NSView {
         ]
         let boldAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.boldSystemFont(ofSize: 11),
-            .foregroundColor: RSSIQuality(rssi: point.rssi).nsColor
+            .foregroundColor: point.measuredRSSI.map { RSSIQuality(rssi: $0).nsColor } ?? .systemGray
         ]
 
         let lineHeight: CGFloat = 14
@@ -482,7 +484,7 @@ class HeatmapCanvasNS: NSView {
         context.strokePath()
 
         // Header line: RSSI + quality
-        let header = "\(point.rssi) dBm · \(RSSIQuality(rssi: point.rssi).label)" as NSString
+        let header = (point.measuredRSSI.map { "\($0) dBm · \(RSSIQuality(rssi: $0).label)" } ?? "No signal reading") as NSString
         header.draw(at: CGPoint(x: tooltipX + padding, y: tooltipY + padding), withAttributes: boldAttrs)
 
         // Detail lines

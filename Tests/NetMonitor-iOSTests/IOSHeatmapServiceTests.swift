@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import CoreLocation
 import NetMonitorCore
+import UIKit
 @testable import NetMonitor_iOS
 
 // MARK: - Mock WiFiInfoService
@@ -353,5 +354,72 @@ struct IOSHeatmapServiceMeasurementTests {
         let (service, _, _, _) = makeSUT(wifiInfo: sampleWiFiInfo())
         let point = await service.takeMeasurement(at: 0, floorPlanY: 0)
         #expect(point.linkSpeed == 866)
+    }
+}
+
+// MARK: - A point without a signal reading (#1249, #1255)
+
+/// A Shortcut that gives the signal the test sets; 0 is its "no Wi-Fi".
+private final class FixedShortcut: ShortcutsWiFiProvider {
+    var rssi = 0
+    override func fetchWiFiSignal(timeout: Double) async throws -> ShortcutsWiFiReading? {
+        ShortcutsWiFiReading(
+            ssid: "TestNet", bssid: "", rssi: rssi, noise: -90, channel: 6, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: Date()
+        )
+    }
+}
+
+@MainActor
+struct HeatmapUnreadPointTests {
+    private let shortcut = FixedShortcut()
+
+    private func makeService() -> IOSHeatmapService {
+        IOSHeatmapService(
+            wifiInfoService: MockHeatmapWiFiInfoService(), shortcutsProvider: shortcut,
+            speedTestService: MockHeatmapSpeedTestService(), pingService: MockHeatmapPingService(), routerAddress: { nil }
+        )
+    }
+
+    @Test func aShortcutReadingOfZeroIsSavedAsNoReading() async {
+        let unread = await makeService().takeMeasurement(at: 0.5, floorPlanY: 0.5)
+        #expect(unread.rssi == -100 && unread.rssiUnavailable == true)
+        shortcut.rssi = -55
+        let read = await makeService().takeMeasurement(at: 0.5, floorPlanY: 0.5)
+        #expect(read.rssi == -55 && read.rssiUnavailable == nil)
+    }
+
+    @Test func theTopLineHasASignalOnlyAfterAPointWithAReading() async {
+        let vm = HeatmapSurveyViewModel(service: makeService(), fileManager: throwawayHeatmapFiles())
+        vm.importFloorPlan(imageData: Data([0x89, 0x50, 0x4E, 0x47]), width: 800, height: 600)
+        #expect(vm.currentRSSI == nil, "before the first point")
+        shortcut.rssi = -55
+        await vm.takeMeasurement(at: CGPoint(x: 0.5, y: 0.5))
+        #expect(vm.currentRSSI == -55)
+        shortcut.rssi = 0
+        await vm.takeMeasurement(at: CGPoint(x: 0.6, y: 0.5))
+        #expect(vm.measurementPoints.count == 2)
+        #expect(vm.currentRSSI == nil, "after a point without a reading")
+        shortcut.rssi = -55
+        await vm.takeMeasurement(at: CGPoint(x: 0.7, y: 0.5))
+        #expect(vm.currentRSSI == -55 && vm.currentSSID == "TestNet")
+        vm.importFloorPlan(imageData: Data([0x89, 0x50, 0x4E, 0x47]), width: 800, height: 600)
+        #expect(vm.currentRSSI == nil && vm.currentSSID == nil, "another survey starts without the last one's reading")
+    }
+
+    @Test func theSharedPictureDrawsAGreyDot() throws {
+        let plan = UIImage(data: HeatmapAdvisorUITestFixture.project().floorPlan.imageData)
+        let point = MeasurementPoint(floorPlanX: 0.5, floorPlanY: 0.5, rssiUnavailable: true)
+        let picture = try #require(HeatmapExporter().renderImage(
+            floorPlanImage: plan, heatmapImage: nil, points: [point], heatmapOpacity: 0.7, canvasSize: CGSize(width: 100, height: 100)
+        )?.cgImage)
+        // Inside the dot, beside its white middle.
+        let dot = try #require(picture.cropping(to: CGRect(x: picture.width * 54 / 100, y: picture.height / 2, width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(
+            data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(dot, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(rgba[0] < 200 && abs(Int(rgba[0]) - Int(rgba[1])) < 12, "grey, not red or white: \(rgba)")
     }
 }
