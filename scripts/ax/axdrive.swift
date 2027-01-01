@@ -318,11 +318,12 @@ func windowID() -> CGWindowID? {
 /// Takes a picture with screencapture and returns it. Without one it stops the driver, so that no flow passes with
 /// a missing or empty picture: macOS refuses an SSH session that has no Screen Recording permission.
 @discardableResult
-func screencapture(_ options: [String], to path: String) throws -> CGImage {
+func screencapture(_ options: [String], to path: String, onFailure: () -> Void = {}) throws -> CGImage {
     // removeItem deletes a whole folder, so one given by mistake stops here.
     var isFolder: ObjCBool = false
     if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
         print("NOIMAGE \(path) is a folder")
+        onFailure()
         exit(1)
     }
     try? FileManager.default.removeItem(atPath: path)
@@ -337,9 +338,40 @@ func screencapture(_ options: [String], to path: String) throws -> CGImage {
     else {
         try? FileManager.default.removeItem(atPath: path)
         print("NOIMAGE \(path)")
+        onFailure()
         exit(1)
     }
     return image
+}
+
+func captureCrop(_ wid: CGWindowID, _ rect: CGRect, bounds: [String: CGFloat], to path: String) throws -> Bool {
+    let files = FileManager.default
+    let parent = ProcessInfo.processInfo.environment["AX_CAPTURE_TMP"].map(URL.init(fileURLWithPath:)) ?? files.temporaryDirectory
+    let scratch = parent.appendingPathComponent("ax-crop-\(UUID().uuidString)")
+    try files.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let cleanup: () -> Void = { try? files.removeItem(at: scratch) }
+    defer { cleanup() }
+    let raw = scratch.appendingPathComponent("window.png")
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: raw.path, onFailure: cleanup)
+    let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
+    let pixels = CGRect(x: (rect.origin.x - (bounds["X"] ?? 0)) * scale, y: (rect.origin.y - (bounds["Y"] ?? 0)) * scale,
+                        width: rect.size.width * scale, height: rect.size.height * scale)
+    let data = NSMutableData()
+    guard let cropped = image.cropping(to: pixels),
+          let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+    else {
+        print("NOCROP")
+        return false
+    }
+    CGImageDestinationAddImage(dest, cropped, nil)
+    // ImageIO can read the raw file lazily during finalization.
+    guard CGImageDestinationFinalize(dest),
+          (try? (data as Data).write(to: URL(fileURLWithPath: path), options: .atomic)) != nil
+    else {
+        print("NOWRITE \(path)")
+        return false
+    }
+    return true
 }
 
 checkSingleInstance()
@@ -561,22 +593,7 @@ case "capture-in":
     AXValueGetValue(posValue as! AXValue, .cgPoint, &pos)
     AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
     // swiftlint:enable force_cast
-    let full = args[3] + ".window.png"
-    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
-    let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
-    let rect = CGRect(x: (pos.x - (bounds["X"] ?? 0)) * scale, y: (pos.y - (bounds["Y"] ?? 0)) * scale,
-                      width: size.width * scale, height: size.height * scale)
-    guard let cropped = image.cropping(to: rect),
-          let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[3]) as CFURL, "public.png" as CFString, 1, nil)
-    else { print("NOCROP")
-        exit(1)
-    }
-    CGImageDestinationAddImage(dest, cropped, nil)
-    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
-    try? FileManager.default.removeItem(atPath: full)
-    guard isWritten else { print("NOWRITE \(args[3])")
-        exit(1)
-    }
+    guard try captureCrop(wid, CGRect(origin: pos, size: size), bounds: bounds, to: args[3]) else { exit(1) }
     print("captured \(args[2]) to \(args[3])")
 case "capture-union":
     let frames = findAll(Set(args.dropFirst(3))).compactMap(frame(of:)).filter { $0.width > 0 && $0.height > 0 }
@@ -586,22 +603,7 @@ case "capture-union":
     else { print("NOTFOUND \(args.dropFirst(3).joined(separator: " "))")
         exit(1)
     }
-    let full = args[2] + ".window.png"
-    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: full)
-    let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
-    let rect = CGRect(x: (union.minX - (bounds["X"] ?? 0)) * scale, y: (union.minY - (bounds["Y"] ?? 0)) * scale,
-                      width: union.width * scale, height: union.height * scale)
-    guard let cropped = image.cropping(to: rect),
-          let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, "public.png" as CFString, 1, nil)
-    else { print("NOCROP")
-        exit(1)
-    }
-    CGImageDestinationAddImage(dest, cropped, nil)
-    let isWritten = CGImageDestinationFinalize(dest) // reads the whole-window file, so that goes after it
-    try? FileManager.default.removeItem(atPath: full)
-    guard isWritten else { print("NOWRITE \(args[2])")
-        exit(1)
-    }
+    guard try captureCrop(wid, union, bounds: bounds, to: args[2]) else { exit(1) }
     print("captured \(frames.count) elements to \(args[2])")
 case "ids":
     print(allIDs().joined(separator: "\n"))
