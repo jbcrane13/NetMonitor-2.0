@@ -457,17 +457,21 @@ class IOSSimulatorWait(unittest.TestCase):
         self.assertIn("simctl stalled", log)
         self.assertIn("simctl still stalled", log)
 
+
 class UITestLaunches(unittest.TestCase):
+    # Strings and comments, which may mention launch() without calling it.
+    PROSE = r'''"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|/\*[\s\S]*?\*/|//.*'''
+
     def test_ios_ui_tests_launch_only_inside_the_guard(self):
         """#1076. Not seen: activate() on a terminated app, which starts it too, or a launch through another name."""
         hits = []
         for path in sorted((CI.parents[1] / "Tests" / "NetMonitor-iOSUITests").rglob("*.swift")):
-            code = re.sub(r"(?m)^[ \t]*//.*", "", path.read_text())
-            for hit in re.finditer(r"(?<!\w)launch\(\)", code):
+            code = re.sub(self.PROSE, lambda prose: "\n" * prose[0].count("\n"), path.read_text())
+            for hit in re.finditer(r"(?<!\w)launch\s*\(\s*\)", code):
                 before = code[:hit.start()]
                 inside = (re.findall(r"func (\w+)", before) or ["no function"])[-1]
-                hits.append((inside, f"{path.name}:{before.count(chr(10)) + 1}"))
-        self.assertEqual([inside for inside, _ in hits], ["launchWithFixtureDevices"],
+                hits.append((path.name, inside, before.count("\n") + 1))
+        self.assertEqual([hit[:2] for hit in hits], [("IOSUITestCase.swift", "launchWithFixtureDevices")],
                          f"UI tests start the app with launchWithFixtureDevices(); launch() is at {hits}")
 
 
