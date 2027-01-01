@@ -6,7 +6,9 @@
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -63,6 +65,7 @@ class RunTests(unittest.TestCase):
             "ioreg": "echo fixture\n",
             "plutil": "cat > /dev/null\necho '\"kCGSSessionOnConsoleKey\" => true'\n",
             "lsappinfo": "echo com.example.fixture\n",
+            "hostname": "echo fixture-mac\n",
             "pgrep": "exit 1\n",
             "open": "exit 99\n",
         }.items():
@@ -78,13 +81,45 @@ class RunTests(unittest.TestCase):
         """The exit status, the output's lines and the driver's commands."""
         calls = self.root / "driver-calls"
         env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
-        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock}
+        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock,
+                "TMPDIR": str(self.root)}
         result = subprocess.run(["bash", self.root / "scripts/ax/run.sh", FLOW, self.app, self.root / "out"],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return result.returncode, result.stdout.splitlines(), calls.read_text().split()
 
     def assert_no_pass(self, lines):
         self.assertFalse([line for line in lines if line.startswith("PASS")], lines)
+
+    def test_no_flow_prints_the_runner_verdict(self):
+        verdict = re.compile(r"""^\s*(?:echo(?:\s+-[neE]+)?\s+|printf\s+|print\(\s*f?)['"]?PASS""")
+        offenders = [
+            f"{flow.name}:{number}"
+            for flow in sorted((SCRIPTS / "ax").glob("*.sh"))
+            if flow.name != "run.sh"
+            for number, line in enumerate(flow.read_text().splitlines(), 1)
+            if verdict.match(line)
+        ]
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+    def test_failed_tracking_removal_is_not_counted(self):
+        self.executable(self.bin / "rm", """#!/bin/bash
+if [[ $# -eq 3 && "$1" == -rf && "$2" == -- && "$3" == "${AX_CAPTURE_TMP:-}" ]]; then
+    echo "Fixture refused tracking removal"
+    exit 1
+fi
+exec /bin/rm "$@"
+""")
+        for mock, expected, before_removal in (
+            ("", 72, "All checks held"),
+            ("unpressable", 1, "FAIL: couldn't open Traceroute (got: NOTPRESSED tools_card_traceroute)"),
+            ("banner", 78, "NOT COUNTED: the screen was not clear during the command, which exited with 0"),
+        ):
+            with self.subTest(mock=mock):
+                status, lines, _ = self.run_flow(mock)
+                self.assertLess(lines.index(before_removal), lines.index("Fixture refused tracking removal"))
+                passes = [line for line in lines if line.startswith("PASS")]
+                self.assertEqual((status, passes), (expected, []), lines[-3:])
+                self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
 
     def test_pass_is_the_last_line_of_a_clear_run_that_sent_no_input(self):
         status, lines, calls = self.run_flow()
@@ -162,7 +197,7 @@ func screencapture(_ options: [String], to path: String, requestedPath: String? 
     precondition(FileManager.default.fileExists(atPath: path))
     print("raw \(path)")
     if args[3] == "stop" {
-        try String(getpid()).write(toFile: args[4], atomically: true, encoding: .utf8)
+        try "\(getpid())\n\(path)".write(toFile: args[4], atomically: true, encoding: .utf8)
         sleep(60)
     }
     return png(path)
@@ -205,6 +240,12 @@ print("crop \(published.width)x\(published.height) red=\(pixel.data!.load(as: UI
                     self.assertEqual((output / "previous").read_bytes(), b"previous evidence")
 
     def test_stopping_a_crop_leaves_no_whole_window_picture(self):
+        self.check_crop_stop(kill_capture=False)
+
+    def test_killing_the_crop_leaves_no_whole_window_picture(self):
+        self.check_crop_stop(kill_capture=True)
+
+    def check_crop_stop(self, *, kill_capture):
         driver, scratch, env = self.crop_fixture()
         runner, out, ready = self.root / "scripts/ax/run.sh", self.root / "out", self.root / "ready"
         self.executable(runner.with_name("crop.sh"), '#!/bin/bash\nexec "$3" capture-union "$2/crop.png" stop "$4"\n')
@@ -214,12 +255,27 @@ print("crop \(published.width)x\(published.height) red=\(pixel.data!.load(as: UI
                 deadline = time.monotonic() + 10
                 while not ready.exists() and run.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
-            finally:
-                run.terminate()
+                self.assertTrue(ready.exists(), "the capture did not write its raw fixture")
+                pid_text, raw_path = ready.read_text().splitlines()
+                pid = int(pid_text)
+                raw = Path(raw_path).resolve()
+                self.assertTrue(raw.is_file(), raw)
+                self.assertIn(scratch.resolve(), raw.parents)
+                if kill_capture:
+                    os.kill(pid, signal.SIGKILL)
+                else:
+                    run.terminate()
                 log, _ = run.communicate(timeout=75)
-        self.assertEqual(run.returncode, 143, log)
+            finally:
+                if run.poll() is None:
+                    run.terminate()
+                    run.communicate(timeout=75)
+        expected_exit = 128 + signal.SIGKILL if kill_capture else 143
+        self.assertEqual(run.returncode, expected_exit, log)
+        self.assert_no_pass(log.splitlines())
         with self.assertRaises(ProcessLookupError):
-            os.kill(int(ready.read_text()), 0)
+            os.kill(pid, 0)
+        self.assertFalse(raw.exists())
         self.assertEqual(list(out.glob("*.png")), [])
         self.assertEqual(list(scratch.iterdir()), [])
 

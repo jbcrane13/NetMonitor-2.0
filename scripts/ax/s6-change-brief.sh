@@ -83,4 +83,4 @@ sleep 1
 if [[ $MODE == answer ]]; then
   "$AX" capture-element $CARD "$CARD_SHOT"
 fi
-echo "PASS ($MODE): $SHOT"
+echo "All checks held ($MODE): $SHOT"

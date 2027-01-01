@@ -52,6 +52,6 @@ for e in events:
 titles = [e['title'] for e in events]
 ok = any(t.startswith('Scan Complete') for t in titles) and 'Device Joined: uitest-printer' in titles \
     and all(e.get('networkProfileID') for e in events)
-print('PASS' if ok else 'FAIL')
+print('All checks held' if ok else 'FAIL')
 sys.exit(0 if ok else 1)
 PY

@@ -126,4 +126,4 @@ expect "$("$AX" value $TITLE)" "Which network is this?" "the card doesn't ask wh
 # The network the Mac shows stays held while it asks: its saved rows read as history.
 expect "$("$AX" textin $SEED "Not checked: which network is this?" 5)" "found text" "the shown network's rows aren't history while it asks"
 "$AX" capture-union "$OUT/628b-5-asked-again.png" $TITLE devices_identity_detail $NEW $SEED
-echo PASS
+echo "All checks held"

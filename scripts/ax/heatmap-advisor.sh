@@ -55,4 +55,4 @@ else
 fi
 sleep 1
 "$AX" capture-in heatmap_card_advisor "$SHOT"
-echo "PASS ($MODE): $SHOT"
+echo "All checks held ($MODE): $SHOT"
