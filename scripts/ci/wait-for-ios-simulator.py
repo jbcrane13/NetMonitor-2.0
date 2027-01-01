@@ -14,6 +14,7 @@ TOTAL_WAIT = 120
 PROBE_LIMIT = 60
 POLL_INTERVAL = 5
 DEVICE_NAME = "iPhone 17"
+DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
 
 
 def major_minor(version: str) -> str | None:
@@ -33,7 +34,7 @@ def find_device(inventory: dict, sdk_version: str) -> tuple[str, str] | None:
         ):
             continue
         for device in devices_by_runtime.get(identifier, []):
-            if device.get("name") != DEVICE_NAME or device.get("isAvailable") is not True:
+            if device.get("deviceTypeIdentifier") != DEVICE_TYPE or device.get("isAvailable") is not True:
                 continue
             try:
                 return str(UUID(device.get("udid", ""))).upper(), version
@@ -87,14 +88,15 @@ def main() -> int:
                     inventory = json.loads(probe.stdout)
                     match = find_device(inventory, sdk_version)
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
-                    print(f"simctl probe {probes} returned an invalid inventory: {error}", file=sys.stderr)
+                    print(f"simctl probe {probes} returned an invalid inventory: {error}\n{probe.stdout.rstrip()}",
+                          file=sys.stderr)
                 else:
                     last_inventory = probe.stdout
                     elapsed = time.monotonic() - start
                     if match and elapsed <= TOTAL_WAIT:
                         device, version = match
                         print(f"Found {DEVICE_NAME} on iOS {version} after {elapsed:.1f}s "
-                              f"({probes} probe(s)).", file=sys.stderr)
+                              f"({probes} probe(s), type={DEVICE_TYPE}).", file=sys.stderr)
                         print(f"platform=iOS Simulator,id={device}")
                         return 0
         remaining = deadline - time.monotonic()

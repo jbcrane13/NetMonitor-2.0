@@ -356,15 +356,21 @@ class CoverageGateRuns(TempDir):
     def test_a_run_that_never_finished_fails(self):
         self.assert_fails(self.AREAS, "** TEST SUCCEEDED **\n", 0, "no finished 'Test run with")
 
+
 class IOSSimulatorWait(unittest.TestCase):
     DESTINATION = "platform=iOS Simulator,id=00000000-0000-4000-8000-000000000265"
 
     @staticmethod
-    def inventory(version, udid, *, name="iPhone 17", runtime_available=True, device_available=True):
+    def inventory(version, udid, *, model="iPhone-17", runtime_available=True, device_available=True):
         runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")
         return json.dumps({
             "runtimes": [{"identifier": runtime_id, "version": version, "isAvailable": runtime_available}],
-            "devices": {runtime_id: [{"name": name, "udid": udid, "isAvailable": device_available}]},
+            "devices": {runtime_id: [{
+                "name": model.replace("-", " "),
+                "deviceTypeIdentifier": f"com.apple.CoreSimulator.SimDeviceType.{model}",
+                "udid": udid,
+                "isAvailable": device_available,
+            }]},
         })
 
     def run_preflight(self, probes):
@@ -410,11 +416,36 @@ class IOSSimulatorWait(unittest.TestCase):
         old_id = "00000000-0000-4000-8000-000000000262"
         old = self.inventory("26.2", old_id)
         unavailable = self.inventory("26.5", "00000000-0000-4000-8000-000000000263", runtime_available=False)
-        wrong_model = self.inventory("26.5", "00000000-0000-4000-8000-000000000264", name="iPhone 17 Pro")
+        wrong_model = self.inventory("26.5", "00000000-0000-4000-8000-000000000264", model="iPhone-17-Pro")
         current = self.inventory("26.5", "00000000-0000-4000-8000-000000000265")
         probes = [(0, inventory, "") for inventory in (old, unavailable, wrong_model, current)]
         code, destination, _, seconds, _ = self.run_preflight(probes)
         self.assertEqual((code, destination, seconds), (0, self.DESTINATION, 15))
+
+    def test_matching_display_name_does_not_select_the_wrong_device_type(self):
+        inventory = json.loads(self.inventory("26.5", "00000000-0000-4000-8000-000000000265"))
+        devices = next(iter(inventory["devices"].values()))
+        devices.insert(0, {
+            "name": "iPhone 17",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4",
+            "udid": "00000000-0000-4000-8000-000000000266",
+            "isAvailable": True,
+        })
+        code, destination, log, _, _ = self.run_preflight([(0, json.dumps(inventory), "")])
+        self.assertEqual((code, destination), (0, self.DESTINATION))
+        self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-17", log)
+
+    def test_incomplete_inventory_is_printed_before_retrying(self):
+        current = self.inventory("26.5", "00000000-0000-4000-8000-000000000265")
+        no_runtimes = '{"devices": {}}'
+        incomplete_runtime = json.loads(current)
+        del incomplete_runtime["runtimes"][0]["version"]
+        no_version = json.dumps(incomplete_runtime)
+        probes = [(0, inventory, "") for inventory in (no_runtimes, no_version, current)]
+        code, destination, log, _, _ = self.run_preflight(probes)
+        self.assertEqual((code, destination), (0, self.DESTINATION))
+        self.assertIn(f"invalid inventory: 'runtimes'\n{no_runtimes}", log)
+        self.assertIn(f"invalid inventory: 'version'\n{no_version}", log)
 
     def test_expiry_caps_the_last_probe_and_prints_the_full_inventory_and_errors(self):
         unavailable = self.inventory("26.5", "00000000-0000-4000-8000-000000000265", device_available=False)
