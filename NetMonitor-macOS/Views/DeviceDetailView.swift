@@ -591,7 +591,12 @@ struct DeviceDetailView: View {
                 timeout: TargetDefaults.timeout(),
                 isEnabled: true
             )
+            let targetID = target.id
             try TargetAdder.add(target, to: modelContext, session: monitoringSession)
+            // A rule that names this device needs a target that follows it when its address changes.
+            if let ruleStore, ruleStore.rules.contains(where: { $0.conditions.deviceID.map(projection.memberIDs.contains) == true }) {
+                ruleStore.link(target: targetID, to: device.id)
+            }
 
             // Show success message
             addToTargetsMessage = "Successfully added \(device.displayName) to monitoring targets."
