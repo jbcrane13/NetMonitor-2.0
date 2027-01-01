@@ -3,7 +3,7 @@ import XCTest
 @MainActor
 final class WiFiHeatmapToolUITests: IOSUITestCase {
     /// Saves a finished survey for the tests that need a floor plan loaded; the start screen is unchanged.
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1"] }
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1", "UITEST_INSIGHT": "unavailable"] }
 
     private func navigateToHeatmap() {
         openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
@@ -87,8 +87,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     }
 
     #if targetEnvironment(simulator)
-    /// On the dark half of a plan, a map shows its colour at the points and the plan between them. A map without
-    /// values shows only the plan (#1270).
+    /// On the dark half of a plan, a map colours only what was measured, and a map without values nothing (#1270).
     func testADarkPlanShowsWhereAMapHasNothing() throws {
         openSeededHeatmapSurvey()
         try saveSurvey(named: "UITest Dark Half", plan: UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300)).pngData {
@@ -99,15 +98,15 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         })
         openSurveyThroughTheMenu("UITest Dark Half", points: "25")
 
-        let besideAPoint = CGPoint(x: 0.54, y: 0.29) // Up here, the advice never covers the plan.
+        let besideAPoint = CGPoint(x: 0.54, y: 0.29) // Up here, the sheet never covers the plan.
         func isThePlan(_ color: [UInt8]) -> Bool { color[0 ..< 3].allSatisfy { abs(Int($0) - 26) <= 10 } }
         try waitForColor(at: besideAPoint, "Signal Strength is green beside a point") { Int($0[1]) > Int($0[0]) + 60 }
         try waitForColor(at: CGPoint(x: 0.625, y: 0.125), "the plan shows between four points", where: isThePlan)
         captureScreenshot(named: "Heatmap_DarkPlan_Signal")
 
         ui("heatmap_button_expandSidebar").tap()
-        // Passive mode offers no Download map.
-        requireExists(app.buttons["Active"], message: "The mode picker").tap()
+        requireExists(app.buttons["Active"], message: "Passive mode offers no Download map").tap()
+        ui("heatmap_button_viz_noiseFloor").swipeLeft()
         requireExists(ui("heatmap_button_viz_downloadSpeed"), message: "The Download map").tap()
         ui("heatmap_button_expandSidebar").tap()
         try waitForColor(at: besideAPoint, "Download has no values, so the plan shows", where: isThePlan)
