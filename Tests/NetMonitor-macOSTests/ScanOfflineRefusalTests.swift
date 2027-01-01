@@ -1,4 +1,5 @@
 import AppKit
+import CoreWLAN
 import Foundation
 @testable import NetMonitorCore
 import NetworkScanKit
@@ -25,6 +26,7 @@ private struct StrayAnswerPhase: ScanPhase, Sendable {
 private final class Interfaces {
     var up: [NetworkUtilities.InterfaceIPv4] = []
     var isDetected = true
+    var type = ConnectionType.ethernet
     /// How often the coordinator has read them.
     var reads = 0
     /// Keeps the test's store alive: the coordinator holds only its context.
@@ -42,7 +44,7 @@ struct ScanOfflineRefusalTests {
         let network = NetworkUtilities.IPv4Network(
             networkAddress: 0x0A14_0000, broadcastAddress: 0x0A14_00FF, interfaceAddress: 0x0A14_0005, netmask: 0xFFFF_FF00
         )
-        let home = NetworkProfile(interfaceName: interface, ipAddress: "10.20.0.5", network: network, connectionType: .ethernet)
+        let home = NetworkProfile(interfaceName: interface, ipAddress: "10.20.0.5", network: network, connectionType: interfaces.type)
         let manager = NetworkProfileManager(userDefaults: InMemoryDefaults(), activeProfilesProvider: { [interfaces] in
             MainActor.assumeIsolated { interfaces.isDetected ? [home] : [] }
         })
@@ -361,6 +363,37 @@ struct ScanOfflineRefusalTests {
         try await HostedWindow.waitUntil("the icon is red and crossed out") { shows("wifi.slash", .systemRed) }
         interfaces.up = [lan]
         try await HostedWindow.waitUntil("the icon is green again") { shows(ConnectionType.ethernet.iconName, .systemGreen) }
+    }
+
+    /// The type this Mac detects for its own `en0`: a Mac mini's is its cable, a MacBook's is its Wi-Fi (#1229).
+    nonisolated private static func detectedEn0() -> ConnectionType? {
+        NetworkProfileManager.detectActiveProfiles().first { $0.interfaceName == "en0" }?.connectionType
+    }
+
+    @Test(.enabled("en0 isn't live on this Mac") { detectedEn0() != nil })
+    func theMenuBarSaysWhatThisMacIsConnectedWith() async throws {
+        interfaces.type = try #require(Self.detectedEn0())
+        let (coordinator, _, _) = try make(on: "en0")
+        interfaces.up = [("en0", "10.20.0.5")]
+        let session = try makeSession(), hosted = HostedWindow()
+        let controller = MenuBarController(monitoringSession: session, deviceDiscovery: coordinator)
+        controller.setup()
+        hosted.window.setContentSize(NSSize(width: 360, height: 540))
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            controller.teardown()
+            hosted.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        hosted.show(MenuBarPopoverView(session: session, deviceDiscovery: coordinator, findRouter: { "10.20.0.1" }, onClose: {}))
+        try await HostedWindow.waitUntil("the popover says Online") { hosted.texts.contains("Online") }
+        hosted.savePicture("1229-popover")
+
+        let actual: ConnectionType = CWWiFiClient.shared().interface()?.interfaceName == "en0" ? .wifi : .ethernet
+        #expect(hosted.texts.contains(actual.displayName), "the popover names the connection")
+        let item = Mirror(reflecting: controller).children.first { $0.label == "_statusItem" }?.value as? NSStatusItem
+        let symbol = try #require(NSImage(systemSymbolName: actual.iconName, accessibilityDescription: nil)?.tiffRepresentation)
+        try await HostedWindow.waitUntil("the menu bar icon is its symbol") { item?.button?.image?.tiffRepresentation == symbol }
     }
 }
 
