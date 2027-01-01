@@ -538,11 +538,12 @@ extension PlainRuleSaveFailurePageTests {
             return second
         }
 
-        @MainActor func rows() -> [LocalDevice] { (try? container.mainContext.fetch(FetchDescriptor<LocalDevice>())) ?? [] } // Also refreshes.
+        @MainActor func rows() throws -> [LocalDevice] { try container.mainContext.fetch(FetchDescriptor<LocalDevice>()) } // Also refreshes.
 
-        @MainActor func movedHost(_ id: UUID, at ip: String) -> String? {
+        @MainActor func movedHost(_ id: UUID, at ip: String) throws -> String? {
             let service = NotificationService(poster: ReviewPoster(), defaults: defaults)
-            return MacRuleAlerts(store: store, service: service, defaults: defaults) { (rows(), nil) }.movedHost(forTarget: id, checkedAt: ip)
+            let current = try rows() // A failed read must not look like "not moved".
+            return MacRuleAlerts(store: store, service: service, defaults: defaults) { (current, nil) }.movedHost(forTarget: id, checkedAt: ip)
         }
 
         @MainActor func add(_ name: String, _ kind: TargetProtocol = .icmp, on: Bool = true, linkedTo: UUID? = nil, at host: String? = nil) throws {
@@ -557,7 +558,7 @@ extension PlainRuleSaveFailurePageTests {
             try container.mainContext.save()
             model.text = "Tell me if the NAS is down for more than five minutes"
             let targets = try container.mainContext.fetch(FetchDescriptor<NetworkTarget>())
-            await model.submit(devices: rows(), targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
+            try await model.submit(devices: rows(), targets: targets, isScanning: false, linkedDevice: store.device(forTarget:))
         }
 
         @MainActor func confirm() { model.confirm(store: store, context: container.mainContext, session: nil) }
@@ -649,6 +650,6 @@ extension PlainRuleSaveFailurePageTests {
         rig.confirm()
         let id = try #require(rig.targets().first { rig.store.device(forTarget: $0.id) == second.id }).id // Linked to its interface.
         _ = try DeviceGroupWriter(container: rig.container).ungroupForUser(second.id) // "Not the same device"
-        #expect(rig.movedHost(id, at: second.ipAddress) == nil)
+        #expect(try rig.movedHost(id, at: second.ipAddress) == nil)
     }
 }
