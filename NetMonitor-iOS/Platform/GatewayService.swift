@@ -29,19 +29,23 @@ final class GatewayService: GatewayServiceProtocol {
         self.routedIPProvider = routedIPProvider
     }
 
+    /// The router's address now, and whether it is a guess. Sends nothing.
+    var address: (ip: String, isAssumed: Bool)? {
+        gatewayIPProvider().map { ($0, routedIPProvider() != $0) }
+    }
+
     func detectGateway() async {
         isLoading = true
         lastError = nil
 
         defer { isLoading = false }
 
-        guard let gatewayIP = gatewayIPProvider() else {
+        // Read before the probe: Wi-Fi or a VPN can change while it runs.
+        guard let (gatewayIP, isAssumed) = address else {
             lastError = "Could not detect gateway"
             gateway = nil
             return
         }
-        // Read with the address, before the probe: Wi-Fi or a VPN can change while it runs.
-        let isAssumed = routedIPProvider() != gatewayIP
 
         let latency = await measureLatency(to: gatewayIP)
 
@@ -83,7 +87,8 @@ extension GatewayService {
     /// The gateway UI tests get, at an address nobody has (TEST-NET). Under `UITEST_FAKE_PING=1` it
     /// answers; under `UITEST_GATEWAY=silent|guessed` it never does, and is routed or guessed. Under `moves` it
     /// answers, at an address that follows the network-change counter (#1115). Under `drops` it answers, misses
-    /// twice and answers again; under `guessed-answers` it is guessed and answers (#782).
+    /// twice and answers again; under `guessed-answers` it is guessed and answers (#782);
+    /// under `none` there is no address at all (#1148).
     static var uiTestFixture: GatewayService? {
         #if DEBUG
         let kind = ProcessInfo.processInfo.environment["UITEST_GATEWAY"]
@@ -92,7 +97,7 @@ extension GatewayService {
         let address: @Sendable () -> String = { "192.0.2.\(1 + changes.value)" }
         return GatewayService(
             pingService: UITestFakePingService(answers: kind != "silent" && kind != "guessed", silentPings: kind == "drops" ? [2, 3] : []),
-            gatewayIPProvider: address, routedIPProvider: { kind?.hasPrefix("guessed") == true ? nil : address() }
+            gatewayIPProvider: { kind == "none" ? nil : address() }, routedIPProvider: { kind?.hasPrefix("guessed") == true ? nil : address() }
         )
         #else
         return nil

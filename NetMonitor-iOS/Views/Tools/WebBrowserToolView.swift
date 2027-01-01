@@ -7,11 +7,12 @@ struct WebBrowserToolView: View {
     @State private var urlText: String = ""
     @State private var showingSafari = false
     @State private var recentURLs: [String] = []
-    @State private var routerAdminURL: String = "http://192.168.1.1"
+    @State private var router: (ip: String, isAssumed: Bool)?
 
     private var quickBookmarks: [BookmarkItem] {
         [
-            BookmarkItem(name: "Router Admin", url: routerAdminURL, icon: "wifi.router", description: "Access router settings"),
+            BookmarkItem(name: "Router Admin", url: router.map { "http://\($0.ip)" }, icon: "wifi.router",
+                         description: "Access router settings", isGuessed: router?.isAssumed == true),
             BookmarkItem(name: "Speed Test", url: "https://speed.cloudflare.com", icon: "speedometer", description: "Cloudflare speed test"),
             BookmarkItem(name: "DNS Checker", url: "https://dns.google", icon: "globe", description: "Google DNS tools"),
             BookmarkItem(name: "What's My IP", url: "https://whatismyipaddress.com", icon: "location", description: "Check public IP"),
@@ -97,7 +98,9 @@ struct WebBrowserToolView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(quickBookmarks.enumerated()), id: \.element.id) { index, bookmark in
                         BookmarkRow(bookmark: bookmark) {
-                            urlText = bookmark.url
+                            detectRouterAddress() // the phone may have changed networks since the screen opened
+                            guard let url = quickBookmarks[index].url else { return }
+                            urlText = url
                             openURL()
                         }
 
@@ -212,20 +215,19 @@ struct WebBrowserToolView: View {
     }
 
     private func detectRouterAddress() {
-        if let gateway = NetworkUtilities.detectDefaultGateway() {
-            routerAdminURL = "http://\(gateway)"
-        }
+        router = (GatewayService.uiTestFixture ?? GatewayService()).address
     }
 }
 
 // MARK: - Supporting Views
 
 struct BookmarkItem: Identifiable {
-    var id: String { url }
+    var id: String { name }
     let name: String
-    let url: String
+    let url: String?
     let icon: String
     let description: String
+    var isGuessed = false
 }
 
 struct BookmarkRow: View {
@@ -250,7 +252,7 @@ struct BookmarkRow: View {
                         .font(.caption)
                         .foregroundStyle(Theme.Colors.textSecondary)
 
-                    Text(bookmark.url)
+                    Text(bookmark.url.map { bookmark.isGuessed ? "\($0) (guessed)" : $0 } ?? "No router found")
                         .font(.caption)
                         .fontDesign(.monospaced)
                         .foregroundStyle(Theme.Colors.textTertiary)

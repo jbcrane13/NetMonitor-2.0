@@ -253,8 +253,7 @@ final class BackgroundTaskService {
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
 
-        if let gateway = gatewayService.gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
+        if let gateway = saveRouterTime(gatewayService.gateway, to: defaults) {
             Self.logger.debug("Gateway detected: \(gateway.ipAddress)")
 
             // Trigger high latency notification if above threshold
@@ -353,8 +352,7 @@ final class BackgroundTaskService {
         defaults.set(networkMonitor.isConnected, forKey: AppSettings.Keys.widgetIsConnected)
         defaults.set(networkMonitor.connectionType.displayName, forKey: AppSettings.Keys.widgetConnectionType)
 
-        if let gateway = gatewayService.gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
+        if let gateway = saveRouterTime(gatewayService.gateway, to: defaults) {
             Self.logger.debug("Gateway: \(gateway.ipAddress)")
         }
 
@@ -380,11 +378,12 @@ final class BackgroundTaskService {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// Saves the router's reply time for the widget and returns the router. A guessed address isn't one (#1148),
+    /// and with no router the last network's time goes too.
     func saveRouterTime(_ gateway: GatewayInfo?, to defaults: UserDefaults) -> GatewayInfo? {
-        if let gateway {
-            defaults.set(gateway.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
-        }
-        return gateway
+        let router = gateway?.isAssumed == false ? gateway : nil
+        defaults.set(router?.latencyText, forKey: AppSettings.Keys.widgetGatewayLatency)
+        return router
     }
 
     func scheduleNetworkScanTask() {
