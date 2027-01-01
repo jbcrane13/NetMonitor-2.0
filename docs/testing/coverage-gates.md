@@ -43,4 +43,8 @@ GitHub Actions workflow: `.github/workflows/coverage-gates.yml`
   Xcode; Xcode 16.4 can't build the apps)
 - Runs one job per area, in parallel. A pull request runs only the areas `scripts/ci/affected-areas.sh`
   picks for its diff; a push to `main` runs all three
+- The hosted iOS job waits up to 120 seconds for an available iPhone 17 on an iOS runtime matching
+  the selected Xcode's simulator SDK major and minor version. Each inventory probe gets up to 60
+  seconds within that budget. On expiry the preflight reports simulator inventory and errors and
+  fails before running tests. The macOS and packages jobs skip this step.
 - Uploads coverage artifacts even when checks fail

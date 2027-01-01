@@ -1,11 +1,15 @@
 """Tests for the CI scripts, on real git repos and files. Run: python3 -m unittest scripts/ci/test_ci_scripts.py"""
+import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 CI = Path(__file__).resolve().parent
 GATE = CI.parent / "coverage" / "collect-and-gate.sh"
@@ -351,6 +355,75 @@ class CoverageGateRuns(TempDir):
 
     def test_a_run_that_never_finished_fails(self):
         self.assert_fails(self.AREAS, "** TEST SUCCEEDED **\n", 0, "no finished 'Test run with")
+
+class IOSSimulatorWait(unittest.TestCase):
+    DESTINATION = "platform=iOS Simulator,id=00000000-0000-4000-8000-000000000265"
+
+    @staticmethod
+    def inventory(version, udid, *, name="iPhone 17", runtime_available=True, device_available=True):
+        runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")
+        return json.dumps({
+            "runtimes": [{"identifier": runtime_id, "version": version, "isAvailable": runtime_available}],
+            "devices": {runtime_id: [{"name": name, "udid": udid, "isAvailable": device_available}]},
+        })
+
+    def run_preflight(self, probes):
+        # Scripted command durations exercise the real deadline without a two-minute test.
+        seconds = 0
+        polls = iter(probes)
+        timeouts = []
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        def advance(duration):
+            nonlocal seconds
+            seconds += duration
+
+        def run(command, *, timeout, **kwargs):
+            if command == ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"]:
+                return subprocess.CompletedProcess(command, 0, "26.5.1\n", "")
+            self.assertEqual(command, ["xcrun", "simctl", "list", "-j"])
+            timeouts.append(timeout)
+            duration, inventory, error = next(polls)
+            advance(min(duration, timeout))
+            if duration > timeout:
+                raise subprocess.TimeoutExpired(command, timeout, stderr=error.encode())
+            return subprocess.CompletedProcess(command, 0, inventory, error)
+
+        with (
+            mock.patch("subprocess.run", side_effect=run),
+            mock.patch("time.monotonic", side_effect=lambda: seconds),
+            mock.patch("time.sleep", side_effect=advance),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            runpy.run_path(str(CI / "wait-for-ios-simulator.py"), run_name="__main__")
+        return exit_status.exception.code, stdout.getvalue().strip(), stderr.getvalue(), seconds, timeouts
+
+    def test_a_slow_inventory_probe_can_answer(self):
+        inventory = self.inventory("26.5", "00000000-0000-4000-8000-000000000265")
+        code, destination, log, seconds, timeouts = self.run_preflight([(25, inventory, "")] * 13)
+        self.assertEqual((code, destination, seconds, timeouts), (0, self.DESTINATION, 25, [60]))
+        self.assertIn("iOS 26.5", log)
+
+    def test_an_older_ready_iphone_does_not_end_the_wait(self):
+        old_id = "00000000-0000-4000-8000-000000000262"
+        old = self.inventory("26.2", old_id)
+        unavailable = self.inventory("26.5", "00000000-0000-4000-8000-000000000263", runtime_available=False)
+        wrong_model = self.inventory("26.5", "00000000-0000-4000-8000-000000000264", name="iPhone 17 Pro")
+        current = self.inventory("26.5", "00000000-0000-4000-8000-000000000265")
+        probes = [(0, inventory, "") for inventory in (old, unavailable, wrong_model, current)]
+        code, destination, _, seconds, _ = self.run_preflight(probes)
+        self.assertEqual((code, destination, seconds), (0, self.DESTINATION, 15))
+
+    def test_expiry_caps_the_last_probe_and_prints_the_full_inventory_and_errors(self):
+        unavailable = self.inventory("26.5", "00000000-0000-4000-8000-000000000265", device_available=False)
+        probes = [(1, unavailable, ""), (80, "", "simctl stalled"), (80, "", "simctl still stalled")]
+        code, destination, log, seconds, timeouts = self.run_preflight(probes)
+        self.assertEqual((code, destination, seconds, timeouts), (1, "", 120, [60, 60, 49]))
+        self.assertIn(unavailable, log)
+        self.assertIn("simctl stalled", log)
+        self.assertIn("simctl still stalled", log)
 
 
 if __name__ == "__main__":
