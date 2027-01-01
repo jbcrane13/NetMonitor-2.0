@@ -16,6 +16,9 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 FLOW = "1083-geo-trace-hidden.sh"
+# The flows that refuse to start without run.sh.
+GUARDED = sorted(flow.name for flow in (SCRIPTS / "ax").glob("*.sh")
+                 if flow.name != "run.sh" and "NM_MAC_WINDOW_GUARD" in flow.read_text())
 DRIVER = """#!/bin/bash
 echo "$1" >> "$DRIVER_CALLS"
 case "$1" in
@@ -49,7 +52,8 @@ class RunTests(unittest.TestCase):
         runner = (SCRIPTS / "ax/run.sh").read_text()
         self.assertIn("/tmp/nm-node-test.lock", runner)
         (ax / "run.sh").write_text(runner.replace("/tmp/nm-node-test.lock", str(self.root / "test.lock")))
-        shutil.copy(SCRIPTS / "ax" / FLOW, ax)
+        for flow in GUARDED:
+            shutil.copy(SCRIPTS / "ax" / flow, ax)
         shutil.copy(SCRIPTS / "mac-ui/with-unlocked-console.sh", guard)
         (guard / "check-internal-space.sh").write_text("exit 0\n")
         self.app = self.root / "NetMonitor-macOS.app"
@@ -77,13 +81,13 @@ class RunTests(unittest.TestCase):
         path.write_text(code)
         path.chmod(0o755)
 
-    def run_flow(self, mock=""):
+    def run_flow(self, mock="", flow=FLOW):
         """The exit status, the output's lines and the driver's commands."""
         calls = self.root / "driver-calls"
         env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
         env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock,
                 "TMPDIR": str(self.root)}
-        result = subprocess.run(["bash", self.root / "scripts/ax/run.sh", FLOW, self.app, self.root / "out"],
+        result = subprocess.run(["bash", self.root / "scripts/ax/run.sh", flow, self.app, self.root / "out"],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return result.returncode, result.stdout.splitlines(), calls.read_text().split()
 
@@ -154,14 +158,36 @@ exec /bin/rm "$@"
         self.assertEqual(calls[-1], "pressonly", "nothing runs after the step that failed")
         self.assert_no_pass(lines)
 
-    def test_the_flow_refuses_a_direct_run(self):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
-        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(self.root / "driver-calls")}
-        result = subprocess.run(["zsh", self.root / "scripts/ax" / FLOW, self.app, self.root / "out"],
-                                env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 64, result.stdout)
-        self.assertTrue(result.stdout.startswith("NOT RUN"), result.stdout)
-        self.assertFalse((self.root / "driver-calls").exists())
+    def test_run_sh_starts_every_guarded_flow(self):
+        self.assertEqual(GUARDED, [FLOW, "811-ask-before-remote.sh"])
+        for flow in GUARDED:
+            with self.subTest(flow):
+                status, lines, _ = self.run_flow(flow=flow)
+                self.assertEqual((status, lines[-1]), (0, "PASS"), lines)
+
+    def test_a_guarded_flow_refuses_a_direct_run(self):
+        launched, calls, out, other = (self.root / name for name in ("launched", "driver-calls", "out", "other-run"))
+        self.executable(self.app / "Contents/MacOS/NetMonitor-macOS", f'#!/bin/bash\ntouch "{launched}"\nexec sleep 30\n')
+        self.executable(self.root / "guard", "#!/bin/bash\n")
+        for folder in (out, other):
+            folder.mkdir()
+        (other / "group").write_text(f"{os.getpid()}\n") # a run in progress, whose flow is another process
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("NM_") and key != "track"}
+        clean |= {"PATH": f"{self.bin}:{clean['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": ""}
+        guard = {"NM_MAC_WINDOW_GUARD": str(self.root / "guard")}
+        for flow in GUARDED:
+            picture = out / f"{flow.split('-')[0]}-earlier.png"
+            picture.write_text("earlier evidence")
+            for case, extra in {"no guard": {}, "guard set by hand": guard,
+                                "beside another run": guard | {"track": str(other)}}.items():
+                with self.subTest(flow=flow, case=case):
+                    result = subprocess.run(["zsh", self.root / "scripts/ax" / flow, self.app, out],
+                                            env=clean | extra, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 64, result.stdout)
+                    self.assertTrue(result.stdout.startswith("NOT RUN"), result.stdout)
+                    self.assertEqual(list(out.iterdir()), [picture])
+                    self.assertFalse(launched.exists() or calls.exists())
+            picture.unlink(missing_ok=True)
 
     def crop_fixture(self):
         # Compile the real crop path with a synthetic capture and rectangle, omitting all AX startup code.

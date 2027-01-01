@@ -8,7 +8,8 @@ set -euo pipefail
 APP=$1 OUT=$2
 ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
 [[ $ID == com.netmonitor.NetMonitor.xcuitest ]] || { echo "NOT RUN: $ID is not the isolated test build (#1053)"; exit 64; }
-[[ -x ${NM_MAC_WINDOW_GUARD:-} ]] || { echo "NOT RUN: start this flow with scripts/ax/run.sh"; exit 64; }
+[[ -x ${NM_MAC_WINDOW_GUARD:-} && $(cat "${track:-}/group" 2>/dev/null) == $$ ]] ||
+  { echo "NOT RUN: start this flow with scripts/ax/run.sh"; exit 64; }
 mkdir -p "$OUT"
 rm -f "$OUT"/811-*.png(N)
 AX=$OUT/axdrive
