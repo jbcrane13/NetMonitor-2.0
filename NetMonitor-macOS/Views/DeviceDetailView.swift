@@ -595,7 +595,7 @@ struct DeviceDetailView: View {
             try TargetAdder.add(target, to: modelContext, session: monitoringSession)
             // A rule that names this device needs a target that follows it when its address changes.
             if let ruleStore, ruleStore.rules.contains(where: { $0.conditions.deviceID.map(projection.memberIDs.contains) == true }) {
-                ruleStore.link(target: targetID, to: device.id)
+                ruleStore.link(target: targetID, to: projection.current.id)
             }
 
             // Show success message
