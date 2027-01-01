@@ -252,7 +252,8 @@ struct SettingsExportFailureTests {
     }
 
     private func waitForExport(_ message: String = "The awaited Settings export UI state must appear", _ ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        // A slow runner took more than 5 s to bring up the first share sheet (#1274).
+        let deadline = ContinuousClock.now + stallTolerance
         repeat {
             if ready() { return }
             try await Task.sleep(for: .milliseconds(40))
