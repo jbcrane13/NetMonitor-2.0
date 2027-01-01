@@ -399,6 +399,11 @@ struct HeatmapUnreadPointTests {
         await vm.takeMeasurement(at: CGPoint(x: 0.6, y: 0.5))
         #expect(vm.measurementPoints.count == 2)
         #expect(vm.currentRSSI == nil, "after a point without a reading")
+        shortcut.rssi = -55
+        await vm.takeMeasurement(at: CGPoint(x: 0.7, y: 0.5))
+        #expect(vm.currentRSSI == -55 && vm.currentSSID == "TestNet")
+        vm.importFloorPlan(imageData: Data([0x89, 0x50, 0x4E, 0x47]), width: 800, height: 600)
+        #expect(vm.currentRSSI == nil && vm.currentSSID == nil, "another survey starts without the last one's reading")
     }
 
     @Test func theSharedPictureDrawsAGreyDot() throws {
