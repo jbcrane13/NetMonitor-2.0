@@ -10,6 +10,7 @@ final class HostedWindow {
     /// How many dialogs the window has shown.
     private(set) var sheetsShown = 0
     private var observer: (any NSObjectProtocol)?
+    private var clearRootView: (() -> Void)?
 
     init() {
         window = NSWindow(
@@ -24,7 +25,21 @@ final class HostedWindow {
     }
 
     func show(_ view: some View) {
-        let host = NSHostingView(rootView: view)
+        clearRootView = nil
+        install(NSHostingView(rootView: view))
+    }
+
+    /// For pages whose teardown checks that the model container has been released.
+    func showReleasingContentOnClose(_ view: some View) {
+        let host = NSHostingView(rootView: Optional(view))
+        clearRootView = { [weak host] in
+            host?.rootView = nil
+            host?.layoutSubtreeIfNeeded()
+        }
+        install(host)
+    }
+
+    private func install(_ host: NSHostingView<some View>) {
         host.sceneBridgingOptions = [.toolbars]
         window.contentView = host
         window.orderBack(nil)
@@ -35,6 +50,8 @@ final class HostedWindow {
         if let sheet = window.attachedSheet {
             window.endSheet(sheet)
         }
+        clearRootView?()
+        clearRootView = nil
         window.contentView = nil
         window.close()
     }

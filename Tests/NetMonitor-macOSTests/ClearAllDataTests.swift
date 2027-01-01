@@ -440,7 +440,9 @@ private final class Page {
     }
 
     func show(_ view: some View, in window: HostedWindow? = nil) {
-        (window ?? hosted).show(view.environment(session).environment(ruleStore).modelContainer(container).defaultAppStorage(defaults))
+        (window ?? hosted).showReleasingContentOnClose(
+            view.environment(session).environment(ruleStore).modelContainer(container).defaultAppStorage(defaults)
+        )
     }
 
     /// The page of a saved network the Mac isn't on, and the scanner it reads; nothing scans.
