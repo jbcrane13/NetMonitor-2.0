@@ -512,7 +512,7 @@ struct PlainRuleTargetLinkTests {
 extension PlainRuleSaveFailurePageTests {
     enum Existing: String, CaseIterable {
         case addedWhileDraftOpen, pingAndWeb, oldPhoneRow // These three fail without the fix.
-        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, otherNetwork, unreadable
+        case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, seenTogether, otherNetwork, unreadable
     }
 
     private struct Rig {
@@ -556,9 +556,9 @@ extension PlainRuleSaveFailurePageTests {
     func confirmLinksOnlyTheDevicesOwnTarget(_ existing: Existing) async throws {
         let rig = try Rig()
         let other = LocalDevice(ipAddress: rig.nas.ipAddress, macAddress: "02:00:00:00:00:99", hostname: "other", deviceType: .phone)
-        other.lastSeen = rig.nas.lastSeen.addingTimeInterval(existing == .tvSeenLast ? 60 : -60)
+        other.lastSeen = rig.nas.lastSeen.addingTimeInterval(existing == .tvSeenLast ? 60 : existing == .seenTogether ? 0 : -60)
         if existing == .otherNetwork { other.networkProfileID = UUID() }
-        if [.oldPhoneRow, .tvSeenLast, .otherNetwork].contains(existing) { rig.context.insert(other) }
+        if [.oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork].contains(existing) { rig.context.insert(other) }
         switch existing {
         case .addedWhileDraftOpen, .gatewayAddedLate: break
         case .pingAndWeb:
@@ -570,7 +570,7 @@ extension PlainRuleSaveFailurePageTests {
         case .linkedElsewhere: try rig.add("Theirs", linkedTo: UUID())
         case .gateway: try rig.add("Gateway")
         case .gatewayTurnedOff: try rig.add("Gateway", on: false)
-        case .oldPhoneRow, .tvSeenLast, .otherNetwork, .unreadable: try rig.add("B ping")
+        case .oldPhoneRow, .tvSeenLast, .seenTogether, .otherNetwork, .unreadable: try rig.add("B ping")
         }
         try await rig.draft()
         if [.addedWhileDraftOpen, .gatewayAddedLate].contains(existing) { try rig.add(existing == .gatewayAddedLate ? "Gateway" : "B ping") }
@@ -581,7 +581,7 @@ extension PlainRuleSaveFailurePageTests {
         let linked = try rig.targets().filter { rig.store.device(forTarget: $0.id) == rig.nas.id }.map(\.name)
         let expected: [Existing: [String]] = [
             .linkedAlready: ["Z linked"], .linkedElsewhere: ["NAS"], .gatewayAddedLate: ["NAS"], .gatewayTurnedOff: ["Gateway"],
-            .gateway: [], .tvSeenLast: [], .otherNetwork: []
+            .gateway: [], .tvSeenLast: [], .seenTogether: [], .otherNetwork: []
         ]
         #expect(linked == expected[existing] ?? ["B ping"])
         if existing == .addedWhileDraftOpen { #expect(try rig.targets().count == 1) }

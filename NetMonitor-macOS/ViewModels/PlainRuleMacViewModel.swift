@@ -205,7 +205,9 @@ final class PlainRuleMacViewModel {
         return (own.filter { $0.targetProtocol == .icmp } + own.filter { $0.targetProtocol != .icmp }).first { target in
             let host = target.host
             let rows = (try? context.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.ipAddress == host }))) ?? []
-            guard let last = rows.max(by: { $0.lastSeen < $1.lastSeen }), device.memberIDs.contains(last.id) else { return false }
+            // Another device seen at the same moment makes it unclear, whichever row comes first.
+            guard let last = rows.max(by: { $0.lastSeen < $1.lastSeen }),
+                  rows.allSatisfy({ device.memberIDs.contains($0.id) ? true : $0.lastSeen < last.lastSeen }) else { return false }
             return rows.allSatisfy { $0.networkProfileID == last.networkProfileID }
         }
     }
