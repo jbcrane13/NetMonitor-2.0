@@ -208,7 +208,8 @@ final class PlainRuleMacViewModel {
     /// of another network has.
     private func linkToAdd(_ checking: [NetworkTarget], for device: RuleDevice, in context: ModelContext) -> (target: UUID, row: UUID)? {
         let own = checking.filter { $0.name != "Gateway" }.sorted { $0.name < $1.name }
-        return (own.filter { $0.targetProtocol == .icmp } + own.filter { $0.targetProtocol != .icmp }).compactMap { target in
+        let pingFirst = own.filter { $0.targetProtocol == .icmp } + own.filter { $0.targetProtocol != .icmp }
+        return pingFirst.compactMap { target -> (target: UUID, row: UUID)? in
             let host = target.host
             let rows = (try? context.fetch(FetchDescriptor<LocalDevice>(predicate: #Predicate { $0.ipAddress == host }))) ?? []
             // Another device seen at the same moment makes it unclear, whichever row comes first.
