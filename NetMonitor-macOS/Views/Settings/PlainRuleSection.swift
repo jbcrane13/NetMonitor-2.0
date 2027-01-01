@@ -164,6 +164,11 @@ private struct PlainRuleDraftView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("rules_draft_note")
                 }
+                if viewModel.saveFailed {
+                    Label("That couldn't be saved. Try again.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("rules_draft_saveError")
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { viewModel.cancel() }
