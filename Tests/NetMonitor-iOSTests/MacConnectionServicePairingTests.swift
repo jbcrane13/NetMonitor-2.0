@@ -25,7 +25,10 @@ private func connectingHangReport() async -> String {
 /// This process's stacks from the Mac's `sample`, which the simulator can start; else why not.
 private func ownStacks() async -> String {
     let file = NSTemporaryDirectory() + "stacks-\(UUID().uuidString).txt"
-    var arguments = ["/usr/bin/sample", "\(getpid())", "1", "-file", file].map { strdup($0) } + [nil]
+    // Every type named: CI's Xcode 26.6 reads the untyped line as an array of pointers.
+    let words: [String] = ["/usr/bin/sample", "\(getpid())", "1", "-file", file]
+    let copies: [UnsafeMutablePointer<CChar>?] = words.map { (word: String) -> UnsafeMutablePointer<CChar>? in strdup(word) }
+    var arguments: [UnsafeMutablePointer<CChar>?] = copies + [nil]
     defer { arguments.forEach { free($0) } }
     var environment: [UnsafeMutablePointer<CChar>?] = [nil]
     var child: pid_t = 0
