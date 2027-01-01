@@ -482,7 +482,7 @@ extension HeatmapSurveyView {
         var items: [Any] = []
 
         // PNG image export
-        if let image = viewModel.exportImage(canvasSize: CGSize(width: 1024, height: 768)) {
+        if let image = viewModel.exportImage(canvasSize: CGSize(width: 1024, height: 1024)) {
             items.append(image)
         }
 
