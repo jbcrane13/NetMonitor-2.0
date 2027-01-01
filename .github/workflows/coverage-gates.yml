@@ -71,6 +71,12 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Wait for the iPhone 17 simulator
+        if: matrix.area == 'ios'
+        run: |
+          destination="$(python3 scripts/ci/wait-for-ios-simulator.py)"
+          printf 'IOS_DESTINATION=%s\n' "$destination" >> "$GITHUB_ENV"
+
       - name: Run tests, check the log for hidden crashes and gate coverage
         run: scripts/coverage/collect-and-gate.sh "${{ matrix.area }}"
 
