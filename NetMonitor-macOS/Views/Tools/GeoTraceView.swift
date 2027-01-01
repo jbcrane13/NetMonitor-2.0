@@ -24,6 +24,10 @@ struct GeoTraceView: View {
     @State private var tracerouteService = TracerouteService()
     @State private var geoService = GeoLocationService()
 
+    typealias Fixture = (route: (host: String, trace: () -> AsyncStream<TraceEvent>), lookup: (String) async throws -> GeoLocation,
+                         map: (Binding<MapCameraPosition>) -> AnyView, positionedByUser: (MapCameraPosition) -> Bool)
+    var fixture: Fixture?
+
     var body: some View {
         ToolSheetContainer(
             title: "Geo Trace",
@@ -34,6 +38,7 @@ struct GeoTraceView: View {
             footerContent: { footer }
         )
         .explaining(insightRequest, screen: "geoTrace")
+        .onAppear { if let fixture { host = fixture.route.host } }
         .onDisappear {
             traceTask?.cancel()
             traceTask = nil
@@ -68,7 +73,7 @@ struct GeoTraceView: View {
 
     private var mapArea: some View {
         ZStack {
-            Map(position: $cameraPosition) {
+            (fixture?.map($cameraPosition) ?? AnyView(Map(position: $cameraPosition) {
                 ForEach(hops) { hop in
                     if let coord = hop.coordinate {
                         Annotation("", coordinate: coord, anchor: .center) {
@@ -89,7 +94,7 @@ struct GeoTraceView: View {
                     MapPolyline(coordinates: mapCoordinates)
                         .stroke(.blue.opacity(0.7), lineWidth: 2)
                 }
-            }
+            }))
             .accessibilityIdentifier("geoTrace_label_map")
 
             if let hop = selectedHop {
@@ -207,13 +212,14 @@ struct GeoTraceView: View {
         isRunning = true
         hops.removeAll()
         selectedHop = nil
+        cameraPosition = .automatic
 
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         tracedHost = trimmed
         traceTask = Task {
             // Stopped before it started: nothing is sent (#751).
             guard !Task.isCancelled else { return }
-            let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
+            let stream = if let fixture { fixture.route.trace() } else { await tracerouteService.trace(host: trimmed, maxHops: 30) }
             for await case .hop(let hop) in stream {
                 guard !Task.isCancelled else { break }
                 let geoHop = GeoTraceHop(hop: hop)
@@ -222,7 +228,7 @@ struct GeoTraceView: View {
                 if let ip = hop.ipAddress, !hop.isTimeout {
                     let hopId = geoHop.id
                     Task {
-                        if let location = try? await geoService.lookup(ip: ip) {
+                        if let location = try? await (fixture?.lookup ?? geoService.lookup)(ip) {
                             if let idx = hops.firstIndex(where: { $0.id == hopId }) {
                                 hops[idx].location = location
                             }
@@ -245,7 +251,7 @@ struct GeoTraceView: View {
 
     private func fitMapToHops() {
         let coords = mapCoordinates
-        guard coords.count > 1 else { return }
+        guard coords.count > 1, !(fixture?.positionedByUser(cameraPosition) ?? cameraPosition.positionedByUser) else { return }
 // swiftlint:disable:next force_unwrapping
         let minLat = coords.map(\.latitude).min()!
 // swiftlint:disable:next force_unwrapping
