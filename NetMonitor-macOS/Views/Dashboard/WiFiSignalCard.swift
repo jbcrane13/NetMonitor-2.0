@@ -68,7 +68,7 @@ struct WiFiSignalCard: View {
 
             if isLoading {
                 CardLoadingSkeleton(showChart: true, lineCount: 2)
-            } else if currentRSSI == nil {
+            } else if (currentRSSI ?? 0) == 0 { // 0: Wi-Fi is on but hasn't joined a network (#1234).
                 CardEmptyState(
                     icon: "wifi.slash",
                     title: "No WiFi",
@@ -237,7 +237,7 @@ struct WiFiSignalCard: View {
             ssid = info.ssid
 
             // Add to history
-            if let rssi = info.signalStrength {
+            if let rssi = info.signalStrength, rssi != 0 {
                 let sample = SignalSample(timestamp: Date(), rssi: rssi)
                 await MainActor.run {
                     signalHistory.append(sample)

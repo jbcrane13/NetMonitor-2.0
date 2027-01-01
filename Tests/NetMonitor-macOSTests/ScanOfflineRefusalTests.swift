@@ -371,7 +371,7 @@ extension HostedWindow {
     }
 
     /// This window alone, title bar and toolbar included, as a PNG in the test's temporary directory.
-    fileprivate func savePicture(_ name: String) {
+    func savePicture(_ name: String) {
         guard let frame = window.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
         else { return }
         frame.cacheDisplay(in: frame.bounds, to: bitmap)

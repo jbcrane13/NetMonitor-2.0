@@ -95,16 +95,22 @@ struct NetworkDetailView: View {
     /// Gathers the Mac's own Wi-Fi and device readings, then refreshes the health score and checks.
     private func refreshHealth() async {
         let connection = try? await NetworkInfoService().getCurrentConnection()
-        let isWiFi = connection?.connectionType == .wifi
         let deviceCount = deviceDiscovery.flatMap { $0.lastScanTime == nil ? nil : $0.projectedDevices.count }
         await healthViewModel.refresh(
             gatewayIP: profile.gatewayIP.isEmpty ? nil : profile.gatewayIP,
-            localInputs: HealthCheckInputs(
-                wifiRSSI: isWiFi ? connection?.signalStrength : nil,
-                deviceCount: deviceCount,
-                linkSpeedMbps: connection?.linkSpeed.map(Double.init)
-            ),
+            localInputs: Self.healthInputs(connection, on: profile.interfaceName, deviceCount: deviceCount),
             networkProfileID: profileManager?.connectedLocalProfile?.id
+        )
+    }
+
+    /// What the Mac itself can say for the health checks of the network on `interface`. Wi-Fi's readings count only if
+    /// that network is the Wi-Fi's; macOS gives 0 dBm while it hasn't joined one (#1234).
+    static func healthInputs(_ connection: ConnectionInfo?, on interface: String, deviceCount: Int?) -> HealthCheckInputs {
+        let own = connection?.interfaceName == interface ? connection : nil
+        return HealthCheckInputs(
+            wifiRSSI: own?.signalStrength == 0 ? nil : own?.signalStrength,
+            deviceCount: deviceCount,
+            linkSpeedMbps: own?.linkSpeed.map(Double.init)
         )
     }
 
