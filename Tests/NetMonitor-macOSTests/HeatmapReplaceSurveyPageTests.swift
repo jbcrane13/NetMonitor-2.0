@@ -392,6 +392,36 @@ struct HeatmapUnreadPointPageTests {
     }
 }
 
+/// Export > Export PDF on the real page, and the file it saves (#1257).
+@Suite("Heatmap PDF export, on the page (#1257)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapPDFExportPageTests {
+    private let files = SurveyFixture()
+
+    @Test func exportPDFSavesAReportWithItsText() async throws {
+        let page = try HostedHeatmap(), saved = files.temporaryURL("pdf")
+        defer { page.close() }
+        page.model.state.recordMeasurement(MeasurementPoint(floorPlanX: 0.4, floorPlanY: 0.6, rssiUnavailable: true))
+        page.model.state.recordMeasurement(
+            MeasurementPoint(floorPlanX: 0.6, floorPlanY: 0.6, rssi: -58, ssid: "Test-Network-Name-Of-32-Letters!", channel: 36)
+        )
+        try await HostedWindow.waitUntil("the survey") { page.window.canvas?.measurementPoints.count == 27 }
+        try await HostedWindow.waitUntil("its map") { page.window.canvas?.heatmapCGImage != nil }
+        page.savePanel.answer = { saved }
+
+        try page.window.chooseInToolbar("Export PDF")
+        try await HostedWindow.waitUntil("the file") { FileManager.default.fileExists(atPath: saved.path) }
+        let copy = FileManager.default.temporaryDirectory.appending(path: "1257-report.pdf")
+        try Data(contentsOf: saved).write(to: copy)
+        print("PICTURE \(copy.path)")
+        let text = try #require(PDFDocument(url: saved)?.string)
+        #expect(text.contains("UITest Weak Corner — WiFi Heatmap Report"))
+        #expect(text.contains("Max RSSI: -52 dBm"))
+        #expect(text.contains("26 — — — —"))
+        #expect(text.contains("27 -58 — Test-Network-Name"))
+    }
+}
+
 private extension HeatmapCanvasNS {
     func event(_ type: NSEvent.EventType, at spot: CGPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(
@@ -531,6 +561,18 @@ private struct HostedHeatmap {
 }
 
 private extension HostedWindow {
+    /// Chooses an item of a toolbar menu, as the toolbar's » menu offers it in a narrow window.
+    func chooseInToolbar(_ title: String) throws {
+        func menu() -> NSMenu? {
+            window.toolbar?.items.lazy.compactMap { $0.menuFormRepresentation?.submenu }.first { $0.indexOfItem(withTitle: title) >= 0 }
+        }
+        try #require(menu() != nil)
+        // From the run loop, as a real click comes.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { menu().map { $0.performActionForItem(at: $0.indexOfItem(withTitle: title)) } }
+        }
+    }
+
     /// The question about unsaved work is up.
     var isAsking: Bool { dialogTexts.contains { $0.contains("Save changes to") } }
 }
