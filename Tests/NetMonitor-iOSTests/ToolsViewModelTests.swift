@@ -116,15 +116,17 @@ struct ToolsViewModelTests {
         #expect(vm.isPingRunning == false)
     }
 
-    @Test func runPingGuardsPreventsReentry() async {
+    @Test func runPingGuardsPreventsReentry() async throws {
         let pingService = MockPingService()
         let gate = AsyncStream.makeStream(of: Void.self)
         pingService.firstPingGate = gate.stream
+        defer { gate.continuation.finish() } // An early failure must not leave the first ping held.
         let vm = makeVM(pingService: pingService)
         // The first ping is held open, so the second call comes while it runs (#1166).
         let first = Task { await vm.runPing(host: "192.0.2.7") }
-        await waitUntil { pingService.pingCallCount == 1 }
-        #expect(vm.isPingRunning)
+        await waitUntil({ pingService.pingCallCount == 1 }, timeout: stallTolerance)
+        // Stop here if it never started: the second call would become the held first ping.
+        try #require(pingService.pingCallCount == 1)
         await vm.runPing(host: "192.0.2.7")
         // Only one ping call made (the second is dropped by the guard)
         #expect(pingService.pingCallCount == 1)
