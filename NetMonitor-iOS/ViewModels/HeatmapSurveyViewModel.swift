@@ -539,6 +539,8 @@ extension HeatmapSurveyViewModel {
         surveyFile = file
         knownBytes = bytes
         lastSaveDate = nil
+        currentRSSI = nil
+        currentSSID = nil
         surveyNumber += 1
     }
 
