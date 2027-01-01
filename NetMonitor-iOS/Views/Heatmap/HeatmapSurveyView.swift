@@ -296,11 +296,11 @@ extension HeatmapSurveyView {
         HStack(spacing: 16) {
             // Live RSSI with color
             HStack(spacing: 6) {
-                if shortcutsProvider.isAvailable {
-                    Image(systemName: rssiWiFiIcon(viewModel.currentRSSI))
+                if shortcutsProvider.isAvailable, let rssi = viewModel.currentRSSI {
+                    Image(systemName: rssiWiFiIcon(rssi))
                         .font(.caption.bold())
-                        .foregroundStyle(RSSIQuality(rssi: viewModel.currentRSSI).color)
-                    Text("\(viewModel.currentRSSI) dBm")
+                        .foregroundStyle(RSSIQuality(rssi: rssi).color)
+                    Text("\(rssi) dBm")
                         .font(.caption.monospacedDigit().bold())
                         .foregroundStyle(Theme.Colors.textPrimary)
                 } else {

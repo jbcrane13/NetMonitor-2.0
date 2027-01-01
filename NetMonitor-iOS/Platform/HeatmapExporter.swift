@@ -40,7 +40,7 @@ struct HeatmapExporter {
             for point in points {
                 let x = point.floorPlanX * canvasSize.width
                 let y = point.floorPlanY * canvasSize.height
-                let color = RSSIQuality(rssi: point.rssi).uiColor
+                let color = point.measuredRSSI.map { RSSIQuality(rssi: $0).uiColor } ?? .systemGray
                 let dotRadius: CGFloat = 6
 
                 let glowRect = CGRect(

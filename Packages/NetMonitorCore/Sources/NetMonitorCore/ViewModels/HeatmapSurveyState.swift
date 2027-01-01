@@ -89,13 +89,13 @@ public final class HeatmapSurveyState {
     }
 
     public var averageRSSI: Double? {
-        let pts = filteredPoints
-        guard !pts.isEmpty else { return nil }
-        return Double(pts.reduce(0) { $0 + $1.rssi }) / Double(pts.count)
+        let readings = filteredPoints.compactMap(\.measuredRSSI)
+        guard !readings.isEmpty else { return nil }
+        return Double(readings.reduce(0, +)) / Double(readings.count)
     }
 
-    public var minRSSI: Int? { filteredPoints.map(\.rssi).min() }
-    public var maxRSSI: Int? { filteredPoints.map(\.rssi).max() }
+    public var minRSSI: Int? { filteredPoints.compactMap(\.measuredRSSI).min() }
+    public var maxRSSI: Int? { filteredPoints.compactMap(\.measuredRSSI).max() }
 
     // MARK: - Survey Lifecycle
 

@@ -54,8 +54,8 @@ final class HeatmapSurveyViewModel {
 
     var measurementMode: MeasurementMode = .passive
     /// Updated after each user-initiated measurement so the live signal
-    /// indicator reflects the most recently sampled value.
-    var currentRSSI: Int = -100
+    /// indicator reflects the most recently sampled value; nil when it had no reading.
+    var currentRSSI: Int?
     var currentSSID: String?
 
     // MARK: - Floor Plan (UIKit-typed)
@@ -397,7 +397,7 @@ final class HeatmapSurveyViewModel {
         state.recordMeasurement(point)
 
         // Update live display
-        currentRSSI = point.rssi
+        currentRSSI = point.measuredRSSI
         currentSSID = point.ssid
 
         // Auto-update heatmap after 3+ points

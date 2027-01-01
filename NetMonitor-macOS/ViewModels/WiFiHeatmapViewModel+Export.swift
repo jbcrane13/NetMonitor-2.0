@@ -181,7 +181,7 @@ extension WiFiHeatmapViewModel {
                 colX = margin
                 let rowData: [String] = [
                     "\(i + 1)",
-                    "\(point.rssi)",
+                    point.measuredRSSI.map { "\($0)" } ?? "—",
                     point.snr.map { "\($0)" } ?? "—",
                     point.ssid ?? "—",
                     point.channel.map { "\($0)" } ?? "—",

@@ -84,7 +84,7 @@ struct HeatmapCanvasView: View {
     private func measurementDot(for point: MeasurementPoint, in imageSize: CGSize) -> some View {
         let x = point.floorPlanX * imageSize.width
         let y = point.floorPlanY * imageSize.height
-        let color = RSSIQuality(rssi: point.rssi).color
+        let color = point.measuredRSSI.map { RSSIQuality(rssi: $0).color } ?? .gray
 
         return ZStack {
             // Outer glow

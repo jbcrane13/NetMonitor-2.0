@@ -115,7 +115,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
     /// falling back to NEHotspotNetwork via WiFiInfoService.
     private func fetchWiFiData() async -> WiFiInfo? {
         // Primary: Shortcuts-based measurement (reliable RSSI)
-        if let reading = try? await shortcutsProvider.fetchWiFiSignal() {
+        if let reading = try? await shortcutsProvider.fetchWiFiSignal(), reading.rssi != 0 { // 0 is never a Wi-Fi signal (#1236).
             return ShortcutsWiFiProvider.wifiInfo(from: reading)
         }
 
