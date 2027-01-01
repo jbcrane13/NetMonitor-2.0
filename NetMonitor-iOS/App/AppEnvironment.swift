@@ -127,9 +127,12 @@ final class AppEnvironment {
         return NetworkMonitorService.shared
     }
 
-    /// The real service, or under `UITEST_FAKE_ISP` (Debug builds only) one with fixture values.
+    /// The real service, or under `UITEST_NETWORK_MOVE` or `UITEST_FAKE_ISP` (Debug builds only) one with fixture values.
     private static func publicIPService() -> any PublicIPServiceProtocol {
         #if DEBUG
+        if UITestNetworkMove.isEnabled {
+            return UITestMovingIPProtocol.service()
+        }
         if UITestFakeISPService.isEnabled {
             return UITestFakeISPService()
         }

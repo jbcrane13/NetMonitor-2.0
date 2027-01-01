@@ -372,7 +372,10 @@ enum UITestNetworkMove {
         #endif
     }()
 
-    private(set) static var hasMoved = false
+    /// The fixture's own network-change counter, which its public IP service also gets: the app's shared one
+    /// would drop a scan that is running (#628).
+    nonisolated static let changes = JoinGeneration()
+    nonisolated static var hasMoved: Bool { changes.value > 0 }
     /// Shared by the managers like the app's settings, but never the app's own.
     private static let defaults = UserDefaults(suiteName: "uitest-network-move-\(UUID())")
 
@@ -387,7 +390,7 @@ enum UITestNetworkMove {
     static func monitor() -> LocalNetworkChangeMonitor? {
         guard let manager else { return nil }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { hasMoved = true }
+            changes.advance()
         }
         return LocalNetworkChangeMonitor(profileManager: manager, pathEvents: AsyncStream { $0.finish() }) { _ in }
     }
