@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 @MainActor
 @Observable
@@ -320,7 +323,7 @@ public final class NetworkProfileManager {
             // Skip link-local (APIPA) addresses
             guard !ip.hasPrefix("169.254.") else { continue }
 
-            let connectionType = inferConnectionType(for: name)
+            let connectionType = detectedType(of: name)
 
             profiles.append(NetworkProfile(
                 interfaceName: name,
@@ -383,6 +386,19 @@ public final class NetworkProfileManager {
         profiles.first(where: { $0.isLocal }) ?? profiles.first
     }
 
+    /// This device's own interface: `en0` is Wi-Fi unless macOS says it is Ethernet, as on a Mac mini (#1229).
+    nonisolated static func detectedType(of interface: String, en0IsEthernet: Bool = en0IsEthernet) -> ConnectionType {
+        interface == "en0" && en0IsEthernet ? .ethernet : inferConnectionType(for: interface)
+    }
+
+    #if os(macOS)
+    nonisolated static let en0IsEthernet = (SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []).contains {
+        SCNetworkInterfaceGetBSDName($0) as String? == "en0" && SCNetworkInterfaceGetInterfaceType($0) == kSCNetworkInterfaceTypeEthernet
+    }
+    #else
+    nonisolated static let en0IsEthernet = false
+    #endif
+
     nonisolated private static func inferConnectionType(for interface: String) -> ConnectionType {
         switch interface {
         case "en0":
@@ -400,8 +416,9 @@ public final class NetworkProfileManager {
         }
     }
 
-    nonisolated private static func sortPriority(_ profile: NetworkProfile) -> Int {
-        switch profile.connectionType {
+    /// By interface name, not by type: the order picks the network, and so the ID its devices are saved under (#1229).
+    nonisolated static func sortPriority(_ profile: NetworkProfile) -> Int {
+        switch inferConnectionType(for: profile.interfaceName) {
         case .wifi: return 0
         case .ethernet: return 1
         case .cellular: return 2
