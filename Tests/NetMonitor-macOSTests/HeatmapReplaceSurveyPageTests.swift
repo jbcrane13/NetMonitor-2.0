@@ -297,6 +297,75 @@ struct HeatmapReplaceSurveyPageTests {
         #expect(page.window.pressInDialog("Don't Save"))
         try await HostedWindow.waitUntil("the file opens") { page.window.canvas?.measurementPoints.map(\.rssi) == [-60] }
     }
+
+    // MARK: - Wi-Fi that is on but hasn't joined a network (#1236)
+
+    @Test func aPointMeasuredBeforeWiFiJoinsIsSavedAsNoReading() async throws {
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = try HostedHeatmap(), wifi = MockHeldWiFi()
+        defer { page.close() }
+        wifi.holdsReadings = false
+        wifi.currentWiFi = WiFiInfo(ssid: "Unknown", signalDBm: 0, channel: 6, noiseLevel: 0)
+        page.model.setupEngine(wifiService: wifi)
+        page.model.startSurvey()
+        try await HostedWindow.waitUntil("the survey runs") { page.window.canvas?.isSurveying == true }
+
+        page.window.canvas?.onTap?(CGPoint(x: 0.3, y: 0.4))
+        try await HostedWindow.waitUntil("the first point") { page.window.canvas?.measurementPoints.count == 26 }
+        let first = try #require(page.window.canvas?.measurementPoints.last)
+        #expect(first.rssi == -100 && first.rssiUnavailable == true)
+        wifi.currentWiFi = WiFiInfo(ssid: "TestNet", signalDBm: -55)
+        page.window.canvas?.onTap?(CGPoint(x: 0.6, y: 0.4))
+        try await HostedWindow.waitUntil("the second point") { page.window.canvas?.measurementPoints.count == 27 }
+        let second = try #require(page.window.canvas?.measurementPoints.last)
+        #expect(second.rssi == -55 && second.rssiUnavailable == nil && second.ssid == "TestNet")
+
+        let saved = files.temporaryURL()
+        page.savePanel.answer = { saved }
+        page.window.pressCommand("s")
+        try await HostedWindow.waitUntil("the file") { FileManager.default.fileExists(atPath: saved.path) }
+        let reopened = try ProjectSaveLoadManager().load(from: saved).measurementPoints.suffix(2)
+        #expect(reopened.map(\.rssi) == [-100, -55] && reopened.map(\.rssiUnavailable) == [true, nil])
+
+        page.model.sidebarMode = .analyze
+        try await HostedWindow.waitUntil("Statistics") { page.window.texts.contains("Max RSSI") }
+        page.window.savePicture("1236-survey")
+        try await HostedWindow.waitUntil("Max RSSI is the survey's best point") { page.window.texts.contains("-52 dBm") }
+    }
+
+    @Test func theLiveCardSaysNoWiFiUntilTheMacJoinsOne() async throws {
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let signal = MockLiveSignal()
+        let page = try HostedHeatmap(signal: signal)
+        defer { page.close() }
+        page.model.sidebarMode = .survey
+        // The card says "No WiFi" before the first reading too, so wait for the page to have taken one.
+        try await HostedWindow.waitUntil("a second reading") { signal.reads > 1 }
+        page.window.savePicture("1236-live-card")
+        try await HostedWindow.waitUntil("the card says No WiFi") { page.window.texts.contains("No WiFi") }
+        #expect(!page.window.texts.contains("dBm · Excellent"))
+
+        signal.rssi = -55
+        try await HostedWindow.waitUntil("the card shows the signal") { page.window.texts.contains("-55") }
+        try await HostedWindow.waitUntil("and its quality") { page.window.texts.contains("dBm · Good") }
+    }
+}
+
+/// The live signal of a Mac that hasn't joined a network, until the test gives it one.
+@MainActor
+private final class MockLiveSignal: MacWiFiSignalProviding {
+    var rssi = 0
+    private(set) var reads = 0
+    func currentSignal() -> SignalSnapshot? {
+        reads += 1
+        return SignalSnapshot(
+            rssi: rssi, noiseFloor: nil, snr: nil, ssid: nil, bssid: nil, channel: nil, band: nil, linkSpeed: nil, frequency: nil
+        )
+    }
+
+    func scanForNearbyAPs() async -> [NearbyAP] { [] }
 }
 
 /// Stands in for the save panel: a modal session on an invisible window, so the page keeps running under it.
@@ -357,12 +426,13 @@ private struct HostedHeatmap {
     let finder = Finder()
     let savePanel = MockSavePanel()
     /// The real on-device model must not run for a test.
-    let model = WiFiHeatmapViewModel(
-        heatmapService: MockNoSignal(), insightService: UnavailableInsightService(), seededSurvey: HeatmapAdvisorUITestFixture.project()
-    )
+    let model: WiFiHeatmapViewModel
     let window: HostedWindow
 
-    init() throws {
+    init(signal: any MacWiFiSignalProviding = MockNoSignal()) throws {
+        model = WiFiHeatmapViewModel(
+            heatmapService: signal, insightService: UnavailableInsightService(), seededSurvey: HeatmapAdvisorUITestFixture.project()
+        )
         let (container, _) = try DeviceDiscoveryCoordinatorReconcileTests().makeStore()
         HostedPageStores.keep(container)
         let hosted = HostedWindow()

@@ -31,6 +31,25 @@ struct WiFiMeasurementReadingTests {
         #expect(reading.rssiUnavailable == nil)
     }
 
+    /// Wi-Fi on but not joined: macOS gives 0 for the signal and the noise (#1236).
+    @Test(arguments: [false, true])
+    func wiFiThatHasNotJoinedANetworkIsNoReading(active: Bool) async {
+        let unjoined = WiFiInfo(
+            ssid: "Unknown", signalStrength: 0, signalDBm: 0, channel: 6, frequency: "2437", band: .band2_4GHz, noiseLevel: 0
+        )
+        let engine = await WiFiMeasurementEngine(
+            wifiService: MockWiFiInfoService(stubbedWiFiInfo: unjoined), speedTestService: MockSpeedTestService(),
+            pingService: MockPingService(), routerAddress: { nil }
+        )
+
+        let point = active ? await engine.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5) : await engine.takeMeasurement(at: 0.5, floorPlanY: 0.5)
+
+        #expect(point.rssi == -100 && point.rssiUnavailable == true)
+        #expect(point.noiseFloor == nil && point.snr == nil, "the 0 noise is no reading either")
+        #expect(point.ssid == nil && point.channel == nil && point.frequency == nil && point.band == nil)
+        #expect(point.downloadSpeed == (active ? 100 : nil) && point.uploadSpeed == (active ? 50 : nil))
+    }
+
     @Test func aPointSavedBeforeTheFlagDecodesAsMeasured() throws {
         let json = #"{"id":"\#(UUID())","timestamp":0,"floorPlanX":0.5,"floorPlanY":0.5,"rssi":-61}"#
 
