@@ -5,7 +5,7 @@ import NetMonitorCore
 
 /// Area 6a: Silent failure error surfacing tests for DataExportService.
 ///
-/// DataExportService uses `try? JSONSerialization.data(...)` in three places:
+/// DataExportService uses `try? JSONSerialization.data(...)` in two places:
 ///   - exportSpeedTestsJSON (line ~111)
 ///   - exportDevicesJSON (line ~156)
 ///

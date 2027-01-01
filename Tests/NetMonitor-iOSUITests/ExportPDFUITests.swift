@@ -207,7 +207,7 @@ final class ExportCSVUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_ISP": "1", "UITEST_FAKE_DEVICES": "1", "UITEST_FAKE_PING": "1"]
+        ["UITEST_FAKE_ISP": "1", "UITEST_FAKE_DEVICES": "1"]
     }
 
     func testDevicesCSVWritesTheFileAndPresentsTheSheet() throws {
@@ -232,6 +232,7 @@ final class ExportCSVUITests: IOSUITestCase {
         // Nothing saves a tool result, so there's no export for them (#1118). Its row stood above Speed Tests.
         XCTAssertFalse(ui("settings_button_exporttoolResults").exists, "Tool Results should not be offered")
         XCTAssertFalse(app.staticTexts["Tool Results"].exists)
+        keepScreenshot(app.screenshot(), named: "1118-data-export")
 
         let jsonStarted = selectExport(dataset: "speedTests", format: "JSON")
         _ = requireActivityList(fileName: jsonName, previousName: csvName)
