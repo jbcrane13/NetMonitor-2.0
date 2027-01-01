@@ -144,6 +144,8 @@ struct WiFiHeatmapView: View {
                     isMeasuring: viewModel.isMeasuring,
                     pendingMeasurementLocation: viewModel.pendingMeasurementLocation,
                     heatmapCGImage: viewModel.heatmapCGImage,
+                    visualization: viewModel.selectedVisualization,
+                    colorScheme: viewModel.colorScheme,
                     overlayOpacity: viewModel.overlayOpacity,
                     coverageThreshold: viewModel.isCoverageThresholdEnabled ? viewModel.coverageThreshold : nil,
                     onTap: { normalizedPoint in
