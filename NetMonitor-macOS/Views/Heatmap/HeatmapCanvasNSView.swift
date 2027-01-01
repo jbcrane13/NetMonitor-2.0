@@ -415,8 +415,8 @@ class HeatmapCanvasNS: NSView {
 
         let labelAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.lightGray]
         let color = { [visualization, colorScheme] (value: Double) -> CGColor in
-            let map = HeatmapRenderer().colorForValue(value, visualization: visualization, colorScheme: colorScheme)
-            return CGColor(red: CGFloat(map.r) / 255, green: CGFloat(map.g) / 255, blue: CGFloat(map.b) / 255, alpha: 1)
+            let rgb = HeatmapRenderer().colorForValue(value, visualization: visualization, colorScheme: colorScheme)
+            return CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [rgb.r, rgb.g, rgb.b, 255].map { CGFloat($0) / 255 }) ?? .black
         }
         if visualization == .frequencyBand {
             for (index, name) in ["2.4 GHz", "5 GHz", "6 GHz"].enumerated() {
