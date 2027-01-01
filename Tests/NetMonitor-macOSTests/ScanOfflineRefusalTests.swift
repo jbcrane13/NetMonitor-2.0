@@ -117,10 +117,11 @@ struct ScanOfflineRefusalTests {
     }
 
     /// A LAN, and a Mac with only a VPN (#915): each clears the notice when its interface is back.
-    @Test(arguments: ["en1", "utun4"])
-    func scanOnDevicesShowsTheNoticeUntilTheNetworkIsBack(interface: String) async throws {
+    @Test(arguments: [("en1", []), ("utun4", []), ("en1", ["bridge100"])])
+    func scanOnDevicesShowsTheNoticeUntilTheNetworkIsBack(interface: String, bridges: [String]) async throws {
         let (coordinator, _, _) = try make(on: interface)
         defer { coordinator.stopScan() }
+        interfaces.up = bridges.map { ($0, "192.168.64.1") } // A virtual machine's, up without a network (#1228).
         let store = try #require(interfaces.store)
         HostedWindow.readTextAsAccessibility(true)
         defer { HostedWindow.readTextAsAccessibility(false) }
@@ -133,7 +134,7 @@ struct ScanOfflineRefusalTests {
         #expect(!hosted.shows(identifier))
         hosted.press("devices_button_scan")
         try await HostedWindow.waitUntil("the notice is on screen") { hosted.shows(identifier) }
-        hosted.savePicture("926-devices-offline-\(interface)")
+        hosted.savePicture("926-devices-offline-\(([interface] + bridges).joined(separator: "-"))")
         interfaces.up = [(interface, "10.20.0.5")]
 
         try await HostedWindow.waitUntil("the notice goes without a scan") { !hosted.shows(identifier) }
@@ -274,7 +275,8 @@ struct ScanOfflineRefusalTests {
     private let lan = (name: "en1", address: "10.20.0.5"), vpn = (name: "utun4", address: "192.0.2.77")
 
     @Test(arguments: [
-        ("en1", ["en1", "utun4"], true), ("en1", ["en5"], true), ("utun4", ["utun4"], true), ("en1", ["utun4"], false), ("en1", [], false)
+        ("en1", ["en1", "utun4"], true), ("en1", ["en5"], true), ("utun4", ["utun4"], true), ("en1", ["utun4"], false), ("en1", [], false),
+        ("en1", ["bridge100"], false), ("bridge100", ["bridge100"], false), ("bridge0", ["bridge0", "bridge100"], true)
     ])
     func theMacIsOnItsNetworkWhenAScanCouldRun(network: String, up: [String], isConnected: Bool) throws {
         let (coordinator, _, home) = try make(on: network)
@@ -327,6 +329,9 @@ struct ScanOfflineRefusalTests {
             try await HostedWindow.waitUntil("it says Online again, on another interface") { hosted.texts.contains("Online") }
             #expect(hosted.texts.contains("Gateway: 10.20.0.1"))
             hosted.savePicture("1225-popover-back")
+            interfaces.up = [("bridge100", "192.168.64.1")] // Only a virtual machine's bridge is left (#1228).
+            try await HostedWindow.waitUntil("it says Offline with only the bridge") { hosted.texts.contains("Offline") }
+            hosted.savePicture("1228-popover-bridge-only")
         }
     }
 

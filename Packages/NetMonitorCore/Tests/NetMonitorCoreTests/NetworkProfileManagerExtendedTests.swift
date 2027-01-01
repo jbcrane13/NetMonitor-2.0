@@ -218,4 +218,47 @@ extension NetworkProfileManagerExtendedTests {
         manager.switchProfile(id: manual.id)
         #expect(manager.localProfile == nil)
     }
+
+    /// The bridge can be listed first: a USB adapter plugged in after the virtual machine started.
+    @Test("A virtual machine's bridge is never picked, and the others keep their order (#1228)", arguments: [
+        (["bridge100"], []), (["bridge100", "en7"], ["en7"]), (["bridge101", "utun4", "bridge0", "en0"], ["en0", "utun4", "bridge0"])
+    ])
+    func aVirtualMachinesBridgeIsNeverPicked(up: [String], expected: [String]) {
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: 0xC000_0200, broadcastAddress: 0xC000_02FF, interfaceAddress: 0xC000_020A, netmask: 0xFFFF_FF00
+        )
+        let found = up.map {
+            NetworkProfile(interfaceName: $0, ipAddress: "192.0.2.10", network: network, connectionType: $0 == "en0" ? .wifi : .ethernet)
+        }
+        #expect(NetworkProfileManager.inPickOrder(found).map(\.interfaceName) == expected)
+    }
+
+    /// Numbered by hand, or a bridge that took over `en0`'s address: it can be the Mac's only network.
+    @Test func aBridgeWithARouterIsTheMacsNetworkWhateverItsNumber() {
+        #expect(!NetworkUtilities.isVirtualMachineBridge("bridge100") { _ in "192.0.2.1" })
+        #expect(NetworkUtilities.isVirtualMachineBridge("bridge100") { _ in nil })
+    }
+
+    /// An older version saved the bridge, and the updated app starts without a network. No Mac has a `bridge250`.
+    @Test func aSavedVirtualMachineBridgeCanBeAddedByHand() throws {
+        let defaults = InMemoryDefaults()
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: 0xC000_0200, broadcastAddress: 0xC000_02FF, interfaceAddress: 0xC000_020A, netmask: 0xFFFF_FF00
+        )
+        let bridge = NetworkProfile(interfaceName: "bridge250", ipAddress: "192.0.2.10", network: network, connectionType: .ethernet)
+        let saved = try #require(makeManager(defaults: defaults, localProfile: bridge).localProfile)
+        let manager = makeManager(defaults: defaults)
+
+        let added = try #require(manager.addProfile(gateway: saved.gatewayIP, subnet: saved.subnet, name: "Lab"))
+
+        #expect(added.id == saved.id)
+        #expect(added.discoveryMethod == .manual, "Scan refuses a detected network that is gone")
+        #expect(manager.removeProfile(id: added.id))
+    }
+
+    /// The real list, on a Mac with a virtual machine running.
+    @Test(.enabled(if: NetworkUtilities.upInterfaceIPv4s().contains { $0.name == "bridge100" }))
+    func thisMacsVirtualMachineBridgeIsNotANetwork() {
+        #expect(!NetworkProfileManager.detectActiveProfiles().contains { $0.interfaceName == "bridge100" })
+    }
 }

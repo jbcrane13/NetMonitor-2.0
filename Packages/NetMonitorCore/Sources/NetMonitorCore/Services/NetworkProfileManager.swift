@@ -74,7 +74,7 @@ public final class NetworkProfileManager {
         }) {
             var existing = profiles[existingIndex]
             // Never demote this device's auto-detected network to a manual one.
-            if existing.isLocal && existing.discoveryMethod == .auto {
+            if existing.isLocal && existing.discoveryMethod == .auto && !NetworkUtilities.isVirtualMachineBridge(existing.interfaceName) {
                 return existing
             }
             existing.name = resolvedName
@@ -331,7 +331,12 @@ public final class NetworkProfileManager {
             seen.insert(name)
         }
 
-        return profiles.sorted { sortPriority($0) < sortPriority($1) }
+        return inPickOrder(profiles)
+    }
+
+    /// The networks this device can be on, the one to pick first: never a virtual machine's bridge (#1228).
+    nonisolated static func inPickOrder(_ found: [NetworkProfile]) -> [NetworkProfile] {
+        found.filter { !NetworkUtilities.isVirtualMachineBridge($0.interfaceName) }.sorted { sortPriority($0) < sortPriority($1) }
     }
 
     /// Returns the "primary" profile — the first active interface by priority,

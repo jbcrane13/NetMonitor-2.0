@@ -429,7 +429,7 @@ final class DeviceDiscoveryCoordinator {
     /// (a VPN's is, #915).
     private func lacksNetwork(for profile: NetworkProfile?) -> Bool {
         let target = profile ?? networkProfile
-        let up = localInterfaces().filter { !$0.address.hasPrefix("169.254.") }
+        let up = localInterfaces().filter { !$0.address.hasPrefix("169.254.") && !NetworkUtilities.isVirtualMachineBridge($0.name) }
         return (target?.discoveryMethod ?? .auto) == .auto && !NetworkUtilities.hasLocalNetwork(up)
             && !up.contains { $0.name == target?.interfaceName }
     }

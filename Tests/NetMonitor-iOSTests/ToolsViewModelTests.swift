@@ -268,3 +268,10 @@ struct ToolsViewModelTests {
         #expect(gatewayService.detectCallCount == 1)
     }
 }
+
+/// #1228: the hotspot is a `bridge` interface and still counts here, unlike a virtual machine's on the Mac.
+struct HotspotBridgeTests {
+    @Test func theHotspotsBridgeIsALocalNetwork() {
+        #expect(NetworkUtilities.hasLocalNetwork([(name: "bridge100", address: "172.20.10.1")]))
+    }
+}
