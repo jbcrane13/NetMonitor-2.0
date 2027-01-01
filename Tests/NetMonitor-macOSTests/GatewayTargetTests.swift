@@ -10,10 +10,7 @@ import NetworkScanKit
 @MainActor
 struct GatewayTargetSeedTests {
     @Test func aGatewayAddedAloneStaysQuietAway() async throws {
-        let schema = Schema([NetworkTarget.self, TargetMeasurement.self, SessionRecord.self, LocalDevice.self])
-        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(
-            UUID().uuidString, schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none
-        ))
+        let container = try TargetRig.makeContainer()
         let context = container.mainContext
         let defaults = InMemoryDefaults()
         let home = "192.0.2.1"
@@ -26,12 +23,12 @@ struct GatewayTargetSeedTests {
         let gateway = try #require(saved.first { $0.name == "Gateway" })
         #expect(gateway.host == home)
 
-        let failedChecks = GatewayFailedChecks()
+        let failedChecks = TargetChecks()
         let session = MonitoringSession(
             modelContext: context, anyHTTPService: failedChecks, anyICMPService: failedChecks, anyTCPService: failedChecks,
             defaults: defaults
         )
-        let poster = GatewayPoster()
+        let poster = TargetPoster()
         var routerReads = 0
         let alerts = MacAlertDispatcher(
             service: NotificationService(poster: poster, defaults: defaults), store: AlertRuleStore(defaults: defaults),
@@ -43,10 +40,12 @@ struct GatewayTargetSeedTests {
         alerts.attach(to: session, discovery: nil)
         session.startMonitoring()
         defer { session.stopMonitoring() }
+        try await failedChecks.waitForCheck()
+        await failedChecks.answer(up: false)
         try await HostedWindow.waitUntil("Gateway's check finished") {
             routerReads >= 2 || session.latestResults[gateway.id] != nil
         }
-        #expect(poster.titles.isEmpty)
+        #expect(poster.requests.isEmpty)
         #expect(session.latestResults[gateway.id] == nil)
         #expect(!session.hasTargetDown)
         #expect(try context.fetchCount(FetchDescriptor<TargetMeasurement>()) == 0)
@@ -75,21 +74,6 @@ struct GatewayTargetSeedTests {
     }
 }
 
-@MainActor
-private final class GatewayPoster: NotificationRequestPosting {
-    private(set) var titles: [String] = []
-
-    func post(_ request: UNNotificationRequest) {
-        titles.append(request.content.title)
-    }
-}
-
-private actor GatewayFailedChecks: NetMonitor_macOS.NetworkMonitorService {
-    func check(request: TargetCheckRequest) async throws -> MeasurementResult {
-        MeasurementResult(targetID: request.id, timestamp: Date(), latency: nil, isReachable: false, errorMessage: nil)
-    }
-}
-
 @Suite("The Gateway target away from its network (#1141)", .serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct GatewayTargetTests {
@@ -98,7 +82,7 @@ struct GatewayTargetTests {
     private let back = ["Any back", "NAS back", "Target Recovered"]
 
     @Test func itIsNotDownAtAnotherNetwork() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: true)
             try rig.joinAnotherNetwork(router: away)
             for _ in 1 ... 3 { // the first of these checks began at home
@@ -108,8 +92,8 @@ struct GatewayTargetTests {
                 #expect(rig.session.latestResults.isEmpty, "Gateway is absent from the list")
             }
 
-            rig.routers = [GatewayTargetRig.home]
-            try rig.scanFindsTheDevice(at: GatewayTargetRig.home)
+            rig.routers = [TargetRig.home]
+            try rig.scanFindsTheDevice(at: TargetRig.home)
             try await rig.answer(up: false)
             #expect(rig.posted().isEmpty, "a check that began at the other network")
             try await rig.answer(up: true)
@@ -120,7 +104,7 @@ struct GatewayTargetTests {
     }
 
     @Test func itIsNotDownWhenMonitoringStartsAtAnotherNetwork() async throws {
-        try await withGatewayRig(.gateway, routers: [away]) { rig in
+        try await withRig(.gateway, routers: [away]) { rig in
             try await rig.step(up: false)
             #expect(rig.posted().isEmpty)
             #expect(rig.session.latestResults.isEmpty)
@@ -130,7 +114,7 @@ struct GatewayTargetTests {
     /// Leaving home, a check fails before another router is known. That outage goes on or ends at home, or the rules would
     /// keep silent about the next one. Stopping and starting away changes nothing.
     @Test(arguments: [true, false]) func anOutageFromHomeGoesOnOrEndsAtHome(restarted: Bool) async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: true)
             for _ in 1 ... 2 {
                 rig.routers = []
@@ -147,8 +131,8 @@ struct GatewayTargetTests {
                 #expect(rig.posted().isEmpty)
                 #expect(rig.session.latestResults.isEmpty)
 
-                rig.routers = [GatewayTargetRig.home]
-                try rig.scanFindsTheDevice(at: GatewayTargetRig.home)
+                rig.routers = [TargetRig.home]
+                try rig.scanFindsTheDevice(at: TargetRig.home)
                 try await rig.answer(up: false) // began at the other network
                 try await rig.answer(up: false)
                 #expect(rig.posted().isEmpty, "the same outage")
@@ -160,7 +144,7 @@ struct GatewayTargetTests {
 
     /// Clear All Data can fail and leave the target. Its old result isn't read after that, but the outage that rules hold ends.
     @Test func aForgottenResultDoesNotComeBack() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: false)
             rig.routers = [away]
             try await rig.answer(up: false)
@@ -168,7 +152,7 @@ struct GatewayTargetTests {
 
             await rig.stop()
             rig.session.forgetResults()
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             try await rig.start()
             try await rig.answer(up: true)
             #expect(rig.posted() == ["Any back", "NAS back"])
@@ -179,7 +163,7 @@ struct GatewayTargetTests {
 
     /// The same when the trip begins after that. It ends a slow spell too.
     @Test(arguments: [true, false]) func aTripAfterAFailedClearCounts(slow: Bool) async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: slow, latency: 600)
             await rig.stop()
             rig.session.forgetResults()
@@ -188,7 +172,7 @@ struct GatewayTargetTests {
             try await rig.answer(up: false)
             _ = rig.posted()
 
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             try await rig.answer(up: true, latency: 600)
             #expect(rig.posted() == (slow ? ["High Latency Detected"] : ["Any back", "High Latency Detected", "NAS back"]))
             try await rig.answer(up: false)
@@ -198,7 +182,7 @@ struct GatewayTargetTests {
 
     /// The home router can be reached from the network of a second router behind it. An outage there counts, as it always has.
     @Test func whereItsAddressAnswersAFailureIsAnOutage() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: true)
             rig.routers = [away]
             try await rig.answer(up: true)
@@ -212,7 +196,7 @@ struct GatewayTargetTests {
             try await rig.answer(up: false)
             #expect(rig.posted().isEmpty, "it hasn't answered at this network")
 
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             try await rig.answer(up: false) // began at the other network
             try await rig.answer(up: true)
             rig.routers = [away]
@@ -224,9 +208,9 @@ struct GatewayTargetTests {
     /// A check with retries can begin at one network and end at another. Its answer proves nothing about either, and its
     /// failure doesn't count if the address hasn't answered at one of them.
     @Test func aCheckDuringAMoveProvesNothing() async throws {
-        try await withGatewayRig(.quickGateway, routers: [away]) { rig in
+        try await withRig(.quickGateway, routers: [away]) { rig in
             try await rig.answer(up: false)
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             try await rig.answer(up: true) // began away
             rig.routers = [away]
             try await rig.answer(up: false)
@@ -250,7 +234,7 @@ struct GatewayTargetTests {
     /// A failure ends a slow spell. Where failures don't count, the first answer after them does. That goes for every rule, also
     /// for one that names the home network while another one is shown, and if a check at home fails first.
     @Test(arguments: [(true, true), (false, true), (false, false)]) func aSlowSpellEndsWithATrip(stillAway: Bool, up: Bool) async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             let slow = AlertRuleTrigger.latencyAbove(milliseconds: 100), home = AlertRuleConditions(networkID: rig.networkID)
             rig.rules.add(AlertRule(name: "Slow for long", trigger: slow, minimumDuration: 0.5))
             rig.rules.add(AlertRule(name: "Slow at home", trigger: slow, conditions: home, minimumDuration: 0.5))
@@ -260,11 +244,11 @@ struct GatewayTargetTests {
             try rig.joinAnotherNetwork(router: away)
             try await rig.answer(up: false)
             try await Task.sleep(for: .seconds(0.5))
-            rig.routers = [stillAway ? away : GatewayTargetRig.home]
+            rig.routers = [stillAway ? away : TargetRig.home]
             try await rig.answer(up: false) // began at the other network
             try await rig.answer(up: up, latency: 600)
             #expect(rig.posted() == (up ? ["High Latency Detected"] : ["Any down", "Target Down"]), "slow again, but not for long")
-            try rig.scanFindsTheDevice(at: GatewayTargetRig.home) // the home network is shown again
+            try rig.scanFindsTheDevice(at: TargetRig.home) // the home network is shown again
             try await rig.answer(up: true, latency: 600)
             #expect(!rig.posted().contains("Slow at home"))
         }
@@ -272,7 +256,7 @@ struct GatewayTargetTests {
 
     /// Its answer at another network, where the home devices aren't shown, ends the outage for no device's rule. At home it does.
     @Test func aRuleThatMissedTheRecoveryAlertsAtTheNextOutage() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: true)
             try await rig.answer(up: false)
             #expect(rig.posted() == down)
@@ -282,8 +266,8 @@ struct GatewayTargetTests {
             try rig.joinAnotherNetwork(router: "203.0.113.1")
             try await rig.answer(up: false)
 
-            rig.routers = [GatewayTargetRig.home]
-            try rig.scanFindsTheDevice(at: GatewayTargetRig.home)
+            rig.routers = [TargetRig.home]
+            try rig.scanFindsTheDevice(at: TargetRig.home)
             try await rig.answer(up: true)
             #expect(rig.posted() == ["Any back", "NAS back"])
             try await rig.answer(up: false)
@@ -293,15 +277,15 @@ struct GatewayTargetTests {
 
     /// A router that loses power takes its own network with it. A Mac that was on two networks hasn't moved.
     @Test func aDeadRouterIsDownWhenTheMacWasOnASecondNetworkToo() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
-            rig.routers = [GatewayTargetRig.home, away]
+        try await withRig(.quickGateway) { rig in
+            rig.routers = [TargetRig.home, away]
             try await rig.answer(up: true)
             try await rig.answer(up: true)
             rig.routers = [away]
             try await rig.answer(up: false)
             #expect(rig.posted() == down)
 
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             try await rig.answer(up: true)
             try await rig.answer(up: true)
             #expect(rig.posted() == back)
@@ -314,9 +298,9 @@ struct GatewayTargetTests {
     /// A device the user named "Gateway" and one that a rule linked are no network's router, and a dead router can take the
     /// Mac's route with it.
     @Test func theseCanBeDownAnywhere() async throws {
-        let cases: [(GatewayTargetRig.Kind, Set<String>)] = [(.namedGateway, [away]), (.linkedGateway, [away]), (.gateway, [])]
+        let cases: [(TargetRig.Kind, Set<String>)] = [(.namedGateway, [away]), (.linkedGateway, [away]), (.gateway, [])]
         for (kind, routers) in cases {
-            try await withGatewayRig(kind, routers: routers) { rig in
+            try await withRig(kind, routers: routers) { rig in
                 try await rig.step(up: false)
                 #expect(rig.posted() == down, "\(kind)")
             }
@@ -326,11 +310,11 @@ struct GatewayTargetTests {
     /// The app adds all its targets at once. The user can name a device "Gateway" and add it, but only by itself.
     @Test func onlyTheTargetOfTheFirstLaunchIsMeant() throws {
         let first = try #require(DefaultTargetsProvider.defaultTargets.first)
-        let container = try GatewayTargetRig.container()
+        let container = try TargetRig.makeContainer()
         func isMeant(addedAfter wait: TimeInterval = 0, _ change: (NetworkTarget) -> Void = { _ in }) throws -> Bool {
             let context = ModelContext(container)
             let target = NetworkTarget(
-                name: first.name, host: GatewayTargetRig.home, targetProtocol: first.protocol, checkInterval: first.interval, timeout: 3
+                name: first.name, host: TargetRig.home, targetProtocol: first.protocol, checkInterval: first.interval, timeout: 3
             )
             change(target)
             context.insert(target)
@@ -358,13 +342,13 @@ struct GatewayTargetTests {
         for name in ["en0", "bridge0", "vlan0", "bond0"] {
             #expect(routers([name: away]) == [away])
         }
-        #expect(routers(["en0": away, "en7": GatewayTargetRig.home]) == [away, GatewayTargetRig.home], "Ethernet beside Wi-Fi")
-        #expect(routers(["en0": GatewayTargetRig.home, "utun4": away]) == [GatewayTargetRig.home], "a VPN's")
+        #expect(routers(["en0": away, "en7": TargetRig.home]) == [away, TargetRig.home], "Ethernet beside Wi-Fi")
+        #expect(routers(["en0": TargetRig.home, "utun4": away]) == [TargetRig.home], "a VPN's")
         #expect(routers([:]).isEmpty)
     }
 
     @Test func theHomeRouterDiesDuringTheFirstCheckOnTwoNetworks() async throws {
-        try await withGatewayRig(.quickGateway, routers: [GatewayTargetRig.home, away]) { rig in
+        try await withRig(.quickGateway, routers: [TargetRig.home, away]) { rig in
             rig.rules.add(AlertRule(name: "Down long", trigger: .wentOffline, minimumDuration: 1e-9))
             try await rig.waitForCheck()
             rig.routers = [away]
@@ -381,7 +365,7 @@ struct GatewayTargetTests {
 
     @Test(arguments: [false, true])
     func aScanEndsTheOutageBeforeTheFirstCheckBackHome(answers: Bool) async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
             try await rig.answer(up: true)
             try await rig.answer(up: false)
             #expect(rig.posted() == down)
@@ -393,10 +377,10 @@ struct GatewayTargetTests {
             try await rig.answer(up: false)
             try await rig.answer(up: false)
             #expect(rig.posted().isEmpty)
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             rig.networkChanges()
             try await rig.answer(up: false) // This check began away.
-            try rig.scanFindsItBack(at: GatewayTargetRig.home)
+            try rig.scanFindsItBack(at: TargetRig.home)
             let scanAlerts = rig.posted()
             try await rig.answer(up: answers)
             try await HostedWindow.waitUntil("The home Gateway shows its first result since returning") {
@@ -408,18 +392,19 @@ struct GatewayTargetTests {
     }
 
     @Test func aDurationRuleKeepsTimingTheHomeOutageWhileAway() async throws {
-        try await withGatewayRig(.quickGateway) { rig in
+        try await withRig(.quickGateway) { rig in
+            let device = try #require(rig.coordinator.discoveredDevices.first)
             rig.rules.add(AlertRule(
-                name: "NAS down 1 s", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: rig.deviceID), minimumDuration: 1
+                name: "NAS down 1 s", trigger: .wentOffline, conditions: AlertRuleConditions(deviceID: device.id), minimumDuration: 1
             ))
             try await rig.answer(up: false)
             #expect(rig.posted() == down)
             try rig.joinAnotherNetwork(router: away)
             try await rig.answer(up: false)
             try await Task.sleep(for: .seconds(1))
-            rig.routers = [GatewayTargetRig.home]
+            rig.routers = [TargetRig.home]
             rig.networkChanges()
-            try rig.scanFindsTheDevice(at: GatewayTargetRig.home)
+            try rig.scanFindsTheDevice(at: TargetRig.home)
             try await rig.answer(up: false) // This check began away.
             #expect(rig.posted().isEmpty)
             try await rig.answer(up: false)
@@ -427,6 +412,23 @@ struct GatewayTargetTests {
                 rig.session.latestResults[rig.target.id]?.isReachable == false
             }
             #expect(rig.posted() == ["NAS down 1 s"])
+        }
+    }
+
+    @Test(arguments: [(true, true), (false, true), (true, false)])
+    func thePreviousBackupReturnsOrTheMacLeavesDuringTheCheck(answeredOnBoth: Bool, backupReturns: Bool) async throws {
+        try await withRig(.quickGateway, routers: [TargetRig.home, away]) { rig in
+            if answeredOnBoth { try await rig.answer(up: true) } else { try await rig.waitForCheck() }
+            rig.routers = [TargetRig.home]
+            try await rig.answer(up: true) // The backup dropped during this check.
+            if backupReturns { rig.routers = [away] } else { try rig.joinAnotherNetwork(router: "203.0.113.1") }
+
+            try await rig.answer(up: false)
+            #expect(rig.posted() == (backupReturns ? down : []))
+            #expect(rig.session.hasTargetDown == backupReturns)
+            try await rig.answer(up: false)
+            #expect(rig.session.hasTargetDown == backupReturns)
+            #expect(rig.posted().isEmpty)
         }
     }
 }

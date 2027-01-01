@@ -61,7 +61,7 @@ final class MonitoringSession {
     var routers: (@MainActor (NetworkTarget) -> Set<String>)?
     /// Called for a failure that doesn't count: the target says nothing about its device until it counts again.
     var onFailureSetAside: (@MainActor (UUID) -> Void)?
-    /// Those routers when such a target last answered, and all it ever answered with away from its own network.
+    /// Those routers when such a target last answered and as later checks began at home, and all it ever answered with away.
     private var answeredWith: [UUID: Set<String>] = [:]
     private var answeredAway: [UUID: Set<String>] = [:]
     /// While its failures don't count: whether it was down before.
@@ -391,7 +391,7 @@ final class MonitoringSession {
         // At another network the home router doesn't answer because the Mac is away: no outage, unless it has answered there.
         // Seen when the check began, it was this network's: if it goes now, that is an outage.
         let now = self.routers?(target) ?? []
-        if routers.contains(target.host) { answeredWith[target.id] = routers }
+        if routers.contains(target.host) { answeredWith[target.id, default: []].formUnion(routers) }
         let answered = (answeredWith[target.id] ?? []).union(answeredAway[target.id] ?? [])
         if measurement.isReachable {
             // Of a check during a move, nobody knows at which network it was answered.
