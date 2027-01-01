@@ -476,8 +476,8 @@ struct HeatmapCalibrationPageTests {
         try await HostedWindow.waitUntil("the sheet") { page.window.window.attachedSheet != nil }
 
         try page.window.typeInDialog("7.5", over: "5.0")
-        try page.window.savePictureOfDialog("1287-sheet")
         try await HostedWindow.waitUntil("the size in the sheet") { page.window.texts.contains("10.0 × 7.5 m") }
+        try page.window.savePictureOfDialog("1287-sheet")
         #expect(page.window.pressReturnInDialog(), "Save Calibration")
         try await HostedWindow.waitUntil("the sheet goes") { page.window.window.attachedSheet == nil }
 
@@ -736,7 +736,6 @@ private extension HostedWindow {
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
         try bitmap.representation(using: .png, properties: [:])?.write(to: url)
-        print("PICTURE \(url.path)")
     }
 
     /// The question about unsaved work is up.
