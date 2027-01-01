@@ -27,10 +27,10 @@ final class SidebarGatewayUITests: IOSUITestCase {
         sidebarShows("—", "Settings covers the Dashboard")
     }
 
-    func testAGuessedGatewayHasNoTimeInTheSidebar() {
+    func testAGuessedGatewayHasNoTimeInTheSidebar() throws {
         app.terminate()
         app.launchEnvironment["UITEST_GATEWAY"] = "guessed-answers"
-        app.launch()
+        try app.launchWithFixtureDevices()
         sidebarShows("—", "A guess's reply time is not the router's")
         attachPicture(of: app.collectionViews.firstMatch, named: "1179-guessed")
     }
@@ -40,10 +40,10 @@ final class SidebarGatewayUITests: IOSUITestCase {
     }
 
     /// #1125: a move to another network while a page other than the Dashboard is open.
-    func testTheSidebarFollowsAMoveMadeWhileToolsIsOpen() {
+    func testTheSidebarFollowsAMoveMadeWhileToolsIsOpen() throws {
         app.terminate()
         app.launchEnvironment["UITEST_NETWORK_MOVE"] = "1"
-        app.launch()
+        try app.launchWithFixtureDevices()
         requireExists(sidebar("networkName", shows: "Example Wi-Fi A"), timeout: 20, message: "The first network")
         requireExists(sidebar("deviceCount", shows: "5"), timeout: 20, message: "With its devices")
         // Not the Map: it shows the test Mac's real network.
