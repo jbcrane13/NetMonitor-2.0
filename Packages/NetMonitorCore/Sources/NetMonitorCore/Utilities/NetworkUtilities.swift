@@ -198,9 +198,21 @@ public enum NetworkUtilities {
     }
 
     /// Whether a wired, Wi-Fi or hotspot interface (en*, bridge*) has an address it was given.
-    /// Cellular, VPN and self-assigned 169.254 addresses don't count (#777).
+    /// Cellular, VPN, self-assigned 169.254 and `isVirtualMachineBridge` addresses don't count (#777, #1228).
     public static func hasLocalNetwork(_ interfaces: [InterfaceIPv4]) -> Bool {
-        interfaces.contains { ($0.name.hasPrefix("en") || $0.name.hasPrefix("bridge")) && !$0.address.hasPrefix("169.254.") }
+        interfaces.contains {
+            ($0.name.hasPrefix("en") || $0.name.hasPrefix("bridge")) && !$0.address.hasPrefix("169.254.") && !isVirtualMachineBridge($0.name)
+        }
+    }
+
+    /// A bridge macOS made for virtual machines or Internet Sharing, up without any network (#1228). It numbers
+    /// those from 100, a user's own from 0. An iPhone's hotspot is one too, and counts there (#777).
+    public static func isVirtualMachineBridge(_ interface: String) -> Bool {
+        #if os(macOS)
+        return interface.hasPrefix("bridge") && Int(interface.dropFirst(6)) ?? 0 >= 100
+        #else
+        return false
+        #endif
     }
 
     /// Detects the subnet prefix string (e.g., "192.168.1") for a given interface.

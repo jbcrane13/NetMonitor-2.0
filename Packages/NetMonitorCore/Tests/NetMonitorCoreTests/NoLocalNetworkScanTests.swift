@@ -160,7 +160,8 @@ struct NoLocalNetworkScanTests {
     @Test(arguments: [
         ("en0", "192.168.1.20", true),
         ("en1", "192.168.1.20", true),
-        ("bridge100", "172.20.10.1", true),
+        ("bridge0", "192.168.1.20", true),
+        ("bridge100", "192.168.64.1", false), // A virtual machine's: these tests run on a Mac (#1228).
         ("en0", "169.254.7.7", false),
         ("pdp_ip0", "10.0.0.2", false),
         ("utun3", "100.64.0.2", false),
