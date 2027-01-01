@@ -98,4 +98,37 @@ struct NetworkHealthChecklistMacViewModelTests {
         #expect(vm.dnsResults.count == 4)
         #expect(vm.fastestDNS?.server.address == "9.9.9.9")
     }
+
+    // MARK: - Wi-Fi readings (#1234): en0 is the cable, en1 is Wi-Fi
+
+    private func wifi(signal: Int?, speed: Int?) -> ConnectionInfo {
+        ConnectionInfo(
+            connectionType: .wifi, ssid: nil, bssid: nil, signalStrength: signal, channel: nil, linkSpeed: speed, interfaceName: "en1"
+        )
+    }
+
+    /// On a cable with Wi-Fi not joined, and with it joined too; on Wi-Fi; with Wi-Fi on and no network at all.
+    @Test(arguments: [("en0", 0, nil, false), ("en0", -72, 24, false), ("en1", -72, 24, true), ("en1", 0, nil, false)] as [(String, Int, Int?, Bool)])
+    func wifiReadingsCountOnlyForTheirOwnNetworkOnceJoined(page: String, signal: Int, speed: Int?, isCounted: Bool) {
+        let inputs = NetworkDetailView.healthInputs(wifi(signal: signal, speed: speed), on: page, deviceCount: 4)
+        #expect(inputs == HealthCheckInputs(wifiRSSI: isCounted ? signal : nil, deviceCount: 4, linkSpeedMbps: isCounted ? 24 : nil))
+        #expect(NetworkDetailView.healthInputs(nil, on: page, deviceCount: 4) == HealthCheckInputs(deviceCount: 4))
+    }
+
+    @Test func theChecksOfACabledNetworkSayNothingAboutWiFi() async throws {
+        let vm = makeVM(ping: HostPingService(replying: ["8.8.8.8"])), hosted = HostedWindow()
+        hosted.window.setContentSize(NSSize(width: 340, height: 330))
+        defer { hosted.close() }
+        hosted.show(HealthChecklistCard(viewModel: vm) {})
+        func shows(_ row: String) -> Bool { hosted.element("healthChecks_row_\(row)") != nil }
+
+        await vm.refresh(localInputs: NetworkDetailView.healthInputs(wifi(signal: -72, speed: 24), on: "en1", deviceCount: 4))
+        try await HostedWindow.waitUntil("Wi-Fi's network shows its signal and speed") { shows("wifiSignal") && shows("linkSpeed") }
+        hosted.savePicture("1234-checks-wifi")
+        await vm.refresh(localInputs: NetworkDetailView.healthInputs(wifi(signal: -72, speed: 24), on: "en0", deviceCount: 4))
+        try await HostedWindow.waitUntil("the cable's network shows neither") {
+            shows("devices") && !shows("wifiSignal") && !shows("linkSpeed")
+        }
+        hosted.savePicture("1234-checks-cable")
+    }
 }

@@ -6,7 +6,7 @@ import Testing
 /// Counts the card's readings and answers with made-up values, also when the page has gone meanwhile, as the real one does.
 private final class CountedReadings: Sendable {
     /// Slow readings last ten minutes, so in a test they end only when they are cancelled.
-    struct Counts { var isSlow: Bool, started = 0, underWay = 0, slow = 0, mostAtOnce = 0 }
+    struct Counts { var isSlow: Bool, signal = -50, started = 0, underWay = 0, slow = 0, mostAtOnce = 0 }
 
     let counts: Mutex<Counts>
     var now: Counts { counts.withLock { $0 } }
@@ -23,7 +23,9 @@ private final class CountedReadings: Sendable {
         }
         try? await Task.sleep(for: isSlow ? .seconds(600) : .milliseconds(5))
         counts.withLock { ($0.underWay, $0.slow) = ($0.underWay - 1, $0.slow - (isSlow ? 1 : 0)) }
-        return ConnectionInfo(connectionType: .wifi, ssid: nil, bssid: nil, signalStrength: -50, channel: nil, linkSpeed: nil, interfaceName: "en0")
+        return ConnectionInfo(
+            connectionType: .wifi, ssid: nil, bssid: nil, signalStrength: now.signal, channel: nil, linkSpeed: nil, interfaceName: "en0"
+        )
     }
 }
 
@@ -59,6 +61,28 @@ struct WiFiSignalCardTests {
         #expect(readings?.now.mostAtOnce == 1, "one loop")
         hosted.window.contentView = nil
         try await HostedWindow.waitUntil("the card is freed") { readings == nil }
+    }
+
+    /// macOS gives 0 dBm while Wi-Fi is on but hasn't joined a network (#1234).
+    @Test func zeroIsNoWiFiUntilTheMacJoinsOne() async throws {
+        hosted.window.setContentSize(NSSize(width: 340, height: 170))
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            hosted.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
+        let readings = CountedReadings(slow: false)
+        readings.counts.withLock { $0.signal = 0 }
+        hosted.show(WiFiSignalCard(interval: .milliseconds(5), reading: readings.read))
+        try await HostedWindow.waitUntil("the card says No WiFi") { hosted.texts.contains("No WiFi") }
+        #expect(!hosted.texts.contains("Excellent"))
+        hosted.savePicture("1234-card-not-joined")
+        readings.counts.withLock { $0.signal = -65 }
+        try await HostedWindow.waitUntil("the signal shows by itself") { hosted.texts.contains("-65") }
+        #expect(hosted.texts.contains("Avg -65"), "the zeros don't count")
+        hosted.savePicture("1234-card-joined")
+        readings.counts.withLock { $0.signal = 0 }
+        try await HostedWindow.waitUntil("the card says No WiFi again") { hosted.texts.contains("No WiFi") }
     }
 
     private func showCard(slow: Bool) -> CountedReadings {
