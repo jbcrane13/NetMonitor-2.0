@@ -1,8 +1,53 @@
 import Foundation
 import Network
-import NetMonitorCore
+import os
 import Testing
 @testable import NetMonitor_iOS
+@testable import NetMonitorCore
+
+/// What a link that never left `.connecting` was waiting for (#1043): whether the queue every
+/// certificate check shares still answers. Prints all stacks, so a blocked check shows its call.
+private func connectingHangReport() async -> String {
+    let answered = OSAllocatedUnfairLock(initialState: false)
+    CompanionTLS.verifyQueue.async { answered.withLock { $0 = true } }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !answered.withLock({ $0 }), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    // Read before the stacks: taking them lasts a second or more.
+    let answers = answered.withLock { $0 }
+    let stacks = await ownStacks()
+    print("#1043 stacks:\n\(stacks)")
+    return answers ? "the certificate-check queue answers; the handshake stopped elsewhere"
+        : "the certificate-check queue is BLOCKED"
+}
+
+/// This process's stacks from the Mac's `sample`, which the simulator can start; else why not.
+private func ownStacks() async -> String {
+    let file = NSTemporaryDirectory() + "stacks-\(UUID().uuidString).txt"
+    var arguments = ["/usr/bin/sample", "\(getpid())", "1", "-file", file].map { strdup($0) } + [nil]
+    defer { arguments.forEach { free($0) } }
+    var environment: [UnsafeMutablePointer<CChar>?] = [nil]
+    var child: pid_t = 0
+    let error = posix_spawn(&child, "/usr/bin/sample", nil, nil, &arguments, &environment)
+    guard error == 0 else { return "sample didn't start: \(error)" }
+    var status: Int32 = 0
+    let deadline = ContinuousClock.now + .seconds(20)
+    while waitpid(child, &status, WNOHANG) == 0 {
+        if ContinuousClock.now > deadline { kill(child, SIGKILL) }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return (try? String(contentsOfFile: file, encoding: .utf8)) ?? "sample left no file, status \(status)"
+}
+
+/// Waits for what a handshake leads to; on a timeout, says what the link was waiting for (#1043).
+@MainActor
+private func waitForHandshake(_ condition: @MainActor () -> Bool) async {
+    await waitUntil(condition, timeout: stallTolerance)
+    guard !condition() else { return }
+    let report = await connectingHangReport()
+    print("#1043: \(report)")
+}
 
 /// The phone end of pairing and of the paired link (#590), against `FakeCompanionMac` on
 /// loopback with real TLS.
@@ -55,7 +100,7 @@ struct MacConnectionServicePairingTests {
 
     /// The comparison code. Stops the test if pairing ended, or never got that far.
     private func waitForComparing(_ service: MacConnectionService) async throws -> String {
-        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        await waitForHandshake { service.pairingState != .connecting }
         var shown: String?
         if case .comparing(let code, _) = service.pairingState {
             shown = code
@@ -65,9 +110,9 @@ struct MacConnectionServicePairingTests {
 
     /// Stops the test if pairing failed, the Mac refused the link, or it never came up.
     private func waitForPairedLink(_ service: MacConnectionService) async throws {
-        await waitUntil({
+        await waitForHandshake {
             service.connectionState.isConnected || isFailed(service) || service.linkProblem != nil
-        }, timeout: stallTolerance)
+        }
         try #require(
             service.connectionState.isConnected,
             "expected a paired link, got \(service.pairingState), \(String(describing: service.linkProblem))"
@@ -144,7 +189,7 @@ struct MacConnectionServicePairingTests {
         )
         service.pair(with: forged)
         // A forged key that was accepted would go on to comparing.
-        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        await waitForHandshake { service.pairingState != .connecting }
         #expect(isFailed(service))
         #expect(try store.load() == nil)
         #expect(!service.connectionState.isConnected)
@@ -176,7 +221,7 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: .random(), with: mac)
-        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        await waitForHandshake { service.pairingState != .connecting }
         #expect(isFailed(service))
         #expect(try store.load() == nil)
     }
@@ -190,7 +235,7 @@ struct MacConnectionServicePairingTests {
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
         // The Mac can say no before the phone has answered, or before this sees the code (#860).
-        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        await waitForHandshake { service.pairingState != .connecting }
         service.confirmComparison(true)
         await waitUntil({ isFailed(service) || service.pairingState == .paired(macName: "Test Mac") }, timeout: stallTolerance)
         #expect(service.pairingState == .failed("Cancelled on the Mac."))
@@ -224,7 +269,7 @@ struct MacConnectionServicePairingTests {
         let (service, store) = makeService()
         let mac = try await start(fake, in: service)
         service.pair(code: code, with: mac)
-        await waitUntil({ service.pairingState != .connecting }, timeout: stallTolerance)
+        await waitForHandshake { service.pairingState != .connecting }
         #expect(service.pairingState == .failed("The Mac's answer didn't match what it promised. Nothing was paired."))
         #expect(try store.load() == nil)
     }
@@ -257,7 +302,7 @@ struct MacConnectionServicePairingTests {
         let (reloaded, _) = makeService(backing)
         try reloaded.addDiscoveredMacForTesting(mac, endpoint: #require(service.endpointForTesting(mac)))
         reloaded.connect(to: mac)
-        await waitUntil({ reloaded.linkProblem != nil || reloaded.connectionState.isConnected }, timeout: stallTolerance)
+        await waitForHandshake { reloaded.linkProblem != nil || reloaded.connectionState.isConnected }
         #expect(reloaded.linkProblem == .notRecognized)
         let attempts = fake.connectionCount
         // An absence check: a refused phone must not come back.
@@ -408,6 +453,21 @@ struct MacConnectionServicePairingTests {
         #expect(try phones.all() == [phone])
         try phones.remove(pin: phone.pin)
         #expect(try phones.all().isEmpty)
+    }
+}
+
+// Outside the struct body, which is at SwiftLint's length limit.
+extension MacConnectionServicePairingTests {
+    @Test("The hang report says whether the certificate-check queue answers (#1043)")
+    func hangReportNamesAHeldQueue() async {
+        let held = DispatchSemaphore(value: 0)
+        CompanionTLS.verifyQueue.async { held.wait() }
+        defer { held.signal() }
+        let whileHeld = await connectingHangReport()
+        #expect(whileHeld == "the certificate-check queue is BLOCKED")
+        held.signal()
+        let released = await connectingHangReport()
+        #expect(released == "the certificate-check queue answers; the handshake stopped elsewhere")
     }
 }
 
