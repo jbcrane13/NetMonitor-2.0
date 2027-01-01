@@ -81,7 +81,8 @@ class RunTests(unittest.TestCase):
         """The exit status, the output's lines and the driver's commands."""
         calls = self.root / "driver-calls"
         env = {key: value for key, value in os.environ.items() if not key.startswith("NM_")}
-        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock}
+        env |= {"PATH": f"{self.bin}:{env['PATH']}", "DRIVER_CALLS": str(calls), "MOCK": mock,
+                "TMPDIR": str(self.root)}
         result = subprocess.run(["bash", self.root / "scripts/ax/run.sh", FLOW, self.app, self.root / "out"],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return result.returncode, result.stdout.splitlines(), calls.read_text().split()
@@ -108,12 +109,17 @@ if [[ $# -eq 3 && "$1" == -rf && "$2" == -- && "$3" == "${AX_CAPTURE_TMP:-}" ]];
 fi
 exec /bin/rm "$@"
 """)
-        status, lines, _ = self.run_flow()
-        self.assertIn("All checks held", lines)
-        self.assertIn("Fixture refused tracking removal", lines)
-        passes = [line for line in lines if line.startswith("PASS")]
-        self.assertEqual((status, passes), (72, []), lines[-3:])
-        self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
+        for mock, expected, before_removal in (
+            ("", 72, "All checks held"),
+            ("unpressable", 1, "FAIL: couldn't open Traceroute (got: NOTPRESSED tools_card_traceroute)"),
+            ("banner", 78, "NOT COUNTED: the screen was not clear during the command, which exited with 0"),
+        ):
+            with self.subTest(mock=mock):
+                status, lines, _ = self.run_flow(mock)
+                self.assertLess(lines.index(before_removal), lines.index("Fixture refused tracking removal"))
+                passes = [line for line in lines if line.startswith("PASS")]
+                self.assertEqual((status, passes), (expected, []), lines[-3:])
+                self.assertTrue(lines[-1].startswith("NOT COUNTED"), lines)
 
     def test_pass_is_the_last_line_of_a_clear_run_that_sent_no_input(self):
         status, lines, calls = self.run_flow()

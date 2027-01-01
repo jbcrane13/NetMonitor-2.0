@@ -8,6 +8,7 @@
 # Leave that out under a wrapper that already holds that lock. kill -9 leaves the flow running.
 # PASS as the last line means that the flow, the guard and the cleanup all succeeded.
 # Exit: the flow's own status, 64 wrong arguments or build, 72 the app or the flow did not stop or could not be tracked or driven,
+# or its tracking folder could not be removed,
 # 75 no lock within 2 h, 124 stopped after 20 minutes, 129, 130 or 143 run.sh was told to stop, 137 the guard hung and
 # was killed, or the guard's codes (scripts/mac-ui/with-unlocked-console.sh; its 75 is a login prompt, and the log says
 # BLOCKED). 72, 75, 137 and a last line that says NOT RUN, STOPPED or NOT COUNTED mean blocked, not failed.
@@ -104,7 +105,7 @@ run_flow() {
     close_app || rc=72
     rm -rf -- "$track" || {
         echo "NOT COUNTED: could not remove the flow tracking directory $track"
-        rc=72
+        ((rc != 0)) || rc=72
     }
     return "$rc"
 }
