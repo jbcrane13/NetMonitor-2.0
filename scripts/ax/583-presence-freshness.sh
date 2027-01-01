@@ -107,4 +107,4 @@ for ip in $SEEDED $PRINTER; do
   expect "$("$AX" textin devices_card_$ip "last seen 1 hour ago" 5)" "found text" "run 3: $ip last seen"
 done
 "$AX" capture-union "$OUT/583-4-cards-not-checked.png" devices_card_$SEEDED devices_card_$PRINTER
-echo PASS
+echo "All checks held"

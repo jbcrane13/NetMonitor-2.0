@@ -61,4 +61,4 @@ scan
 expect "$("$AX" textin $PRINTER Offline 10)" "found text" "scan 4: the printer's card never said Offline"
 expect "$("$AX" textin devices_card_192.168.77.77 Online 5)" "found text" "scan 4: the seeded device should still be Online"
 "$AX" capture-union "$OUT/596-3-scan4-offline.png" $CARDS
-echo PASS
+echo "All checks held"

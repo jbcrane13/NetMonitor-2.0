@@ -95,4 +95,4 @@ expect "$("$AX" wait rules_draft_message 15)" found "no message for unsupported 
 expect "$("$AX" text "$UNSUPPORTED" 3)" "found text" "the unsupported message is wrong"
 expect "$("$AX" notext "Drafted by the on-device model" 1)" "no text" "a draft appeared for nonsense"
 "$AX" capture-in rules_draft_message "$OUT/450-unsupported.png"
-echo "PASS"
+echo "All checks held"

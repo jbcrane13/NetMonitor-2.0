@@ -47,4 +47,4 @@ expect "$("$AX" text "2. Packet loss to your router" 3)" "found text" "packet lo
 expect "$("$AX" text "Your Wi-Fi signal is weak" 20)" "found text" "the model's explanation is missing"
 expect "$("$AX" text "Written by the on-device model from the likely causes above" 3)" "found text" "the generated marker is missing"
 "$AX" capture-in screen_troubleshoot "$OUT/451-answer-troubleshoot.png"
-echo "PASS"
+echo "All checks held"
