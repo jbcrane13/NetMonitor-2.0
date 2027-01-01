@@ -57,13 +57,15 @@ public struct CalibrationPoint: Sendable, Codable, Identifiable, Equatable {
         self.realWorldY = realWorldY
     }
 
+    /// Both apps store a click as a fraction of the plan, 0 to 1, so `plan` gives the pixels (#1287).
     public static func metersPerPixel(
         pointA: CalibrationPoint,
         pointB: CalibrationPoint,
-        knownDistanceMeters: Double
+        knownDistanceMeters: Double,
+        on plan: FloorPlan
     ) -> Double {
-        let dx = pointA.pixelX - pointB.pixelX
-        let dy = pointA.pixelY - pointB.pixelY
+        let dx = (pointA.pixelX - pointB.pixelX) * Double(plan.pixelWidth)
+        let dy = (pointA.pixelY - pointB.pixelY) * Double(plan.pixelHeight)
         let pixelDistance = (dx * dx + dy * dy).squareRoot()
         guard pixelDistance > 0 else { return 0 }
         return knownDistanceMeters / pixelDistance

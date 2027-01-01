@@ -444,12 +444,13 @@ struct CalibrationSheet: View {
                 Divider()
                 let dist = Double(distanceText) ?? 5.0
                 let realDist = unit == "feet" ? dist * 0.3048 : dist
-                let metersPerPixel = CalibrationPoint.metersPerPixel(
-                    pointA: viewModel.calibrationPoints[0],
-                    pointB: viewModel.calibrationPoints[1],
-                    knownDistanceMeters: realDist
-                )
                 if let project = viewModel.surveyProject {
+                    let metersPerPixel = CalibrationPoint.metersPerPixel(
+                        pointA: viewModel.calibrationPoints[0],
+                        pointB: viewModel.calibrationPoints[1],
+                        knownDistanceMeters: realDist,
+                        on: project.floorPlan
+                    )
 // swiftlint:disable:next identifier_name
                     let w = Double(project.floorPlan.pixelWidth) * metersPerPixel
 // swiftlint:disable:next identifier_name
