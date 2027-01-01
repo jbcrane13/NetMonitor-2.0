@@ -590,7 +590,7 @@ struct HeatmapPlanShapeTests {
         )
     }
 
-    private func pixel(of picture: CGImage, x: CGFloat, y: CGFloat) throws -> [UInt8] {
+    func pixel(of picture: CGImage, x: CGFloat, y: CGFloat) throws -> [UInt8] {
         let dot = try #require(picture.cropping(to: CGRect(x: x.rounded(), y: y.rounded(), width: 1, height: 1)))
         var rgba = [UInt8](repeating: 0, count: 4)
         try #require(CGContext(
