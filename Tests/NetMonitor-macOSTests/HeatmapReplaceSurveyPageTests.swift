@@ -392,6 +392,44 @@ struct HeatmapUnreadPointPageTests {
     }
 }
 
+/// What a hover says about the noise, on the real page (#1254).
+@Suite("Heatmap hover without a noise reading, on the page (#1254)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapUnreadNoisePageTests {
+    @Test func aPointWithANoiseOfZeroHasNoSNRWhetherNewOrOld() async throws {
+        let page = try HostedHeatmap(), wifi = MockHeldWiFi()
+        defer { page.close() }
+        wifi.holdsReadings = false
+        page.model.setupEngine(wifiService: wifi)
+        page.model.startSurvey()
+        try await HostedWindow.waitUntil("the survey runs") { page.window.canvas?.isSurveying == true }
+        let canvas = try #require(page.window.canvas)
+        let spots = [20, 50, 80].map { CGPoint(x: canvas.bounds.midX + $0, y: canvas.bounds.midY + 20) }
+
+        for (spot, noise) in [(spots[0], 0), (spots[2], -90)] {
+            wifi.currentWiFi = WiFiInfo(ssid: "TestNet", signalDBm: -55, noiseLevel: noise)
+            let count = canvas.measurementPoints.count
+            try canvas.mouseDown(with: canvas.event(.leftMouseDown, at: spot))
+            try await HostedWindow.waitUntil("the point") { canvas.measurementPoints.count == count + 1 && !canvas.isMeasuring }
+        }
+        let clicked = canvas.measurementPoints.suffix(2)
+        // Saved before the fix, halfway between the two.
+        page.model.state.recordMeasurement(MeasurementPoint(
+            floorPlanX: clicked.map(\.floorPlanX).reduce(0, +) / 2, floorPlanY: clicked.map(\.floorPlanY).reduce(0, +) / 2,
+            rssi: -55, noiseFloor: 0, snr: -55
+        ))
+        try await HostedWindow.waitUntil("the old point") { canvas.measurementPoints.count == 28 }
+
+        for (spot, name) in zip(spots, ["new", "old", "read"]) {
+            try canvas.mouseMoved(with: canvas.event(.mouseMoved, at: spot))
+            page.window.savePicture("1254-\(name)")
+            #expect(canvas.drawnText.contains("-55 dBm"), "\(name)")
+            #expect(canvas.drawnText.contains("SNR: 35 dB") == (name == "read"), "\(name)")
+            #expect(canvas.drawnText.contains("SNR") == (name == "read"), "\(name)")
+        }
+    }
+}
+
 /// Export > Export PDF on the real page, and the file it saves (#1257).
 @Suite("Heatmap PDF export, on the page (#1257)", .serialized, .timeLimit(.minutes(1)))
 @MainActor
