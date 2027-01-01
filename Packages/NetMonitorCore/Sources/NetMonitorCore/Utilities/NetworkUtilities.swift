@@ -206,10 +206,11 @@ public enum NetworkUtilities {
     }
 
     /// A bridge macOS made for virtual machines or Internet Sharing, up without any network (#1228). It numbers
-    /// those from 100, a user's own from 0. An iPhone's hotspot is one too, and counts there (#777).
-    public static func isVirtualMachineBridge(_ interface: String) -> Bool {
+    /// those from 100, a user's own from 0. One with a router of its own is the Mac's network, whatever its number.
+    /// An iPhone's hotspot is one too, and counts there (#777).
+    public static func isVirtualMachineBridge(_ interface: String, router: (String) -> String? = detectRouter(ofInterface:)) -> Bool {
         #if os(macOS)
-        return interface.hasPrefix("bridge") && Int(interface.dropFirst(6)) ?? 0 >= 100
+        return interface.hasPrefix("bridge") && Int(interface.dropFirst(6)) ?? 0 >= 100 && router(interface) == nil
         #else
         return false
         #endif

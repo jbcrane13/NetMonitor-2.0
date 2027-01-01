@@ -74,7 +74,7 @@ public final class NetworkProfileManager {
         }) {
             var existing = profiles[existingIndex]
             // Never demote this device's auto-detected network to a manual one.
-            if existing.isLocal && existing.discoveryMethod == .auto {
+            if existing.isLocal && existing.discoveryMethod == .auto && !NetworkUtilities.isVirtualMachineBridge(existing.interfaceName) {
                 return existing
             }
             existing.name = resolvedName
