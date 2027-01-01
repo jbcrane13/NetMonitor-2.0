@@ -515,7 +515,7 @@ extension PlainRuleSaveFailurePageTests {
         case linkedAlready, linkedElsewhere, gateway, gatewayAddedLate, gatewayTurnedOff, tvSeenLast, seenTogether, otherNetwork, unreadable
     }
 
-    private struct Rig {
+    @MainActor private struct Rig {
         let url = FileManager.default.temporaryDirectory.appending(path: "nm-1242-\(UUID().uuidString).store")
         let defaults: UserDefaults
         let container: ModelContainer
