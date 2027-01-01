@@ -118,7 +118,11 @@ struct NetworkHealthChecklistMacViewModelTests {
     @Test func theChecksOfACabledNetworkSayNothingAboutWiFi() async throws {
         let vm = makeVM(ping: HostPingService(replying: ["8.8.8.8"])), hosted = HostedWindow()
         hosted.window.setContentSize(NSSize(width: 340, height: 330))
-        defer { hosted.close() }
+        HostedWindow.readTextAsAccessibility(true)
+        defer {
+            hosted.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
         hosted.show(HealthChecklistCard(viewModel: vm) {})
         func shows(_ row: String) -> Bool { hosted.element("healthChecks_row_\(row)") != nil }
 

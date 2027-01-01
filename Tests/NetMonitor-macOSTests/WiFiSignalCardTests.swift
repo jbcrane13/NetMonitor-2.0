@@ -45,7 +45,11 @@ struct WiFiSignalCardTests {
     }
 
     @Test func theReadingRepeatsUntilTheButtonOrLeavingStopsIt() async throws {
-        defer { hosted.close() }
+        HostedWindow.readTextAsAccessibility(true) // Without it the button is found only after another suite asked (#1234).
+        defer {
+            hosted.close()
+            HostedWindow.readTextAsAccessibility(false)
+        }
         weak var readings = showCard(slow: false)
         let button = "wifiSignal_button_toggle", press = NSSelectorFromString("accessibilityPerformPress")
         try await HostedWindow.waitUntil("the reading repeats") { (readings?.now.started ?? 0) >= 6 }
