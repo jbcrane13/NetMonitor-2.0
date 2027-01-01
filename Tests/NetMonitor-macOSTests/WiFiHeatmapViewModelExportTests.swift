@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PDFKit
 import Testing
 @testable import NetMonitor_macOS
 import NetMonitorCore
@@ -91,6 +92,42 @@ struct WiFiHeatmapViewModelExportTests {
         if let withPoints = data, let withoutPoints = dataWithoutPoints {
             #expect(withPoints.count > withoutPoints.count)
         }
+    }
+
+    /// The text a reader finds on each page (#1257).
+    private func pdfText(of points: [MeasurementPoint]) throws -> [String] {
+        let data = try #require(try makeCalibratedVM(withPoints: points).exportPDF())
+        let document = try #require(PDFDocument(data: data))
+        return (0 ..< document.pageCount).map { document.page(at: $0)?.string ?? "" }
+    }
+
+    @Test func everyPageOfThePDFHasItsText() throws {
+        var points = (0 ..< 70).map { _ in MeasurementPoint(rssi: -45, snr: 40, ssid: "TestNet", channel: 36) }
+        points[1] = MeasurementPoint(rssiUnavailable: true)
+        let context = NSGraphicsContext.current
+        let pages = try pdfText(of: points)
+        #expect(NSGraphicsContext.current === context)
+        try #require(pages.count == 3)
+        #expect(pages[0].contains("Export Test — WiFi Heatmap Report"))
+        #expect(pages[0].contains("Measurement Points: 70"))
+        #expect(pages[1].contains("Measurement Points Detail"))
+        #expect(pages[1].contains("1 -45 40 TestNet 36"))
+        #expect(pages[1].contains("2 — — — —"), "a point without a reading")
+        #expect(pages[2].contains("70 -45 40 TestNet 36"))
+    }
+
+    @Test func aLongNetworkNameInThePDFIsCutToItsColumn() throws {
+        let pages = try pdfText(of: [
+            MeasurementPoint(rssi: -45, snr: 40, ssid: "Test-Network-Name-Of-32-Letters!", channel: 36),
+            MeasurementPoint(rssi: -50, snr: 40, ssid: "…Test-Network-Starts-With-Dots", channel: 44),
+            MeasurementPoint(rssi: -50, snr: 40, ssid: "Test-Network-Fits", channel: 40)
+        ])
+        let table = try #require(pages.last)
+        #expect(table.contains("Test-Network-Name"))
+        #expect(table.contains("… 36"))
+        #expect(!table.contains("Letters"))
+        #expect(table.contains("…Test-Network") && table.contains("… 44"))
+        #expect(table.contains("Test-Network-Fits 40"))
     }
 
     @Test("exportPDF returns nil when floor plan image data is invalid")

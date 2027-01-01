@@ -268,7 +268,7 @@ struct WiFiHeatmapView: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = "\(viewModel.surveyProject?.name ?? "heatmap")-report"
-        if panel.runModal() == .OK, let url = panel.url {
+        if let url = chooseSaveURL(panel) {
             do {
                 try pdfData.write(to: url)
             } catch {

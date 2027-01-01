@@ -45,6 +45,11 @@ extension WiFiHeatmapViewModel {
             return nil
         }
 
+        // NSString draws into AppKit's current context, so the PDF has to be it (#1257).
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: pdfContext, flipped: false)
+
         // === Page 1: Heatmap ===
         pdfContext.beginPDFPage(nil)
 
@@ -179,11 +184,16 @@ extension WiFiHeatmapViewModel {
                 }
 
                 colX = margin
+                // A long network name is cut to its column.
+                var network = point.ssid ?? "—"
+                while (network as NSString).size(withAttributes: cellAttrs).width > columns[3].1 - 4 {
+                    network = network.dropLast(network.hasSuffix("…") ? 2 : 1) + "…"
+                }
                 let rowData: [String] = [
                     "\(i + 1)",
                     point.measuredRSSI.map { "\($0)" } ?? "—",
                     point.snr.map { "\($0)" } ?? "—",
-                    point.ssid ?? "—",
+                    network,
                     point.channel.map { "\($0)" } ?? "—",
                     point.band?.rawValue ?? "—",
                     point.downloadSpeed.map { String(format: "%.1f", $0) } ?? "—",
