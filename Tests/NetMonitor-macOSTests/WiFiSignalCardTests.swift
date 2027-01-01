@@ -82,7 +82,9 @@ struct WiFiSignalCardTests {
         #expect(!hosted.texts.contains("Excellent"))
         hosted.savePicture("1234-card-not-joined")
         readings.counts.withLock { $0.signal = -65 }
-        try await HostedWindow.waitUntil("the signal shows by itself") { hosted.texts.contains("-65") }
+        try await HostedWindow.waitUntil("the signal and an average show by themselves") {
+            hosted.texts.contains("-65") && hosted.texts.contains { $0.hasPrefix("Avg ") }
+        }
         #expect(hosted.texts.contains("Avg -65"), "the zeros don't count")
         hosted.savePicture("1234-card-joined")
         readings.counts.withLock { $0.signal = 0 }
