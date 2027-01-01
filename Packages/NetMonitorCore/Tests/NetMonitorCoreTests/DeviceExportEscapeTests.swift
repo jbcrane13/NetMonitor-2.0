@@ -7,9 +7,9 @@ struct DeviceExportEscapeTests {
     @Test(arguments: [
         ("a\r\nb", "\"a\r\nb\""),
         ("a\rb", "\"a\rb\""),
-        ("\r\n=1", "\"'\r\n=1\""),
+        ("\r\n=1", "\"'\r\n'=1\""),
         ("\n", "\"'\n\""),
-        ("\n=1", "\"'\n=1\""),
+        ("\n=1", "\"'\n'=1\""),
         ("plain", "plain")
     ])
     func lineBreaks(value: String, cell: String) {
@@ -34,7 +34,7 @@ struct DeviceExportEscapeTests {
         ("   +1", "'   +1"),
         (" =SUM(1,1)", "\"' =SUM(1,1)\""),
         (" \u{FF1D}1", "' \u{FF1D}1"),
-        (" \t=1", "' \t=1"),
+        (" \t=1", "' \t'=1"),
         (" plain", " plain"),
         ("a =1", "a =1"),
         ("  ", "  ")
@@ -54,6 +54,27 @@ struct DeviceExportEscapeTests {
         ("A\u{600}\"B", "\"A\u{600}\"\"B\"")
     ])
     func joinedSeparators(value: String, cell: String) {
+        #expect(DeviceExport.csvEscape(value) == cell)
+    }
+
+    /// Split on `;` or tabs, the quotes around the cell don't count, so a sign after one of these starts a cell
+    /// of its own (#1117). The last four have none there.
+    @Test(arguments: [
+        ("TV;=1;x", "TV;'=1;x"),
+        ("TV; =1;;=2", "TV; '=1;;'=2"),
+        ("TV;\"=1", "\"TV;\"\"'=1\""),
+        ("TV\t=1", "TV\t'=1"),
+        ("TV\n=1", "\"TV\n'=1\""),
+        ("TV\r=1", "\"TV\r'=1\""),
+        ("TV\u{600};=1", "TV\u{600};'=1"),
+        ("TV;+1;-1;@A1", "TV;'+1;'-1;'@A1"),
+        ("TV;\u{FF1D}1;\u{FF0B}1;\u{FF0D}1;\u{FF20}A1", "TV;'\u{FF1D}1;'\u{FF0B}1;'\u{FF0D}1;'\u{FF20}A1"),
+        ("TV; Guest", "TV; Guest"),
+        ("TV;a=1", "TV;a=1"),
+        ("TV, =1", "\"TV, =1\""),
+        ("TV\nden", "\"TV\nden\"")
+    ])
+    func laterCells(value: String, cell: String) {
         #expect(DeviceExport.csvEscape(value) == cell)
     }
 }

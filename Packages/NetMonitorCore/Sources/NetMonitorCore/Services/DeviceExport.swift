@@ -38,7 +38,7 @@ public enum DeviceExport {
             csv += "\(current.lastLatency.map { String($0) } ?? ""),\(device.members.contains(where: \.isGateway)),"
             csv += "\(csvEscape(formatter.string(from: firstSeen(device)))),\(csvEscape(formatter.string(from: device.lastSeen))),"
             csv += csvEscape(device.members.map(\.ipAddress).joined(separator: " "))
-            csv += includingNotes ? ",\(csvEscape(notes(device)))\n" : "\n"
+            csv += includingNotes ? ",\(quoted(notes(device)))\n" : "\n"
         }
         return csv.data(using: .utf8)
     }
@@ -56,7 +56,15 @@ public enum DeviceExport {
     /// makers come from devices on the network, so a leading `=`, `+`, `-`, `@` (or its full-width
     /// form), tab, carriage return or line feed gets an apostrophe in front (OWASP CSV injection).
     /// Leading spaces are looked past, because a spreadsheet can trim them.
+    /// A sign after `;`, a tab or a line break gets one too: split on `;` or tabs, the quotes don't hold (#1117).
     public static func csvEscape(_ value: String) -> String {
+        quoted(value.replacingOccurrences(
+            of: #"([;\t\r\n][ "]*)([=+@\-\x{FF1D}\x{FF0B}\x{FF0D}\x{FF20}])"#, with: "$1'$2", options: .regularExpression
+        ))
+    }
+
+    /// The cell without that last rule. The user's own notes use it, so a list with `- ` lines keeps its dashes.
+    private static func quoted(_ value: String) -> String {
         var value = value
         // Scalars, not characters: CRLF is one character, and so is a comma or quote with a mark joined to it.
         if let first = value.unicodeScalars.first(where: { $0 != " " }),

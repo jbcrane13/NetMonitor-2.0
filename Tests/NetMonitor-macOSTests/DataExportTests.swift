@@ -23,7 +23,7 @@ struct DataExportTests {
             measurement.target = target
             context.insert(measurement)
             context.insert(LocalDevice(
-                ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40", customName: "=Den, \"TV\"", notes: "top\r\nshelf"
+                ipAddress: "192.168.77.40", macAddress: "02:00:00:77:00:40", customName: "=Den, \"TV\"", notes: "top\r\n- shelf"
             ))
             try context.save()
 
@@ -33,7 +33,7 @@ struct DataExportTests {
             #expect(blocks.allSatisfy { file.contains($0) })
             #expect(file.contains(",addresses,notes\n"))
             #expect(file.contains("\"'=Den, \"\"TV\"\"\""))
-            #expect(file.contains(",192.168.77.40,\"top\r\nshelf\"\n"))
+            #expect(file.contains(",192.168.77.40,\"top\r\n- shelf\"\n"))
             #expect(file.contains("\(target.id),\"'=Gate, \"\"way\"\"\",192.168.77.1,,icmp,"))
             #expect(file.contains("\(target.id),\"'=Gate, \"\"way\"\"\",1970-01-12T13:46:40Z,4.5,true,\"late,\r\nvery\"\n"))
         }
