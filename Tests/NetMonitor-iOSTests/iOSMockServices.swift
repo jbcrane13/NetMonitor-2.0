@@ -44,9 +44,13 @@ final class MockPingService: PingServiceProtocol, @unchecked Sendable {
     var mockStatistics: PingStatistics?
     var pingCallCount = 0
     var stopCallCount = 0
+    /// When set, the first ping doesn't return until this stream is finished.
+    var firstPingGate: AsyncStream<Void>?
 
     func ping(host: String, count: Int, timeout: TimeInterval) async -> AsyncStream<PingResult> {
         pingCallCount += 1
+        // Only the first: a second ping that gets through must return, so its test can fail.
+        if pingCallCount == 1, let firstPingGate { for await _ in firstPingGate {} }
         let results = mockResults
         return AsyncStream { continuation in
             for result in results { continuation.yield(result) }
