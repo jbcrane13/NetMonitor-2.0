@@ -54,7 +54,7 @@ private final class GatewayPoster: NotificationRequestPosting {
     }
 }
 
-private struct GatewayFailedChecks: NetMonitor_macOS.NetworkMonitorService {
+private actor GatewayFailedChecks: NetMonitor_macOS.NetworkMonitorService {
     func check(request: TargetCheckRequest) async throws -> MeasurementResult {
         MeasurementResult(targetID: request.id, timestamp: Date(), latency: nil, isReachable: false, errorMessage: nil)
     }
