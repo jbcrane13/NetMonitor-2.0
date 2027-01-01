@@ -362,9 +362,10 @@ struct IOSHeatmapServiceMeasurementTests {
 /// A Shortcut that gives the signal the test sets; 0 is its "no Wi-Fi".
 private final class FixedShortcut: ShortcutsWiFiProvider {
     var rssi = 0
+    var noise = -90
     override func fetchWiFiSignal(timeout: Double) async throws -> ShortcutsWiFiReading? {
         ShortcutsWiFiReading(
-            ssid: "TestNet", bssid: "", rssi: rssi, noise: -90, channel: 6, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: Date()
+            ssid: "TestNet", bssid: "", rssi: rssi, noise: noise, channel: 6, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: Date()
         )
     }
 }
@@ -386,6 +387,17 @@ struct HeatmapUnreadPointTests {
         shortcut.rssi = -55
         let read = await makeService().takeMeasurement(at: 0.5, floorPlanY: 0.5)
         #expect(read.rssi == -55 && read.rssiUnavailable == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aShortcutWithoutTheNoiseStepGivesASignalAndNoNoise(active: Bool) async {
+        shortcut.rssi = -55
+        shortcut.noise = 0
+        let service = makeService()
+        let point = active ? await service.takeActiveMeasurement(at: 0.5, floorPlanY: 0.5) : await service.takeMeasurement(at: 0.5, floorPlanY: 0.5)
+        #expect(point.noiseFloor == nil)
+        #expect(point.snr == nil)
+        #expect(point.rssi == -55 && point.rssiUnavailable == nil && point.ssid == "TestNet")
     }
 
     @Test func theTopLineHasASignalOnlyAfterAPointWithAReading() async {

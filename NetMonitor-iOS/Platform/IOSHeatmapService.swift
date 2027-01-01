@@ -153,7 +153,7 @@ final class IOSHeatmapService: HeatmapServiceProtocol {
         latency: Double? = nil
     ) -> MeasurementPoint {
         let rssi = wifi?.signalDBm ?? -100
-        let noiseFloor = wifi?.noiseLevel
+        let noiseFloor = wifi?.noiseLevel.flatMap { $0 < 0 ? $0 : nil } // 0: not read (#1254).
         let snr: Int? = if let noise = noiseFloor {
             rssi - noise
         } else {

@@ -499,7 +499,7 @@ class HeatmapCanvasNS: NSView {
 
     private func buildTooltipLines(_ point: MeasurementPoint) -> [String] {
         var lines: [String] = []
-        if let snr = point.snr {
+        if let snr = point.measuredSNR {
             lines.append("SNR: \(snr) dB")
         }
         if let ssid = point.ssid {

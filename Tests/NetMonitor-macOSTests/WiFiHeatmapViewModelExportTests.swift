@@ -116,6 +116,12 @@ struct WiFiHeatmapViewModelExportTests {
         #expect(pages[2].contains("70 -45 40 TestNet 36"))
     }
 
+    @Test func aPointSavedWithANoiseOfZeroHasNoSNRInThePDF() throws {
+        let point = MeasurementPoint(rssi: -55, noiseFloor: 0, snr: -55, ssid: "TestNet", channel: 36)
+        let table = try #require(try pdfText(of: [point]).last)
+        #expect(table.contains("1 -55 — TestNet 36"), "\(table)")
+    }
+
     @Test func aLongNetworkNameInThePDFIsCutToItsColumn() throws {
         let pages = try pdfText(of: [
             MeasurementPoint(rssi: -45, snr: 40, ssid: "Test-Network-Name-Of-32-Letters!", channel: 36),

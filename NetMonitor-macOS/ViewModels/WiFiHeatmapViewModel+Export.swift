@@ -192,7 +192,7 @@ extension WiFiHeatmapViewModel {
                 let rowData: [String] = [
                     "\(i + 1)",
                     point.measuredRSSI.map { "\($0)" } ?? "—",
-                    point.snr.map { "\($0)" } ?? "—",
+                    point.measuredSNR.map { "\($0)" } ?? "—",
                     network,
                     point.channel.map { "\($0)" } ?? "—",
                     point.band?.rawValue ?? "—",
