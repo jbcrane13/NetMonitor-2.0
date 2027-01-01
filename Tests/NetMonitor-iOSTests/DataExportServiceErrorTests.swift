@@ -6,7 +6,6 @@ import NetMonitorCore
 /// Area 6a: Silent failure error surfacing tests for DataExportService.
 ///
 /// DataExportService uses `try? JSONSerialization.data(...)` in three places:
-///   - exportToolResultsJSON (line ~70)
 ///   - exportSpeedTestsJSON (line ~111)
 ///   - exportDevicesJSON (line ~156)
 ///
@@ -18,13 +17,12 @@ import NetMonitorCore
 /// They do NOT modify production code — they verify and annotate the gap.
 struct DataExportServiceErrorTests {
 
-    // MARK: - All Three Export Methods: JSON Returns Optional (try? pattern)
+    // MARK: - Both Export Methods: JSON Returns Optional (try? pattern)
 
-    @Test("All three JSON export methods return non-nil for valid empty input")
+    @Test("Both JSON export methods return non-nil for valid empty input")
     func allJSONExportsSucceedWithEmptyInput() {
         // These methods use: try? JSONSerialization.data(withJSONObject:)
         // Valid input (empty arrays) should always succeed.
-        #expect(DataExportService.exportToolResults([], format: .json) != nil)
         #expect(DataExportService.exportSpeedTests([], format: .json) != nil)
         #expect(DataExportService.exportDevices([], format: .json) != nil)
     }
@@ -33,8 +31,6 @@ struct DataExportServiceErrorTests {
 
     @Test("PDF export returns nil for individual export methods — not implemented, error not surfaced")
     func pdfExportReturnsNilForIndividualMethods() {
-        #expect(DataExportService.exportToolResults([], format: .pdf) == nil,
-                "PDF not implemented for tool results — returns nil, caller must check")
         #expect(DataExportService.exportSpeedTests([], format: .pdf) == nil,
                 "PDF not implemented for speed tests — returns nil, caller must check")
         #expect(DataExportService.exportDevices([], format: .pdf) == nil,
@@ -57,7 +53,7 @@ struct DataExportServiceErrorTests {
     @Test("JSON export returns nil on failure — error message not available to caller")
     func jsonExportNilReturnDocumentsGap() {
         // This test documents that when JSONSerialization.data fails inside
-        // exportDevicesJSON/exportToolResultsJSON/exportSpeedTestsJSON,
+        // exportDevicesJSON/exportSpeedTestsJSON,
         // the caller receives nil with no error context.
         //
         // In the current code, the `try?` in each method means:

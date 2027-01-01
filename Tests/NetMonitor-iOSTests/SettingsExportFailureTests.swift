@@ -361,7 +361,6 @@ enum ExportDataset: CaseIterable, Sendable {
     init(option: ExportOption) {
         switch option {
         case .devices: self = .devices
-        case .toolResults: self = .tools
         case .speedTests: self = .speedTests
         }
     }

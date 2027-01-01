@@ -25,22 +25,6 @@ struct DataExportServiceTests {
         #expect(DataExportService.ExportFormat.allCases.count == 3)
     }
 
-    // MARK: - Tool Results Export (empty array)
-
-    @Test func exportEmptyToolResultsCSVHasHeader() {
-        let data = DataExportService.exportToolResults([], format: .csv)
-        #expect(data != nil)
-        let string = String(data: data!, encoding: .utf8) ?? ""
-        #expect(string.hasPrefix("id,toolType,target,timestamp,duration,success,summary,details,errorMessage"))
-    }
-
-    @Test func exportEmptyToolResultsJSONIsEmptyArray() {
-        let data = DataExportService.exportToolResults([], format: .json)
-        #expect(data != nil)
-        let array = try? JSONSerialization.jsonObject(with: data!) as? [[String: String]]
-        #expect(array?.isEmpty == true)
-    }
-
     // MARK: - Speed Test Results Export (empty array)
 
     @Test func exportEmptySpeedTestsCSVHasHeader() {
