@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import NetMonitor_iOS
@@ -497,6 +498,60 @@ struct HeatmapOpenUnmeasuredSurveyTests {
             ),
             measurementPoints: rssi.enumerated().map { MeasurementPoint(floorPlanX: 0.2 + Double($0) / 4, floorPlanY: 0.5, rssi: $1) }
         )
+    }
+}
+
+// MARK: - The map's place on the plan (#1258)
+
+@Suite("Heatmap on a plan that isn't square (#1258)")
+@MainActor
+struct HeatmapPlanShapeTests {
+    /// 24 strong points and a weak one near the top right corner, as the canvas shows them with 20 points of room around it.
+    @Test(arguments: [CGSize(width: 400, height: 300), CGSize(width: 300, height: 400), CGSize(width: 300, height: 300)])
+    func theMapCoversThePlanAndTheWeakColourIsAtTheWeakPoint(plan: CGSize) async throws {
+        let files = throwawayHeatmapFiles()
+        let file = throwawayHeatmapFolder().appendingPathComponent("Example.netmonsurvey")
+        try files.save(project: survey(on: plan), to: file)
+        let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
+        try vm.loadProject(from: file)
+        await vm.renderTask?.value
+        try #require(vm.heatmapImage != nil)
+
+        let canvas = HeatmapCanvasView(viewModel: vm).frame(width: plan.width, height: plan.height).padding(20)
+        let picture = try #require(ImageRenderer(content: canvas).cgImage)
+        try #require(picture.width == Int(plan.width) + 40)
+
+        // Beside the point, clear of its dot.
+        let weak = try pixel(of: picture, x: 20 + plan.width * 0.9 - 14, y: 20 + plan.height * 0.1 + 14)
+        #expect(weak[2] > weak[0], "blue for weak, at the weak point: \(weak)")
+        let strong = try pixel(of: picture, x: 20 + plan.width * 0.1 + 14, y: 20 + plan.height * 0.9 - 14)
+        #expect(strong[0] > strong[2], "no blue at a strong point: \(strong)")
+        #expect(try pixel(of: picture, x: 20 + plan.width / 2, y: 10)[3] == 0, "nothing above the plan")
+        #expect(try pixel(of: picture, x: 10, y: 20 + plan.height / 2)[3] == 0, "nothing beside the plan")
+    }
+
+    private func survey(on plan: CGSize) throws -> SurveyProject {
+        let image = UIGraphicsImageRenderer(size: plan).pngData { $0.fill(CGRect(origin: .zero, size: plan)) }
+        let spots = [0.1, 0.3, 0.5, 0.7, 0.9]
+        return SurveyProject(
+            name: "Example",
+            floorPlan: FloorPlan(
+                imageData: image, widthMeters: 10, heightMeters: 10, pixelWidth: Int(plan.width), pixelHeight: Int(plan.height)
+            ),
+            measurementPoints: spots.flatMap { y in
+                spots.map { MeasurementPoint(floorPlanX: $0, floorPlanY: y, rssi: $0 == 0.9 && y == 0.1 ? -85 : -40) }
+            }
+        )
+    }
+
+    private func pixel(of picture: CGImage, x: CGFloat, y: CGFloat) throws -> [UInt8] {
+        let dot = try #require(picture.cropping(to: CGRect(x: x.rounded(), y: y.rounded(), width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try #require(CGContext(
+            data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )).draw(dot, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return rgba
     }
 }
 
