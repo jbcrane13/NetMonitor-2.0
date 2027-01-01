@@ -9,6 +9,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -126,6 +127,95 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 64, result.stdout)
         self.assertTrue(result.stdout.startswith("NOT RUN"), result.stdout)
         self.assertFalse((self.root / "driver-calls").exists())
+
+    def crop_fixture(self):
+        # Compile the real crop path with a synthetic capture and rectangle, omitting all AX startup code.
+        source = (SCRIPTS / "ax/axdrive.swift").read_text()
+        _, signature, helper = source.partition("\nfunc captureCrop(")
+        case = source.split('case "capture-union":\n', 1)[1].split('\ncase "ids":', 1)[0]
+        body = case.split("\n    }\n", 1)[1]
+        swift = self.root / "crop.swift"
+        swift.write_text("""
+import Foundation
+import CoreGraphics
+import ImageIO
+let args = CommandLine.arguments
+let wid: CGWindowID = 1
+let union = CGRect(x: args[3] == "invalid" ? 20 : 1, y: 1, width: 2, height: 2)
+let frames = [union]
+let bounds = ["Width": CGFloat(4)]
+func context(_ size: Int) -> CGContext {
+    CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 4 * size,
+              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+}
+func png(_ path: String) -> CGImage {
+    let image = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)!
+    return CGImageSourceCreateImageAtIndex(image, 0, nil)!
+}
+func screencapture(_ options: [String], to path: String, onFailure: () -> Void = {}) throws -> CGImage {
+    let canvas = context(4)
+    canvas.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    canvas.fill(CGRect(x: 1, y: 1, width: 2, height: 2))
+    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, canvas.makeImage()!, nil)
+    precondition(CGImageDestinationFinalize(dest))
+    if args[3] == "stop" {
+        try String(getpid()).write(toFile: args[4], atomically: true, encoding: .utf8)
+        sleep(60)
+    }
+    return png(path)
+}
+""" + signature + helper.split("\ncheckSingleInstance()", 1)[0] + "\n" + body + r"""
+let image = png(args[2])
+let pixel = context(1)
+pixel.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+print("crop \(image.width)x\(image.height) red=\(pixel.data!.load(as: UInt8.self))")
+""")
+        driver, scratch = self.root / "crop-driver", self.root / "crop-scratch"
+        subprocess.run(["/usr/bin/swiftc", swift, "-o", driver], check=True, timeout=45)
+        scratch.mkdir()
+        return driver, scratch, {"PATH": f"{self.bin}:{os.environ['PATH']}", "TMPDIR": str(scratch)}
+
+    def test_crop_publishes_only_a_complete_picture(self):
+        driver, scratch, env = self.crop_fixture()
+        for mode in ("valid", "invalid", "unwritable"):
+            with self.subTest(mode=mode):
+                output = self.root / f"{mode}.png"
+                if mode == "invalid":
+                    output.write_bytes(b"previous evidence")
+                if mode == "unwritable":
+                    output.mkdir()
+                    (output / "previous").write_bytes(b"previous evidence")
+                result = subprocess.run([driver, "capture-union", output, mode],
+                                        env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, int(mode != "valid"), result.stdout + result.stderr)
+                self.assertEqual(list(self.root.glob("*.window.png")), [], mode)
+                self.assertEqual(list(scratch.iterdir()), [], mode)
+                if mode == "valid":
+                    self.assertIn("crop 2x2 red=255", result.stdout)
+                if mode == "invalid":
+                    self.assertEqual(output.read_bytes(), b"previous evidence")
+                if mode == "unwritable":
+                    self.assertEqual((output / "previous").read_bytes(), b"previous evidence")
+
+    def test_stopping_a_crop_leaves_no_whole_window_picture(self):
+        driver, scratch, env = self.crop_fixture()
+        runner, out, ready = self.root / "scripts/ax/run.sh", self.root / "out", self.root / "ready"
+        self.executable(runner.with_name("crop.sh"), '#!/bin/bash\nexec "$3" capture-union "$2/crop.png" stop "$4"\n')
+        with subprocess.Popen(["bash", runner, "crop.sh", self.app, out, driver, ready],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as run:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and run.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+            finally:
+                run.terminate()
+                log, _ = run.communicate(timeout=75)
+        self.assertEqual(run.returncode, 143, log)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(ready.read_text()), 0)
+        self.assertEqual(list(out.glob("*.png")), [])
+        self.assertEqual(list(scratch.iterdir()), [])
 
 
 if __name__ == "__main__":
