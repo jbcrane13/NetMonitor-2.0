@@ -374,10 +374,6 @@ extension SettingsView {
         let name: String
 
         switch option {
-        case .toolResults:
-            let toolResults = try context.fetch(FetchDescriptor<ToolResult>())
-            data = DataExportService.exportToolResults(toolResults, format: format)
-            name = "netmonitor-tool-results"
         case .speedTests:
             let speedTestResults = try context.fetch(FetchDescriptor<SpeedTestResult>())
             data = DataExportService.exportSpeedTests(speedTestResults, format: format)
@@ -551,7 +547,6 @@ extension SettingsView {
 }
 
 enum ExportOption: String, CaseIterable, Identifiable {
-    case toolResults
     case speedTests
     case devices
 
@@ -559,7 +554,6 @@ enum ExportOption: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .toolResults: "Tool Results"
         case .speedTests: "Speed Tests"
         case .devices: "Devices"
         }
@@ -567,7 +561,6 @@ enum ExportOption: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .toolResults: "wrench"
         case .speedTests: "speedometer"
         case .devices: "desktopcomputer"
         }
