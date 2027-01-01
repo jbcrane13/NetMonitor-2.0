@@ -127,6 +127,45 @@ extension CheckHostTracerouteTests {
         #expect(await Self.ask(service, stub).answer.hops?.map(\.ipAddress) == ["8.8.4.1"])
     }
 
+    @Test("a later address seen only after the peek keeps the TCP fallback local")
+    func laterAddressSeenOnlyAfterThePeekStaysLocal() async {
+        let first = "8.8.4.9"
+        let later = "1.1.1.1"
+        let stub = StubCheckHost { _ in Self.oneHop }
+        let generation = JoinGeneration()
+        let startGeneration = generation.value
+        let progress = Mutex((tcpTargets: [String](), readingsAfterPeek: 0))
+        let service = TracerouteService(
+            checkHost: CheckHostTraceroute(session: stub.session(), pollSpacing: .milliseconds(1)),
+            probe: Self.noSocket,
+            linkStanding: { _ in
+                progress.withLock { reading in
+                    if !reading.tcpTargets.isEmpty { reading.readingsAfterPeek += 1 }
+                }
+                return .elsewhere
+            },
+            tcpProbe: { address in
+                progress.withLock { $0.tcpTargets.append(address) }
+                return .connected(3)
+            },
+            nameOf: { _ in nil },
+            resolve: { _ in [first, later] },
+            generation: generation,
+            localAtStart: {
+                // Count standing reads separately so missing a snapshot cannot move the fixture to a later read.
+                let afterPeek = progress.withLock { $0.readingsAfterPeek == 1 }
+                return { afterPeek && $0 == later }
+            }
+        )
+
+        let report = await Self.report(service, "files.example")
+
+        #expect(progress.withLock { $0.tcpTargets } == [first])
+        #expect(generation.value == startGeneration)
+        Self.expectOnlyReachable(report)
+        #expect(stub.requests.isEmpty)
+    }
+
     // MARK: Hops after a stop
 
     /// A router answers TTL 1, the target answers TTL 2 and above.
