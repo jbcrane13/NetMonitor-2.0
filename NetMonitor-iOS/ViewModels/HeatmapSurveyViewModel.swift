@@ -506,10 +506,10 @@ final class HeatmapSurveyViewModel {
 
     // MARK: - Export
 
-    /// The picture to share: the floor plan in its own proportions, as large as fits in `canvasSize`.
-    func exportImage(canvasSize: CGSize) -> UIImage? {
+    /// The picture to share: the floor plan in its own proportions, its longest side 1024.
+    func exportImage() -> UIImage? {
         guard state.surveyProject != nil, let plan = floorPlanImage?.size else { return nil }
-        let scale = min(canvasSize.width / plan.width, canvasSize.height / plan.height)
+        let scale = 1024 / max(plan.width, plan.height)
         return exporter.renderImage(
             floorPlanImage: floorPlanImage,
             heatmapImage: heatmapImage,

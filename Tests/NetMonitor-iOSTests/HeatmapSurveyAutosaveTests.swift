@@ -471,7 +471,7 @@ struct HeatmapOpenUnmeasuredSurveyTests {
         try files.save(project: project(rssi: []), to: unmeasured)
         let neverHadAMap = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
         try neverHadAMap.loadProject(from: unmeasured)
-        let planOnly = try #require(neverHadAMap.exportImage(canvasSize: size)?.pngData())
+        let planOnly = try #require(neverHadAMap.exportImage()?.pngData())
 
         let vm = HeatmapSurveyViewModel(service: MockHeatmapService(), fileManager: files)
         try vm.loadProject(from: measured)
@@ -481,7 +481,7 @@ struct HeatmapOpenUnmeasuredSurveyTests {
 
         #expect(vm.heatmapImage == nil)
         #expect(!vm.isHeatmapGenerated)
-        #expect(vm.exportImage(canvasSize: size)?.pngData() == planOnly)
+        #expect(vm.exportImage()?.pngData() == planOnly)
     }
 
     private let size = CGSize(width: 100, height: 100)
@@ -524,13 +524,13 @@ struct HeatmapPlanShapeTests {
         #expect(try pixel(of: picture, x: 10, y: 20 + plan.height / 2)[3] == 0, "nothing beside the plan")
     }
 
-    /// What Share puts in the picture: the plan in its own proportions, its longest side 1024 (#1264).
+    /// The picture Share sends, through the call it makes: the plan in its own proportions (#1264).
     @Test(arguments: zip(
         [CGSize(width: 400, height: 300), CGSize(width: 300, height: 400), CGSize(width: 300, height: 300)],
         [CGSize(width: 1024, height: 768), CGSize(width: 768, height: 1024), CGSize(width: 1024, height: 1024)]
     ))
-    func theSharedPictureHasThePlansShapeAndTheWeakColourIsAtTheWeakPoint(plan: CGSize, shared: CGSize) async throws {
-        let picture = try #require(try await opened(plan).exportImage(canvasSize: CGSize(width: 1024, height: 1024)))
+    func theSharedPictureHasThePlansShapeWithTheWeakPointInItsPlace(plan: CGSize, shared: CGSize) async throws {
+        let picture = try #require(try await opened(plan).exportImage())
         #expect(picture.size == shared)
 
         // Beside the point, clear of its dot.
@@ -540,6 +540,13 @@ struct HeatmapPlanShapeTests {
         #expect(weak[2] > weak[0], "blue for weak, at the weak point: \(weak)")
         let strong = try pixel(of: image, x: width * 0.13, y: height * 0.87)
         #expect(strong[0] > strong[2], "no blue at a strong point: \(strong)")
+
+        // Its dot has a white middle. Measured in the plan's proportions, not in whatever size came out.
+        let (x, y) = (shared.width * 0.9 * picture.scale, shared.height * 0.1 * picture.scale)
+        let middle = try pixel(of: image, x: x, y: y)
+        #expect(middle[0 ..< 3].allSatisfy { $0 > 140 }, "the dot, at the weak point: \(middle)")
+        let beside = try pixel(of: image, x: x - 14 * picture.scale, y: y)
+        #expect(beside[0] < 140, "no dot beside it: \(beside)")
     }
 
     /// The survey on this plan, opened from its file, with its map drawn.
