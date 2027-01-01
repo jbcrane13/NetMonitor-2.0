@@ -20,6 +20,8 @@ struct DevicePageTargetLinkTests {
         let context = container.mainContext
         let device = LocalDevice(ipAddress: "192.0.2.40", macAddress: "02:00:00:00:00:40", hostname: "Studio NAS")
         let other = LocalDevice(ipAddress: match == .interface ? "192.0.2.42" : device.ipAddress, macAddress: "02:00:00:00:00:42")
+        device.lastSeen = Date.now.addingTimeInterval(-60)
+        other.lastSeen = device.lastSeen.addingTimeInterval(30)
         let group = match == .interface ? UUID() : nil
         for row in [device, other] {
             row.deviceGroupID = group
@@ -48,7 +50,8 @@ struct DevicePageTargetLinkTests {
         let response = match == .failedSave ? "Failed to add target" : "Successfully added"
         try await HostedWindow.waitUntil("The device page answers Add to Targets") { page.dialogTexts.contains { $0.contains(response) } }
         let targets = try context.fetch(FetchDescriptor<NetworkTarget>())
-        let expectedLink = match == .device || match == .interface ? device.id : nil
+        let expectedLink = match == .device || match == .interface ? namedID : nil
+        if match == .interface { #expect(targets.first?.host == other.ipAddress) }
         #expect(targets.map { rules.device(forTarget: $0.id) } == (match == .failedSave ? [] : [expectedLink]))
         if match == .failedSave { #expect(defaults.dictionary(forKey: AlertRuleStore.targetDevicesKey) == nil) }
         guard match == .device, let target = targets.first else { return }
