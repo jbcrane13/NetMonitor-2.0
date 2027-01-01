@@ -219,8 +219,7 @@ final class HeatmapSurveyViewModel {
     // MARK: - Floor Plan Import
 
     func importFloorPlan(imageData: Data, name: String) throws {
-        guard let uiImage = UIImage(data: imageData),
-              let cgImage = uiImage.cgImage else {
+        guard let uiImage = UIImage(data: imageData), uiImage.cgImage != nil else {
             throw HeatmapError.invalidImage
         }
 
@@ -228,8 +227,9 @@ final class HeatmapSurveyViewModel {
             imageData: imageData,
             widthMeters: 10.0,
             heightMeters: 10.0,
-            pixelWidth: cgImage.width,
-            pixelHeight: cgImage.height,
+            // `size` is upright. The CGImage of a portrait photo can lie on its side (#1275).
+            pixelWidth: Int((uiImage.size.width * uiImage.scale).rounded()),
+            pixelHeight: Int((uiImage.size.height * uiImage.scale).rounded()),
             origin: .imported
         )
 

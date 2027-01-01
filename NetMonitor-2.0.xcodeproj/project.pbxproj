@@ -582,6 +582,7 @@
 		BC1DA010DF5476758687F8D4 /* DeviceDetailViewModel+Grouping.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F0670F501A693F4B7D8E7B /* DeviceDetailViewModel+Grouping.swift */; };
 		BC255ACC3FE19F4011A01C59 /* MacConnectionServiceInsightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57C48922FEBBD40B48748786 /* MacConnectionServiceInsightTests.swift */; };
 		BC490BF14024DA0B461EE38C /* ScanThermalManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C154BB6B6A5747AA89E1F0E /* ScanThermalManagerTests.swift */; };
+		BC742E2F2053C70FE7C4AE40 /* HeatmapPortraitPhotoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A37745FB3B89F1D1D97BAAE /* HeatmapPortraitPhotoTests.swift */; };
 		BCE05E14946AD25031BA9BD6 /* MacOSUITestCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5C758FA3126A32CA8D234A /* MacOSUITestCase.swift */; };
 		BCE716C4D613551F0983BC69 /* HeatmapReplaceSurveyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E21AABF89A7F250A1C7066D /* HeatmapReplaceSurveyTests.swift */; };
 		BD11B309DF6347836DF07ACB /* NetworkIntelViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03C05478B805F4700F794D9 /* NetworkIntelViewModel.swift */; };
@@ -888,6 +889,7 @@
 		09116719AC7CC3BD933BA4C0 /* HealthHistoryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHistoryUITests.swift; sourceTree = "<group>"; };
 		096A6527A650F8CB69177B9D /* WiFiHeatmapViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiHeatmapViewModelTests.swift; sourceTree = "<group>"; };
 		09EBBD8E81DB9B166FF27A86 /* HistoryRetention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryRetention.swift; sourceTree = "<group>"; };
+		0A37745FB3B89F1D1D97BAAE /* HeatmapPortraitPhotoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeatmapPortraitPhotoTests.swift; sourceTree = "<group>"; };
 		0A7E9AFDF547A49FB82F07ED /* WiFiHeatmapSurveyExportE2ETests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiHeatmapSurveyExportE2ETests.swift; sourceTree = "<group>"; };
 		0B11D2E300E8D181366B7D24 /* RoomPlanScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomPlanScannerView.swift; sourceTree = "<group>"; };
 		0BC07925EA0288DDD3B119B2 /* ComponentsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComponentsUITests.swift; sourceTree = "<group>"; };
@@ -2261,6 +2263,7 @@
 				5E5E726CA70C004D9DC73153 /* HealthHistoryTests.swift */,
 				84B4F5095A60D35113E2853E /* HeatmapAdvisorViewModelTests.swift */,
 				BAB90BD19D1B210BA896A32E /* HeatmapOpenFailureTests.swift */,
+				0A37745FB3B89F1D1D97BAAE /* HeatmapPortraitPhotoTests.swift */,
 				A6F737D983B89B3802126C0F /* HeatmapSurveyAutosaveTests.swift */,
 				CEF3108C4649D9983D9F89C0 /* HeatmapSurveyViewModelTests.swift */,
 				550E492206D0CFF70157703C /* IOSHeatmapServiceTests.swift */,
@@ -3488,6 +3491,7 @@
 				19CBE6DB866EEF6C6D4902AF /* HealthHistoryTests.swift in Sources */,
 				3F7EA50A2EFF8ACACEC82477 /* HeatmapAdvisorViewModelTests.swift in Sources */,
 				D4A7E73B2CE76AA70AA8A5A8 /* HeatmapOpenFailureTests.swift in Sources */,
+				BC742E2F2053C70FE7C4AE40 /* HeatmapPortraitPhotoTests.swift in Sources */,
 				7FC78A7F62E9DEEB248FA007 /* HeatmapSurveyAutosaveTests.swift in Sources */,
 				8231D5C1C5D84A46D733F959 /* HeatmapSurveyViewModelTests.swift in Sources */,
 				CBE993278E07EF390593C763 /* IOSHeatmapServiceTests.swift in Sources */,
