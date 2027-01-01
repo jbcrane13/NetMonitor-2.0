@@ -15,6 +15,8 @@ final class PlainRuleMacViewModel {
     var addsTarget = false
     /// Start monitoring (every enabled target) on Confirm, offered while it is stopped.
     var startsMonitoring = true
+    /// Confirm couldn't save the monitoring target: nothing was saved, and the draft stays for another try.
+    private(set) var saveFailed = false
     /// Set by the port-scan draft's button: the Port Scanner to open, prefilled.
     var openPortScan: PortScanRequest?
     let composer: PlainRuleComposer
@@ -135,7 +137,8 @@ final class PlainRuleMacViewModel {
         return (addsTarget && draft.offersTarget) || draft.hasTarget
     }
 
-    /// Saves the reviewed draft, and the monitoring target when asked, then clears the field.
+    /// Saves the monitoring target when asked, then the reviewed draft, and clears the field. Without its target the rule
+    /// may never fire, so a target that can't be saved stops here (#1230).
     /// With `startMonitoring`, monitoring starts after everything is saved, so it checks the new
     /// target with the others.
     func confirm(store: AlertRuleStore, context: ModelContext, session: MonitoringSession?, startMonitoring: Bool = false) {
@@ -143,31 +146,34 @@ final class PlainRuleMacViewModel {
         var rule = draft.rule
         rule.name = rule.name.trimmingCharacters(in: .whitespaces)
         guard !rule.name.isEmpty else { return }
-        store.add(rule)
         if addsTarget, draft.offersTarget, let device = draft.device {
-            let target: NetworkTarget
-            if let existing = disabledTarget(for: device), existing.modelContext != nil {
-                existing.isEnabled = true
-                target = existing
-            } else {
-                target = NetworkTarget(
-                    name: device.displayName,
-                    host: device.ipAddress,
-                    targetProtocol: .icmp,
-                    checkInterval: timing.targetCheckInterval,
-                    timeout: TargetDefaults.timeout()
-                )
-                context.insert(target)
-            }
+            let targetID: UUID
             do {
-                try context.save()
-                // The target checks this device even if its address changes (#450 review).
-                store.link(target: target.id, to: device.id)
-                session?.monitorAddedTarget(target)
+                if let existing = disabledTarget(for: device), existing.modelContext != nil {
+                    targetID = existing.id
+                    existing.isEnabled = true
+                    try context.save()
+                    session?.monitorAddedTarget(existing)
+                } else {
+                    let target = NetworkTarget(
+                        name: device.displayName,
+                        host: device.ipAddress,
+                        targetProtocol: .icmp,
+                        checkInterval: timing.targetCheckInterval,
+                        timeout: TargetDefaults.timeout()
+                    )
+                    targetID = target.id
+                    try TargetAdder.add(target, to: context, session: session)
+                }
             } catch {
                 Logger.data.error("Failed to save the rule's monitoring target: \(error, privacy: .public)")
+                saveFailed = true
+                return
             }
+            // The target checks this device even if its address changes (#450 review).
+            store.link(target: targetID, to: device.id)
         }
+        store.add(rule)
         if startMonitoring, let session, !session.isMonitoring {
             session.startMonitoring()
         }
@@ -175,6 +181,7 @@ final class PlainRuleMacViewModel {
     }
 
     func cancel() {
+        saveFailed = false
         text = ""
         draft = nil
         addsTarget = false
@@ -185,6 +192,7 @@ final class PlainRuleMacViewModel {
     }
 
     private func adoptOutcome() {
+        saveFailed = false
         if case var .alert(alert) = composer.outcome {
             // The composer matched targets by address; a linked target counts only for its own device.
             if let device = alert.device {
