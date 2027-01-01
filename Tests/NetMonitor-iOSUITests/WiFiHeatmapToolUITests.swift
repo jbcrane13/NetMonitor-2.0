@@ -189,7 +189,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         captureScreenshot(named: "Heatmap_SidebarSheet")
     }
 
-    /// With the iPhone on its side, the open sheet stays between the bars, and its last row can be reached (#1282).
+    /// Short advice, iPhone on its side: the open sheet stays between the bars, and after a scroll Clear asks (#1282). Long advice isn't tried.
     func testTheOpenSheetFitsAnIPhoneOnItsSide() {
         openSeededHeatmapSurvey()
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -197,9 +197,14 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         ui("heatmap_button_expandSidebar").tap()
         let sheet = ui("heatmap_sheet_sidebar"), clear = ui("heatmap_button_clear")
         requireExists(clear, message: "The sheet should be open")
+        var frame = CGRect.null
+        for _ in 0 ..< 20 where frame != sheet.frame { // Until two reads match: the sheet opens with an animation.
+            frame = sheet.frame
+            RunLoop.current.run(until: .now + 0.25)
+        }
         keepWholeScreen(named: "Heatmap_OnItsSide_SheetOpen")
-        XCTAssertGreaterThan(sheet.frame.minY, app.navigationBars.firstMatch.frame.maxY - 4, "The sheet starts below the title bar")
-        XCTAssertLessThan(sheet.frame.maxY, app.tabBars.firstMatch.frame.minY + 4, "The sheet ends above the tab bar")
+        XCTAssertGreaterThan(frame.minY, app.navigationBars.firstMatch.frame.maxY - 4, "The sheet starts below the title bar")
+        XCTAssertLessThan(frame.maxY, app.tabBars.firstMatch.frame.minY + 4, "The sheet ends above the tab bar")
 
         sheet.swipeUp()
         clear.tap()
@@ -363,11 +368,14 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     func testClearsQuestionStillAnswersAfterATurn() {
         openSeededHeatmapSurvey()
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        let clear = expandedSidebarClearButton()
+        let clear = expandedSidebarClearButton(), question = app.alerts.firstMatch
         for (turn, answer, points) in [(UIDeviceOrientation.landscapeLeft, "cancelClear", "25 pts"), (.portrait, "confirmClear", "0 pts")] {
             clear.tap()
+            requireExists(question, message: "Clear should ask first")
             XCUIDevice.shared.orientation = turn
+            requireExists(question, message: "The question should still be open after the turn")
             app.alerts.buttons["heatmap_button_\(answer)"].firstMatch.tap()
+            XCTAssertTrue(question.waitForNonExistence(timeout: 5), "\(answer) should close the question")
             XCTAssertTrue(app.staticTexts[points].waitForExistence(timeout: 5), "\(answer) should leave \(points)")
         }
     }
