@@ -3,7 +3,7 @@ import XCTest
 @MainActor
 final class WiFiHeatmapToolUITests: IOSUITestCase {
     /// Saves a finished survey for the tests that need a floor plan loaded; the start screen is unchanged.
-    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1"] }
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_SEED_HEATMAP": "1", "UITEST_INSIGHT": "unavailable"] }
 
     private func navigateToHeatmap() {
         openTool(card: "tools_card_wi-fi_heatmap", screen: "screen_heatmapSurvey")
@@ -75,7 +75,7 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         requireExists(points, timeout: 5, message: "The saved survey should be open")
         let measured = points.label
         XCTAssertNotEqual(measured, "0", "The saved survey has measurements")
-        try saveUnmeasuredSurvey(named: "UITest Unmeasured")
+        try saveSurvey(named: "UITest Unmeasured")
 
         openSurveyThroughTheMenu("UITest Unmeasured", points: "0")
         captureScreenshot(named: "Heatmap_SecondSurveyOpen")
@@ -87,9 +87,52 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
     }
 
     #if targetEnvironment(simulator)
-    /// A second saved survey: a copy of the seeded one without its measurements. The test saves it,
+    /// On the dark half of a plan, a map colours only what was measured, and a map without values nothing (#1270).
+    func testADarkPlanShowsWhereAMapHasNothing() throws {
+        openSeededHeatmapSurvey()
+        try saveSurvey(named: "UITest Dark Half", plan: UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300)).pngData {
+            UIColor.white.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 200, height: 300))
+            UIColor(white: 0.1, alpha: 1).setFill()
+            $0.fill(CGRect(x: 200, y: 0, width: 200, height: 300))
+        })
+        openSurveyThroughTheMenu("UITest Dark Half", points: "25")
+
+        let besideAPoint = CGPoint(x: 0.54, y: 0.29) // Up here, the sheet never covers the plan.
+        func isThePlan(_ color: [UInt8]) -> Bool { color[0 ..< 3].allSatisfy { abs(Int($0) - 26) <= 10 } }
+        try waitForColor(at: besideAPoint, "Signal Strength is green beside a point") { Int($0[1]) > Int($0[0]) + 60 }
+        try waitForColor(at: CGPoint(x: 0.625, y: 0.125), "the plan shows between four points", where: isThePlan)
+        captureScreenshot(named: "Heatmap_DarkPlan_Signal")
+
+        ui("heatmap_button_expandSidebar").tap()
+        requireExists(app.buttons["Active"], message: "Passive mode offers no Download map").tap()
+        ui("heatmap_button_viz_noiseFloor").swipeLeft()
+        requireExists(ui("heatmap_button_viz_downloadSpeed"), message: "The Download map").tap()
+        ui("heatmap_button_expandSidebar").tap()
+        try waitForColor(at: besideAPoint, "Download has no values, so the plan shows", where: isThePlan)
+        captureScreenshot(named: "Heatmap_DarkPlan_Download")
+    }
+
+    /// Waits for a color at a place on the 4:3 plan, which the canvas centers and fits.
+    private func waitForColor(at place: CGPoint, _ message: String, where isRight: ([UInt8]) -> Bool) throws {
+        let canvas = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'heatmap_canvas_'"))
+            .allElementsBoundByIndex.map(\.frame).max { $0.width * $0.height < $1.width * $1.height } ?? .zero
+        let width = min(canvas.width, canvas.height * 4 / 3)
+        var color = [UInt8](repeating: 0, count: 4)
+        let deadline = Date.now.addingTimeInterval(10)
+        repeat {
+            let screen = app.screenshot().image
+            let x = (canvas.midX + (place.x - 0.5) * width) * screen.scale, y = (canvas.midY + (place.y - 0.5) * width * 3 / 4) * screen.scale
+            let pixel = try XCTUnwrap(screen.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            CGContext(data: &color, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        } while !isRight(color) && Date.now < deadline
+        XCTAssertTrue(isRight(color), "\(message): \(color), with the canvas at \(canvas)")
+    }
+
+    /// A second saved survey: a copy of the seeded one, on another plan or without its measurements. The test saves it,
     /// because on iOS 26.0 XCUITest can't tap the photo picker's photos.
-    private func saveUnmeasuredSurvey(named name: String) throws {
+    private func saveSurvey(named name: String, plan: Data? = nil) throws {
         let documents = try appContainer().appendingPathComponent("Documents")
         let copy = documents.appendingPathComponent("\(name).netmonsurvey")
         try? FileManager.default.removeItem(at: copy)
@@ -99,7 +142,8 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         var survey = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         survey["id"] = UUID().uuidString
         survey["name"] = name
-        survey["measurementPoints"] = [Any]()
+        if plan == nil { survey["measurementPoints"] = [Any]() }
+        try plan?.write(to: copy.appendingPathComponent("floorplan.png"))
         try JSONSerialization.data(withJSONObject: survey).write(to: file)
     }
     #endif
