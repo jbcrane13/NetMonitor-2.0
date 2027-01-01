@@ -6,9 +6,15 @@ import NetMonitorCore
 /// macOS GeoTrace — visual traceroute on a world map.
 /// No screen opens it while `GeoLocationService` has no provider: the map would stay empty (#1083).
 struct GeoTraceView: View {
-    /// `hops` puts a finished trace on the map; tests use it.
-    init(hops: [GeoTraceHop] = []) {
+    /// `hops` puts a finished trace on the map. Tests use it, or pass their own services.
+    init(
+        hops: [GeoTraceHop] = [],
+        tracerouteService: any TracerouteServiceProtocol = TracerouteService(),
+        geoLocationService: any GeoLocationServiceProtocol = GeoLocationService()
+    ) {
         _hops = State(initialValue: hops)
+        _tracerouteService = State(initialValue: tracerouteService)
+        _geoService = State(initialValue: geoLocationService)
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -21,8 +27,8 @@ struct GeoTraceView: View {
     @State private var cameraPosition: MapCameraPosition = .automatic
     @State private var traceTask: Task<Void, Never>?
 
-    @State private var tracerouteService = TracerouteService()
-    @State private var geoService = GeoLocationService()
+    @State private var tracerouteService: any TracerouteServiceProtocol
+    @State private var geoService: any GeoLocationServiceProtocol
 
     var body: some View {
         ToolSheetContainer(
@@ -207,13 +213,14 @@ struct GeoTraceView: View {
         isRunning = true
         hops.removeAll()
         selectedHop = nil
+        cameraPosition = .automatic
 
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         tracedHost = trimmed
         traceTask = Task {
             // Stopped before it started: nothing is sent (#751).
             guard !Task.isCancelled else { return }
-            let stream = await tracerouteService.trace(host: trimmed, maxHops: 30)
+            let stream = await tracerouteService.trace(host: trimmed, maxHops: 30, timeout: nil)
             for await case .hop(let hop) in stream {
                 guard !Task.isCancelled else { break }
                 let geoHop = GeoTraceHop(hop: hop)
@@ -245,7 +252,7 @@ struct GeoTraceView: View {
 
     private func fitMapToHops() {
         let coords = mapCoordinates
-        guard coords.count > 1 else { return }
+        guard coords.count > 1, !cameraPosition.positionedByUser else { return }
 // swiftlint:disable:next force_unwrapping
         let minLat = coords.map(\.latitude).min()!
 // swiftlint:disable:next force_unwrapping
