@@ -318,11 +318,12 @@ func windowID() -> CGWindowID? {
 /// Takes a picture with screencapture and returns it. Without one it stops the driver, so that no flow passes with
 /// a missing or empty picture: macOS refuses an SSH session that has no Screen Recording permission.
 @discardableResult
-func screencapture(_ options: [String], to path: String, onFailure: () -> Void = {}) throws -> CGImage {
+func screencapture(_ options: [String], to path: String, requestedPath: String? = nil, onFailure: () -> Void = {}) throws -> CGImage {
+    let diagnosticPath = requestedPath ?? path
     // removeItem deletes a whole folder, so one given by mistake stops here.
     var isFolder: ObjCBool = false
     if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
-        print("NOIMAGE \(path) is a folder")
+        print("NOIMAGE \(diagnosticPath) is a folder")
         onFailure()
         exit(1)
     }
@@ -337,7 +338,7 @@ func screencapture(_ options: [String], to path: String, onFailure: () -> Void =
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
     else {
         try? FileManager.default.removeItem(atPath: path)
-        print("NOIMAGE \(path)")
+        print("NOIMAGE \(diagnosticPath)")
         onFailure()
         exit(1)
     }
@@ -352,7 +353,7 @@ func captureCrop(_ wid: CGWindowID, _ rect: CGRect, bounds: [String: CGFloat], t
     let cleanup: () -> Void = { try? files.removeItem(at: scratch) }
     defer { cleanup() }
     let raw = scratch.appendingPathComponent("window.png")
-    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: raw.path, onFailure: cleanup)
+    let image = try screencapture(["-x", "-o", "-l\(wid)"], to: raw.path, requestedPath: path, onFailure: cleanup)
     let scale = CGFloat(image.width) / (bounds["Width"] ?? 1)
     let pixels = CGRect(x: (rect.origin.x - (bounds["X"] ?? 0)) * scale, y: (rect.origin.y - (bounds["Y"] ?? 0)) * scale,
                         width: rect.size.width * scale, height: rect.size.height * scale)

@@ -135,7 +135,7 @@ class RunTests(unittest.TestCase):
         case = source.split('case "capture-union":\n', 1)[1].split('\ncase "ids":', 1)[0]
         body = case.split("\n    }\n", 1)[1]
         swift = self.root / "crop.swift"
-        swift.write_text("""
+        swift.write_text(r"""
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -152,13 +152,15 @@ func png(_ path: String) -> CGImage {
     let image = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)!
     return CGImageSourceCreateImageAtIndex(image, 0, nil)!
 }
-func screencapture(_ options: [String], to path: String, onFailure: () -> Void = {}) throws -> CGImage {
+func screencapture(_ options: [String], to path: String, requestedPath: String? = nil, onFailure: () -> Void = {}) throws -> CGImage {
     let canvas = context(4)
     canvas.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
     canvas.fill(CGRect(x: 1, y: 1, width: 2, height: 2))
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, canvas.makeImage()!, nil)
     precondition(CGImageDestinationFinalize(dest))
+    precondition(FileManager.default.fileExists(atPath: path))
+    print("raw \(path)")
     if args[3] == "stop" {
         try String(getpid()).write(toFile: args[4], atomically: true, encoding: .utf8)
         sleep(60)
@@ -178,6 +180,7 @@ print("crop \(published.width)x\(published.height) red=\(pixel.data!.load(as: UI
 
     def test_crop_publishes_only_a_complete_picture(self):
         driver, scratch, env = self.crop_fixture()
+        env["AX_CAPTURE_TMP"] = str(scratch)
         for mode in ("valid", "invalid", "unwritable"):
             with self.subTest(mode=mode):
                 output = self.root / f"{mode}.png"
@@ -190,6 +193,9 @@ print("crop \(published.width)x\(published.height) red=\(pixel.data!.load(as: UI
                                         env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, int(mode != "valid"), result.stdout + result.stderr)
                 self.assertEqual(list(self.root.glob(f"{output.name}*")), [output], mode)
+                raw = Path(next(line[4:] for line in result.stdout.splitlines() if line.startswith("raw "))).resolve()
+                self.assertEqual(raw.parent.parent, scratch.resolve())
+                self.assertFalse(raw.parent.exists())
                 self.assertEqual(list(scratch.iterdir()), [], mode)
                 if mode == "valid":
                     self.assertIn("crop 2x2 red=255", result.stdout)
