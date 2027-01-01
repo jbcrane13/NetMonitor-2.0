@@ -360,6 +360,18 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         captureScreenshot(named: "Heatmap_ReopenedAfterClear")
     }
 
+    func testClearsQuestionStillAnswersAfterATurn() {
+        openSeededHeatmapSurvey()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let clear = expandedSidebarClearButton()
+        for (turn, answer, points) in [(UIDeviceOrientation.landscapeLeft, "cancelClear", "25 pts"), (.portrait, "confirmClear", "0 pts")] {
+            clear.tap()
+            XCUIDevice.shared.orientation = turn
+            app.alerts.buttons["heatmap_button_\(answer)"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts[points].waitForExistence(timeout: 5), "\(answer) should leave \(points)")
+        }
+    }
+
     private func expandedSidebarClearButton() -> XCUIElement {
         let expand = ui("heatmap_button_expandSidebar")
         requireExists(expand, message: "The sidebar should be shown with a survey open")
