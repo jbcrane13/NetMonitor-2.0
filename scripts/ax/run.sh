@@ -91,8 +91,9 @@ take_lock() {
 # guard's copy is closed first. A run the guard blocks leaves its copy open, so it is closed again at the end.
 run_flow() {
     local rc=0
-    track="$(mktemp -d "$out/flow.XXXXXX")" && : > "$track/go" || { echo 'NOT RUN: no way to track the flow'; return 72; }
-    export track
+    track="$(mktemp -d "${TMPDIR:-/tmp}/netmonitor-ax.XXXXXX")" || { echo 'NOT RUN: no way to track the flow'; return 72; }
+    : > "$track/go" || { rm -rf -- "$track"; echo 'NOT RUN: no way to track the flow'; return 72; }
+    export track AX_CAPTURE_TMP="$track"
     # The guard needs up to 16 s to stop the flow. One that hangs is killed after 60 s, so that it can't keep the lock.
     # `timeout` has the locks too, in case this shell is killed. The flow doesn't: what it leaves behind would keep them.
     run_job timeout -k 60 1200 bash -c 'exec 8>&- 9>&-; exec bash "$@"' guard "$guard" bash -c '
