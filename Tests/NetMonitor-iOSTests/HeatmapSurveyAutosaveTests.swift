@@ -125,6 +125,7 @@ struct HeatmapSurveyAutosaveTests {
 
         let saved = try files.load(from: folder.appendingPathComponent("Flat.netmonsurvey"))
         #expect(saved.floorPlan.calibrationPoints?.count == 2)
+        #expect(abs(saved.floorPlan.widthMeters - 4) < 0.001, "the plan's width is the 4 m typed in (#1287)")
     }
 
     @Test func anImportAndASkippedCalibrationWriteNothing() throws {

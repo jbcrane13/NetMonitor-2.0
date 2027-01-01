@@ -111,7 +111,7 @@ struct HeatmapSurveyStateCalibrationTests {
         s.setProject(makeProject())
         s.startCalibration()
         s.addCalibrationPoint(at: CGPoint(x: 0, y: 0))
-        s.addCalibrationPoint(at: CGPoint(x: 100, y: 0))
+        s.addCalibrationPoint(at: CGPoint(x: 0.1, y: 0))
         s.completeCalibration(withDistance: 10) // 10 m across 100 px → 0.1 m/px
 
         #expect(s.isCalibrated)
@@ -137,12 +137,27 @@ struct HeatmapSurveyStateCalibrationTests {
         s.setProject(makeProject())
         s.startCalibration()
         s.addCalibrationPoint(at: CGPoint(x: 0, y: 0))
-        s.addCalibrationPoint(at: CGPoint(x: 100, y: 0))
+        s.addCalibrationPoint(at: CGPoint(x: 0.1, y: 0))
         // 10 ft = 3.048 m; over 100 px → 0.03048 m/px
         s.completeCalibration(distance: 10, isFeet: true)
         let plan = s.surveyProject?.floorPlan
         // widthMeters = 1000 * 0.03048 = 30.48
         #expect(abs((plan?.widthMeters ?? 0) - 30.48) < 0.001)
+    }
+
+    /// The survey was saved with the size in kilometres, as before #1287. The sloped pair goes wrong if the plan's sides are swapped.
+    @Test(arguments: [(CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5), 10), (.zero, CGPoint(x: 0.45, y: 0.8), 7.5)])
+    func calibratingGivesThePlansRealSize(from: CGPoint, to: CGPoint, distance: Double) throws {
+        let state = HeatmapSurveyState()
+        let old = FloorPlan(imageData: Data(), widthMeters: 12000, heightMeters: 9000, pixelWidth: 1200, pixelHeight: 900)
+        state.setProject(SurveyProject(name: "Flat", floorPlan: old))
+        state.addCalibrationPoint(at: from)
+        state.addCalibrationPoint(at: to)
+
+        state.completeCalibration(withDistance: distance)
+
+        let plan = try #require(state.surveyProject?.floorPlan)
+        #expect(abs(plan.widthMeters - 10) < 0.001 && abs(plan.heightMeters - 7.5) < 0.001, "\(plan.widthMeters) × \(plan.heightMeters) m")
     }
 }
 

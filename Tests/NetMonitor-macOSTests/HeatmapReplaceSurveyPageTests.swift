@@ -457,6 +457,42 @@ struct HeatmapPDFExportPageTests {
     }
 }
 
+/// Calibrate on the real page: what the sheet, the saved survey and the report say about the plan's size (#1287).
+@Suite("Heatmap calibration, on the page (#1287)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapCalibrationPageTests {
+    private let files = SurveyFixture()
+
+    @Test func twoClicksGiveThePlansRealSizeEverywhere() async throws {
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = try HostedHeatmap(), saved = files.temporaryURL(), report = files.temporaryURL("pdf")
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the toolbar") { page.window.element("heatmap_button_calibrate") != nil }
+        _ = page.window.element("heatmap_button_calibrate")?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await HostedWindow.waitUntil("calibration") { page.window.canvas?.isCalibrating == true }
+        page.window.canvas?.onTap?(.zero)
+        page.window.canvas?.onTap?(CGPoint(x: 0.45, y: 0.8))
+        try await HostedWindow.waitUntil("the sheet") { page.window.window.attachedSheet != nil }
+
+        try page.window.typeInDialog("7.5", over: "5.0")
+        try page.window.savePictureOfDialog("1287-sheet")
+        try await HostedWindow.waitUntil("the size in the sheet") { page.window.texts.contains("10.0 × 7.5 m") }
+        #expect(page.window.pressReturnInDialog(), "Save Calibration")
+        try await HostedWindow.waitUntil("the sheet goes") { page.window.window.attachedSheet == nil }
+
+        page.savePanel.answer = { saved }
+        page.window.pressCommand("s")
+        try await HostedWindow.waitUntil("the survey's file") { page.savePanel.timesClosed == 1 }
+        let plan = try ProjectSaveLoadManager().load(from: saved).floorPlan
+        #expect(abs(plan.widthMeters - 10) < 0.001 && abs(plan.heightMeters - 7.5) < 0.001)
+        page.savePanel.answer = { report }
+        try page.window.chooseInToolbar("Export PDF")
+        try await HostedWindow.waitUntil("the report") { FileManager.default.fileExists(atPath: report.path) }
+        #expect(PDFDocument(url: report)?.string?.contains("Floor Plan: 10.0 × 7.5 m") == true)
+    }
+}
+
 /// The page's canvas with a dark plan (#1270).
 @MainActor
 struct HeatmapDarkPlanCanvasTests {
@@ -682,6 +718,25 @@ private extension HostedWindow {
         RunLoop.main.perform {
             MainActor.assumeIsolated { menu().map { $0.performActionForItem(at: $0.indexOfItem(withTitle: title)) } }
         }
+    }
+
+    /// Types over the dialog's text field that says `old`.
+    func typeInDialog(_ text: String, over old: String) throws {
+        func find(_ view: NSView) -> NSTextField? {
+            (view as? NSTextField).flatMap { $0.isEditable && $0.stringValue == old ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first
+        }
+        let sheet = try #require(window.attachedSheet), field = try #require(sheet.contentView.flatMap(find))
+        #expect(sheet.makeFirstResponder(field))
+        try #require(field.currentEditor() as? NSTextView).insertText(text, replacementRange: NSRange(location: 0, length: old.utf16.count))
+    }
+
+    func savePictureOfDialog(_ name: String) throws {
+        let view = try #require(window.attachedSheet?.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try bitmap.representation(using: .png, properties: [:])?.write(to: url)
+        print("PICTURE \(url.path)")
     }
 
     /// The question about unsaved work is up.
