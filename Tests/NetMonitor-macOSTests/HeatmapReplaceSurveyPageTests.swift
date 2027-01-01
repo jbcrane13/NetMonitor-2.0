@@ -646,7 +646,10 @@ struct HeatmapLegendPageTests {
         try await HostedWindow.waitUntil("the map") { page.window.canvas?.heatmapCGImage != nil }
         let canvas = try #require(page.window.canvas)
         // The sidebar's pickers aren't controls a hosted window can press, so the choices are set on the model.
+        // The sidebar redraws the map once per choice, so each wait is for that choice's own map.
+        let first = canvas.heatmapCGImage
         page.model.colorScheme = .stoplight
+        try await HostedWindow.waitUntil("the scheme's map") { canvas.heatmapCGImage !== first }
 
         let maps: [(map: HeatmapVisualization, labels: [String], lowIsBad: Bool?)] = [
             (.signalToNoise, ["50 dB"], true), (.noiseFloor, ["-100", "-60 dBm"], false),
@@ -656,7 +659,6 @@ struct HeatmapLegendPageTests {
         for (map, labels, lowIsBad) in maps {
             let previous = canvas.heatmapCGImage
             page.model.selectedVisualization = map
-            page.model.generateHeatmap()
             try await HostedWindow.waitUntil("\(map)'s map") { canvas.heatmapCGImage !== previous }
             page.window.savePicture("1268-\(map.rawValue)")
             #expect(labels.allSatisfy(canvas.drawnText.contains), "\(map)")
