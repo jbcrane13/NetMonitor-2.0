@@ -434,6 +434,11 @@ final class DeviceDiscoveryCoordinator {
             && !up.contains { $0.name == target?.interfaceName }
     }
 
+    /// The Mac's own network while it's on it, by the checks a scan makes: nil once a scan has nothing to run on (#1225).
+    var connectedNetwork: NetworkProfile? {
+        networkProfileManager.connectedLocalProfile.flatMap { lacksNetwork(for: $0) ? nil : $0 }
+    }
+
     func scanNetwork(_ profile: NetworkProfile, countsTowardReviewPrompt: Bool = true) {
         // A running scan keeps its network; switching state here would mislabel it (#353).
         guard !isScanning else { return }
