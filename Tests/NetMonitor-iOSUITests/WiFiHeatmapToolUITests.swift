@@ -99,10 +99,10 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         })
         openSurveyThroughTheMenu("UITest Dark Half", points: "25")
 
-        let besideAPoint = CGPoint(x: 0.79, y: 0.54)
+        let besideAPoint = CGPoint(x: 0.54, y: 0.29) // Up here, the advice never covers the plan.
         func isThePlan(_ color: [UInt8]) -> Bool { color[0 ..< 3].allSatisfy { abs(Int($0) - 26) <= 10 } }
         try waitForColor(at: besideAPoint, "Signal Strength is green beside a point") { Int($0[1]) > Int($0[0]) + 60 }
-        try waitForColor(at: CGPoint(x: 0.625, y: 0.625), "the plan shows between four points", where: isThePlan)
+        try waitForColor(at: CGPoint(x: 0.625, y: 0.125), "the plan shows between four points", where: isThePlan)
         captureScreenshot(named: "Heatmap_DarkPlan_Signal")
 
         ui("heatmap_button_expandSidebar").tap()
