@@ -104,7 +104,7 @@ struct ContentView: View {
         List(selection: $selectedSidebarTab) {
             // Network status section
             Section {
-                iPadNetworkStatusRow
+                Self.iPadNetworkStatusRow(dashboardVM: dashboardVM, accent: themeManager.accent)
             } header: {
                 Text("NETWORK")
                     .font(.system(size: 10, weight: .black))
@@ -130,17 +130,17 @@ struct ContentView: View {
     }
 
     /// Network status summary row at the top of the iPad sidebar
-    private var iPadNetworkStatusRow: some View {
+    static func iPadNetworkStatusRow(dashboardVM: DashboardViewModel, accent: Color) -> some View {
         HStack(spacing: 10) {
             // Connection type icon
             ZStack {
                 Circle()
-                    .fill(dashboardVM.isConnected ? themeManager.accent.opacity(0.15) : Color.gray.opacity(0.15))
+                    .fill(dashboardVM.isConnected ? accent.opacity(0.15) : Color.gray.opacity(0.15))
                     .frame(width: 36, height: 36)
 
                 Image(systemName: dashboardVM.isConnected ? dashboardVM.connectionTypeIcon : "wifi.slash")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(dashboardVM.isConnected ? themeManager.accent : .gray)
+                    .foregroundStyle(dashboardVM.isConnected ? accent : .gray)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -161,16 +161,7 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if dashboardVM.deviceCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "desktopcomputer")
-                                .font(.system(size: 9))
-                            Text("\(dashboardVM.deviceCount)")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .accessibilityIdentifier("sidebar_label_deviceCount")
-                        }
-                        .foregroundStyle(.secondary)
-                    }
+                    IPadDeviceCountBadge(viewModel: dashboardVM).foregroundStyle(.secondary)
 
                     if let time = dashboardVM.sidebarGatewayText {
                         let latency = time == "—" ? nil : dashboardVM.gatewayLatency
@@ -231,6 +222,23 @@ struct ContentView: View {
         case .map: NetworkMapView(env: env)
         case .tools: ToolsView(env: env)
         case .timeline: TimelineView(env: env)
+        }
+    }
+}
+
+private struct IPadDeviceCountBadge: View {
+    let viewModel: DashboardViewModel
+
+    var body: some View {
+        let count = viewModel.deviceCount
+        if count > 0 {
+            HStack(spacing: 3) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 9))
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .accessibilityIdentifier("sidebar_label_deviceCount")
+            }
         }
     }
 }

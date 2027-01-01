@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Observation
 import os
 @testable import NetMonitor_iOS
 import NetMonitorCore
@@ -13,7 +14,7 @@ struct DashboardViewModelTests {
         wifiService: MockWiFiInfoService = MockWiFiInfoService(),
         gatewayService: MockGatewayService = MockGatewayService(),
         publicIPService: MockPublicIPService = MockPublicIPService(),
-        deviceDiscovery: MockDeviceDiscoveryService = MockDeviceDiscoveryService(),
+        deviceDiscovery: any DeviceDiscoveryServiceProtocol = MockDeviceDiscoveryService(),
         macConnection: MockMacConnectionService = MockMacConnectionService(),
         pingService: any PingServiceProtocol = MockPingService(),
         networkProfileManager: NetworkProfileManager? = nil,
@@ -111,6 +112,27 @@ struct DashboardViewModelTests {
 
         discovery.isScanning = true
         #expect(vm.isScanning == true)
+    }
+
+    @Test(arguments: [false, true])
+    func iPadSidebarRowDoesNotObserveTheDeviceList(addDevice: Bool) throws {
+        let discovery = SidebarDiscoveryFixture()
+        let vm = makeVM(deviceDiscovery: discovery)
+        let rowChanged = OSAllocatedUnfairLock(initialState: false)
+        let countChanged = OSAllocatedUnfairLock(initialState: false)
+        discovery.discoveredDevices = [DiscoveredDevice(ipAddress: "192.0.2.20", latency: 1, discoveredAt: .distantPast)]
+        try #require(vm.deviceCount == 1)
+        withObservationTracking {
+            _ = ContentView.iPadNetworkStatusRow(dashboardVM: vm, accent: .blue)
+        } onChange: { rowChanged.withLock { $0 = true } }
+        withObservationTracking { _ = vm.deviceCount } onChange: { countChanged.withLock { $0 = true } }
+
+        let device = DiscoveredDevice(ipAddress: "192.0.2.20", latency: 2, discoveredAt: .distantPast)
+        let second = DiscoveredDevice(ipAddress: "192.0.2.21", latency: 3, discoveredAt: .distantPast)
+        discovery.discoveredDevices = addDevice ? [device, second] : [device]
+        #expect(countChanged.withLock { $0 })
+        #expect(vm.deviceCount == (addDevice ? 2 : 1))
+        #expect(!rowChanged.withLock { $0 }, "Only the count badge needs to observe the device list")
     }
 
     @Test func needsLocationPermissionWhenNotAuthorized() {
@@ -351,6 +373,21 @@ struct DashboardViewModelTests {
         #expect(vm.healthGatewayText == card)
     }
 
+}
+
+@MainActor
+@Observable
+private final class SidebarDiscoveryFixture: DeviceDiscoveryServiceProtocol {
+    var discoveredDevices: [DiscoveredDevice] = []
+    let isScanning = true
+    let scanProgress = 0.5
+    let scanPhase: ScanDisplayPhase = .arpScan
+    let lastScanDate: Date? = nil
+
+    func cachedDevices(for profile: NetworkProfile?) -> [DiscoveredDevice] { [] }
+    func scanNetwork(subnet: String?) async {}
+    func scanNetwork(profile: NetworkProfile?) async {}
+    func stopScan() {}
 }
 
 // MARK: - Event Logging Dedup Tests
