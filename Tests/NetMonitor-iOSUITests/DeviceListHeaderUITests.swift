@@ -182,6 +182,7 @@ final class DashboardOwnNetworkUITests: IOSUITestCase {
         if isPad {
             XCUIDevice.shared.orientation = .landscapeLeft // keeps the sidebar in view
             addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+            for _ in 0 ..< 20 where app.frame.width < app.frame.height { RunLoop.current.run(until: .now + 0.25) } // A tap mid-turn misses.
         }
         openAddNetworkSheetFromMap()
         let manualTab = app.buttons.matching(NSPredicate(format: "label == 'Manual'")).firstMatch
