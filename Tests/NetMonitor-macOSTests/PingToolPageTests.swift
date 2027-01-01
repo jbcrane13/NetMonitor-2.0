@@ -38,6 +38,50 @@ struct PingToolPageTests {
         }
     }
 
+    @Test(arguments: [false, true], Array(1 ... 10))
+    func theSummaryOfABurstIsInView(chartArrivesAtEnd: Bool, attempt: Int) async throws {
+        try await withPage { hosted, ping in
+            _ = hosted.element("ping_button_run")?.perform(NSSelectorFromString("accessibilityPerformPress"))
+            try await HostedWindow.waitUntil("the run starts and the header is in view") {
+                !ping.requests.isEmpty && hosted.isInView("ping_row_0")
+            }
+            func send(_ number: Int, answers: Bool) {
+                ping.send(PingResult(sequence: number, host: "192.0.2.7", ttl: 64, time: answers ? 5 : 0, isTimeout: !answers))
+            }
+            if chartArrivesAtEnd {
+                send(1, answers: true)
+                try await HostedWindow.waitUntil("the first answer is in view") { hosted.isInView("ping_row_1") }
+            }
+            for number in (chartArrivesAtEnd ? 2 : 1) ... 20 { send(number, answers: chartArrivesAtEnd && number == 20) }
+            ping.finish()
+
+            let loss = chartArrivesAtEnd ? "2 received, 90.0% packet loss" : "0 received, 100.0% packet loss"
+            try await HostedWindow.waitUntil("the run finishes and builds its packet-loss summary") {
+                hosted.element("ping_button_clear") != nil && hosted.text("ping_text_packets") == "20 packets transmitted, \(loss)"
+            }
+            func find(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(find).first }
+            let clip = try #require(hosted.window.contentView.flatMap(find)?.contentView)
+            @MainActor func viewport() -> NSRect { hosted.window.convertToScreen(clip.convert(clip.bounds, to: nil)) }
+            @MainActor func isVisible(_ identifier: String) -> Bool {
+                let frame = hosted.frame(identifier)
+                return !frame.isEmpty && frame.minY >= viewport().minY - 1 && frame.maxY <= viewport().maxY + 1
+            }
+            let shape = chartArrivesAtEnd ? "late-chart" : "timeouts"
+            do {
+                try await HostedWindow.waitUntil("the built summary is in the scroll viewport") {
+                    isVisible("ping_text_packets") && (!chartArrivesAtEnd || isVisible("ping_text_roundTrip"))
+                }
+            } catch {
+                let frame = hosted.frame("ping_text_packets")
+                if !frame.isEmpty, frame.minY < viewport().minY - 1 { print("PING1211 clipped \(shape) \(attempt)") }
+                try picture(hosted, "1211-\(shape)-\(attempt)-before")
+                throw error
+            }
+            if attempt == 1 { try picture(hosted, "1211-\(shape)-visible") }
+            print("PING1211 visible \(shape) \(attempt)")
+        }
+    }
+
     /// Pixels in the result list's top 40 points that differ from their own row's background, from the
     /// window's own drawing (#1187). The left edge is left of the text and the chart's fill; the right part
     /// is past the text and short of a scroll bar. No colour is assumed: that differs between Macs.
