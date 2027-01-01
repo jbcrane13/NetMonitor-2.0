@@ -362,6 +362,7 @@ struct DeviceDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deviceDetail_section_services")
     }
 }
