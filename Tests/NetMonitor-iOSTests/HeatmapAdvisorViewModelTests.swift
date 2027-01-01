@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import NetMonitor_iOS
 import NetMonitorCore
@@ -51,6 +52,17 @@ struct HeatmapAdvisorViewModelTests {
         }
         #expect(keyPoints.first?.hasPrefix("The north-east corner is weak (") == true)
         #expect(text == HeatmapAdvisorUITestFixture.answer)
+    }
+
+    /// The heatmap page's sheet with that advice, in less room than it needs (#1282).
+    @Test func theSheetStaysInsideTheRoomItHas() async {
+        let vm = makeVM(MockCountingInsightService())
+        await vm.advisor.refresh(.init(survey: vm.state))
+        let room = CGSize(width: 375, height: 150)
+
+        let sheet = UIHostingController(rootView: HeatmapSidebarSheet(viewModel: vm)).sizeThatFits(in: room)
+
+        #expect(sheet.height <= room.height)
     }
 
     @Test func nothingIsAskedWhileSurveying() async {

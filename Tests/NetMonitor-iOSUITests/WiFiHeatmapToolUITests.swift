@@ -189,6 +189,32 @@ final class WiFiHeatmapToolUITests: IOSUITestCase {
         captureScreenshot(named: "Heatmap_SidebarSheet")
     }
 
+    /// With the iPhone on its side, the open sheet stays between the bars, and its last row can be reached (#1282).
+    func testTheOpenSheetFitsAnIPhoneOnItsSide() {
+        openSeededHeatmapSurvey()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        ui("heatmap_button_expandSidebar").tap()
+        let sheet = ui("heatmap_sheet_sidebar"), clear = ui("heatmap_button_clear")
+        requireExists(clear, message: "The sheet should be open")
+        keepWholeScreen(named: "Heatmap_OnItsSide_SheetOpen")
+        XCTAssertGreaterThan(sheet.frame.minY, app.navigationBars.firstMatch.frame.maxY - 4, "The sheet starts below the title bar")
+        XCTAssertLessThan(sheet.frame.maxY, app.tabBars.firstMatch.frame.minY + 4, "The sheet ends above the tab bar")
+
+        sheet.swipeUp()
+        clear.tap()
+        requireExists(app.alerts.buttons["Cancel"].firstMatch, message: "Clear should ask first")
+        keepWholeScreen(named: "Heatmap_OnItsSide_ClearAsks")
+    }
+
+    /// `captureScreenshot` cuts off the picture of an iPhone on its side.
+    private func keepWholeScreen(named name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     func testSurveyToggleExists() throws {
         navigateToHeatmap()
         let toggle = ui("heatmap_button_surveyToggle")
