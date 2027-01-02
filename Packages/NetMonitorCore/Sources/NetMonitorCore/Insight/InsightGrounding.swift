@@ -31,6 +31,8 @@ public enum InsightGrounding {
             found = values(after: ReportSummaryBuilder.dateLabel)
             if request.facts.contains(where: { $0.contains(ReportSummaryBuilder.pastDevicesWindow) }) {
                 found.append(ReportSummaryBuilder.pastDevicesWindow)
+                // The model also writes "have not been seen for 7 days".
+                found.append(ReportSummaryBuilder.pastDevicesWindow.replacingOccurrences(of: "not seen", with: "not been seen"))
             }
             if request.subject == ChangeDigestBuilder.defaultSubject {
                 found.append(ChangeDigestBuilder.defaultPeriod)

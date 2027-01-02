@@ -178,7 +178,7 @@ final class ExportPDFSummaryUITests: IOSUITestCase {
         XCTAssertTrue(page.label.contains("Executive Summary"), "First page: \(page.label)")
         XCTAssertTrue(page.label.contains("Written by the on-device model"), "First page: \(page.label)")
         XCTAssertTrue(page.label.contains("the key points above say what needs attention"), "First page: \(page.label)")
-        XCTAssertTrue(page.label.contains("device is offline") || page.label.contains("devices are offline"), "First page: \(page.label)")
+        XCTAssertTrue(page.label.contains("not checked recently"), "First page: \(page.label)")
     }
 }
 
