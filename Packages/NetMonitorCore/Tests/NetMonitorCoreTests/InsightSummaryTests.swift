@@ -343,6 +343,13 @@ struct ReportSummaryBuilderTests {
         #expect(request?.facts.contains { $0.hasPrefix("Latest download") } == false)
     }
 
+    /// #1298: with no saved tool run the report has no section for them, so the model isn't told about them.
+    @Test func withoutToolRunsTheModelIsNotToldAboutThem() {
+        let facts = build([device("10.0.0.1")])?.facts ?? []
+        #expect(facts.contains("Number of devices: 1"))
+        #expect(!facts.contains { $0.localizedCaseInsensitiveContains("tool run") }, "\(facts)")
+    }
+
     @Test func aDownloadAtSeventyPercentOfTheAverageIsNotFlagged() {
         // Average 100, latest 70: exactly at the threshold.
         let request = build([], [], [speedTest(70, 10, daysAgo: 0), speedTest(130, 10, daysAgo: 1)])

@@ -98,9 +98,9 @@ public enum ReportSummaryBuilder {
     }
 
     private static func addToolResults(_ results: [ToolResult], facts: inout [String], observations: inout [String]) {
-        facts.append("Number of tool runs: \(results.count)")
         let failed = results.filter { !$0.success }
         guard !results.isEmpty else { return }
+        facts.append("Number of tool runs: \(results.count)")
         facts.append("Failed tool runs: \(failed.count)")
         guard !failed.isEmpty else { return }
         let counts: [String: Int] = failed.reduce(into: [:]) { $0[$1.toolType.displayName, default: 0] += 1 }

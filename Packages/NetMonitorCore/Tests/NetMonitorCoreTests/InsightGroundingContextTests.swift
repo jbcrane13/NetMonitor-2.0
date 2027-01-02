@@ -116,6 +116,11 @@ struct InsightGroundingContextTests {
         )
         #expect(!InsightGrounding.isGrounded("\(days) devices are past devices.", in: request))
         #expect(InsightGrounding.isGrounded("1 past device was not seen for \(days) days.", in: request))
+        // The model writes it this way too; the phrase still gives no cover to a count beside it.
+        #expect(InsightGrounding.isGrounded("1 device has not been seen for \(days) days.", in: request))
+        #expect(!InsightGrounding.isGrounded("\(days) devices have not been seen for \(days) days.", in: request))
+        // Outside that phrase the days ground nothing.
+        #expect(!InsightGrounding.isGrounded("1 device was offline for \(days) days.", in: request))
     }
 
     // MARK: - Other requests are unchanged
