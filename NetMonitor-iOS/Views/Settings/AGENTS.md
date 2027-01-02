@@ -48,7 +48,7 @@ App settings and configuration including Mac companion pairing, network tool def
 3. **Monitoring**: Auto-refresh interval, background refresh toggle
 4. **Notifications**: Target down alerts, high latency threshold, new device alerts
 5. **Appearance**: Theme selection (system/dark/light), accent color picker
-6. **Data Export**: Export tool results, speed tests, devices as JSON/CSV
+6. **Data Export**: Export speed tests or devices as JSON/CSV, or the full report as PDF
 7. **Data & Privacy**: Data retention days, show detailed results, clear history, clear cache
 8. **About**: App version, build number, iOS version, acknowledgements, support, rate app
 
