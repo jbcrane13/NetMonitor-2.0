@@ -39,6 +39,11 @@ struct AccessPointAndHopPressTests {
             try await HostedWindow.waitUntil("the map is the second access point's") {
                 picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: "02:00:00:00:00:82")
             }
+            let messageID = "heatmap_text_noAPMeasurements"
+            try await HostedWindow.waitUntil("the message is hidden for an access point with measurements") {
+                hosted.element(messageID) == nil
+            }
+            #expect(hosted.element(messageID) == nil)
             try save(hosted, as: "983-second-ap")
         }
     }
@@ -56,17 +61,29 @@ struct AccessPointAndHopPressTests {
 
             try await HostedWindow.waitUntil("the map clears") { hosted.canvas != nil && hosted.canvas?.heatmapCGImage == nil }
             #expect(!model.isHeatmapGenerated)
-            try save(hosted, as: "983-no-measurements")
-            try await HostedWindow.waitUntil("the AP Filter shows") { hosted.element("heatmap_picker_apFilter") != nil }
+            let pickerID = "heatmap_picker_apFilter"
+            let messageID = "heatmap_text_noAPMeasurements"
+            @MainActor func selectedAPName() -> String? {
+                guard let picker = hosted.element(pickerID) else { return nil }
+                return (picker as? NSPopUpButton)?.titleOfSelectedItem ?? (read("accessibilityValue", of: picker) as? String)
+            }
+            try await HostedWindow.waitUntil("the AP Filter shows") { hosted.isInView(pickerID) }
+            try await HostedWindow.waitUntil("Third AP is selected") { selectedAPName() == "Third AP" }
+            try await HostedWindow.waitUntil("the no-measurements message is visible") {
+                hosted.text(messageID) == "No measurements for this access point." && hosted.isInView(messageID)
+            }
+            try save(hosted, as: "998-no-measurements")
             // The picker draws its own pop-up, which only a menu on screen can choose from: set what its binding sets.
             // The redraw is still the picker's own onChange, on screen since the sidebar went to Analyze.
             model.selectedAPFilter = nil
 
-            try await HostedWindow.waitUntil("the full map is back") {
+            try await HostedWindow.waitUntil("the full map returns") {
                 picture(hosted.canvas?.heatmapCGImage) == rendered(model, from: nil)
             }
+            try await HostedWindow.waitUntil("All APs is selected") { selectedAPName() == "All APs" }
+            try await HostedWindow.waitUntil("the no-measurements message is gone") { hosted.element(messageID) == nil }
             #expect(model.selectedAPFilter == nil)
-            try save(hosted, as: "983-all-aps-again")
+            try save(hosted, as: "998-all-aps-again")
         }
     }
 
