@@ -300,15 +300,15 @@ struct HeatmapSidebarView: View {
                 ForEach(viewModel.uniqueBSSIDs, id: \.bssid) { entry in
                     Text(entry.ssid).tag(entry.bssid as String?)
                 }
-                if let bssid = viewModel.selectedAPFilter, !viewModel.uniqueBSSIDs.contains(where: { $0.bssid == bssid }) {
-                    Text(viewModel.nearbyAPs.first { $0.bssid == bssid }?.ssid ?? bssid).tag(bssid as String?)
+                if let ap = viewModel.selectedUnmeasuredAP {
+                    Text(ap.ssid).tag(ap.bssid as String?)
                 }
             }
             .accessibilityIdentifier("heatmap_picker_apFilter")
             .onChange(of: viewModel.selectedAPFilter) { _, _ in
                 viewModel.generateHeatmap()
             }
-            if viewModel.surveyProject != nil, viewModel.selectedAPFilter != nil, viewModel.filteredPoints.isEmpty {
+            if viewModel.showsNoAPMeasurements {
                 Text("No measurements for this access point.")
                     .font(.caption)
                     .foregroundStyle(MacTheme.Colors.labelSecondary)

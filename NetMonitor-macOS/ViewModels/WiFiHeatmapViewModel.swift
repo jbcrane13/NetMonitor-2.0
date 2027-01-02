@@ -585,6 +585,20 @@ extension WiFiHeatmapViewModel {
     }
 }
 
+// MARK: - AP Filter
+
+extension WiFiHeatmapViewModel {
+    var selectedUnmeasuredAP: (bssid: String, ssid: String)? {
+        guard let bssid = selectedAPFilter, !uniqueBSSIDs.contains(where: { $0.bssid == bssid }) else { return nil }
+        let ssid = nearbyAPs.first { $0.bssid == bssid }?.ssid ?? bssid
+        return (bssid, ssid)
+    }
+
+    var showsNoAPMeasurements: Bool {
+        surveyProject != nil && selectedAPFilter != nil && filteredPoints.isEmpty
+    }
+}
+
 // MARK: - HeatmapError
 
 enum HeatmapError: Error, LocalizedError {
