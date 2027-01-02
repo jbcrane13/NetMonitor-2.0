@@ -55,10 +55,12 @@ struct NoLocalNetworkScanTests {
     ) throws -> DeviceDiscoveryService {
         let suite = "NoLocalNetworkScanTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
+        let clock = NetworkJoinClock(changes: AsyncStream<String> { $0.finish() })
+        clock.networkIsCurrent = { _ in true }
         return DeviceDiscoveryService(
             macConnectionService: mac,
             userDefaults: defaults,
-            joinClock: NetworkJoinClock(changes: AsyncStream<String> { $0.finish() }),
+            joinClock: clock,
             postScanDeadline: .seconds(1),
             enrich: { _, _, _ in },
             pipelineFactory: { _, _ in
@@ -91,6 +93,70 @@ struct NoLocalNetworkScanTests {
         #expect(service.discoveredDevices.map(\.ipAddress) == devices.map(\.ipAddress))
         #expect(!service.lastScanIsCurrent, "a caller counts no scan")
         #expect(!service.isScanning)
+    }
+
+    /// A network by its interface's name. Detected, unless `method` says otherwise.
+    private func makeNetwork(_ name: String, _ address: String, prefix: Int = 24, method: DiscoveryMethod = .auto) throws -> NetworkProfile {
+        let own = try #require(NetworkUtilities.ipv4ToUInt32(address)), mask = UInt32.max << UInt32(32 - prefix)
+        return NetworkProfile(
+            id: UUID(), interfaceName: name, ipAddress: address,
+            network: .init(networkAddress: own & mask, broadcastAddress: own | ~mask, interfaceAddress: own, netmask: mask),
+            connectionType: name == "pdp_ip0" ? .cellular : .ethernet, name: name, gatewayIP: address, subnet: "\(address)/\(prefix)",
+            isLocal: method == .auto, discoveryMethod: method
+        )
+    }
+
+    /// #919: without a local network, a detected network is scanned only if it is a VPN's with other addresses.
+    @Test(arguments: [
+        ("en0", "192.0.2.20", 24, DiscoveryMethod.auto, false), // Left
+        ("pdp_ip0", "10.0.0.2", 32, .auto, false),
+        ("pdp_ip0", "10.0.0.2", 24, .auto, false),
+        ("utun4", "203.0.113.2", 32, .auto, false),
+        ("utun4", "203.0.113.2", 24, .auto, true),
+        ("utun5", "198.51.100.2", 24, .auto, false), // A VPN that is off
+        ("manual-192.0.2.1", "192.0.2.1", 24, .manual, true),
+        ("en0", "192.0.2.1", 24, .companion, true)
+    ])
+    func aNamedNetworkOnCellularAndAVPN(name: String, address: String, prefix: Int, method: DiscoveryMethod, scans: Bool) async throws {
+        let mac = FixtureMac()
+        var pipelines = 0
+        let service = try makeService(mac: mac) { pipelines += 1 }
+        service.localInterfaces = { [(name: "pdp_ip0", address: "10.0.0.2"), (name: "utun4", address: "203.0.113.2")] }
+
+        try await service.scanNetwork(profile: makeNetwork(name, address, prefix: prefix, method: method))
+
+        #expect(pipelines == (scans ? 1 : 0) && service.lastScanLackedNetwork == !scans)
+        #expect(mac.commands.filter { $0 == .scanDevices }.count == 1, "the Mac is asked once")
+        #expect(service.droppedScanCount == 0, "no replacement")
+    }
+
+    /// With a VPN on too. `bridge0` is the phone's hotspot here: on a Mac, `bridge100` is a virtual machine's (#1228).
+    @Test(arguments: ["en0", "bridge0"])
+    func aDetectedNetworkOnALocalInterfaceStillScans(name: String) async throws {
+        var pipelines = 0
+        let service = try makeService { pipelines += 1 }
+        service.localInterfaces = { [(name: "utun4", address: "203.0.113.2"), (name: name, address: "192.0.2.2")] }
+
+        try await service.scanNetwork(profile: makeNetwork(name, "192.0.2.2"))
+
+        #expect(pipelines == 1 && !service.lastScanLackedNetwork)
+    }
+
+    /// #919: the app's own rescan after leaving Wi-Fi.
+    @Test func movingToCellularClearsTheListAndKeepsTheLastScan() async throws {
+        var pipelines = 0
+        let service = try makeService { pipelines += 1 }
+        service.localInterfaces = { [(name: "en0", address: "192.0.2.2")] }
+        try await service.scanNetwork(profile: makeNetwork("en0", "192.0.2.2"))
+        let date = service.lastScanDate
+        #expect(pipelines == 1 && !service.discoveredDevices.isEmpty)
+
+        service.localInterfaces = { [(name: "pdp_ip0", address: "10.0.0.2")] }
+        try await service.rescanAfterNetworkChange(profile: makeNetwork("pdp_ip0", "10.0.0.2"))
+
+        #expect(pipelines == 1, "nothing was probed")
+        #expect(service.discoveredDevices.isEmpty && service.lastScanLackedNetwork)
+        #expect(service.lastScanDate == date && service.completedScanDevices.map(\.ipAddress) == ["192.0.2.20"])
     }
 
     @Test func aMacThatIsNotConnectedIsSentNothing() async throws {

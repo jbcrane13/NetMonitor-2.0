@@ -54,6 +54,7 @@ struct ScanTimelineTests {
         #expect(rig.discovery.droppedScanCount == 0)
 
         rig.counts.append(2)
+        rig.discovery.localInterfaces = Rig.wiFi
         let join = Task { await rig.discovery.rescanAfterNetworkChange(profile: Rig.away) }
         try await rig.scanStarted(number: 2).release()
         await join.value
@@ -306,6 +307,8 @@ struct ScanTimelineTests {
 private final class Rig {
     static let home = profile("en0", third: 50)
     static let away = profile("en1", third: 60)
+    /// Not the test host's: without a local network a detected one isn't scanned (#919).
+    static let wiFi: () -> [NetworkUtilities.InterfaceIPv4] = { [(name: "en0", address: "192.0.2.1")] }
 
     let clock = NetworkJoinClock.forTests
     let events = SpyNetworkEventService()
@@ -360,6 +363,7 @@ private final class Rig {
         let schema = Schema([LocalDevice.self, MonitoringTarget.self, ToolResult.self, SpeedTestResult.self, PairedMac.self])
         container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
         Self.stores.append(container)
+        discovery.localInterfaces = Self.wiFi
     }
 
     func savedRows() throws -> Int {

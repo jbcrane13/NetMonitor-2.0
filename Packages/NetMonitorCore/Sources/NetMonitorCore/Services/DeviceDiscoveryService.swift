@@ -213,10 +213,19 @@ extension DeviceDiscoveryService {
         await startScan(subnet: nil, profile: profile)
     }
 
+    /// Whether a scan of `profile` has nothing to scan (#777, #919). A manual or companion network is reached by route.
+    /// A detected one, or none named, needs a local network, or to be a VPN's that is up and has other addresses.
+    nonisolated public static func lacksNetwork(for profile: NetworkProfile?, interfaces: [NetworkUtilities.InterfaceIPv4]) -> Bool {
+        guard !NetworkUtilities.hasLocalNetwork(interfaces) else { return false }
+        guard let profile, profile.isLocal, profile.discoveryMethod == .auto else { return profile == nil }
+        let isUp = interfaces.contains { $0.name == profile.interfaceName && profile.network.contains(ipAddress: $0.address) }
+        return !isUp || profile.connectionType == .cellular || profile.network.prefixLength > 30
+    }
+
     private func startScan(subnet: String?, profile: NetworkProfile?) async {
         guard scanAttempt == nil else { return }
         // #777: with nothing to scan, probe no guessed subnet and leave the last scan as it was.
-        if profile == nil, (subnet ?? "").isEmpty, !NetworkUtilities.hasLocalNetwork(localInterfaces()) {
+        if (subnet ?? "").isEmpty, Self.lacksNetwork(for: profile, interfaces: localInterfaces()) {
             // An up-to-date Mac rescans and sends its list, over a VPN home too.
             if macConnectionService?.connectionState.isConnected == true {
                 _ = await sendScanCommand(.scanDevices)
