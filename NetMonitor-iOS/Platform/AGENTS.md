@@ -22,7 +22,7 @@ iOS-specific service implementations and UI infrastructure. Implements service p
 | `GlassCard.swift` | `UIVisualEffectView`-backed glass card component and `.glassCard()` modifier |
 | `TargetManager.swift` | Persists monitoring targets to `UserDefaults` |
 | `AppSettings.swift` | `@Observable` user preferences (ping count, timeout, DNS server, theme, etc.) |
-| `DataExportService.swift` | Exports tool results and devices as CSV or JSON |
+| `DataExportService.swift` | Exports speed tests and devices as CSV or JSON, and the full report as PDF |
 | `DataMaintenanceService.swift` | Cleanup and archival of old tool results |
 | `BackgroundTaskService.swift` | Registers and handles `BGTaskScheduler` background refresh tasks |
 
