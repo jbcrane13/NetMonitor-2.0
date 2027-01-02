@@ -363,9 +363,10 @@ struct IOSHeatmapServiceMeasurementTests {
 private final class FixedShortcut: ShortcutsWiFiProvider {
     var rssi = 0
     var noise = -90
+    var txRate = 0.0
     override func fetchWiFiSignal(timeout: Double) async throws -> ShortcutsWiFiReading? {
         ShortcutsWiFiReading(
-            ssid: "TestNet", bssid: "", rssi: rssi, noise: noise, channel: 6, txRate: 0, rxRate: 0, wifiStandard: nil, timestamp: Date()
+            ssid: "TestNet", bssid: "", rssi: rssi, noise: noise, channel: 6, txRate: txRate, rxRate: 0, wifiStandard: nil, timestamp: Date()
         )
     }
 }
@@ -398,6 +399,22 @@ struct HeatmapUnreadPointTests {
         #expect(point.noiseFloor == nil)
         #expect(point.snr == nil)
         #expect(point.rssi == -55 && point.rssiUnavailable == nil && point.ssid == "TestNet")
+    }
+
+    @Test func aShortcutWithoutTheTXRateStepSavesNoLinkSpeed() async throws {
+        let vm = HeatmapSurveyViewModel(service: makeService(), fileManager: throwawayHeatmapFiles())
+        vm.importFloorPlan(imageData: Data([0x89, 0x50, 0x4E, 0x47]), width: 800, height: 600)
+        shortcut.rssi = -55
+        for rate in [0.0, 866] {
+            shortcut.txRate = rate
+            await vm.takeMeasurement(at: CGPoint(x: 0.5, y: 0.5))
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).netmonsurvey")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try vm.saveProject(to: file)
+        let reopened = HeatmapSurveyViewModel(service: makeService(), fileManager: throwawayHeatmapFiles())
+        try reopened.loadProject(from: file)
+        #expect(reopened.measurementPoints.map(\.linkSpeed) == [nil, 866])
     }
 
     @Test func theTopLineHasASignalOnlyAfterAPointWithAReading() async {
