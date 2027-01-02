@@ -212,20 +212,21 @@ struct FloorPlanTests {
 // MARK: - CalibrationPoint Tests
 
 struct CalibrationPointTests {
+    private let plan = FloorPlan(imageData: Data(), widthMeters: 1, heightMeters: 1, pixelWidth: 1000, pixelHeight: 1000)
 
     @Test("metersPerPixel calculates correctly")
     func metersPerPixel() {
         let pointA = CalibrationPoint(pixelX: 0, pixelY: 0)
-        let pointB = CalibrationPoint(pixelX: 300, pixelY: 400)
-        let result = CalibrationPoint.metersPerPixel(pointA: pointA, pointB: pointB, knownDistanceMeters: 10.0)
+        let pointB = CalibrationPoint(pixelX: 0.3, pixelY: 0.4)
+        let result = CalibrationPoint.metersPerPixel(pointA: pointA, pointB: pointB, knownDistanceMeters: 10.0, on: plan)
         #expect(abs(result - 0.02) < 0.001, "500px distance, 10m => 0.02 m/px, got \(result)")
     }
 
     @Test("metersPerPixel returns 0 for coincident points")
     func metersPerPixelCoincident() {
-        let pointA = CalibrationPoint(pixelX: 100, pixelY: 100)
-        let pointB = CalibrationPoint(pixelX: 100, pixelY: 100)
-        let result = CalibrationPoint.metersPerPixel(pointA: pointA, pointB: pointB, knownDistanceMeters: 5.0)
+        let pointA = CalibrationPoint(pixelX: 0.1, pixelY: 0.1)
+        let pointB = CalibrationPoint(pixelX: 0.1, pixelY: 0.1)
+        let result = CalibrationPoint.metersPerPixel(pointA: pointA, pointB: pointB, knownDistanceMeters: 5.0, on: plan)
         #expect(result == 0)
     }
 }

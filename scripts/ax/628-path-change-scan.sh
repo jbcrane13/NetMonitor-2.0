@@ -59,4 +59,4 @@ REPLACED=$(print -r -- "$LOGS" | grep -c "Scan started (replacement)" || true)
 [[ $DROPS -eq 1 ]] || fail "expected one 'Scan dropped' in the app's log (got $DROPS)"
 [[ $REPLACED -eq 1 ]] || fail "expected one replacement scan (got $REPLACED)"
 echo "log: $DROPS dropped scan, $REPLACED replacement"
-echo PASS
+echo "All checks held"

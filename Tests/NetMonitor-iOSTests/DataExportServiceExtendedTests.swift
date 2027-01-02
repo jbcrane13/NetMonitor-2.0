@@ -32,16 +32,6 @@ struct DataExportServiceExtendedTests {
 
     // MARK: - CSV Header Correctness
 
-    @Test func toolResultsCSVHeaderContainsAllExpectedColumns() {
-        let data = DataExportService.exportToolResults([], format: .csv)!
-        let header = String(data: data, encoding: .utf8)!.components(separatedBy: "\n").first ?? ""
-        let expectedColumns = ["id", "toolType", "target", "timestamp", "duration",
-                               "success", "summary", "details", "errorMessage"]
-        for col in expectedColumns {
-            #expect(header.contains(col), "Missing column: \(col)")
-        }
-    }
-
     @Test func speedTestsCSVHeaderContainsAllExpectedColumns() {
         let data = DataExportService.exportSpeedTests([], format: .csv)!
         let header = String(data: data, encoding: .utf8)!.components(separatedBy: "\n").first ?? ""
@@ -131,24 +121,11 @@ struct DataExportServiceExtendedTests {
         #expect(lines.count == 1)
     }
 
-    @Test func exportEmptyToolResultsCSVProducesOnlyHeaderLine() {
-        let data = DataExportService.exportToolResults([], format: .csv)!
-        let csv = String(data: data, encoding: .utf8)!
-        let lines = csv.components(separatedBy: "\n").filter { !$0.isEmpty }
-        #expect(lines.count == 1)
-    }
-
     @Test func exportEmptySpeedTestsCSVProducesOnlyHeaderLine() {
         let data = DataExportService.exportSpeedTests([], format: .csv)!
         let csv = String(data: data, encoding: .utf8)!
         let lines = csv.components(separatedBy: "\n").filter { !$0.isEmpty }
         #expect(lines.count == 1)
-    }
-
-    @Test func pdfFormatReturnsNilForToolResults() {
-        // PDF export is not implemented for tool results
-        let result = DataExportService.exportToolResults([], format: .pdf)
-        #expect(result == nil)
     }
 
     @Test func pdfFormatReturnsNilForSpeedTests() {

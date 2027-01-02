@@ -65,4 +65,4 @@ else
   expect "$("$AX" textin deviceDetail_list_ports 23 5)" "found text" "the detail dropped port 23"
 fi
 "$AX" capture-in screen_deviceDetail "$OUT/548-$MODE-3-detail.png"
-echo "PASS ($MODE)"
+echo "All checks held ($MODE)"

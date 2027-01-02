@@ -49,4 +49,4 @@ for CARD in $CONNECTIVITY $GATEWAY; do
 done
 "$AX" capture-element $CONNECTIVITY "$OUT/1086-connectivity.png"
 "$AX" capture-element $GATEWAY "$OUT/1086-gateway.png"
-echo "PASS"
+echo "All checks held"

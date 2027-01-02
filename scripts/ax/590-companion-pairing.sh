@@ -55,4 +55,4 @@ expect "$("$AX" wait pairing_label_code 5)" found "the typed code never appeared
 "$AX" capture-in screen_pairingSheet "$OUT/590-mac-pairing-sheet.png"
 "$AX" press pairing_button_cancel > /dev/null
 expect "$("$AX" gone pairing_image_qr 5)" gone "Cancel didn't close the pairing sheet"
-echo "PASS"
+echo "All checks held"

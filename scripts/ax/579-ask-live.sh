@@ -63,4 +63,4 @@ expect "$("$AX" notext "The connection is Wi-Fi." 2)" "no text" "model text was 
 expect "$("$AX" text "Wi-Fi · gateway: 3 of 3 replies, 2 ms average · internet (8.8.8.8): 3 of 3 replies, 15 ms average, measured at" 5)" \
   "found text" "the connection measurement is missing"
 "$AX" capture-in screen_ask "$OUT/579-ask-connection.png"
-echo "PASS"
+echo "All checks held"

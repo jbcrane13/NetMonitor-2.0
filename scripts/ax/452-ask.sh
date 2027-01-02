@@ -62,4 +62,4 @@ expect "$("$AX" text "UITest Camera" 5)" "found text" "the Timeline does not sho
 "$AX" capture-in screen_networkTimeline "$OUT/452-ask-joined-timeline.png"
 "$AX" press ask_button_closeTimeline > /dev/null
 expect "$("$AX" gone screen_networkTimeline 5)" gone "Done did not close the Timeline"
-echo "PASS"
+echo "All checks held"

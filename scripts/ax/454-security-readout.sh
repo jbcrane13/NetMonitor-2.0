@@ -66,4 +66,4 @@ else
   expect "$("$AX" notext "$MARKER" 1)" "no text" "the generated marker shows without the model"
   "$AX" capture-in screen_securityReadout "$OUT/454-unavailable-readout.png"
 fi
-echo "PASS ($MODE)"
+echo "All checks held ($MODE)"

@@ -207,13 +207,13 @@ final class ExportCSVUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }
 
     override var additionalLaunchEnvironment: [String: String] {
-        ["UITEST_FAKE_ISP": "1"]
+        ["UITEST_FAKE_ISP": "1", "UITEST_FAKE_DEVICES": "1"]
     }
 
     func testDevicesCSVWritesTheFileAndPresentsTheSheet() throws {
         #if targetEnvironment(simulator)
         let csvName = "netmonitor-devices.csv"
-        let jsonName = "netmonitor-tool-results.json"
+        let jsonName = "netmonitor-speed-tests.json"
         openSettings()
 
         let csvStarted = selectExport(dataset: "devices", format: "CSV")
@@ -228,11 +228,17 @@ final class ExportCSVUITests: IOSUITestCase {
         }
         XCTAssertTrue(waitForDisappearance(firstSheet, timeout: 5), "Close the first share sheet")
 
-        let jsonStarted = selectExport(dataset: "toolResults", format: "JSON", searchTowardTop: true)
+        revealExportMenu(ui("settings_button_exportspeedTests"), searchTowardTop: true)
+        // Nothing saves a tool result, so there's no export for them (#1118). Its row stood above Speed Tests.
+        XCTAssertFalse(ui("settings_button_exporttoolResults").exists, "Tool Results should not be offered")
+        XCTAssertFalse(app.staticTexts["Tool Results"].exists)
+        keepScreenshot(app.screenshot(), named: "1118-data-export")
+
+        let jsonStarted = selectExport(dataset: "speedTests", format: "JSON")
         _ = requireActivityList(fileName: jsonName, previousName: csvName)
         let jsonFile = try freshExportFile(named: jsonName, since: jsonStarted)
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: jsonFile))
-        XCTAssertNotNil(json as? [[String: Any]], "Expect the tool results JSON")
+        XCTAssertNotNil(json as? [[String: Any]], "Expect the speed tests JSON")
         #else
         throw XCTSkip("The simulator hosts the test-owned export files")
         #endif

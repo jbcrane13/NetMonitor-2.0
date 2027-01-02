@@ -60,4 +60,4 @@ expect "$("$AX" wait settings_tab_Companion 10)" found "Settings never showed th
 expect "$("$AX" wait settings_toggle_answersInsight 10)" found "the answer toggle is missing"
 expect "$("$AX" value settings_toggle_answersInsight)" 1 "the toggle is not on by default"
 "$AX" capture-element settings_toggle_answersInsight "$OUT/457-answer-toggle-on.png"
-echo "PASS"
+echo "All checks held"

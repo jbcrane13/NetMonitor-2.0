@@ -174,4 +174,4 @@ expect "$("$AX" text "192.168.77.71 is a separate device" 10)" "found text" "run
 "$AX" capture-union "$OUT/594pr2-8-dashboard-separate.png" deviceDetail_label_toastMessage deviceDetail_button_undo deviceDetail_button_dismissToast
 alive "run 4"
 quit
-echo PASS
+echo "All checks held"

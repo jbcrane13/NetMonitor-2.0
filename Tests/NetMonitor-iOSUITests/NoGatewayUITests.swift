@@ -37,14 +37,14 @@ final class NoGatewayUITests: IOSUITestCase {
         expect("label == %@", "MANUAL", of: monitoringBadge, "A reply clears it")
     }
 
-    private func relaunch(gateway: String) {
+    private func relaunch(gateway: String) throws {
         app.terminate()
         app.launchEnvironment["UITEST_GATEWAY"] = gateway
-        app.launch()
+        try app.launchWithFixtureDevices()
     }
 
-    func testARouterThatNeverAnsweredRaisesNoAlarm() {
-        relaunch(gateway: "silent")
+    func testARouterThatNeverAnsweredRaisesNoAlarm() throws {
+        try relaunch(gateway: "silent")
         requireExists(app.staticTexts["Gateway: timeout"].firstMatch, timeout: 20, message: "The first refresh should get no reply")
         pullToRefresh()
         pullToRefresh()
@@ -54,8 +54,8 @@ final class NoGatewayUITests: IOSUITestCase {
         expect("count >= %@", NSNumber(value: 3), of: entries, "All three refreshes should be logged")
     }
 
-    func testAGuessedGatewaysReplyTimeIsADash() {
-        relaunch(gateway: "guessed-answers")
+    func testAGuessedGatewaysReplyTimeIsADash() throws {
+        try relaunch(gateway: "guessed-answers")
         let health = app.text(carrying: "dashboard_card_healthScore", matching: ".*Gateway —.*")
         requireExists(health, timeout: 20, message: "The health card's gateway time should be a dash")
         requireExists(app.text(carrying: "dashboard_label_network", matching: "—"), message: "The header's time too")

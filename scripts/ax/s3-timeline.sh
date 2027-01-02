@@ -72,4 +72,4 @@ expect "$("$AX" text "Device Joined: uitest-printer" 3)" "found text" "Cancel lo
 for shot in today all after-scan clear-confirm; do
   [[ -s $OUT/s3-timeline-$shot.png ]] || fail "screenshot s3-timeline-$shot.png was not written"
 done
-echo PASS
+echo "All checks held"

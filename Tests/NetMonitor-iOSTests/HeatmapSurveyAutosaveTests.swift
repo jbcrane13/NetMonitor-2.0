@@ -125,6 +125,7 @@ struct HeatmapSurveyAutosaveTests {
 
         let saved = try files.load(from: folder.appendingPathComponent("Flat.netmonsurvey"))
         #expect(saved.floorPlan.calibrationPoints?.count == 2)
+        #expect(abs(saved.floorPlan.widthMeters - 4) < 0.001, "the plan's width is the 4 m typed in (#1287)")
     }
 
     @Test func anImportAndASkippedCalibrationWriteNothing() throws {
@@ -590,7 +591,7 @@ struct HeatmapPlanShapeTests {
         )
     }
 
-    private func pixel(of picture: CGImage, x: CGFloat, y: CGFloat) throws -> [UInt8] {
+    func pixel(of picture: CGImage, x: CGFloat, y: CGFloat) throws -> [UInt8] {
         let dot = try #require(picture.cropping(to: CGRect(x: x.rounded(), y: y.rounded(), width: 1, height: 1)))
         var rgba = [UInt8](repeating: 0, count: 4)
         try #require(CGContext(

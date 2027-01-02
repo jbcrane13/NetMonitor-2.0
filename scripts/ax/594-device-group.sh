@@ -154,4 +154,4 @@ sleep 1
 expect "$("$AX" notextin devices_card_$WIFI "$NAME" 3)" "no text" "run 4: the removed primary's name was saved onto the new primary"
 alive "run 4"
 quit
-echo PASS
+echo "All checks held"

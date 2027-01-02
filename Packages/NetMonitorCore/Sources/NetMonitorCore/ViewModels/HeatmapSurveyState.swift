@@ -155,7 +155,8 @@ public final class HeatmapSurveyState {
         let metersPerPixel = CalibrationPoint.metersPerPixel(
             pointA: calibrationPoints[0],
             pointB: calibrationPoints[1],
-            knownDistanceMeters: distanceMeters
+            knownDistanceMeters: distanceMeters,
+            on: project.floorPlan
         )
 
         project.floorPlan = FloorPlan(

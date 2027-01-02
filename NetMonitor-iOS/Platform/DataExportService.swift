@@ -58,47 +58,6 @@ enum DataExportService {
         )
     }
 
-    // MARK: - Tool Results Export
-
-    static func exportToolResults(_ results: [ToolResult], format: ExportFormat) -> Data? {
-        switch format {
-        case .json:
-            return exportToolResultsJSON(results)
-        case .csv:
-            return exportToolResultsCSV(results)
-        case .pdf:
-            return nil
-        }
-    }
-
-    private static func exportToolResultsJSON(_ results: [ToolResult]) -> Data? {
-        let items = results.map { result in
-            [
-                "id": result.id.uuidString,
-                "toolType": result.toolType.rawValue,
-                "target": result.target,
-                "timestamp": ISO8601DateFormatter().string(from: result.timestamp),
-                "duration": String(result.duration),
-                "success": String(result.success),
-                "summary": result.summary,
-                "details": result.details,
-                "errorMessage": result.errorMessage ?? ""
-            ]
-        }
-        return try? JSONSerialization.data(withJSONObject: items, options: [.prettyPrinted, .sortedKeys])
-    }
-
-    private static func exportToolResultsCSV(_ results: [ToolResult]) -> Data? {
-        var csv = "id,toolType,target,timestamp,duration,success,summary,details,errorMessage\n"
-        let formatter = ISO8601DateFormatter()
-        for result in results {
-            csv += "\(csvEscape(result.id.uuidString)),\(csvEscape(result.toolType.rawValue)),\(csvEscape(result.target)),"
-            csv += "\(csvEscape(formatter.string(from: result.timestamp))),\(result.duration),\(result.success),"
-            csv += "\(csvEscape(result.summary)),\(csvEscape(result.details)),\(csvEscape(result.errorMessage ?? ""))\n"
-        }
-        return csv.data(using: .utf8)
-    }
-
     // MARK: - Speed Test Results Export
 
     static func exportSpeedTests(_ results: [SpeedTestResult], format: ExportFormat) -> Data? {

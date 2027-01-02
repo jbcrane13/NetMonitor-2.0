@@ -6,8 +6,9 @@
 # runs only as the fallback in AGENTS.md, name that Mac's own lock too, and it holds both until the flow is gone:
 #   NM_HOST_LOCK=/tmp/nm-mini1-test.lock scripts/ax/run.sh ...
 # Leave that out under a wrapper that already holds that lock. kill -9 leaves the flow running.
-# PASS as the last line means that the flow, the guard and the cleanup all succeeded. Some flows also print it earlier.
+# PASS as the last line means that the flow, the guard and the cleanup all succeeded.
 # Exit: the flow's own status, 64 wrong arguments or build, 72 the app or the flow did not stop or could not be tracked or driven,
+# or its tracking folder could not be removed,
 # 75 no lock within 2 h, 124 stopped after 20 minutes, 129, 130 or 143 run.sh was told to stop, 137 the guard hung and
 # was killed, or the guard's codes (scripts/mac-ui/with-unlocked-console.sh; its 75 is a login prompt, and the log says
 # BLOCKED). 72, 75, 137 and a last line that says NOT RUN, STOPPED or NOT COUNTED mean blocked, not failed.
@@ -91,8 +92,9 @@ take_lock() {
 # guard's copy is closed first. A run the guard blocks leaves its copy open, so it is closed again at the end.
 run_flow() {
     local rc=0
-    track="$(mktemp -d "$out/flow.XXXXXX")" && : > "$track/go" || { echo 'NOT RUN: no way to track the flow'; return 72; }
-    export track
+    track="$(mktemp -d "${TMPDIR:-/tmp}/netmonitor-ax.XXXXXX")" || { echo 'NOT RUN: no way to track the flow'; return 72; }
+    : > "$track/go" || { rm -rf -- "$track"; echo 'NOT RUN: no way to track the flow'; return 72; }
+    export track AX_CAPTURE_TMP="$track"
     # The guard needs up to 16 s to stop the flow. One that hangs is killed after 60 s, so that it can't keep the lock.
     # `timeout` has the locks too, in case this shell is killed. The flow doesn't: what it leaves behind would keep them.
     run_job timeout -k 60 1200 bash -c 'exec 8>&- 9>&-; exec bash "$@"' guard "$guard" bash -c '
@@ -101,7 +103,10 @@ run_flow() {
         exec "$@"' run "$@" || rc=$?
     stop_flow || rc=72
     close_app || rc=72
-    rm -rf -- "$track"
+    rm -rf -- "$track" || {
+        echo "NOT COUNTED: could not remove the flow tracking directory $track"
+        ((rc != 0)) || rc=72
+    }
     return "$rc"
 }
 export -f close_app

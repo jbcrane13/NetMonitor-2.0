@@ -459,6 +459,42 @@ struct HeatmapPDFExportPageTests {
     }
 }
 
+/// Calibrate on the real page: what the sheet, the saved survey and the report say about the plan's size (#1287).
+@Suite("Heatmap calibration, on the page (#1287)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapCalibrationPageTests {
+    private let files = SurveyFixture()
+
+    @Test func twoClicksGiveThePlansRealSizeEverywhere() async throws {
+        HostedWindow.readTextAsAccessibility(true)
+        defer { HostedWindow.readTextAsAccessibility(false) }
+        let page = try HostedHeatmap(), saved = files.temporaryURL(), report = files.temporaryURL("pdf")
+        defer { page.close() }
+        try await HostedWindow.waitUntil("the toolbar") { page.window.element("heatmap_button_calibrate") != nil }
+        _ = page.window.element("heatmap_button_calibrate")?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await HostedWindow.waitUntil("calibration") { page.window.canvas?.isCalibrating == true }
+        page.window.canvas?.onTap?(.zero)
+        page.window.canvas?.onTap?(CGPoint(x: 0.45, y: 0.8))
+        try await HostedWindow.waitUntil("the sheet") { page.window.window.attachedSheet != nil }
+
+        try page.window.typeInDialog("7.5", over: "5.0")
+        try await HostedWindow.waitUntil("the size in the sheet") { page.window.texts.contains("10.0 × 7.5 m") }
+        try page.window.savePictureOfDialog("1287-sheet")
+        #expect(page.window.pressReturnInDialog(), "Save Calibration")
+        try await HostedWindow.waitUntil("the sheet goes") { page.window.window.attachedSheet == nil }
+
+        page.savePanel.answer = { saved }
+        page.window.pressCommand("s")
+        try await HostedWindow.waitUntil("the survey's file") { page.savePanel.timesClosed == 1 }
+        let plan = try ProjectSaveLoadManager().load(from: saved).floorPlan
+        #expect(abs(plan.widthMeters - 10) < 0.001 && abs(plan.heightMeters - 7.5) < 0.001)
+        page.savePanel.answer = { report }
+        try page.window.chooseInToolbar("Export PDF")
+        try await HostedWindow.waitUntil("the report") { FileManager.default.fileExists(atPath: report.path) }
+        #expect(PDFDocument(url: report)?.string?.contains("Floor Plan: 10.0 × 7.5 m") == true)
+    }
+}
+
 /// The page's canvas with a dark plan (#1270).
 @MainActor
 struct HeatmapDarkPlanCanvasTests {
@@ -499,6 +535,14 @@ private extension HeatmapCanvasNS {
 
     /// The text the canvas draws itself: the legend, and what a hover shows.
     var drawnText: String { PDFDocument(data: dataWithPDF(inside: bounds))?.string ?? "" }
+
+    func isRed(at spot: CGPoint) throws -> Bool {
+        let bitmap = try #require(bitmapImageRepForCachingDisplay(in: bounds))
+        cacheDisplay(in: bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let pixel = bitmap.colorAt(x: Int(spot.x * scale), y: Int((bounds.height - spot.y) * scale))?.usingColorSpace(.deviceRGB)
+        return try #require(pixel).redComponent > #require(pixel).greenComponent
+    }
 
     /// Whether the 2 pt ring around a point, 10 pt from its middle, has no colour of its own.
     func ringIsGrey(at spot: CGPoint) throws -> Bool {
@@ -627,6 +671,44 @@ private struct HostedHeatmap {
     }
 }
 
+/// The legend under the map says the chosen map's range, in its colours (#1268).
+@Suite("Heatmap legend, on the page (#1268)", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct HeatmapLegendPageTests {
+    @Test func theLegendHasTheChosenMapsRangeAndColours() async throws {
+        let page = try HostedHeatmap()
+        defer { page.close() }
+        page.model.state.recordMeasurement(MeasurementPoint(
+            floorPlanX: 0.5, floorPlanY: 0.5, rssi: -55, noiseFloor: -90, snr: 35, band: .band5GHz, downloadSpeed: 400, latency: 20
+        ))
+        try await HostedWindow.waitUntil("the map") { page.window.canvas?.heatmapCGImage != nil }
+        let canvas = try #require(page.window.canvas)
+        // The sidebar's pickers aren't controls a hosted window can press, so the choices are set on the model.
+        // The sidebar redraws the map once per choice, so each wait is for that choice's own map.
+        let first = canvas.heatmapCGImage
+        page.model.colorScheme = .stoplight
+        try await HostedWindow.waitUntil("the scheme's map") { canvas.heatmapCGImage !== first }
+
+        let maps: [(map: HeatmapVisualization, labels: [String], lowIsBad: Bool?)] = [
+            (.signalToNoise, ["50 dB"], true), (.noiseFloor, ["-100", "-60 dBm"], false),
+            (.downloadSpeed, ["500 Mbps"], true), (.latency, ["200 ms"], false), (.frequencyBand, ["2.4 GHz", "6 GHz"], nil),
+            (.signalStrength, ["-85", "-25 dBm"], true)
+        ]
+        for (map, labels, lowIsBad) in maps {
+            let previous = canvas.heatmapCGImage
+            page.model.selectedVisualization = map
+            try await HostedWindow.waitUntil("\(map)'s map") { canvas.heatmapCGImage !== previous }
+            page.window.savePicture("1268-\(map.rawValue)")
+            #expect(labels.allSatisfy(canvas.drawnText.contains), "\(map)")
+            #expect(canvas.drawnText.contains("dBm") == (map.unit == "dBm"), "\(map)")
+            if let lowIsBad {
+                #expect(try canvas.isRed(at: CGPoint(x: canvas.bounds.midX - 97, y: 20)) == lowIsBad, "\(map) low end")
+                #expect(try canvas.isRed(at: CGPoint(x: canvas.bounds.midX + 97, y: 20)) != lowIsBad, "\(map) high end")
+            }
+        }
+    }
+}
+
 private extension HostedWindow {
     /// Chooses an item of a toolbar menu, as the toolbar's » menu offers it in a narrow window.
     func chooseInToolbar(_ title: String) throws {
@@ -638,6 +720,24 @@ private extension HostedWindow {
         RunLoop.main.perform {
             MainActor.assumeIsolated { menu().map { $0.performActionForItem(at: $0.indexOfItem(withTitle: title)) } }
         }
+    }
+
+    /// Types over the dialog's text field that says `old`.
+    func typeInDialog(_ text: String, over old: String) throws {
+        func find(_ view: NSView) -> NSTextField? {
+            (view as? NSTextField).flatMap { $0.isEditable && $0.stringValue == old ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first
+        }
+        let sheet = try #require(window.attachedSheet), field = try #require(sheet.contentView.flatMap(find))
+        #expect(sheet.makeFirstResponder(field))
+        try #require(field.currentEditor() as? NSTextView).insertText(text, replacementRange: NSRange(location: 0, length: old.utf16.count))
+    }
+
+    func savePictureOfDialog(_ name: String) throws {
+        let view = try #require(window.attachedSheet?.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(name).png")
+        try bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }
 
     /// The question about unsaved work is up.
