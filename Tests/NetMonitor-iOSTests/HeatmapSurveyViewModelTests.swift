@@ -205,7 +205,7 @@ struct HeatmapSurveyViewModelCalibrationTests {
         vm.importFloorPlan(imageData: Data([1]), width: 1000, height: 500)
 
         vm.addCalibrationPoint(at: CGPoint.zero)
-        vm.addCalibrationPoint(at: CGPoint(x: 100.0, y: 0.0))
+        vm.addCalibrationPoint(at: CGPoint(x: 0.1, y: 0))
         vm.completeCalibration(withDistance: 10.0)
 
         #expect(abs((vm.surveyProject?.floorPlan.widthMeters ?? 0) - 100.0) < 0.01)
@@ -265,7 +265,7 @@ struct HeatmapSurveyViewModelCalibrationTests {
         let vm = makeHeatmapVM()
         vm.importFloorPlan(imageData: Data([1]), width: 1000, height: 500)
         vm.addCalibrationPoint(at: CGPoint.zero)
-        vm.addCalibrationPoint(at: CGPoint(x: 100.0, y: 0.0))
+        vm.addCalibrationPoint(at: CGPoint(x: 0.1, y: 0))
         // 10 feet = 3.048 meters → metersPerPixel = 3.048/100 = 0.03048
         vm.completeCalibration(distance: 10.0, isFeet: true)
         let expectedWidth = 1000.0 * 0.03048
