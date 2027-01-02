@@ -221,6 +221,43 @@ final class MapFixtureDevicesUITests: IOSUITestCase {
     }
 }
 
+/// #919: the phone leaves Wi-Fi with the Map open, first for no network and then for cellular.
+@MainActor
+final class MapAfterLeavingWiFiUITests: IOSUITestCase {
+    override var handlesSystemAlerts: Bool { false }
+    override var additionalLaunchEnvironment: [String: String] { ["UITEST_NETWORK_MOVE": "lost"] }
+
+    private func leaveAndComeBack() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "In the background")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "Back in the app")
+    }
+
+    func testScanSaysWhyItDidNotScan() {
+        let row = openMapWithFixtureDevices()
+        let scan = app.buttons["networkMap_button_scan"], spinner = app.activityIndicators.firstMatch
+        XCTAssertTrue(waitForDisappearance(spinner, timeout: 10), "The Map's own scan should end")
+        let note = app.staticTexts["No local network, so this device didn't scan. Scan again on Wi-Fi."]
+        XCTAssertFalse(note.exists, "On Wi-Fi there is nothing to explain")
+
+        leaveAndComeBack()
+        requireExists(scan, message: "The Scan button").tap()
+        requireExists(note, timeout: 10, message: "The Map should say why it didn't scan")
+        XCTAssertTrue(row.exists, "The last scan's devices stay listed")
+        XCTAssertFalse(spinner.exists, "No scan should run")
+        captureScreenshot(named: "919-no-network")
+
+        leaveAndComeBack()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "Cellular has none of the Wi-Fi network's devices")
+        scan.tap()
+        // The note was there before the tap; a fixture scan takes 0.3 s, and would end it.
+        XCTAssertFalse(note.waitForNonExistence(timeout: 2), "The empty Map should say why it didn't scan")
+        XCTAssertTrue(app.staticTexts["No Nodes Active"].exists, "The Map should be empty")
+        captureScreenshot(named: "919-cellular")
+    }
+}
+
 @MainActor
 final class ScanDeadlineUITests: IOSUITestCase {
     override var handlesSystemAlerts: Bool { false }

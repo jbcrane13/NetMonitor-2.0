@@ -46,7 +46,6 @@ final class SidebarGatewayUITests: IOSUITestCase {
         try app.launchWithFixtureDevices()
         requireExists(sidebar("networkName", shows: "Example Wi-Fi A"), timeout: 20, message: "The first network")
         requireExists(sidebar("deviceCount", shows: "5"), timeout: 20, message: "With its devices")
-        // Not the Map: it shows the test Mac's real network.
         requireExists(app.byID("contentView_tab_tools").firstMatch, message: "Tools in the sidebar").tap()
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "In the background")

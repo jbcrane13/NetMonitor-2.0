@@ -14,7 +14,8 @@ struct NetworkMapViewModelTests {
         macConnection: MockMacConnectionService = MockMacConnectionService(),
         pingService: any PingServiceProtocol = MockPingService(),
         networkProfileManager: NetworkProfileManager? = nil,
-        userDefaults: UserDefaults? = nil
+        userDefaults: UserDefaults? = nil,
+        reviewPrompt: ReviewPromptPolicy? = nil
     ) -> NetworkMapViewModel {
         let defaults = userDefaults ?? makeUserDefaults()
         let manager = networkProfileManager ?? NetworkProfileManager(
@@ -30,6 +31,7 @@ struct NetworkMapViewModelTests {
             networkProfileManager: manager,
             pingService: pingService,
             userDefaults: defaults,
+            reviewPrompt: reviewPrompt,
             joinClock: .forTests
         )
     }
@@ -422,5 +424,41 @@ struct NetworkMapViewModelTests {
 
         discovery.isScanning = true
         #expect(vm.notCheckedRecentlyNote(PresenceSnapshot(lastScans: [network: scan], now: scan + 3600)) == nil)
+    }
+}
+
+// MARK: - No local network (#919)
+
+extension NetworkMapViewModelTests {
+    @Test func aRefusedScanIsExplainedAndNotRecorded() async {
+        let defaults = makeUserDefaults()
+        let network = NetworkUtilities.IPv4Network(
+            networkAddress: 0xC000_0200, broadcastAddress: 0xC000_02FF, interfaceAddress: 0xC000_0202, netmask: 0xFFFF_FF00
+        )
+        let left = NetworkProfile(interfaceName: "en0", ipAddress: "192.0.2.2", network: network, connectionType: .wifi)
+        let manager = NetworkProfileManager(userDefaults: defaults) { [left] }
+        let discovery = MockDeviceDiscoveryService()
+        discovery.lastScanIsCurrent = false
+        let vm = makeVM(
+            deviceDiscovery: discovery, networkProfileManager: manager, userDefaults: defaults,
+            reviewPrompt: ReviewPromptPolicy(defaults: defaults, requestReview: { false })
+        )
+        #expect(vm.noLocalNetworkNote == nil, "no scan was refused yet")
+
+        discovery.lastScanLackedNetwork = true
+        await vm.startScan(forceRefresh: true)
+
+        #expect(vm.noLocalNetworkNote == "No local network, so this device didn't scan. Scan again on Wi-Fi.")
+        #expect(vm.activeNetworkLastScanned == nil)
+        #expect(defaults.integer(forKey: "reviewPrompt_completedScanCount") == 0)
+
+        discovery.isScanning = true
+        #expect(vm.noLocalNetworkNote == nil, "a scan is running")
+        discovery.isScanning = false
+
+        // One added by hand scans without a local network, so the refusal wasn't its own.
+        let manual = manager.addProfile(gateway: "203.0.113.1", subnet: "203.0.113.0/24", name: "Branch")
+        await vm.selectNetwork(id: manual?.id)
+        #expect(vm.activeNetwork?.id == manual?.id && vm.noLocalNetworkNote == nil)
     }
 }

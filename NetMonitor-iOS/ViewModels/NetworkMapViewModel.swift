@@ -116,6 +116,13 @@ final class NetworkMapViewModel {
             ?? "Not checked recently · scan to update"
     }
 
+    /// Why the last scan didn't run: the phone had no local network (#919). Nil while one runs, and on a network
+    /// added by hand or sent by the Mac, which scans without one.
+    var noLocalNetworkNote: String? {
+        guard deviceDiscoveryService.lastScanLackedNetwork, !isScanning, activeNetwork?.isLocal != false else { return nil }
+        return "No local network, so this device didn't scan. Scan again on Wi-Fi."
+    }
+
     var scanProgress: Double {
         deviceDiscoveryService.scanProgress
     }

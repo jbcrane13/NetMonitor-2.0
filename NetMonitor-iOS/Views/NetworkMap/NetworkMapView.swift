@@ -18,6 +18,7 @@ struct NetworkMapView: View {
                 ? GatewayService(gatewayIPProvider: { nil })
                 : GatewayService.uiTestFixture ?? GatewayService(),
             macConnectionService: env.macConnection,
+            networkProfileManager: UITestNetworkMove.manager ?? NetworkProfileManager(),
             reviewPrompt: RateAppService.reviewPrompt
         ))
     }
@@ -79,6 +80,13 @@ struct NetworkMapView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("networkMap_label_notCheckedRecently")
                 }
+                // An empty map says it in its own text below.
+                if let note = viewModel.noLocalNetworkNote, !sortedDevices.isEmpty {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .accessibilityIdentifier("networkMap_label_noLocalNetwork")
+                }
             }
 
             Spacer()
@@ -110,7 +118,7 @@ struct NetworkMapView: View {
                         ContentUnavailableView(
                             "No Nodes Active",
                             systemImage: "network.slash",
-                            description: Text("Scan to map the current network landscape.")
+                            description: Text(viewModel.noLocalNetworkNote ?? "Scan to map the current network landscape.")
                         )
                         .padding(.top, 40)
                         .accessibilityIdentifier("networkMap_label_empty")

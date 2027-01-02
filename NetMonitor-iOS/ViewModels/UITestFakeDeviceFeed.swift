@@ -109,6 +109,8 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
 
     private(set) var completedScanToken: JoinToken?
     private(set) var droppedScanCount = 0
+    private(set) var lastScanLackedNetwork = false
+    var lastScanIsCurrent: Bool { !lastScanLackedNetwork }
     private let devices: @MainActor () -> [DiscoveredDevice]
     private let hold: Duration
     private var scans = 0
@@ -166,6 +168,10 @@ final class UITestFakeDiscoveryService: DeviceDiscoveryServiceProtocol {
     }
 
     func scanNetwork(profile: NetworkProfile?) async {
+        // Under `UITEST_NETWORK_MOVE`, refused by the real discovery's own rule (#919).
+        lastScanLackedNetwork = UITestNetworkMove.isEnabled
+            && DeviceDiscoveryService.lacksNetwork(for: profile, interfaces: UITestNetworkMove.networks.map { ($0.interfaceName, $0.ipAddress) })
+        guard !lastScanLackedNetwork else { return }
         await scan()
     }
 
@@ -361,16 +367,19 @@ final class UITestBonjourService: BonjourDiscoveryServiceProtocol {
 // MARK: - A move to another network (#1125)
 
 /// `UITEST_NETWORK_MOVE=1` with the fixture devices (Debug builds): the app starts on a made-up network that
-/// has them, and is on another one, without them, once it has been in the background.
+/// has them, and is on another one, without them, once it has been in the background. With `lost` it is then on
+/// none, and on cellular from the second time (#919).
 @MainActor
 enum UITestNetworkMove {
     static let isEnabled: Bool = {
         #if DEBUG
-        return UITestFakeDeviceFeed.isEnabled && ProcessInfo.processInfo.environment["UITEST_NETWORK_MOVE"] == "1"
+        return UITestFakeDeviceFeed.isEnabled && (losesWiFi || ProcessInfo.processInfo.environment["UITEST_NETWORK_MOVE"] == "1")
         #else
         return false
         #endif
     }()
+
+    private static let losesWiFi = ProcessInfo.processInfo.environment["UITEST_NETWORK_MOVE"] == "lost"
 
     /// The fixture's own network-change counter, which its public IP service also gets: the app's shared one
     /// would drop a scan that is running (#628).
@@ -383,7 +392,7 @@ enum UITestNetworkMove {
     /// would follow the move even if it never refreshed. Nil for the real networks.
     static var manager: NetworkProfileManager? {
         guard isEnabled, let defaults else { return nil }
-        return NetworkProfileManager(userDefaults: defaults) { MainActor.assumeIsolated { [network] } }
+        return NetworkProfileManager(userDefaults: defaults) { MainActor.assumeIsolated { networks } }
     }
 
     /// The change monitor, which UI tests otherwise don't have. It hears no real path update and scans nothing.
@@ -395,13 +404,17 @@ enum UITestNetworkMove {
         return LocalNetworkChangeMonitor(profileManager: manager, pathEvents: AsyncStream { $0.finish() }) { _ in }
     }
 
+    static var networks: [NetworkProfile] { losesWiFi && changes.value == 1 ? [] : [network] }
+
     /// 192.0.2.0/24, then 198.51.100.0/24. The manager keeps the first ID it sees for each.
     private static var network: NetworkProfile {
         let start: UInt32 = hasMoved ? 0xC633_6400 : 0xC000_0200
+        let isCellular = hasMoved && losesWiFi
         return NetworkProfile(
-            id: hasMoved ? UUID() : UITestBootstrap.networkProfileID, interfaceName: "en0", ipAddress: NetworkUtilities.uint32ToIPv4(start + 20),
+            id: hasMoved ? UUID() : UITestBootstrap.networkProfileID, interfaceName: isCellular ? "pdp_ip0" : "en0",
+            ipAddress: NetworkUtilities.uint32ToIPv4(start + 20),
             network: .init(networkAddress: start, broadcastAddress: start + 255, interfaceAddress: start + 20, netmask: 0xFFFF_FF00),
-            connectionType: .wifi, name: "UI Test Network", gatewayIP: NetworkUtilities.uint32ToIPv4(start + 1),
+            connectionType: isCellular ? .cellular : .wifi, name: "UI Test Network", gatewayIP: NetworkUtilities.uint32ToIPv4(start + 1),
             subnet: "\(NetworkUtilities.uint32ToIPv4(start))/24", isLocal: true, discoveryMethod: .auto
         )
     }
